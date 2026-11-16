@@ -3,12 +3,8 @@
 //! them. A new snapshot prepares again only the rows whose fact changed,
 //! known by id and text, wherever the fact moved in the list.
 
-use crate::memory_rig::{self, Store, fact};
-
-use std::time::{Duration, Instant};
-
-use crate::common::Rig;
-use ev_protocol::{LEVEL_SESSION, Version};
+use crate::common::{Rig, memory_cache};
+use ev_protocol::Version;
 
 /// Fact `n`'s text: a code span, so its row has spans to prepare.
 fn text(n: usize, edit: &str) -> String {
@@ -20,13 +16,10 @@ fn shown(n: usize, edit: &str) -> String {
     format!("Fact {n}{edit} needs the subprocess harness.")
 }
 
-fn store() -> Store {
-    Store {
-        facts: (0..200)
-            .map(|n| fact(&format!("f{n}"), LEVEL_SESSION, &text(n, "")))
-            .collect(),
-        ..Store::default()
-    }
+fn facts() -> Vec<ev_protocol::Fact> {
+    (0..200)
+        .map(|n| memory_cache::fact(&format!("f{n}"), &text(n, "")))
+        .collect()
 }
 
 fn says(rig: &Rig, label: &str) -> bool {
@@ -56,30 +49,36 @@ fn scroll_to(rig: &mut Rig, label: &str) {
 
 #[test]
 fn a_panel_prepares_the_rows_it_shows_and_only_those_that_changed() {
-    let (mut rig, server) = memory_rig::details(store());
+    let (mut rig, server, initial) = memory_cache::details_held();
+    let mut facts = facts();
+    memory_cache::listed(&mut rig, initial, facts.clone());
     assert!(says(&rig, &shown(0, "")));
     assert!(says(&rig, "Show 160 more"));
     assert_eq!(rig.desk().memory_rows_prepared(), 40, "the rows shown");
     // another client edits a fact that shows and one that does not
-    {
-        let mut store = server.store.lock().expect("store");
-        for n in [3, 150] {
-            store.facts[n].text = text(n, " (edited)");
-            let version = Version {
-                fact: store.facts[n].clone(),
+    let stream = server.stream();
+    for n in [3, 150] {
+        facts[n].text = text(n, " (edited)");
+        stream
+            .send(Version {
+                fact: facts[n].clone(),
                 change: "update".into(),
                 seq: 10 + n as u64,
                 ..Version::default()
-            };
-            store.stream.push_back(version);
-        }
+            })
+            .expect("the stream is live");
     }
-    let started = Instant::now();
-    while !says(&rig, &shown(3, " (edited)")) {
-        assert!(started.elapsed() < Duration::from_secs(20), "never edited");
-        std::thread::sleep(Duration::from_millis(5));
-        rig.pump();
-    }
+    let listing = server.listing();
+    let slot = rig.desk().memory_panel_slot().expect("the panel watches");
+    listing
+        .send(memory_cache::list(facts))
+        .expect("relisting waits");
+    memory_cache::wait(&slot, |snap| {
+        snap.rows
+            .iter()
+            .any(|r| r.fact.text == text(3, " (edited)"))
+    });
+    rig.nudge();
     assert_eq!(
         rig.desk().memory_rows_prepared(),
         41,

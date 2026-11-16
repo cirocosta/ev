@@ -1177,51 +1177,40 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
 
 /// A fact of the long memory panel: a code span, so its row has spans.
 fn long_fact(n: usize, edit: &str) -> ev_protocol::Fact {
-    memory_rig::fact(
+    common::memory_cache::fact(
         &format!("f{n}"),
-        ev_protocol::LEVEL_SESSION,
         &format!("Fact {n}{edit} needs the `subprocess` harness."),
     )
 }
 
 /// The Details view of a session with 200 facts of its own, listed: the
 /// panel shows 40 and "Show 160 more".
-fn long_memory() -> (Rig, memory_rig::Server) {
-    let store = memory_rig::Store {
-        facts: (0..200).map(|n| long_fact(n, "")).collect(),
-        ..memory_rig::Store::default()
-    };
-    let (rig, server) = memory_rig::details(store);
+fn long_memory() -> (Rig, common::memory_cache::Server) {
+    let (mut rig, server, initial) = common::memory_cache::details_held();
+    common::memory_cache::listed(
+        &mut rig,
+        initial,
+        (0..200).map(|n| long_fact(n, "")).collect(),
+    );
     let rig = warmed(rig);
     assert!(rig.rect_of("Show 160 more").is_some(), "the list is long");
     (rig, server)
 }
 
-/// Waits, drawing nothing, until a memory panel has a listed snapshot it
-/// has not taken; then the allocations of the frame that takes it.
-fn take_memory(rig: &mut Rig) -> u64 {
+/// Measures exactly the frame that consumes an already-published gated
+/// listing. The publication barrier draws nothing.
+fn take_memory(rig: &mut Rig) -> ev_gauge::Sample {
     let window = rig.window;
-    let started = std::time::Instant::now();
-    loop {
-        match rig.desk().memory_unseen() {
-            Some(true) => break,
-            // rows of the log before the listing: taken, not measured
-            Some(false) => {
-                rig.pump();
-            }
-            None => std::thread::sleep(std::time::Duration::from_millis(2)),
-        }
-        assert!(
-            started.elapsed().as_secs() < 20,
-            "nothing new was published"
-        );
-    }
+    assert_eq!(
+        rig.desk().memory_unseen(),
+        Some(true),
+        "the exact listing is unseen"
+    );
     rig.script.send(window, Event::Visibility(true));
-    let mut drew = false;
-    let allocs = allocations(|| drew = rig.script.frame(window));
+    let (drew, sample) = ev_gauge::measure(|| rig.script.frame(window));
     assert!(drew, "the frame was not drawn");
     assert_eq!(rig.desk().memory_unseen(), None, "it took the rows");
-    allocs
+    sample
 }
 
 /// What a memory panel of 200 facts costs the UI thread when its rows
@@ -1229,46 +1218,71 @@ fn take_memory(rig: &mut Rig) -> u64 {
 /// snapshot in which another client edited one fact (the store is
 /// listed again, so every row is new to the panel). The edit costs that
 /// row, not the list.
-#[test]
-fn a_one_fact_edit_in_a_long_memory_panel_costs_that_fact() {
-    let store = memory_rig::Store {
-        facts: (0..200).map(|n| long_fact(n, "")).collect(),
-        ..memory_rig::Store::default()
-    };
-    let (rig, server) = memory_rig::rig_with(
-        store,
-        &common::journal_titled("A named session", &[("hi", "hello")]),
-    );
-    let mut rig = warmed(rig);
-    rig.desk().show_details();
-    // one frame shows the view and starts its panel's watch
-    let window = rig.window;
-    rig.script.send(window, Event::Visibility(true));
-    rig.script.frame(window);
+fn memory_samples() -> (ev_gauge::Sample, ev_gauge::Sample) {
+    use common::memory_cache;
+    // calibrate counter reads outside either measured frame
+    ev_gauge::measure(|| ());
+    let (mut rig, server, initial) = memory_cache::details_held();
+    let mut facts: Vec<_> = (0..200).map(|n| long_fact(n, "")).collect();
+    let slot = rig.desk().memory_panel_slot().expect("the panel watches");
+    initial
+        .send(memory_cache::list(facts.clone()))
+        .expect("the initial listing was held");
+    memory_cache::wait(&slot, |snap| snap.listed && snap.rows.len() == 200);
     let listing = take_memory(&mut rig);
-    for _ in 0..30 {
-        rig.nudge();
-    }
-    {
-        let mut store = server.store.lock().expect("store");
-        store.facts[3] = long_fact(3, " (edited)");
-        let version = ev_protocol::Version {
-            fact: store.facts[3].clone(),
+    rig.nudge();
+    let stream = server.stream();
+    facts[3] = long_fact(3, " (edited)");
+    stream
+        .send(ev_protocol::Version {
+            fact: facts[3].clone(),
             change: "update".into(),
             seq: 10,
             ..ev_protocol::Version::default()
-        };
-        store.stream.push_back(version);
-    }
+        })
+        .expect("the stream is live");
+    let replacement = server.listing();
+    replacement
+        .send(memory_cache::list(facts))
+        .expect("the replacement listing was held");
+    memory_cache::wait(&slot, |snap| {
+        snap.rows
+            .iter()
+            .any(|row| row.fact.text == long_fact(3, " (edited)").text)
+    });
     let edit = take_memory(&mut rig);
-    eprintln!("memory panel of 200 facts: listing {listing}, one-fact edit {edit}");
     assert!(
         rig.rect_of("Fact 3 (edited) needs the subprocess harness.")
             .is_some(),
         "the edit shows"
     );
+    (listing, edit)
+}
+
+#[test]
+fn a_one_fact_edit_in_a_long_memory_panel_costs_that_fact() {
+    let (listing, edit) = memory_samples();
+    eprintln!("memory panel of 200 facts: listing {listing:?}, one-fact edit {edit:?}");
     assert!(
-        edit * 4 < listing,
-        "an edit of one fact allocated {edit}, the listing {listing}"
+        edit.allocs * 4 < listing.allocs,
+        "an edit of one fact allocated {}, the listing {}",
+        edit.allocs,
+        listing.allocs
     );
+}
+
+/// A bounded report for comparing the same fixture with two Inline
+/// implementations. Timing is evidence, never a test assertion.
+#[test]
+#[ignore = "explicit memory cache measurement: eight gated fixture pairs"]
+fn report_memory_cache_frame_samples() {
+    for trial in 0..8 {
+        let (listing, edit) = memory_samples();
+        for (name, sample) in [("listing", listing), ("one-fact-edit", edit)] {
+            eprintln!(
+                "memory-cache trial={trial} case={name} nanos={} allocations={} bytes={}",
+                sample.nanos, sample.allocs, sample.alloc_bytes
+            );
+        }
+    }
 }

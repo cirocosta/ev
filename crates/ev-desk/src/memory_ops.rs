@@ -103,6 +103,14 @@ impl Desk {
             .chain(repos)
     }
 
+    /// The first visible memory watch, for tests that wait for an exact
+    /// snapshot without drawing a frame that could consume it.
+    #[cfg(feature = "probe")]
+    pub fn memory_panel_slot(&self) -> Option<ev_live::Slot<ev_live::MemorySnap>> {
+        self.memory_panels()
+            .find_map(|panel| panel.watch().map(|watch| watch.slot().clone()))
+    }
+
     /// Whether a memory panel has rows its watch published and it has not
     /// taken, and whether those are listed: a test that measures the
     /// frame taking them waits on this without drawing.

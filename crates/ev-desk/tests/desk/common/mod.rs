@@ -14,6 +14,7 @@ pub mod held_catalog;
 pub mod ink;
 pub mod listed;
 pub mod machine;
+pub mod memory_cache;
 pub mod plan;
 pub mod rest;
 pub mod screen;

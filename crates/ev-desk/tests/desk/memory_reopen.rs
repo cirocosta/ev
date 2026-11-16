@@ -1,71 +1,72 @@
-//! A memory panel that leaves the screen and comes back watches anew:
-//! what it took from the old watch says nothing of the new one, whose
-//! generations count from the start again. A panel reopened after the
-//! facts changed, with as many facts and the new watch at the generation
-//! the old one was taken at, shows the new facts.
+//! A reopened panel takes the new watch's facts even at the old slot
+//! generation, and renders its new inline styles at the same row count.
 
-use crate::memory_rig::{self, Store, fact};
+use crate::common::{ink, memory_cache};
+use ev_desk::theme::role;
 
-use std::time::{Duration, Instant};
-
-use ev_desk::chrome::memory::Panel;
-use ev_live::MemoryScope;
-use ev_protocol::LEVEL_MACHINE;
-
-/// Waits, without taking anything, until the panel's watch has published
-/// a listing at generation `at` or later.
-fn published(panel: &Panel, at: u64) -> u64 {
-    let started = Instant::now();
-    loop {
-        let slot = panel.watch().expect("a watch").slot();
-        let (snap, generation) = slot.load_with_generation();
-        if snap.listed && generation >= at {
-            return generation;
-        }
-        assert!(started.elapsed() < Duration::from_secs(20), "never listed");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-fn texts(panel: &Panel) -> Vec<String> {
-    panel
-        .snap()
-        .rows
-        .iter()
-        .map(|r| r.fact.text.clone())
+fn glyphs(rig: &crate::common::Rig, bounds: ev_draw::geom::Rect) -> Vec<u32> {
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter_map(|(instance, slot)| {
+            let rect = instance.rect();
+            let at = ev_draw::geom::Point::new(rect.x + slot.offset[0], rect.y + slot.offset[1]);
+            (bounds.contains(at) && rect.w > 0.0)
+                .then(|| instance.glyph_slot().map(|glyph| glyph.0))
+                .flatten()
+        })
         .collect()
 }
 
 #[test]
 fn a_panel_reopened_after_the_facts_changed_shows_the_new_ones() {
-    let (mut rig, server) = memory_rig::rig(Store {
-        facts: vec![
-            fact("a", LEVEL_MACHINE, "The old first fact."),
-            fact("b", LEVEL_MACHINE, "The old second fact."),
-        ],
-        ..Store::default()
-    });
-    let scope = MemoryScope::Machine("alpha".into());
-    let mut panel = Panel::default();
-    panel.show_scope(rig.desk().hub(), &scope);
-    let old = published(&panel, 1);
-    assert!(panel.sync());
-    assert_eq!(
-        texts(&panel),
-        ["The old first fact.", "The old second fact."]
+    let (mut rig, server, initial) = memory_cache::details_held();
+    let old = memory_cache::listed(
+        &mut rig,
+        initial,
+        vec![memory_cache::fact("a", "The guide.")],
     );
-    // it leaves; meanwhile the store's facts change, as many as before
-    panel.leave();
-    server.store.lock().expect("store").facts = vec![
-        fact("c", LEVEL_MACHINE, "The new first fact."),
-        fact("d", LEVEL_MACHINE, "The new second fact."),
-    ];
-    panel.show_scope(rig.desk().hub(), &scope);
-    let new = published(&panel, old);
-    assert_eq!(new, old, "the new watch is where the old one was taken");
-    panel.sync();
+    let (x, y, w, h) = rig.rect_of("The guide.").expect("the old fact");
+    let plain = ev_draw::geom::Rect::new(x, y, w, h);
+    assert!(
+        ink::all_in(&rig, plain, role::TEXT),
+        "the old glyphs are plain"
+    );
+    let old_glyphs = glyphs(&rig, plain);
+    assert_ne!(old_glyphs, [] as [u32; 0]);
+    rig.desk().toggle_details();
+    rig.nudge();
+    assert!(
+        rig.desk().memory_panel_slot().is_none(),
+        "leaving drops the watch"
+    );
+    rig.desk().show_details();
+    rig.nudge();
+    let initial = server.listing();
+    memory_cache::prime(&mut rig);
+    let marked = "**The guide.**";
+    let new = memory_cache::listed(&mut rig, initial, vec![memory_cache::fact("a", marked)]);
+    assert_eq!(new, old, "the two watches ended at the same generation");
+    assert!(rig.rect_of(marked).is_some(), "the new fact was taken");
+    let (x, y, w, h) = rig
+        .rect_of("The guide.")
+        .expect("the new fact's visible words");
+    let new_glyphs = glyphs(&rig, ev_draw::geom::Rect::new(x, y, w, h));
     assert_eq!(
-        texts(&panel),
-        ["The new first fact.", "The new second fact."]
+        new_glyphs.len(),
+        old_glyphs.len(),
+        "the same words were drawn"
+    );
+    // FixedShaper encodes weight in FontId, and the atlas keys include
+    // that font: the drawn bold glyphs must differ from the old plain
+    // glyphs even though their text and fixed metrics are identical
+    assert!(
+        old_glyphs
+            .iter()
+            .zip(&new_glyphs)
+            .all(|(old, new)| old != new),
+        "the new span cache paints every glyph in bold"
     );
 }
