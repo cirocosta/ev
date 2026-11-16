@@ -442,6 +442,8 @@ fn details_open() -> Rig {
     rig.desk().show_details();
     rig.desk()
         .unfold_details(&["Files", "Linked sessions", "Skills"]);
+    rig.nudge();
+    rig.settle("the memory section is listed", |desk| desk.memory_listed());
     rig.pump();
     rig
 }
