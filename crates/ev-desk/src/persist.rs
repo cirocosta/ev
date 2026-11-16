@@ -147,12 +147,89 @@ struct Model {
 
 struct Shared {
     model: Mutex<Model>,
+    /// Held by a write from its snapshot through its enqueue, so the
+    /// thread's pass and `flush` hand their bytes to the recorder in the
+    /// order they took them and the newest stays on disk. A setter never
+    /// takes it: only the writers wait on each other.
+    turn: Mutex<()>,
     wake: Condvar,
     failed: AtomicBool,
+    #[cfg(test)]
+    gate: Gate,
 }
 
-fn lock(model: &Mutex<Model>) -> MutexGuard<'_, Model> {
-    model
+/// A test's hold on the background writer between its snapshot and its
+/// enqueue, and the mark `flush` leaves once its place in the order of
+/// writes is decided: a test orders a write of the window against the
+/// writer's pass without a sleep.
+#[cfg(test)]
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct GateState {
+    hold: bool,
+    held: bool,
+    flush: bool,
+}
+
+#[cfg(test)]
+impl Gate {
+    fn state(&self) -> MutexGuard<'_, GateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wait_until(&self, done: impl Fn(&GateState) -> bool) {
+        let mut state = self.state();
+        while !done(&state) {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn set(&self, change: impl FnOnce(&mut GateState)) {
+        change(&mut self.state());
+        self.changed.notify_all();
+    }
+
+    /// `flush` has its place in the order of writes: it waits for the
+    /// turn the writer holds, or it handed its bytes on.
+    fn placed(&self) {
+        if std::thread::current().name() != Some("persist") {
+            self.set(|state| state.flush = true);
+        }
+    }
+
+    /// The background writer, after its snapshot: waits while held.
+    fn pass(&self) {
+        if std::thread::current().name() != Some("persist") {
+            return;
+        }
+        let mut state = self.state();
+        if !state.hold {
+            return;
+        }
+        state.held = true;
+        self.changed.notify_all();
+        while state.hold {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -218,8 +295,11 @@ impl Persist {
         };
         let shared = Arc::new(Shared {
             model: Mutex::new(model),
+            turn: Mutex::new(()),
             wake: Condvar::new(),
             failed: AtomicBool::new(false),
+            #[cfg(test)]
+            gate: Gate::default(),
         });
         let recorder = Arc::new(Recorder::new()?);
         let thread = std::thread::Builder::new().name("persist".into()).spawn({
@@ -393,9 +473,15 @@ impl Persist {
         self.shared.wake.notify_one();
     }
 
-    /// Writes everything now and waits for the files: for quitting.
+    /// Writes everything now and waits for the files: for quitting. It
+    /// first waits for a pass of the writer that is under way: the bytes
+    /// it builds under the model lock and its hand-off to the recorder's
+    /// queue, whose only disk work is the rename, once, of a workbench
+    /// that could not be read.
     pub fn flush(&self) -> Result<(), crate::record::FlushError> {
         write_now(&self.shared, &self.recorder, &self.records);
+        #[cfg(test)]
+        self.shared.gate.placed();
         self.recorder.flush()
     }
 
@@ -442,8 +528,14 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
 }
 
 /// Builds the bytes of the changed files under the lock and hands them to
-/// the recorder after it.
+/// the recorder after it, in its turn: a write that took an older
+/// snapshot cannot enqueue it after a newer one (issue #896).
 fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
+    #[cfg(test)]
+    if let Err(TryLockError::WouldBlock) = shared.turn.try_lock() {
+        shared.gate.placed();
+    }
+    let _turn = lock(&shared.turn);
     let (layout, workbench, set_aside, seen) = {
         let mut model = lock(&shared.model);
         if !model.dirty {
@@ -466,6 +558,8 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
             .flatten();
         (layout, bytes, aside, seen)
     };
+    #[cfg(test)]
+    shared.gate.pass();
     if set_aside {
         let _ = workbench::set_aside(&records.workbench());
     }
@@ -664,6 +758,117 @@ mod tests {
 
     fn key(n: usize) -> SessionKey {
         SessionKey::new("alpha", &format!("s{n}"))
+    }
+
+    /// The background writer takes a snapshot after `older` and is held
+    /// before it hands the bytes on; the window then makes `newer` and
+    /// quits (`flush`, then drop), and the writer is let go once the
+    /// flush has its place in the order. Issue #896.
+    fn quit_while_the_writer_holds_an_older_snapshot(
+        records: &Records,
+        older: impl FnOnce(&Persist),
+        newer: impl FnOnce(&Persist),
+    ) {
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        let gate = &persist.shared.gate;
+        gate.set(|state| state.hold = true);
+        older(&persist);
+        gate.wait_until(|state| state.held);
+        newer(&persist);
+        std::thread::scope(|scope| {
+            let quit = scope.spawn(|| persist.flush());
+            gate.wait_until(|state| state.flush);
+            gate.set(|state| state.hold = false);
+            quit.join().expect("the flush").expect("flush");
+        });
+        drop(persist);
+    }
+
+    #[test]
+    fn a_draft_changed_while_the_writer_is_mid_pass_is_the_one_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        quit_while_the_writer_holds_an_older_snapshot(
+            &records,
+            |persist| {
+                persist.tabs([key(1)].iter(), Some(0));
+                persist.draft(&key(1), "older");
+            },
+            |persist| persist.draft(&key(1), "newer"),
+        );
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.session(&key(1)).draft, "newer");
+    }
+
+    #[test]
+    fn views_changed_while_the_writer_is_mid_pass_are_the_ones_kept() {
+        let view = |kind: &str| OpenView {
+            session: record_key(&key(1)),
+            kind: kind.into(),
+            root: String::new(),
+            shown: true,
+            extra: std::collections::BTreeMap::new(),
+        };
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        quit_while_the_writer_holds_an_older_snapshot(
+            &records,
+            |persist| persist.views(&[view("files")]),
+            |persist| persist.views(&[view("details")]),
+        );
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.views, [view("details")]);
+    }
+
+    #[test]
+    fn a_layout_changed_while_the_writer_is_mid_pass_is_the_one_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        quit_while_the_writer_holds_an_older_snapshot(
+            &records,
+            |persist| persist.layout(300.0, true),
+            |persist| persist.layout(420.0, false),
+        );
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert!((restored.sidebar_width - 420.0).abs() < 0.01);
+        assert!(!restored.sidebar_open);
+    }
+
+    #[test]
+    fn a_mark_seen_while_the_writer_is_mid_pass_is_the_one_kept() {
+        let now = chrono::Utc::now().fixed_offset();
+        let (older, newer) = (now - chrono::Duration::minutes(2), now);
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        quit_while_the_writer_holds_an_older_snapshot(
+            &records,
+            |persist| persist.see(&key(1), older),
+            |persist| persist.see(&key(1), newer),
+        );
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.seen.last("alpha", "s1"), Some(newer));
+    }
+
+    #[test]
+    fn an_unusable_workbench_set_aside_mid_pass_is_not_overwritten() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        std::fs::create_dir_all(records.workbench_directory()).expect("dir");
+        std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
+        quit_while_the_writer_holds_an_older_snapshot(
+            &records,
+            |persist| persist.tabs([key(1)].iter(), Some(0)),
+            |persist| persist.tabs([key(1), key(2)].iter(), Some(1)),
+        );
+        let aside = records
+            .workbench_directory()
+            .join("workbench.json.unusable");
+        assert_eq!(
+            std::fs::read_to_string(aside).expect("aside"),
+            r#"{"version":9}"#
+        );
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.tabs, [key(1), key(2)]);
     }
 
     #[test]
