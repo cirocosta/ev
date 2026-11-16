@@ -1,6 +1,6 @@
 //! C2a local-measurement proof; the initial API scaffold is not an old API bug.
 
-use ev_draw::geom::Point;
+use ev_draw::geom::{Point, Rect};
 use ev_ui::Id;
 
 use crate::logical_flow_support::*;
@@ -46,6 +46,14 @@ fn local_geometry_retains_a_lower_child_outside_the_page_clip() {
             .drawn_caret
             .expect("lower caret now visible");
         assert!(caret.y >= 120.0 && caret.y + caret.h <= 240.0);
+        let host = w
+            .script
+            .window(w.id)
+            .unwrap()
+            .text_input()
+            .expect("host input")
+            .rect;
+        assert_eq!(Rect::new(host.x, host.y, host.width, host.height), caret);
         let geometry = w.script.handler().geometry();
         let start = geometry.get(Id::within(PAGE, MIDDLE)).unwrap().index();
         let end = geometry.get(Id::within(PAGE, SECOND)).unwrap().index();

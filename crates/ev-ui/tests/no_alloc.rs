@@ -15,6 +15,9 @@ mod common;
 #[path = "ui/logical_flow_support.rs"]
 mod logical_flow_support;
 
+#[path = "ui/surface_support/mod.rs"]
+mod surface_support;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -413,5 +416,47 @@ fn freed_text_slots_release_their_payloads_and_steady_frames_still_allocate_noth
     }
     for n in 0..20 {
         assert_eq!(steady_frame(&mut rig), 0, "steady frame {n}");
+    }
+}
+
+#[test]
+fn externally_placed_surface_allocates_nothing_when_warm() {
+    use surface_support::*;
+    let rig = surface_support::Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let rows = rows(100);
+    surface.set_rows(rows.clone(), &everything(&rows));
+    let mut w = logical_flow_support::Window::new(16_777_216.5, 2.0);
+    let app = w.script.handler_mut().app_mut();
+    app.anchor = Some(ev_ui::FlowAnchor {
+        block: logical_flow_support::FIRST,
+        within: 0.0,
+        viewport_y: 0.0,
+    });
+    w.frame();
+    let app = w.script.handler_mut().app_mut();
+    let area = app.work_areas[0].take().unwrap();
+    let span = app.spans[0].unwrap();
+    // Explicit passes drain the inline pool; no polling/hidden wait helper.
+    for _ in 0..3 {
+        let work = surface.work_external(&area, BIG);
+        surface
+            .place_external(work, span, ev_draw::geom::Scale(2.0))
+            .unwrap();
+        pool.run_pending(usize::MAX);
+    }
+    assert_eq!(pool.queued(), 0);
+    for n in 0..10 {
+        let (allocs, result) = allocations(|| {
+            let work = surface.work_external(&area, std::time::Duration::ZERO);
+            let result = surface
+                .place_external(work, span, ev_draw::geom::Scale(2.0))
+                .unwrap();
+            assert!(surface.external_current());
+            result
+        });
+        assert_eq!(allocs, 0, "external work/place {n}");
+        assert!(!result.needs_frame);
     }
 }

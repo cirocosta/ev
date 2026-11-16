@@ -28,7 +28,7 @@ use super::{Prepare, PrepareCx, Row, RowList, ShownRow, SurfaceHit, SurfaceLayou
 
 /// Inline rounds per layout: each round can change heights, which can
 /// bring other rows into view.
-const MAX_ROUNDS: usize = 4;
+pub(super) const MAX_ROUNDS: usize = 4;
 
 /// The paint of a placeholder: a faint palette color, applied over the
 /// background.
@@ -43,6 +43,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// missing rows in view inline while `budget` lasts, and schedules the
     /// pool for the rows around the view.
     pub fn layout(&mut self, viewport: Rect, scale: Scale, budget: Duration) -> SurfaceLayout {
+        self.external.invalidate_work();
         if viewport != self.viewport || scale != self.scale {
             self.viewport = viewport;
             self.scale = scale;
@@ -114,7 +115,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// view, nothing prepared inline, no job planned. The next layout with
     /// an area starts from scratch.
     #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
-    fn collapse(&mut self) -> SurfaceLayout {
+    pub(super) fn collapse(&mut self) -> SurfaceLayout {
         self.view.cursor = None;
         self.view.end = 0;
         let old = std::mem::take(&mut self.shown);
@@ -142,6 +143,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// should be those the surface will be laid out with: a chunk is for
     /// one width and scale.
     pub fn warm(&mut self, size: Size, scale: Scale) {
+        self.external.invalidate_work();
         let viewport = Rect::new(self.viewport.x, self.viewport.y, size.w, size.h);
         if viewport != self.viewport || scale != self.scale {
             self.viewport = viewport;
@@ -165,7 +167,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Installs the results the pool finished. A result is good only for
     /// the row's current revision and the current width and scale.
-    fn absorb(&mut self) {
+    pub(super) fn absorb(&mut self) {
         let mut done = std::mem::take(&mut self.done);
         self.exchange.results.take(&mut done);
         if !done.is_empty() {
@@ -195,6 +197,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Stores a prepared row: its height and its chunk.
     fn install(&mut self, cursor: &Cursor, height: f32, held: HeldBox) {
+        self.external.index_changed();
         Self::retain(&mut self.stats, &held);
         let height = if height.is_finite() {
             height.max(0.0)
@@ -210,7 +213,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     }
 
     /// Finds the rows in view for `scroll`.
-    fn pick_view(&mut self, scroll: f64) {
+    pub(super) fn pick_view(&mut self, scroll: f64) {
         self.view.scroll = scroll;
         self.view.cursor = None;
         self.view.end = 0;
@@ -240,7 +243,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// row whose revision rose keeps drawing its previous chunk, whose
     /// text is nearly right, while the pool prepares the new one. Returns
     /// true when it prepared any.
-    fn inline_round(&mut self, budget: Duration, started: &mut Option<Duration>) -> bool {
+    pub(super) fn inline_round(
+        &mut self,
+        budget: Duration,
+        started: &mut Option<Duration>,
+    ) -> bool {
         let Some(first) = self.view.cursor else {
             return false;
         };
@@ -321,7 +328,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Counts the rows drawn in view, those that draw a placeholder and
     /// those that are not ready.
-    fn survey(&self) -> (u32, u32, u32) {
+    pub(super) fn survey(&self) -> (u32, u32, u32) {
         let (width, scale) = self.keys();
         let epoch = self.atlas_epoch();
         let (mut visible, mut placeholders, mut unready) = (0, 0, 0);
@@ -374,6 +381,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// to the rows in view.
     #[allow(clippy::cast_possible_truncation)] // positions relative to the view are small
     fn present(&mut self) {
+        self.present_rows(false);
+    }
+
+    pub(super) fn present_external(&mut self) {
+        self.present_rows(true);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // row-local positions
+    fn present_rows(&mut self, external: bool) {
         let old = std::mem::replace(&mut self.shown, std::mem::take(&mut self.shown_spare));
         // the two tables take turns: the one that comes in has at least the
         // room the one that goes out had, so a frame with more rows in view
@@ -389,7 +405,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                     id: row.id,
                     index: cursor.index(),
                     rect: Rect::new(viewport.x, viewport.y + y as f32, viewport.w, row.height),
-                    held: row.data.held.clone(),
+                    held: if external
+                        && row
+                            .data
+                            .needs_inline(self.keys().0, self.keys().1, self.atlas_epoch())
+                    {
+                        None
+                    } else {
+                        row.data.held.clone()
+                    },
                 });
                 y += f64::from(row.height);
                 if !self.index.skip(&mut cursor) {

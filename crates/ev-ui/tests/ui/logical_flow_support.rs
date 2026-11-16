@@ -59,6 +59,7 @@ pub(crate) struct Page {
     pub(crate) focus_field: bool,
     pub(crate) local_field_top: Option<(Id, f32)>,
     pub(crate) work_widths: [Option<f32>; 2],
+    pub(crate) work_areas: [Option<ev_ui::surface::SurfaceWorkArea>; 2],
     pub(crate) ancestor_pad: f32,
     pub(crate) floating: bool,
     pub(crate) first_from_work: Option<f64>,
@@ -96,6 +97,7 @@ impl Page {
             focus_field: false,
             local_field_top: None,
             work_widths: [None, None],
+            work_areas: [None, None],
             ancestor_pad: 0.0,
             floating: false,
             first_from_work: None,
@@ -156,12 +158,14 @@ impl App for Page {
         if let Some(extent) = self.first_from_work {
             cx.set_span_extent(FIRST, extent);
         }
-        self.work_widths = [
-            cx.work_area(&self.flow, FIRST, self.anchor)
-                .map(|a| a.full_width()),
-            cx.work_area(&self.flow, SECOND, self.anchor)
-                .map(|a| a.full_width()),
+        self.work_areas = [
+            cx.work_area(&self.flow, FIRST, self.anchor),
+            cx.work_area(&self.flow, SECOND, self.anchor),
         ];
+        self.work_widths = self
+            .work_areas
+            .each_ref()
+            .map(|a| a.as_ref().map(ev_ui::surface::SurfaceWorkArea::full_width));
         cx.resolve(&mut self.flow, self.anchor.take());
         self.spans = [cx.span(FIRST), cx.span(SECOND)];
     }

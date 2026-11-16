@@ -51,6 +51,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         let Some(at) = self.index.find(id) else {
             return;
         };
+        self.external.index_changed();
         let scroll_before = self.resolve_scroll();
         let depth = self.index.get(at).map_or(0, |r| r.depth);
         let end = self.index.next_shallow(at, depth);

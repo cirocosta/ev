@@ -419,6 +419,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             let len = self.index.chunk_len(sweep.chunk);
             let outside = sweep.start + len <= sweep.lo || sweep.start >= sweep.hi;
             if outside && self.index.chunk_held(sweep.chunk) > 0 {
+                self.external.index_changed();
                 let (stats, spent) = (&mut self.stats, &mut self.batch.spent);
                 self.index
                     .release_held(sweep.chunk, sweep.start, |_, entry| {

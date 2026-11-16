@@ -140,6 +140,7 @@ pub(super) struct Reach {
 // invalidation, scheduling, direction and anchor policy are independent facts
 #[allow(clippy::struct_excessive_bools)]
 pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
+    pub(super) external: super::external::External,
     pub(super) prepare: Arc<P>,
     pub(super) pool: Arc<Shared>,
     /// Keeps the pool's workers running while the surface lives.
@@ -208,6 +209,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     pub fn new(prepare: Arc<P>, pool: &Pool) -> Self {
         let origin = Instant::now();
         Self {
+            external: super::external::External::new(),
             exchange: Arc::new(Exchange::new(Arc::clone(&prepare))),
             prepare,
             pool: Arc::clone(pool.shared()),
@@ -366,6 +368,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// a changed row whose id survives keeps showing its previous chunk
     /// until the new revision is prepared.
     pub fn set_rows(&mut self, rows: L, changes: &[Change]) {
+        self.external.index_changed();
         let before = match self.anchor {
             Anchor::Row { id, .. } => self.index.find(id).map(|i| (id, i)),
             Anchor::Tail => None,
