@@ -64,6 +64,7 @@ pub(crate) struct Clipboard {
     pub accepts: Option<crate::Id>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent frame and input flags
 pub(crate) struct Core {
     /// The frame being built.
     pub table: Table,
@@ -74,6 +75,7 @@ pub(crate) struct Core {
     pub inter: Interaction,
     pub input: Input,
     pub input_suppressed: bool,
+    pub focus_requests_suppressed: bool,
     pub press_epoch: u64,
     pub theme: Theme,
     open: Vec<Open>,
@@ -142,6 +144,7 @@ impl Core {
             inter: Interaction::new(),
             input: Input::default(),
             input_suppressed: false,
+            focus_requests_suppressed: false,
             press_epoch: 0,
             theme,
             open: Vec::new(),
@@ -182,6 +185,7 @@ impl Core {
         self.unit_stack.clear();
         self.chain.clear();
         self.chain_start = 0;
+        self.focus_requests_suppressed = false;
         self.scope = ROOT;
         self.texts.begin();
         self.states.begin();
