@@ -670,6 +670,32 @@ fn activate_keeps_one_key_window_among_several() {
 }
 
 #[test]
+fn hide_retains_the_window_and_balances_secure_input_across_reopen() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    script
+        .host_mut()
+        .window(id)
+        .expect("open")
+        .set_secure_input(true);
+    assert!(script.host().secure_input().active());
+    script.host_mut().window(id).expect("open").hide();
+    assert!(!script.host().secure_input().active());
+    script.command(Command::Reopen);
+    let window = script.window(id).expect("retained");
+    assert!(!window.is_visible() && !window.is_focused());
+    assert!(!script.host().quit_called);
+    script.command(Command::Menu(99));
+    let window = script.window(id).expect("retained");
+    assert!(window.is_visible() && window.is_focused());
+    assert!(script.host().secure_input().active());
+    script.host_mut().close_window(id);
+    assert!(!script.host().secure_input().active());
+    assert_eq!(script.host().secure_input().enables(), 2);
+    assert_eq!(script.host().secure_input().disables(), 2);
+}
+
+#[test]
 fn minimizing_and_full_screen_tell_the_handler() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);

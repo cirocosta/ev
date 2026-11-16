@@ -80,6 +80,11 @@ pub trait App {
     /// Declares this frame's chrome. [`Ui::window`] names the window.
     fn build(&mut self, ui: &mut Ui);
 
+    /// Flushes deferred host requests after declaration and before layout.
+    /// Runs once per requested frame; resolved geometry is not available yet.
+    /// The default schedules no additional frame.
+    fn after_build(&mut self, _cx: &mut EventCx) {}
+
     /// observes pointer, scroll, magnify, key and text input before routing,
     /// clipboard reads or queuing; also notifies of `Focus(false)`.
     /// `target` names the presented node at the event's position, or the
@@ -148,7 +153,7 @@ pub trait App {
     fn captured(&mut self, _tag: u64, _capture: &Capture) {}
 }
 
-/// What `App::start`, `App::event` and `App::command` can do besides
+/// What `App::start`, `App::after_build`, `App::event` and `App::command` can do besides
 /// reading what they were given.
 pub struct EventCx<'a> {
     host: &'a mut dyn Host,
@@ -858,6 +863,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             };
             self.app.build(&mut ui);
         }
+        self.with_cx(host, (window, "after build"), false, A::after_build);
         self.core.finish_build();
         self.core.inter.end_frame();
         phases.build = nanos(t);

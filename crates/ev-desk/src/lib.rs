@@ -24,8 +24,7 @@ mod changes_ops;
 pub mod chrome;
 pub mod cli;
 mod details_ops;
-#[cfg(target_os = "macos")]
-mod dictation;
+pub mod dictation;
 pub mod document;
 pub mod draft_doc;
 pub mod draft_editor;

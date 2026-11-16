@@ -453,6 +453,11 @@ impl Window for MacWindow {
         window_visible(&self.window)
     }
 
+    fn hide(&mut self) {
+        self.window.orderOut(None);
+        self.shared.set_visible(false);
+    }
+
     fn minimize(&mut self) {
         self.window.miniaturize(None);
     }

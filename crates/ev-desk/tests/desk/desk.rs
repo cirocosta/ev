@@ -11,7 +11,7 @@ use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_desk::wiring::Mail;
-use ev_host::{Appearance, Command, Event, Host, Key, Modifiers, code};
+use ev_host::{Appearance, Command, Host, Key, Modifiers, code};
 use ev_live::{Fold, Row, RowBody, SessionKey};
 
 /// A tool call that starts closed: one the reader can open.
@@ -249,12 +249,7 @@ fn a_second_launch_activates_opens_and_waits_for_unlisted_sessions() {
     let inbox = rig.desk().inbox().clone();
     inbox.push(Mail::Request(Request::Activate), &waker);
     rig.pump();
-    // `App::build` has no host: the window raises itself at the next
-    // event or command, which has one
-    assert!(rig.desk().activation_pending());
-    assert_eq!(rig.script.host().activations(), 0);
-    rig.send(Event::Appearance(Appearance::Dark));
-    rig.pump();
+    // the frame that consumes the request also flushes the host effect.
     assert_eq!(rig.script.host().activations(), 1);
     assert!(!rig.desk().activation_pending());
     inbox.push(Mail::Request(Request::Settings), &waker);

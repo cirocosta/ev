@@ -17,6 +17,7 @@ mod logical_flow_support;
 mod surface_support;
 
 // tests, alphabetical
+mod after_build;
 mod cached;
 mod commands;
 mod differential;

@@ -240,6 +240,18 @@ impl Window for ScriptWindow {
         self.visible && !self.minimized
     }
 
+    fn hide(&mut self) {
+        if self.focused {
+            self.focused = false;
+            self.sync_secure();
+            self.outbox.push(Event::Focus(false));
+        }
+        if self.visible {
+            self.visible = false;
+            self.outbox.push(Event::Visibility(false));
+        }
+    }
+
     fn set_display_sync(&mut self, enabled: bool) {
         self.display_sync = enabled;
     }
@@ -547,12 +559,14 @@ impl Host for ScriptHost {
             }
         }
         if let Some(w) = self.windows.get_mut(&target) {
-            if w.minimized {
+            if w.minimized || !w.visible {
                 w.minimized = false;
+                w.visible = true;
                 self.queue.push_back((target, Event::Visibility(true)));
             }
             if !w.focused {
                 w.focused = true;
+                w.sync_secure();
                 self.queue.push_back((target, Event::Focus(true)));
             }
         }

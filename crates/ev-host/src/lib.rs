@@ -153,8 +153,11 @@ pub trait Window {
     fn set_secure_input(&mut self, on: bool);
     /// Whether the window is the key window.
     fn is_focused(&self) -> bool;
-    /// False when the window is fully occluded or minimized.
+    /// False when the window is hidden, fully occluded or minimized.
     fn is_visible(&self) -> bool;
+    /// Hides the retained window. `Host::activate` brings it forward again.
+    /// Losing focus releases held keys and secure event input as usual.
+    fn hide(&mut self);
     /// Minimizes to the dock.
     fn minimize(&mut self);
     /// Enters or leaves full screen.

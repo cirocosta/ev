@@ -1,9 +1,91 @@
 //! native dictation presentation, independent of the viewer's window.
 
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSWorkspace};
 
+/// The process's dictation service, explicitly owned by the ordinary viewer.
+pub struct Host {
+    allowed: bool,
+    started: bool,
+    applied: Option<bool>,
+    backend: Backend,
+}
+
+enum Backend {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Native,
+    #[cfg(feature = "probe")]
+    Probe(std::sync::Arc<std::sync::Mutex<Vec<bool>>>),
+}
+
+impl Host {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native(allowed: bool) -> Self {
+        Self {
+            allowed,
+            started: false,
+            applied: None,
+            backend: Backend::Native,
+        }
+    }
+
+    /// A per-window effect recorder that never accesses native services.
+    #[cfg(feature = "probe")]
+    pub fn probe(allowed: bool, effects: std::sync::Arc<std::sync::Mutex<Vec<bool>>>) -> Self {
+        Self {
+            allowed,
+            started: false,
+            applied: None,
+            backend: Backend::Probe(effects),
+        }
+    }
+
+    pub(crate) fn start(&mut self) {
+        if self.started || !self.allowed {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(&self.backend, Backend::Native) {
+            ev_dictation::install(MainThreadMarker::new().expect("viewer main thread"));
+        }
+        self.started = true;
+    }
+
+    pub(crate) fn apply(&mut self, enabled: bool) {
+        if !self.started || self.applied == Some(enabled) {
+            return;
+        }
+        match &self.backend {
+            Backend::Native => {
+                #[cfg(target_os = "macos")]
+                ev_dictation::set_enabled(enabled);
+            }
+            #[cfg(feature = "probe")]
+            Backend::Probe(effects) => effects.lock().expect("dictation probe").push(enabled),
+        }
+        self.applied = Some(enabled);
+    }
+
+    pub(crate) fn resident(&self) -> bool {
+        self.started
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.apply(false);
+        self.started = false;
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// a synthetic preview must not activate the ordinary viewer or its services.
+#[cfg(target_os = "macos")]
 pub(crate) fn preview() -> u8 {
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("ev-view: dictation preview needs the main thread");

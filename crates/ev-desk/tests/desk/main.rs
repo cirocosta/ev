@@ -59,6 +59,7 @@ mod credentials_ready;
 mod desk;
 mod details;
 mod details_activity;
+mod dictation;
 mod draft_edit_flow;
 mod draft_failure;
 mod draft_open_close;

@@ -252,6 +252,8 @@ impl Desk {
     pub(crate) fn declare_settings(&mut self, ui: &mut Ui) {
         if self.settings.needs_load() {
             self.load_settings();
+        }
+        if !self.settings.shortcuts.asked {
             self.load_shortcuts();
         }
         if self.settings.shortcuts.table.rows.is_empty() {
@@ -817,8 +819,20 @@ impl Desk {
     /// An answer of a read or a write came back.
     pub(crate) fn settings_answer(&mut self, answer: Answer, ui: &mut Ui) {
         match answer {
-            Answer::Loaded(ticket, result) => self.settings.loaded(ticket, result),
-            Answer::Saved(ticket, result) => self.settings.saved(ticket, result),
+            Answer::Loaded(ticket, result) => {
+                if let Some(enabled) = self.settings.loaded(ticket, result)
+                    && let Some(dictation) = &mut self.dictation
+                {
+                    dictation.apply(enabled);
+                }
+            }
+            Answer::Saved(ticket, result) => {
+                if let Some(enabled) = self.settings.saved(ticket, result)
+                    && let Some(dictation) = &mut self.dictation
+                {
+                    dictation.apply(enabled);
+                }
+            }
             Answer::Providers(ticket, kind, result) => {
                 let recovery = self.settings.providers.take_recovery_load(ticket, kind);
                 let success = result.is_ok();

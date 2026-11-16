@@ -100,6 +100,8 @@ pub struct Setup {
     /// The files the Settings page reads and writes. None by default: a
     /// window keeps no settings unless its owner names the files.
     pub files: crate::settings::Files,
+    /// The process service; synthetic and automated windows leave this absent.
+    pub dictation: Option<crate::dictation::Host>,
 }
 
 impl Setup {
@@ -121,6 +123,7 @@ impl Setup {
             images: None,
             terminals: None,
             files: crate::settings::Files::default(),
+            dictation: None,
         }
     }
 }
@@ -271,6 +274,7 @@ pub struct Desk {
     pub(crate) menus_plain: bool,
     /// The Settings page: its tab and what the settings file said.
     pub(crate) settings: crate::settings::State,
+    pub(crate) dictation: Option<crate::dictation::Host>,
     /// The page that lays every button kind and state out (a showcase
     /// pose, never reached by the reader).
     pub(crate) buttons_gallery: bool,
@@ -540,6 +544,7 @@ impl Desk {
             images,
             terminals,
             files,
+            dictation,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -601,6 +606,7 @@ impl Desk {
             settings_open: false,
             menus_plain: false,
             settings: crate::settings::State::new(files),
+            dictation,
             buttons_gallery: false,
             start: None,
             archives: None,
@@ -1357,8 +1363,7 @@ impl Desk {
 
     /// Does what needs the host and could not be done where it was
     /// asked: `App::build` and `App::wake` have no host in reach, so a
-    /// second launch only raises `activate`, and the next call that has
-    /// one (an event, a command) brings the window forward.
+    /// second launch raises `activate` for `after_build` to flush.
     fn reach_host(&mut self, cx: &mut EventCx) {
         if std::mem::take(&mut self.activate) {
             cx.host().activate();
@@ -1613,6 +1618,10 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 }
 
 impl App for Desk {
+    fn after_build(&mut self, cx: &mut EventCx) {
+        self.reach_host(cx);
+    }
+
     fn build(&mut self, ui: &mut Ui) {
         self.labels_mail_remaining = 32;
         #[cfg(feature = "probe")]
@@ -1766,6 +1775,10 @@ impl App for Desk {
 
     fn start(&mut self, cx: &mut EventCx) {
         cx.host().set_menus(&self.keys.menus());
+        if let Some(dictation) = &mut self.dictation {
+            dictation.start();
+            self.load_settings();
+        }
         // the window's own set-up (the buttons, the appearance) can leave
         // the first frame unseen on a page with nothing else to draw: one
         // more frame shortly after puts the page on screen
@@ -1879,16 +1892,7 @@ impl App for Desk {
                 }
             }
             Event::Pointer(p) => Self::press_on_bar(cx, p),
-            Event::CloseRequested => {
-                // the close button asks what a quit asks; `handled` keeps
-                // the window open, as the driver defines it
-                if self.quit_blocked() {
-                    cx.handled();
-                    cx.request_frame();
-                } else {
-                    self.shutdown();
-                }
-            }
+            Event::CloseRequested => self.close_window(cx),
             Event::FilesDropped { paths, .. } => {
                 self.attach_files(paths);
                 cx.request_frame();

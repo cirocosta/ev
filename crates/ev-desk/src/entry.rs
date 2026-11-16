@@ -114,7 +114,8 @@ fn window(env: &Env, paths: &Paths, launch: Launch) -> u8 {
 /// releases its lock.
 #[cfg(target_os = "macos")]
 fn run_window(owner: Owner, env: &Env, launch: Launch) -> u8 {
-    let setup = real_setup(env, Some(owner), launch);
+    let mut setup = real_setup(env, Some(owner), launch);
+    setup.dictation = Some(crate::dictation::Host::native(env.dictation));
     crate::window::run(setup, None, None)
 }
 
