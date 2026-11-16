@@ -25,6 +25,7 @@
 //! for a frame or two; [`ImageStats::live_bytes`] counts them.
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -34,6 +35,9 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use rustc_hash::FxHashMap;
 
 use super::{Image, ImageKey, ImageState, Live, Pixels};
+
+mod isolated;
+use isolated::Class;
 
 /// Makes the GPU texture of an image; a renderer attaches one.
 pub trait TextureFactory: Send + Sync {
@@ -137,6 +141,7 @@ enum Kind {
 
 struct Entry {
     kind: Kind,
+    class: Class,
     incarnation: u64,
     size: Option<(u32, u32)>,
     loader: Option<Loader>,
@@ -150,9 +155,10 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(kind: Kind, loader: Option<Loader>, used: u64, incarnation: u64) -> Self {
+    fn new(kind: Kind, loader: Option<Loader>, used: u64, incarnation: u64, class: Class) -> Self {
         Self {
             kind,
+            class,
             incarnation,
             size: None,
             loader,
@@ -225,18 +231,23 @@ impl Table {
 #[derive(Clone, Copy)]
 struct Job {
     key: ImageKey,
+    class: Class,
     incarnation: u64,
 }
 
 impl Job {
     fn matches(self, entry: &Entry) -> bool {
-        entry.incarnation == self.incarnation && entry.kind == Kind::Loading
+        entry.incarnation == self.incarnation
+            && entry.class == self.class
+            && entry.kind == Kind::Loading
     }
 }
 
 #[derive(Default)]
 struct Queue {
     jobs: Vec<Job>,
+    isolated: VecDeque<Job>,
+    isolated_started: bool,
     running: usize,
     shutdown: bool,
 }
@@ -245,6 +256,7 @@ struct Shared {
     table: RwLock<Table>,
     queue: Mutex<Queue>,
     work: Condvar,
+    isolated_work: Condvar,
     idle: Condvar,
     /// Counts frames of the renderer that draws from this store.
     clock: AtomicU64,
@@ -264,6 +276,12 @@ struct Shared {
     /// Sweeps that walked the table, for tests.
     #[cfg(test)]
     sweeps: AtomicU64,
+    #[cfg(test)]
+    fail_isolated_spawn: AtomicBool,
+    #[cfg(test)]
+    waiting_normal: AtomicUsize,
+    #[cfg(test)]
+    waiting_isolated: AtomicUsize,
 }
 
 impl Shared {
@@ -403,14 +421,19 @@ impl Shared {
 
     /// Starts the load of an `Idle` or `Evicted` entry. The table lock is
     /// held by the caller.
-    fn start(self: &Arc<Self>, entry: &mut Entry, key: ImageKey) {
+    fn start(self: &Arc<Self>, entry: &mut Entry, key: ImageKey) -> Result<(), &'static str> {
+        if entry.class == Class::Isolated {
+            return self.start_isolated(entry, key);
+        }
         entry.kind = Kind::Loading;
         self.queue.lock().jobs.push(Job {
             key,
+            class: entry.class,
             incarnation: entry.incarnation,
         });
         self.ensure_threads();
         self.work.notify_one();
+        Ok(())
     }
 
     fn ensure_threads(self: &Arc<Self>) {
@@ -425,14 +448,14 @@ impl Shared {
             let shared = Arc::clone(self);
             let spawned = std::thread::Builder::new()
                 .name(format!("ev-image-{n}"))
-                .spawn(move || shared.work_loop());
+                .spawn(move || shared.work_loop(Class::Normal));
             if spawned.is_err() {
                 break;
             }
         }
     }
 
-    fn work_loop(self: &Arc<Self>) {
+    fn work_loop(self: &Arc<Self>, class: Class) {
         loop {
             let job = {
                 let mut queue = self.queue.lock();
@@ -440,18 +463,33 @@ impl Shared {
                     if queue.shutdown {
                         return;
                     }
-                    // the newest request first: it is what the view wants now
-                    if let Some(job) = queue.jobs.pop() {
+                    // normal requests stay newest first; isolated work is FIFO
+                    let next = match class {
+                        Class::Normal => queue.jobs.pop(),
+                        Class::Isolated => queue.isolated.pop_front(),
+                    };
+                    if let Some(job) = next {
                         queue.running += 1;
                         break job;
                     }
-                    self.work.wait(&mut queue);
+                    #[cfg(test)]
+                    self.waiting(class).fetch_add(1, Ordering::Relaxed);
+                    #[cfg(test)]
+                    self.idle.notify_all();
+                    match class {
+                        Class::Normal => self.work.wait(&mut queue),
+                        Class::Isolated => self.isolated_work.wait(&mut queue),
+                    }
+                    #[cfg(test)]
+                    self.waiting(class).fetch_sub(1, Ordering::Relaxed);
                 }
             };
-            self.run(job);
+            if job.class == class {
+                self.run(job);
+            }
             let mut queue = self.queue.lock();
             queue.running -= 1;
-            if queue.running == 0 && queue.jobs.is_empty() {
+            if queue.running == 0 && queue.jobs.is_empty() && queue.isolated.is_empty() {
                 self.idle.notify_all();
             }
         }
@@ -563,6 +601,7 @@ impl Drop for Handle {
     fn drop(&mut self) {
         self.shared.queue.lock().shutdown = true;
         self.shared.work.notify_all();
+        self.shared.isolated_work.notify_all();
     }
 }
 
@@ -595,6 +634,7 @@ impl ImageStore {
             table: RwLock::new(Table::default()),
             queue: Mutex::new(Queue::default()),
             work: Condvar::new(),
+            isolated_work: Condvar::new(),
             idle: Condvar::new(),
             clock: AtomicU64::new(0),
             generation: AtomicU64::new(0),
@@ -612,6 +652,12 @@ impl ImageStore {
             evictions: AtomicU64::new(0),
             #[cfg(test)]
             sweeps: AtomicU64::new(0),
+            #[cfg(test)]
+            fail_isolated_spawn: AtomicBool::new(false),
+            #[cfg(test)]
+            waiting_normal: AtomicUsize::new(0),
+            #[cfg(test)]
+            waiting_isolated: AtomicUsize::new(0),
         });
         Self {
             handle: Arc::new(Handle { shared }),
@@ -683,7 +729,7 @@ impl ImageStore {
             table.drop_decoded(key);
             table.rearm();
             table.texture_bytes += image.bytes();
-            let mut entry = Entry::new(Kind::Ready, None, s.now(), incarnation);
+            let mut entry = Entry::new(Kind::Ready, None, s.now(), incarnation, Class::Normal);
             entry.size = Some(image.size());
             entry.image = Some(image.clone());
             entry.pinned = true;
@@ -702,7 +748,7 @@ impl ImageStore {
         key: ImageKey,
         loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
     ) {
-        self.begin(key, None, Arc::new(loader), true);
+        let _ = self.begin(key, None, Arc::new(loader), true, Class::Normal);
     }
 
     /// Declares `key`, with its size when the application knows it, but
@@ -714,29 +760,52 @@ impl ImageStore {
         size: Option<(u32, u32)>,
         loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
     ) {
-        self.begin(key, size, Arc::new(loader), false);
+        let _ = self.begin(key, size, Arc::new(loader), false, Class::Normal);
     }
 
-    fn begin(&self, key: ImageKey, size: Option<(u32, u32)>, loader: Loader, now: bool) {
+    fn begin(
+        &self,
+        key: ImageKey,
+        size: Option<(u32, u32)>,
+        loader: Loader,
+        now: bool,
+        class: Class,
+    ) -> Result<(), &'static str> {
         let s = self.shared();
         let mut table = s.table.write();
         let used = s.now();
+        let result;
         if let Some(entry) = table.map.get_mut(&key) {
+            if entry.class != class {
+                return Err(isolated::CONFLICT);
+            }
             if entry.size.is_none() {
                 entry.size = size;
             }
-            if now && entry.kind == Kind::Idle {
-                s.start(entry, key);
-            }
+            result = if now && entry.kind == Kind::Idle {
+                s.start(entry, key)
+            } else {
+                Ok(())
+            };
         } else {
             let incarnation = table.incarnation();
-            let mut entry = Entry::new(Kind::Idle, Some(loader), used, incarnation);
+            let mut entry = Entry::new(Kind::Idle, Some(loader), used, incarnation, class);
             entry.size = size;
-            if now {
-                s.start(&mut entry, key);
-            }
+            result = if now {
+                s.start(&mut entry, key)
+            } else {
+                Ok(())
+            };
             table.map.insert(key, entry);
         }
+        if result.is_err() {
+            table.changed_watched(key);
+        }
+        drop(table);
+        if result.is_err() {
+            s.notify();
+        }
+        result
     }
 
     /// Where `key` stands. A key evicted or registered but not started
@@ -765,16 +834,23 @@ impl ImageStore {
         let Some(entry) = table.map.get_mut(&key) else {
             return ImageState::Failed("the image was not requested".into());
         };
-        if matches!(entry.kind, Kind::Idle | Kind::Evicted) {
-            s.start(entry, key);
-        }
-        match (&entry.kind, &entry.image) {
+        let rejected =
+            matches!(entry.kind, Kind::Idle | Kind::Evicted) && s.start(entry, key).is_err();
+        let state = match (&entry.kind, &entry.image) {
             (Kind::Ready, Some(image)) => ImageState::Ready(image.clone()),
             (Kind::Failed, _) => {
                 ImageState::Failed(entry.failed.clone().unwrap_or_else(|| "".into()))
             }
             _ => ImageState::Pending { size: entry.size },
+        };
+        if rejected {
+            table.changed_watched(key);
         }
+        drop(table);
+        if rejected {
+            s.notify();
+        }
+        state
     }
 
     /// Where `key` stands, without starting a load: a registered key stays
@@ -832,10 +908,15 @@ impl ImageStore {
             }
         }
         let mut table = s.table.write();
-        if let Some(entry) = table.map.get_mut(&key)
-            && matches!(entry.kind, Kind::Idle | Kind::Evicted)
-        {
-            s.start(entry, key);
+        let rejected = table.map.get_mut(&key).is_some_and(|entry| {
+            matches!(entry.kind, Kind::Idle | Kind::Evicted) && s.start(entry, key).is_err()
+        });
+        if rejected {
+            table.changed_watched(key);
+        }
+        drop(table);
+        if rejected {
+            s.notify();
         }
     }
 
@@ -933,14 +1014,17 @@ impl ImageStore {
         let s = self.shared();
         let deadline = Instant::now() + limit;
         let mut queue = s.queue.lock();
-        while !(queue.jobs.is_empty() && queue.running == 0) {
+        while !(queue.jobs.is_empty() && queue.isolated.is_empty() && queue.running == 0) {
             if s.idle.wait_until(&mut queue, deadline).timed_out() {
-                return queue.jobs.is_empty() && queue.running == 0;
+                return queue.jobs.is_empty() && queue.isolated.is_empty() && queue.running == 0;
             }
         }
         true
     }
 }
+
+#[cfg(test)]
+mod isolation_tests;
 
 #[cfg(test)]
 mod reuse_tests;
