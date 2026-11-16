@@ -19,7 +19,7 @@ use crate::pictures::Pictures;
 use crate::theme::Styles;
 
 pub(crate) mod observe;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", feature = "perf"))]
 mod pose;
 mod prepare;
 #[cfg(all(test, feature = "probe"))]
@@ -67,9 +67,9 @@ impl Expanded {
         let scene = Arc::new(Scene {
             key,
             diagram,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", feature = "perf"))]
             document: doc,
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", feature = "perf")))]
             _doc: doc,
             pictures: Arc::clone(pictures),
             observer: Arc::clone(&observer),

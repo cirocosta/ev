@@ -41,6 +41,7 @@ impl Expanded {
         })
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn check_pose(&self) -> Result<(), String> {
         let panel = self.drawn.ok_or("expanded panel has not been painted")?;
         let view = self.view.surface().shown_viewport();
