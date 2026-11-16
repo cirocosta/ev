@@ -242,7 +242,10 @@ fn disk_share(disk: &ev_client::Disk) -> Option<f32> {
 }
 
 /// The points of the samples `value` has, the newest at the right: a
-/// share of 1 fills the box, unless one went higher.
+/// share of 1 fills the box, unless one went higher. A flat series (one
+/// sample, or all alike) is a line at mid-height: its height would say
+/// nothing the value beside it does not, and at the top or the bottom
+/// it reads as a full or an empty box.
 #[allow(clippy::cast_precision_loss)] // at most 40 samples
 fn chart(
     samples: &VecDeque<Sample>,
@@ -252,12 +255,18 @@ fn chart(
 ) -> Chart {
     let values: Vec<f32> = samples.iter().filter_map(&value).collect();
     let top = values.iter().copied().fold(1.0f32, f32::max);
+    let flat = values
+        .windows(2)
+        .all(|w| (w[0] - w[1]).abs() <= f32::EPSILON);
     let n = values.len();
     let step = 1.0 / (SAMPLES - 1) as f32;
     let points = values
         .iter()
         .enumerate()
-        .map(|(at, v)| [1.0 - (n - 1 - at) as f32 * step, (v / top).clamp(0.0, 1.0)])
+        .map(|(at, v)| {
+            let y = if flat { 0.5 } else { (v / top).clamp(0.0, 1.0) };
+            [1.0 - (n - 1 - at) as f32 * step, y]
+        })
         .collect();
     Chart {
         points,
@@ -539,14 +548,20 @@ mod tests {
         assert_eq!(first.memory.value.as_ref(), "12.0 of 16.0 GB");
         assert_eq!(first.detail.as_ref(), "macos/arm64 \u{b7} up 1d 1h");
         assert_eq!(first.build.as_ref(), "Server build b1");
-        // a load of 2 on 8 CPUs is a quarter of the box
-        assert_eq!(first.load.points.as_ref(), [[1.0, 0.25]]);
+        // one sample is a flat series: mid-height, whatever its value
+        assert_eq!(first.load.points.as_ref(), [[1.0, 0.5]]);
+        let second = next_poll(watch.slot(), &mut seen).await;
+        // a load of 2, then 3, on 8 CPUs: a quarter of the box, then more
+        assert!((second.load.points[0][1] - 0.25).abs() < 1e-6);
+        assert!((second.load.points[1][1] - 0.375).abs() < 1e-6);
+        // the memory in use does not move: its line is at mid-height
+        assert!(second.memory.points.iter().all(|p| (p[1] - 0.5).abs() < 1e-6));
         let started = tokio::time::Instant::now();
-        // 45 polls, 5 more than the ring keeps
-        for _ in 0..45 {
+        // 46 polls in all, 6 more than the ring keeps
+        for _ in 0..44 {
             next_poll(watch.slot(), &mut seen).await;
         }
-        assert_eq!(started.elapsed(), POLL_EVERY * 45, "one poll every 3 s");
+        assert_eq!(started.elapsed(), POLL_EVERY * 44, "one poll every 3 s");
         let snap = watch.slot().load();
         assert_eq!(snap.load.points.len(), SAMPLES, "the ring keeps 40");
         assert!(snap.load.points[0][0].abs() < 1e-6);
