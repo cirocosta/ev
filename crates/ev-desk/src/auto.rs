@@ -685,6 +685,8 @@ enum Pose {
     Memory(crate::chrome::memory::Scene),
     /// The machine page of `alpha`, its memory listed.
     Machine,
+    /// A project's page with the memory of its one repository, listed.
+    Project,
 }
 
 /// What a pose of Home shows.
@@ -797,7 +799,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 207] = [
+static SHOTS: [Shot; 209] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1402,6 +1404,8 @@ static SHOTS: [Shot; 207] = [
     ),
     shot("257-machine-light", MEMORY, false, Pose::Machine),
     shot("258-machine-dark", MEMORY, true, Pose::Machine),
+    shot("275-project-light", MEMORY, false, Pose::Project),
+    shot("276-project-dark", MEMORY, true, Pose::Project),
     shot(
         "235-settings-providers-dark",
         CALM,
@@ -1713,6 +1717,7 @@ impl Auto {
         // for
         desk.close_start();
         desk.close_machine_page();
+        desk.close_project_page();
         if world.staged == Staging::Roster {
             // the record of what was seen began before the sessions did
             if let Ok(since) = chrono::DateTime::parse_from_rfc3339("2023-01-01T00:00:00Z") {
@@ -2039,6 +2044,13 @@ impl Auto {
             }
             Pose::Details | Pose::Memory(_) => desk.show_details(),
             Pose::Machine => desk.open_machine_page("alpha"),
+            Pose::Project => desk.pose_project_page(
+                "Atlas",
+                &[ev_live::ProjectRepo {
+                    repository: "github.com/acme/atlas".into(),
+                    machine: "alpha".into(),
+                }],
+            ),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
                 desk.show_files(&["crates", "app"]);
@@ -2730,7 +2742,8 @@ impl Script for Auto {
                 {
                     self.late = Some(frames);
                 }
-                if let (Pose::Machine, Some(frames), None) = (shot.pose, posed, self.late)
+                if let (Pose::Machine | Pose::Project, Some(frames), None) =
+                    (shot.pose, posed, self.late)
                     && desk.memory_listed()
                 {
                     self.late = Some(frames);
@@ -2742,9 +2755,11 @@ impl Script for Auto {
                     self.late = Some(frames);
                 }
                 let read = match shot.pose {
-                    Pose::SettingsKey(_) | Pose::Memory(_) | Pose::Machine | Pose::FindStep => {
-                        self.late.is_some_and(|at| posed >= Some(at + 8))
-                    }
+                    Pose::SettingsKey(_)
+                    | Pose::Memory(_)
+                    | Pose::Machine
+                    | Pose::Project
+                    | Pose::FindStep => self.late.is_some_and(|at| posed >= Some(at + 8)),
                     Pose::Changes(pose) => desk.changes_posed(pose),
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     _ => true,
