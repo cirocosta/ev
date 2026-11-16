@@ -46,6 +46,7 @@ use crate::row::{self, RowId, tool_id, turn_key};
 use crate::tree::Tree;
 
 pub(crate) mod control;
+pub mod graph;
 mod index;
 #[cfg(test)]
 mod index_tests;
@@ -129,6 +130,8 @@ pub struct Node {
     /// For a subagent call: the child session's machine as the call names
     /// it (empty for the session's own) and its id.
     pub child: Option<(Arc<str>, Arc<str>)>,
+    /// Compact Graph classification, derived only while timing is watched.
+    pub graph: graph::GraphMeta,
 }
 
 /// The time a stretch of work kept the session busy, each millisecond
@@ -333,6 +336,7 @@ fn turn_spans(
         },
         depth: 0,
         child: None,
+        graph: graph::GraphMeta::Span,
     });
     let model: Arc<str> = t.turn_model(entry).unwrap_or("model").into();
     let made: Vec<Node> = steps
@@ -352,6 +356,7 @@ fn turn_spans(
                 },
                 depth: 1,
                 child: None,
+                graph: graph::GraphMeta::Span,
             };
             match step.kind {
                 StepKind::Model => {}
@@ -370,7 +375,8 @@ fn turn_spans(
                 }
                 StepKind::Queued | StepKind::Tool => {
                     if let Some(tool) = tool_at(turn, step.item) {
-                        node.span.label = tool_label(tool, cwd).into();
+                        (node.span.label, node.graph) =
+                            tool_label(tool, cwd, step.kind == StepKind::Tool);
                         node.span.target = Some(tool_id(key, &tool.call.id));
                         node.span.kind = if step.kind == StepKind::Queued {
                             Kind::Queued
@@ -391,8 +397,7 @@ fn turn_spans(
             node
         })
         .collect();
-    let nested = nest(t, turn, entry, &steps, made);
-    nodes.extend(nested);
+    nodes.extend(nest(t, turn, entry, &steps, made));
     let busy = busy(turn, &steps);
     let bounds = merge(nodes.iter().map(|n| (n.span.start, n.span.end)).collect());
     TurnSpans {
@@ -527,16 +532,21 @@ fn tool_at(turn: &Turn, item: Option<usize>) -> Option<&ToolCallItem> {
 }
 
 /// A call's label: its tool and its hint, as the call's line has them.
-fn tool_label(tool: &ToolCallItem, cwd: &str) -> String {
+fn tool_label(tool: &ToolCallItem, cwd: &str, graph: bool) -> (Arc<str>, graph::GraphMeta) {
     let name = row::tool_label(&tool.call.name);
     let hint = row::hints::shared_hint(tool, cwd);
+    let graph = if graph {
+        graph::GraphMeta::tool(&tool.call.name, &name, &hint)
+    } else {
+        graph::GraphMeta::Span
+    };
     let mut label = if hint.is_empty() || *hint == *name {
         name
     } else {
         format!("{name} {hint}")
     };
     cut(&mut label);
-    label
+    (label.into(), graph)
 }
 
 /// The turn's prompt as its title, cut for a label.

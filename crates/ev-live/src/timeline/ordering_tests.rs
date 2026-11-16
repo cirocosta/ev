@@ -16,6 +16,7 @@ fn node(kind: Kind, start: i64, end: i64, depth: u8, open: bool) -> Node {
         },
         depth,
         child: None,
+        graph: graph::GraphMeta::Span,
     }
 }
 

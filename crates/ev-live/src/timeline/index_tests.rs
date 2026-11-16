@@ -31,6 +31,7 @@ fn session(spans: Vec<Span>, bounds: &[(i64, i64)]) -> SessionTimeline {
                     span,
                     depth: 0,
                     child: None,
+                    graph: graph::GraphMeta::Span,
                 })
                 .collect(),
             bounds: bounds.into(),

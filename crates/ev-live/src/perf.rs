@@ -92,6 +92,18 @@ pub const CASES: &[Case] = &[
     // report-only until their numbers are known; see `perf::timeline`
     Case::new("live.timeline.watch_100k", 20_000, timeline::watch_100k).report_only(),
     Case::new(
+        "live.timeline.aggregate_100k",
+        20_000,
+        timeline::aggregate_100k,
+    )
+    .report_only(),
+    Case::new(
+        "live.timeline.derive_active_tail_100k",
+        1_000,
+        timeline::derive_active_tail_100k,
+    )
+    .report_only(),
+    Case::new(
         "live.timeline.publish_watched_100k",
         300,
         timeline::publish_watched_100k,

@@ -49,7 +49,7 @@ fn count(n: usize) -> f64 {
 pub(super) fn watch_100k(run: &mut Run) {
     let (mut folder, _journal) = history(100_000, "timeline");
     let mut spans = 0;
-    for _ in 0..10 {
+    for n in 0..10 {
         folder.watch_timeline(false);
         folder.snapshot(Duration::ZERO);
         let snap = run.sample(|| {
@@ -57,8 +57,133 @@ pub(super) fn watch_100k(run: &mut Run) {
             folder.snapshot(Duration::ZERO)
         });
         spans = snap.timeline.turns.iter().map(|t| t.nodes.len()).sum();
+        if n == 9 {
+            metadata_notes(run, &snap.timeline);
+        }
     }
     run.note("spans", count(spans));
+    run.note("node_bytes", count(std::mem::size_of::<Node>()));
+}
+
+/// Watched timing derivation only: a fixed rich history and one open
+/// shell invocation after a long idle gap. The finished prefix stays shared.
+pub(super) fn derive_active_tail_100k(run: &mut Run) {
+    let (folder, journal) = history(100_000, "derive-tail");
+    let mut transcript = folder.transcript().clone();
+    let at = chrono::DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z").unwrap();
+    let previous = transcript.turns().last().expect("history turn").id.clone();
+    for (offset, kind, payload) in [
+        (
+            0,
+            "turn.end",
+            serde_json::json!({"id": previous, "reason": "done"}),
+        ),
+        (1, "turn.start", serde_json::json!({"id": "active-tail"})),
+        (
+            2,
+            "message",
+            serde_json::json!({"role": "user", "text": "active tail"}),
+        ),
+        (
+            3,
+            "message",
+            serde_json::json!({"role": "assistant", "tool_calls": [{
+                "id": "tail", "name": "shell", "arguments": {"command": "cargo test", "action": "run"}
+            }]}),
+        ),
+    ] {
+        let mut value = serde_json::json!({"seq": journal.seq() + offset + 1, "time": at,
+            "type": kind});
+        value[kind.replace('.', "_")] = payload;
+        transcript.fold_owned(Box::new(serde_json::from_value(value).unwrap()));
+    }
+    let mut log = crate::timeline::TimelineLog::default();
+    log.watch(true);
+    let first = log.current(&transcript, at);
+    let entry = transcript.entries.len() - 1;
+    let prefix = Arc::clone(first.turns.get(0).expect("prefix"));
+    for n in 1..=120 {
+        log.touched(entry);
+        let next =
+            run.sample(|| log.current(&transcript, at + chrono::Duration::milliseconds(n * 10)));
+        assert!(Arc::ptr_eq(&prefix, next.turns.get(0).expect("prefix")));
+        run.note(
+            "rebuilt_nodes",
+            count(next.turns.get(next.turns.len() - 1).unwrap().nodes.len()),
+        );
+    }
+    metadata_notes(run, &first);
+    run.note(
+        "prefix_nodes",
+        count(
+            first
+                .turns
+                .iter()
+                .map(|turn| turn.nodes.len())
+                .sum::<usize>()
+                - 2,
+        ),
+    );
+    run.note("node_bytes", count(std::mem::size_of::<Node>()));
+}
+
+fn metadata_notes(run: &mut Run, timeline: &SessionTimeline) {
+    let mut labels = rustc_hash::FxHashMap::default();
+    let mut nodes = 0;
+    for turn in &timeline.turns {
+        nodes += turn.nodes.len();
+        for node in &turn.nodes {
+            if let Some(label) = node.graph.operation() {
+                labels
+                    .entry(Arc::as_ptr(label).cast::<u8>())
+                    .or_insert(label.len());
+            }
+        }
+    }
+    run.note(
+        "node_array_bytes",
+        count(nodes * std::mem::size_of::<Node>()),
+    );
+    run.note(
+        "graph_meta_inline_bytes",
+        count(nodes * std::mem::size_of::<crate::timeline::graph::GraphMeta>()),
+    );
+    run.note("graph_label_arrays", count(labels.len()));
+    run.note(
+        "graph_label_bytes",
+        count(
+            labels
+                .values()
+                .map(|len| {
+                    (2 * std::mem::size_of::<usize>() + len)
+                        .next_multiple_of(std::mem::align_of::<usize>())
+                })
+                .sum(),
+        ),
+    );
+}
+
+/// New Graph-only work, with no pre-metadata comparator: derive aggregate
+/// frames from watched timing nodes. Returned-frame destruction is outside
+/// the sample; builder maps, clipping, union and stable sorting are inside.
+pub(super) fn aggregate_100k(run: &mut Run) {
+    let (mut folder, _journal) = history(100_000, "graph-timeline");
+    folder.watch_timeline(true);
+    let timeline = folder.snapshot(Duration::ZERO).timeline;
+    let key = crate::SessionKey::new("m", "graph-timeline");
+    for _ in 0..30 {
+        let graph = run
+            .sample(|| crate::timeline::graph::aggregate(&key, &timeline, &[], None, timeline.at));
+        run.note(
+            "aggregate_ms",
+            count(usize::try_from(graph.aggregate_ms).unwrap_or(usize::MAX)),
+        );
+        run.note(
+            "spans",
+            count(timeline.turns.iter().map(|t| t.nodes.len()).sum()),
+        );
+    }
+    metadata_notes(run, &timeline);
 }
 
 /// One more batch folded into a watched session of 100,000 events, with
@@ -177,6 +302,7 @@ pub(super) fn active_tail_100k(run: &mut Run) {
             },
             depth,
             child: None,
+            graph: crate::timeline::graph::GraphMeta::Span,
         };
         let mut nodes = vec![operation(start, end, Kind::Turn, 0)];
         for i in 0..if many { 9 } else { 1 } {
