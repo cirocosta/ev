@@ -163,9 +163,14 @@ pub struct EventCx<'a> {
     handled: bool,
     theme: Option<Theme>,
     focus: Option<Id>,
+    geometry: Geometry<'a>,
 }
 
 impl EventCx<'_> {
+    /// The last presented tree, including actual layout ancestry.
+    pub fn geometry(&self) -> Geometry<'_> {
+        self.geometry
+    }
     /// The host, for the clipboard, timers, menus and the like.
     pub fn host(&mut self) -> &mut dyn Host {
         self.host
@@ -549,6 +554,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             handled: false,
             theme: None,
             focus: None,
+            geometry: Geometry::new(&self.core.prev),
         };
         call(&mut self.app, &mut cx);
         let EventCx {

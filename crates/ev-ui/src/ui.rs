@@ -42,6 +42,13 @@ pub struct Ui<'f> {
 }
 
 impl Ui<'_> {
+    /// Declares a background pane without accepting programmatic focus
+    /// requests. Actual focus, queued input and earlier requests are preserved.
+    pub fn without_focus_requests(&mut self, children: impl FnOnce(&mut Ui)) {
+        let saved = std::mem::replace(&mut self.core.focus_requests_suppressed, true);
+        children(self);
+        self.core.focus_requests_suppressed = saved;
+    }
     /// builds an underlay without input responses or queued input. The outer
     /// scope cancels presses and field drags, including fields declared later.
     /// Owned pointer, scroll, magnify, key and text events are permanently
@@ -564,7 +571,9 @@ impl Ui<'_> {
     /// frame commits, so the node may be declared later in this frame or
     /// in the next one; a node that appears in neither is forgotten.
     pub fn focus(&mut self, id: Id) {
-        self.core.inter.pending_focus = Some((self.core.scoped(id), 1));
+        if !self.core.focus_requests_suppressed {
+            self.core.inter.pending_focus = Some((self.core.scoped(id), 1));
+        }
     }
 
     /// Moves keyboard focus back to `node`, an id that [`Ui::focused`]
@@ -574,7 +583,9 @@ impl Ui<'_> {
         if self.core.prev.rect_of(node).is_none() {
             return false;
         }
-        self.core.inter.pending_focus = Some((node, 1));
+        if !self.core.focus_requests_suppressed {
+            self.core.inter.pending_focus = Some((node, 1));
+        }
         true
     }
 
