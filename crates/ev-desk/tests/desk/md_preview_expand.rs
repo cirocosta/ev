@@ -64,7 +64,9 @@ fn opening_down_blocks_same_batch_scroll_pinch_find_toggle_paste_and_menu() {
         .view
         .surface()
         .anchor();
+    rig.script.host_mut().clipboard = Some("must stay unread".into());
     let clipboard = rig.script.host().clipboard_image_reads;
+    let text_reads = rig.script.host().clipboard_text_reads;
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
     rig.send(Event::Scroll(
         Scroll::new((0.0, -900.0), ScrollUnit::Pixels).with_position((50.0, 300.0)),
@@ -91,6 +93,7 @@ fn opening_down_blocks_same_batch_scroll_pinch_find_toggle_paste_and_menu() {
     assert!(rig.rect_of("Expanded diagram").is_some());
     assert_eq!(rig.desk().sidebar_open(), sidebar);
     assert_eq!(rig.script.host().clipboard_image_reads, clipboard);
+    assert_eq!(rig.script.host().clipboard_text_reads, text_reads);
     let preview = rig.desk().shown_preview_mut().expect("still previewing");
     assert_eq!(preview.view.surface().anchor(), anchor);
     assert!(preview.search().is_none());
@@ -226,6 +229,15 @@ fn accepted_revision_paints_the_old_modal_then_removes_it_on_the_next_declaratio
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
     pointer(&mut rig, PointerKind::Up, Button::Left, point);
     rig.pump();
+    // wait only for tiles already demanded by the visible modal frame.
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let old_keys = modal_tiles(&rig);
+    assert_ne!(
+        old_keys.as_slice(),
+        [],
+        "the old modal has actual ready images"
+    );
     let before = rig.desk().shown_preview().expect("preview").shown();
     let gate = rig.desk().md_gate().clone();
     gate.hold(true);
@@ -252,8 +264,19 @@ fn accepted_revision_paints_the_old_modal_then_removes_it_on_the_next_declaratio
     );
     let draws = rig.script.handler().presenter().0.resolved_all();
     assert!(draws.iter().any(|draw| matches!(draw, ev_draw::render::Drawn::Instance(i, _) if i.fill == ev_draw::color::Rgba::new(0, 0, 0, 184).pack())), "old modal actually painted before accepting");
+    assert_eq!(
+        modal_tiles(&rig),
+        old_keys,
+        "acceptance painted the exact old modal images"
+    );
     frame(&mut rig);
     assert!(rig.rect_of("Expanded diagram").is_none());
+    let next = rig.script.handler().presenter().0.resolved_all();
+    assert!(
+        next.iter().all(|draw| !matches!(draw,
+        ev_draw::render::Drawn::Image(_, _, key) if old_keys.contains(key))),
+        "the following declaration omits every old modal image"
+    );
     gate.hold(false);
 }
 
@@ -758,11 +781,11 @@ fn modal_tiles(rig: &crate::common::Rig) -> Vec<ev_draw::image::ImageKey> {
         .resolved_all()
         .iter()
         .filter_map(|draw| match draw {
-            ev_draw::render::Drawn::Image(image, slot, _)
+            ev_draw::render::Drawn::Image(_, slot, key)
                 if slot.clip.map(f32::to_bits)
                     == [canvas.x, canvas.y, canvas.w, canvas.h].map(f32::to_bits) =>
             {
-                Some(image.key)
+                Some(*key)
             }
             _ => None,
         })
@@ -883,4 +906,25 @@ fn accepted_window_close_clears_capture_while_a_vetoed_close_preserves_it() {
             "accepted close or focus loss cleared capture"
         );
     }
+}
+
+#[test]
+fn unblocked_preview_paste_reads_the_text_clipboard() {
+    use ev_host::{Modifiers, code};
+    let mut rig = fixture();
+    rig.script.host_mut().clipboard = Some("ordinary paste".into());
+    let before = rig.script.host().clipboard_text_reads;
+    let images = rig.script.host().clipboard_image_reads;
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('v'))
+            .with_modifiers(Modifiers::META)
+            .with_code(code::V),
+    ));
+    rig.pump();
+    assert_eq!(
+        rig.script.host().clipboard_text_reads,
+        before + 1,
+        "the same unblocked List really reads text"
+    );
+    assert_eq!(rig.script.host().clipboard_image_reads, images);
 }

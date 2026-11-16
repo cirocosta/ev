@@ -313,6 +313,8 @@ pub struct ScriptHost {
     appearance: Appearance,
     /// The clipboard's text; tests may set it before the handler reads it.
     pub clipboard: Option<String>,
+    /// How many times the handler asked for the clipboard's text.
+    pub clipboard_text_reads: u32,
     /// The clipboard's image, as encoded bytes; tests may set it.
     pub clipboard_image: Option<Vec<u8>>,
     /// How many times the handler asked for the clipboard's image.
@@ -377,6 +379,7 @@ impl ScriptHost {
             queue: VecDeque::new(),
             appearance: Appearance::Light,
             clipboard: None,
+            clipboard_text_reads: 0,
             clipboard_image: None,
             clipboard_image_reads: 0,
             menus: Vec::new(),
@@ -502,6 +505,7 @@ impl Host for ScriptHost {
     }
 
     fn clipboard_text(&mut self) -> Option<String> {
+        self.clipboard_text_reads += 1;
         self.clipboard.clone()
     }
 
