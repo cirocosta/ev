@@ -41,9 +41,9 @@ A finished turn ends with a line such as **Worked for 2m 5s** (an
 example), followed by the input and output token counts and, when the
 turn recorded one, the cost. A failed turn adds its error to that line.
 
-A turn that sent nothing because its connection has no API key ends
-with **No API key for connection ID** instead, where ID is the
-connection's ID, and with **Open connection settings**. The button opens
+A turn that sent nothing because its connection has no API key shows a
+recovery block headed **No API key for connection ID**, where ID is the
+connection's ID, with **Open connection settings**. The button opens
 Settings on the Providers tab, with the session's machine and that
 connection selected. The recovery block keeps the ordinary Worked/time
 and input/output counts beneath the button, including zero counts.
