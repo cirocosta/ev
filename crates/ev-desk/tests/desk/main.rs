@@ -90,6 +90,7 @@ mod machine_host;
 mod machine_page;
 mod memory_panel;
 mod memory_recall_ink;
+mod memory_reopen;
 mod memory_rows;
 mod menu_focus;
 mod message_chip;
