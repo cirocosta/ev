@@ -164,6 +164,9 @@ fn recalled_in_this_session_shows_where_the_session_recalled_the_fact() {
     assert!(rig.desk().conversation_shown());
     rig.desk().show_details();
     rig.nudge();
+    // the view shown again watches its panel anew: wait for the listing
+    rig.settle("the panel is listed again", |desk| desk.memory_listed());
+    rig.pump();
     assert!(
         node(&rig, "Recalled in this session").is_some(),
         "Details is still open"
