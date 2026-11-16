@@ -329,6 +329,20 @@ make desk-perf-baseline    # record a new baseline
 make desk-check desk-test  # format, clippy, tests
 ```
 
+The Graph accounting API retains metadata only for watched timelines; its
+runtime and screen are not built yet. On arm64, `Node` grew from 96 to
+120 bytes. For the 70,051-node rich fixture, added retained metadata is
+estimated at 3,516,272 bytes from inline fields and Arc layouts; this is
+not RSS. In one paired release run, `live.timeline.watch_100k` p95 rose
+from 22.101 to 24.982 ms (10 samples each), with 5,884 more allocations
+and 3,687,720 more requested bytes per derivation. A separate pair for
+the shell-identity fix measured 23.077 to 23.638 ms with unchanged
+allocations. Full watched derivation remains above its unchanged 20 ms
+report-only target. The fixed `live.timeline.aggregate_100k` measured
+5.983 ms p95 (30 samples), excluding returned-result destruction. These
+samples establish neither frame cadence nor cancellation or retirement
+bounds; no budget was raised.
+
 A new integration test is a new module of the combined binary:
 `crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
 `desk/main.rs`, in alphabetical order. Only a test that needs its own
