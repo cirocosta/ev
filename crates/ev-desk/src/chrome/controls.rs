@@ -275,6 +275,9 @@ pub struct Button<'a> {
     /// The label may be cut with an ellipsis when the row is short of
     /// room, instead of pushing out of it.
     pub truncate: bool,
+    /// The icon's side: [`icon::ROW`], or [`icon::SMALL`] for a glyph that
+    /// must not outweigh its label (the plus of "+ New").
+    pub icon_size: f32,
 }
 
 impl<'a> Button<'a> {
@@ -292,6 +295,16 @@ impl<'a> Button<'a> {
             on: false,
             chevron: false,
             truncate: false,
+            icon_size: icon::ROW,
+        }
+    }
+
+    /// The same with its icon at [`icon::SMALL`], 4 from the label.
+    #[must_use]
+    pub fn small_icon(self) -> Self {
+        Self {
+            icon_size: icon::SMALL,
+            ..self
         }
     }
 
@@ -459,8 +472,9 @@ pub fn button_styled(
             top: 0.0,
             bottom: 0.0,
         })
-        // a 16-point icon takes 8 to the label; a lone chevron of 12, 4
-        .gap(if spec.icon.is_some() {
+        // a 16-point icon takes 8 to the label; a 12-point one, as a lone
+        // chevron, 4
+        .gap(if spec.icon.is_some() && spec.icon_size > icon::SMALL {
             space::S8
         } else {
             space::S4
@@ -475,14 +489,14 @@ pub fn button_styled(
         line_height: Type::UI.line,
         ..label_style(spec.kind, labels)
     };
-    let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
+    let glyph = Style::row().size(Sizing::Fixed(spec.icon_size), Sizing::Fixed(spec.icon_size));
     let mut body = |ui: &mut Ui| {
         let mut mark = |ui: &mut Ui| {
             if let (Some(i), Some(marks)) = (spec.icon, marks.as_deref_mut()) {
                 marks.push(Mark {
                     id: ui.scoped(Id::new("icon")),
                     icon: i,
-                    size: icon::ROW,
+                    size: spec.icon_size,
                     slot: look.ink,
                 });
                 ui.container(Id::new("icon"), &glyph, |_| {});

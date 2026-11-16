@@ -212,13 +212,18 @@ impl Desk {
                     machines: &self.side_machines,
                     projects: &self.side_projects,
                 };
+                let measure = side::Measure {
+                    shaper: &*self.cx.shaper,
+                    shapes: &self.cx.shapes,
+                    width: self.sidebar_width,
+                };
                 side_out = side::header(
                     ui,
                     &self.styles,
                     &mut self.filters,
                     &choices,
                     &mut marks,
-                    (window.w, window.h),
+                    ((window.w, window.h), &measure),
                 );
                 // the keyboard moves a cursor over the rows before the surface
                 // takes the arrow keys to scroll

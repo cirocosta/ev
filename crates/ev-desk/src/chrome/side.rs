@@ -26,7 +26,8 @@ use ev_ui::{
 
 use super::controls::{Button, IconButton, Kind, button, icon_button};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, height, icon, radius, role, side, slots, space};
+use crate::theme::{Styles, bleed, height, icon, radius, role, side, slots, space};
+use ev_draw::text::{ShapeCache, Shaper};
 
 /// The menus the header opens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -133,15 +134,39 @@ fn label_of<'a>(choices: &'a [Choice], chosen: Option<&'a String>, all: &'a str)
     })
 }
 
-/// Declares the block. `width` is the window's width, which bounds the
-/// menus.
+/// What the header measures its filters' labels with, and the sidebar's
+/// width they share.
+pub struct Measure<'a> {
+    /// The window's shaper.
+    pub shaper: &'a dyn Shaper,
+    /// The shapes kept across frames: a label measured once is a lookup.
+    pub shapes: &'a ShapeCache,
+    /// The sidebar's width.
+    pub width: f32,
+}
+
+impl Measure<'_> {
+    /// The width a ghost menu button with `label` asks for: the label,
+    /// the chevron and its gap, and the bleed on both sides.
+    fn trigger(&self, styles: &Styles, label: &str) -> f32 {
+        let text = self
+            .shapes
+            .shape(self.shaper, label, &[crate::text::run(label, styles.ui)])
+            .width();
+        text + space::S4 + icon::SMALL + 2.0 * bleed::CHROME
+    }
+}
+
+/// Declares the block. `window` is the window's size, which bounds the
+/// menus. The two filters share a row while both labels fit; when they
+/// do not, they stack on two rows instead of cutting both.
 pub fn header(
     ui: &mut Ui,
     styles: &Styles,
     filters: &mut Filters,
     choices: &Choices,
     marks: &mut Vec<Mark>,
-    window: (f32, f32),
+    (window, measure): ((f32, f32), &Measure),
 ) -> Out {
     let mut out = Out::default();
     let block = Style::column()
@@ -156,7 +181,18 @@ pub fn header(
     ui.container(Id::new("filters"), &block, |ui| {
         title_row(ui, styles, filters, choices, &mut out, window, marks);
         search(ui, styles, filters, marks, &mut out);
-        let chips = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S4);
+        let both = {
+            let machine = label_of(choices.machines, filters.machine.as_ref(), "All machines");
+            let project = label_of(choices.projects, filters.project.as_ref(), "All projects");
+            measure.trigger(styles, machine) + space::S4 + measure.trigger(styles, project)
+        };
+        let chips = if both <= measure.width - 2.0 * side::FILL {
+            Style::row()
+        } else {
+            Style::column()
+        }
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
         ui.container(Id::new("chips"), &chips, |ui| {
             let machine = label_of(choices.machines, filters.machine.as_ref(), "All machines");
             trigger(ui, styles, &mut filters.menu, Menu::Machine, machine, marks);
@@ -220,7 +256,10 @@ fn title_row(
         ui.container(Id::new("title-box"), &title, |ui| {
             ui.label_truncated(Id::new("title"), "Sessions", &styles.ui_strong);
         });
-        let new = Button::new(Kind::Ghost, "New").icon(Icon::Plus).chrome();
+        let new = Button::new(Kind::Ghost, "New")
+            .icon(Icon::Plus)
+            .small_icon()
+            .chrome();
         out.new = button(ui, styles, Some(marks), Id::new("new"), new);
         more_trigger(ui, styles, filters, out, choices, window);
     });
