@@ -84,11 +84,33 @@ impl Desk {
         self.machine_page.as_ref().map_or(0, |p| p.health.polls)
     }
 
+    /// The page's published report, for deterministic test barriers.
+    #[cfg(feature = "probe")]
+    pub fn machine_page_slot(&self) -> Option<ev_live::Slot<ev_live::MachineHealth>> {
+        self.machine_page
+            .as_ref()?
+            .watch
+            .as_ref()
+            .map(|watch| watch.slot().clone())
+    }
+
     /// Asks the machine page's server again now.
     pub fn refresh_machine_page(&mut self) {
-        if let Some(watch) = self.machine_page.as_ref().and_then(|p| p.watch.as_ref()) {
-            watch.refresh();
+        if let Some(page) = self.machine_page.as_mut()
+            && let Some(watch) = &page.watch
+        {
+            page.refreshing = Some(watch.refresh());
+            self.again = true;
         }
+    }
+
+    /// Whether a requested check still waits: the showcase waits for a
+    /// refused check to finish before capturing its error.
+    pub(crate) fn machine_page_refreshing(&self) -> bool {
+        self.machine_page.as_ref().is_some_and(|page| {
+            page.refreshing
+                .is_some_and(|ticket| page.health.refreshed < ticket)
+        })
     }
 
     /// The quads each chart of the machine page was last drawn with:
@@ -148,6 +170,12 @@ impl Desk {
             self.mark_clips.push((from, usize::MAX, area));
         }
         page.clip = out.clip;
+        if out.refresh {
+            if let Some(watch) = &page.watch {
+                page.refreshing = Some(watch.refresh());
+            }
+            self.again = true;
+        }
         let owner = Owner::Machine(Arc::clone(&page.machine));
         if let Some(send) = out.memory.take() {
             self.memory_send(&owner, send);

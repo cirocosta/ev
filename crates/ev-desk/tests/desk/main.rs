@@ -101,6 +101,7 @@ mod links;
 mod list_focus;
 mod machine_host;
 mod machine_page;
+mod machine_refresh;
 mod md_preview;
 mod md_preview_adoption;
 mod md_preview_inbox_drop;

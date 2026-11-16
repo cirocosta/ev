@@ -241,6 +241,29 @@ pub(super) async fn models(
         .map_err(|error| RequestError::new(&message(&error)))
 }
 
+/// Rediscovers endpoints before checking a machine. The normal discovery
+/// path serializes concurrent callers and publishes route changes.
+pub(super) async fn refresh_machine(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<(), RequestError> {
+    inner.discover(Duration::ZERO).await;
+    if let Some(error) = inner.registry.discovery_error() {
+        return Err(RequestError::new(&error));
+    }
+    let target = inner
+        .registry
+        .target(&machine)
+        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))?;
+    if target.missing_since.is_some() {
+        return Err(RequestError::new(&format!(
+            "{machine}: not found on the tailnet"
+        )));
+    }
+    inner.wake_listings();
+    Ok(())
+}
+
 /// What `machine`'s server says of itself.
 pub(super) async fn info(
     inner: Arc<Inner>,

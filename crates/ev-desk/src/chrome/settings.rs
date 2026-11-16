@@ -169,6 +169,8 @@ where
         // the Shortcuts tab has no footer for a hairline to edge
         footed: tab != Tab::Shortcuts,
         width: parts.width,
+        action: None,
+        notice: None,
     };
     let (mut listed, mut segmented) = (None, None);
     let (body, footer) = (parts.body, parts.footer);

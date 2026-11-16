@@ -111,6 +111,8 @@ enum Staging {
     Memory,
     /// A session that met no memory and keeps none.
     MemoryEmpty,
+    /// A machine refresh held or refused after its chart history fills.
+    MachineRefresh(bool),
     /// A session that changed files, and its server's answers.
     Changed(crate::staged::ChangesWorld),
     /// A staged feed of one part of the feed's parity page.
@@ -169,6 +171,10 @@ impl World {
                 Staging::Planning => one(crate::staged::planning(), idle),
                 Staging::Memory => one(crate::staged::remembering(false), idle),
                 Staging::MemoryEmpty => one(crate::staged::remembering(true), idle),
+                Staging::MachineRefresh(refused) => {
+                    let (source, key) = crate::staged::remembering(false);
+                    one((source.with_machine_refresh(refused), key), idle)
+                }
                 Staging::Changed(world) => one(crate::staged::changed(world), idle),
                 Staging::Feed(world) => one(crate::staged_feed::staged(world), idle),
                 Staging::Archived => (Arc::new(crate::staged::archived()), idle, Vec::new()),
@@ -764,6 +770,8 @@ enum Pose {
     Memory(crate::chrome::memory::Scene),
     /// The machine page of `alpha`, its memory listed.
     Machine,
+    /// The machine page with an explicit refresh held or refused.
+    MachineRefresh(bool),
     /// A project's page with the memory of its one repository, listed.
     Project,
 }
@@ -878,7 +886,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 241] = [
+static SHOTS: [Shot; 245] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1790,6 +1798,27 @@ static SHOTS: [Shot; 241] = [
         Pose::Home(HomeScene::Empty),
         NARROW,
     ),
+    shot("361-machine-refresh-light", MEMORY, false, Pose::Machine),
+    shot("362-machine-refresh-dark", MEMORY, true, Pose::Machine),
+    shot(
+        "363-machine-refreshing-light",
+        World {
+            staged: Staging::MachineRefresh(false),
+            ..MEMORY
+        },
+        false,
+        Pose::MachineRefresh(false),
+    ),
+    sized(
+        "364-machine-refresh-error-narrow-dark",
+        World {
+            staged: Staging::MachineRefresh(true),
+            ..MEMORY
+        },
+        true,
+        Pose::MachineRefresh(true),
+        NARROW,
+    ),
 ];
 
 /// The catalog Home's poses show.
@@ -2275,7 +2304,7 @@ impl Auto {
                 }
             }
             Pose::Details | Pose::Memory(_) => desk.show_details(),
-            Pose::Machine => desk.open_machine_page("alpha"),
+            Pose::Machine | Pose::MachineRefresh(_) => desk.open_machine_page("alpha"),
             Pose::Project => desk.pose_project_page(
                 "Atlas",
                 &[ev_live::ProjectRepo {
@@ -2995,8 +3024,17 @@ impl Script for Auto {
                 }
                 // the machine page's charts fill with a dozen polls,
                 // asked at once rather than every 3 seconds
-                if matches!(shot.pose, Pose::Machine) && desk.machine_page_polls() < 12 {
+                if matches!(shot.pose, Pose::Machine | Pose::MachineRefresh(_))
+                    && desk.machine_page_polls() < 12
+                {
                     desk.refresh_machine_page();
+                }
+                if let (Pose::MachineRefresh(_), Some(frames), None) = (shot.pose, posed, self.late)
+                    && desk.memory_listed()
+                    && desk.machine_page_polls() >= 12
+                {
+                    desk.refresh_machine_page();
+                    self.late = Some(frames);
                 }
                 if let (Pose::Machine | Pose::Project, Some(frames), None) =
                     (shot.pose, posed, self.late)
@@ -3017,6 +3055,10 @@ impl Script for Auto {
                     | Pose::Machine
                     | Pose::Project
                     | Pose::FindStep => self.late.is_some_and(|at| posed >= Some(at + 8)),
+                    Pose::MachineRefresh(refused) => {
+                        self.late.is_some_and(|at| posed >= Some(at + 8))
+                            && (!refused || !desk.machine_page_refreshing())
+                    }
                     Pose::Changes(pose) => desk.changes_posed(pose),
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::SettingsTab(..) => desk.settings_ready(),

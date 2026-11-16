@@ -8,7 +8,9 @@
 //!   host facts and build (`GET /v1/info`) and for what runs on it
 //!   (`GET /v1/server/machine`) at once, then every [`POLL_EVERY`] on
 //!   the runtime's clock, and at once again on [`MachineWatch::refresh`]
-//!   (a refresh during a poll waits for it to end). Dropping the watch
+//!   (a refresh during a poll waits for it to end, then rediscovers its
+//!   route before starting a new poll). Its ticket completes only with
+//!   that check's answer, including a discovery failure. Dropping the watch
 //!   ends the task: a page nobody shows asks nothing.
 //! - **A failed poll** keeps the last report on screen with the error
 //!   (the old page's rule), and adds no sample.
@@ -26,7 +28,7 @@ use std::time::Duration;
 
 use ev_client::{Host, MachineReport};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -86,6 +88,9 @@ pub struct MachineHealth {
     pub polling: bool,
     /// Counts the polls that ended.
     pub polls: u64,
+    /// The newest explicit refresh whose discovery and poll ended. A
+    /// poll already running when it was requested cannot complete it.
+    pub refreshed: u64,
 }
 
 /// One answer's values for the charts.
@@ -351,7 +356,7 @@ fn uptime(seconds: u64) -> String {
 pub struct MachineWatch {
     slot: Slot<MachineHealth>,
     machine: Arc<str>,
-    refresh: mpsc::UnboundedSender<()>,
+    refresh: watch::Sender<u64>,
     cancel: CancellationToken,
 }
 
@@ -372,7 +377,7 @@ impl MachineWatch {
         let slot = Slot::new(Arc::new(MachineHealth::default()), wakes);
         // a watch exists while its page shows: each poll wakes the window
         slot.watch(true);
-        let (refresh, asks) = mpsc::unbounded_channel();
+        let (refresh, asks) = watch::channel(0);
         tasks.spawn_on(
             run(
                 source,
@@ -401,9 +406,16 @@ impl MachineWatch {
         &self.machine
     }
 
-    /// Asks again now, or when the poll on its way ends.
-    pub fn refresh(&self) {
-        let _ = self.refresh.send(());
+    /// Rediscovers the machine and asks again, after a poll already on
+    /// its way ends. The returned ticket completes in
+    /// [`MachineHealth::refreshed`]. Repeated requests coalesce.
+    pub fn refresh(&self) -> u64 {
+        let mut ticket = 0;
+        self.refresh.send_modify(|next| {
+            *next += 1;
+            ticket = *next;
+        });
+        ticket
     }
 }
 
@@ -413,16 +425,23 @@ async fn run(
     machine: Arc<str>,
     directory: Slot<DirectorySnap>,
     slot: Slot<MachineHealth>,
-    mut asks: mpsc::UnboundedReceiver<()>,
+    mut asks: watch::Receiver<u64>,
     cancel: CancellationToken,
 ) {
     let mut state = State::default();
     loop {
+        // capture before discovery or either request starts: an older
+        // answer cannot finish a click made while it was on its way
+        let ticket = *asks.borrow_and_update();
+        let refresh = ticket > state.snap.refreshed;
         if state.snap.polled {
             state.snap.polling = true;
             slot.publish(Arc::new(state.snap.clone()));
         }
         let answers = async {
+            if refresh && let Err(error) = source.refresh_machine(Arc::clone(&machine)).await {
+                return (Err(error.clone()), Err(error));
+            }
             tokio::join!(
                 source.info(Arc::clone(&machine)),
                 source.machine_report(Arc::clone(&machine))
@@ -434,16 +453,19 @@ async fn run(
         };
         let tally = Tally::of(&directory.load(), &machine);
         state.apply(info, report, tally);
+        state.snap.refreshed = ticket;
         slot.publish(Arc::new(state.snap.clone()));
-        // asks that came during the poll are answered by it
-        while asks.try_recv().is_ok() {}
         tokio::select! {
             () = cancel.cancelled() => return,
             () = tokio::time::sleep(POLL_EVERY) => {}
-            ask = asks.recv() => if ask.is_none() { return },
+            ask = asks.changed() => if ask.is_err() { return },
         }
     }
 }
+
+#[cfg(test)]
+#[path = "machine_refresh_tests.rs"]
+mod refresh_tests;
 
 #[cfg(test)]
 mod tests {

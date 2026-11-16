@@ -13,6 +13,7 @@ pub mod footer;
 pub mod held_catalog;
 pub mod ink;
 pub mod listed;
+pub mod machine;
 pub mod plan;
 pub mod rest;
 pub mod screen;

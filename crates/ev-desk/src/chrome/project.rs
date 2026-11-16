@@ -102,6 +102,8 @@ pub fn declare(
         scroll_to: None,
         footed: false,
         width,
+        action: None,
+        notice: None,
     };
     let shown = page_shell::page(
         ui,

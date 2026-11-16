@@ -152,6 +152,12 @@ watches by polling the listing with an entity tag until a streaming
 route replaces the poll without a change above the trait. The `firehose`
 source generates sessions and events in process, for perf cases.
 
+`Hub::watch_machine` polls host facts and running work while the machine
+page shows. Explicit Refresh calls `Source::refresh_machine` to rediscover
+the route first, then polls it. `MachineWatch::refresh` returns a ticket;
+`MachineHealth::refreshed` completes only tickets captured before that
+check started. Closing the page cancels discovery and polling together.
+
 ## Drawing (`ev-draw`)
 
 One **instance** format draws everything: a rectangle with a fill, a

@@ -40,6 +40,9 @@ pub struct Staged {
     /// The text the model streams in every session's running turn, as
     /// the live frame carries it.
     streaming: String,
+    /// After the chart's first dozen reports, the explicit check is
+    /// held or refused for the Refresh showcase poses.
+    machine_refresh: Option<bool>,
 }
 
 /// What a staged server answers when asked for a session's changes.
@@ -84,6 +87,7 @@ impl Staged {
             changes: Changed::Files(HashMap::new()),
             infos: Arc::default(),
             streaming: String::new(),
+            machine_refresh: None,
         }
     }
 
@@ -103,6 +107,14 @@ impl Staged {
         proposals: Vec<ev_live::Proposal>,
     ) -> Self {
         self.memory = Some((Arc::new(facts), proposals.into()));
+        self
+    }
+
+    /// A machine-page refresh pose: false holds discovery, true refuses
+    /// it, after enough good reports to draw the chart history.
+    #[must_use]
+    pub fn with_machine_refresh(mut self, refused: bool) -> Self {
+        self.machine_refresh = Some(refused);
         self
     }
 
@@ -132,6 +144,22 @@ impl Staged {
 }
 
 impl Source for Staged {
+    fn refresh_machine(
+        &self,
+        _: Arc<str>,
+    ) -> BoxFuture<'static, Result<(), ev_live::RequestError>> {
+        let pose = self
+            .machine_refresh
+            .filter(|_| self.infos.load(std::sync::atomic::Ordering::Relaxed) >= 12);
+        Box::pin(async move {
+            match pose {
+                Some(true) => Err(ev_live::RequestError::new("connection refused")),
+                Some(false) => std::future::pending().await,
+                None => Ok(()),
+            }
+        })
+    }
+
     /// A world with memory reports a host whose load waves with each
     /// ask, so the machine page's charts show a history; others refuse,
     /// as before.

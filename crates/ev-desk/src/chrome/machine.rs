@@ -1,7 +1,9 @@
 //! The machine page: what one ev server is doing, as a full-window page
 //! (`144c5067:crates/ev-view/src/machine.rs`), on the page shell
 //! ([`super::page_shell`]): the machine's name as the page's title, its
-//! system and uptime under it, "Back to app" on its row; the host's rows
+//! system and uptime under it, Refresh and "Back to app" on its row, and
+//! a failed poll's error under them while the last report stays; the
+//! host's rows
 //! with their charts and the server build; and its memory, the panel of
 //! the session's Details in the machine's scope. Providers, activity,
 //! projects, running commands and sessions are not built yet.
@@ -40,6 +42,11 @@ const BUILD: Type = Type {
     ..Type::CAPTION
 };
 
+/// The title row's button that asks the server again, and what it says
+/// while it does.
+pub const REFRESH: &str = "Refresh";
+pub const REFRESHING: &str = "Refreshing\u{2026}";
+
 /// What the page says under its Memory heading.
 pub const MEMORY_HELP: &str = "Facts every session on this machine starts with.";
 
@@ -62,6 +69,8 @@ pub struct MachinePage {
     pub charts: [ChartView; 4],
     /// The page's scroll by its full id, which clips the charts.
     pub clip: Option<Id>,
+    /// The explicit refresh ticket, until its discovery and poll end.
+    pub refreshing: Option<u64>,
 }
 
 impl MachinePage {
@@ -76,6 +85,7 @@ impl MachinePage {
             taken: 0,
             charts: Default::default(),
             clip: None,
+            refreshing: None,
         }
     }
 }
@@ -93,6 +103,8 @@ pub struct ChartView {
 pub struct Out {
     /// "Back to app".
     pub back: bool,
+    /// "Refresh".
+    pub refresh: bool,
     /// A change of the machine's memory to send.
     pub memory: Option<Send>,
     /// The first palette mark the page declared and the node that clips
@@ -117,6 +129,10 @@ pub fn declare(
     let first = marks.len();
     let machine = std::sync::Arc::clone(&page.machine);
     let health = Arc::clone(&page.health);
+    // a refresh says so until the poll it asked for ends
+    let refreshing = page
+        .refreshing
+        .is_some_and(|ticket| health.refreshed < ticket);
     let shell = Shell {
         title: &machine,
         description: (!health.detail.is_empty()).then_some(&*health.detail),
@@ -126,6 +142,13 @@ pub fn declare(
         scroll_to: None,
         footed: false,
         width,
+        action: Some(if refreshing {
+            (REFRESHING, false)
+        } else {
+            (REFRESH, true)
+        }),
+        // the last report stays under it
+        notice: health.error.as_deref(),
     };
     let shown = page_shell::page(
         ui,
@@ -142,14 +165,14 @@ pub fn declare(
         ),
     );
     out.back = shown.back;
+    out.refresh = shown.action;
     out.scrolled = shown.scrolled;
     out.marks = shown.scroll.map(|clip| (first, clip));
     out.clip = shown.scroll;
     out
 }
 
-/// The host's rows and the server build; the last poll's failure over
-/// them.
+/// The host's rows and the server build.
 fn host(ui: &mut Ui, styles: &Styles, page: &mut MachinePage) {
     let health = Arc::clone(&page.health);
     if !health.polled {
@@ -157,15 +180,6 @@ fn host(ui: &mut Ui, styles: &Styles, page: &mut MachinePage) {
     }
     let edge = (bleed::CHROME, true);
     page_shell::section(ui, styles, ("host", bleed::CHROME), "Host", |ui| {
-        if let Some(error) = &health.error {
-            page_shell::words(
-                ui,
-                Id::new("error"),
-                error,
-                &page_shell::typed(styles, Type::LABEL, role::DANGER),
-                edge,
-            );
-        }
         if health.host.is_some() {
             let rows = [
                 ("load", &health.load),

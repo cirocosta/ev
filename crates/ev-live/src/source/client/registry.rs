@@ -172,6 +172,12 @@ impl Registry {
         })
     }
 
+    /// The last discovery's error, including one already reported to
+    /// the directory: an explicit check must still return it.
+    pub(super) fn discovery_error(&self) -> Option<Arc<str>> {
+        self.state.lock().discovery_error.clone()
+    }
+
     /// The local machine's name, `local` before discovery gave one.
     pub(super) fn local_name(&self) -> Arc<str> {
         self.state

@@ -2,8 +2,9 @@
 //! page, a project page): no header row of its own under the strip, the
 //! whole page on the background, an optional side column on the left (a
 //! navigation list, a list of records), and one reading column with the
-//! page's title in the display role, "Back to app" as a ghost button on
-//! the title's row, and the page's sections, 24 apart. A footer bar may
+//! page's title in the display role, "Back to app" (and one more ghost
+//! button before it, such as Refresh) on the title's row, an optional
+//! description and notice under it, and the page's sections, 24 apart. A footer bar may
 //! stay under the column; a hairline shows above it only while content
 //! lies under it, and the strip shows its scroll edge while the column
 //! is scrolled.
@@ -56,6 +57,12 @@ pub struct Shell<'a> {
     /// The page's width this frame (the window's less the sidebar's): a
     /// narrow page takes the narrow gutter.
     pub width: f32,
+    /// A ghost button on the title's row before "Back to app" (the
+    /// machine page's Refresh), and whether it takes a click now.
+    pub action: Option<(&'a str, bool)>,
+    /// A line under the description, in `label` and `text_3`: what went
+    /// wrong while the page keeps what it had.
+    pub notice: Option<&'a str>,
 }
 
 /// What the reader did in the shell, and what it was laid out from.
@@ -63,6 +70,8 @@ pub struct Shell<'a> {
 pub struct Out {
     /// "Back to app".
     pub back: bool,
+    /// The title row's other button ([`Shell::action`]).
+    pub action: bool,
     /// What the footer's hairline was decided from (see [`Edge`]).
     pub edge: Option<Edge>,
     /// The column is scrolled: content lies under the strip, which shows
@@ -225,6 +234,10 @@ fn head(ui: &mut Ui, styles: &Styles, shell: &Shell, out: &mut Out) {
                 &typed(styles, Type::DISPLAY, role::TEXT),
                 (shell.bleed, true),
             );
+            if let Some((label, enabled)) = shell.action {
+                let action = Button::new(Kind::Ghost, label).enabled(enabled);
+                out.action = button(ui, styles, None, Id::new("action"), action);
+            }
             let back = Button::new(Kind::Ghost, "Back to app");
             out.back = button(ui, styles, None, Id::new("back"), back);
         });
@@ -234,6 +247,15 @@ fn head(ui: &mut Ui, styles: &Styles, shell: &Shell, out: &mut Out) {
                 Id::new("description"),
                 description,
                 &typed(styles, Type::UI, role::TEXT_2),
+                (shell.bleed, true),
+            );
+        }
+        if let Some(notice) = shell.notice {
+            words(
+                ui,
+                Id::new("notice"),
+                notice,
+                &typed(styles, Type::LABEL, role::TEXT_3),
                 (shell.bleed, true),
             );
         }

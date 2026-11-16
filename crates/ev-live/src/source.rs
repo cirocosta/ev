@@ -143,6 +143,14 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source lists no models")) })
     }
 
+    /// Refreshes the route to `machine` before an explicit machine-page
+    /// check. Completion means discovery finished; it does not verify
+    /// provider credentials. Synthetic sources can keep the no-op.
+    fn refresh_machine(&self, machine: Arc<str>) -> BoxFuture<'static, Result<(), RequestError>> {
+        let _ = machine;
+        Box::pin(async { Ok(()) })
+    }
+
     /// What `machine`'s server says of itself (`/v1/info`): its name,
     /// its API, and the defaults it starts a session with. A source that
     /// has no servers keeps this default, which refuses.

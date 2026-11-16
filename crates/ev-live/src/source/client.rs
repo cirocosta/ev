@@ -20,6 +20,8 @@
 //! task asks for its machine's sessions every `list_interval` with the
 //! entity tag, so an unchanged directory costs a `304` and sends nothing.
 //! [`ClientSource::refresh`] lists now, such as after a command.
+//! [`Source::refresh_machine`] waits for fresh discovery before an
+//! explicit machine-page health check resolves its route.
 //!
 //! A machine's endpoint (URL, socket path or token) has a generation
 //! that rises when discovery moves it. An open follow waits on it and,
@@ -203,6 +205,10 @@ impl Source for ClientSource {
 
     fn info(&self, machine: Arc<str>) -> BoxFuture<'static, Result<ev_client::Info, RequestError>> {
         Box::pin(requests::info(Arc::clone(&self.inner), machine))
+    }
+
+    fn refresh_machine(&self, machine: Arc<str>) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(requests::refresh_machine(Arc::clone(&self.inner), machine))
     }
 
     fn machine_report(

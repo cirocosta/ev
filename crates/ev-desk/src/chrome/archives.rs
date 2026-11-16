@@ -119,6 +119,8 @@ pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library, width: f32) -> O
         scroll_to: None,
         footed: false,
         width,
+        action: None,
+        notice: None,
     };
     let shown = page_shell::page(
         ui,

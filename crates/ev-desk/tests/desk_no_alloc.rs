@@ -1097,6 +1097,20 @@ states! {
     a_diagram_source_fallback_allocates_nothing => md_preview_text(&format!("```mermaid\n{}\n```\n\nAfter.\n", "A-->B;".repeat(300)));
 }
 
+#[test]
+fn a_machine_page_waiting_for_refresh_allocates_nothing() {
+    use common::machine::{self, Call};
+    let (mut rig, server) = machine::page();
+    let Call::Info(_old) = server.next() else {
+        panic!("the initial poll is held");
+    };
+    rig.click_label("Refresh");
+    rig.nudge();
+    assert!(rig.rect_of("Refreshing\u{2026}").is_some());
+    assert_eq!(steady(&mut rig, "machine page refreshing"), 0);
+    server.no_call();
+}
+
 /// What taking in the progress of an upload costs the UI thread. A mail
 /// that changes nothing (the same percent again, or the late answer of a
 /// chip that is gone) allocates nothing in a whole frame. One that changes
