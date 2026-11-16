@@ -85,6 +85,7 @@ pub mod archives_rows {
     pub use crate::archives::{ArchivePrepare, ArchiveRow, CHECK};
 }
 pub mod staged;
+pub mod staged_feed;
 pub mod tabs;
 pub mod term_lines;
 pub mod text;

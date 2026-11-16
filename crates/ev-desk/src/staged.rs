@@ -742,7 +742,7 @@ pub fn approval(edit: bool, decided: bool) -> (Staged, SessionKey) {
 
 /// The events of the JSON lines `text`, and the id of the session they
 /// are of.
-fn read(text: &str) -> (String, Vec<ev_protocol::Event>) {
+pub(crate) fn read(text: &str) -> (String, Vec<ev_protocol::Event>) {
     let lines: Vec<serde_json::Value> = text
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -763,7 +763,7 @@ fn lines_to_events(lines: Vec<serde_json::Value>) -> Vec<ev_protocol::Event> {
 }
 
 /// One session of `events`, listed under `title` on machine `alpha`.
-fn single(
+pub(crate) fn single(
     (id, events): (String, Vec<ev_protocol::Event>),
     title: &str,
     status: SessionStatus,

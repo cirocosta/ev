@@ -7,10 +7,12 @@
 pub mod barrier;
 pub mod changes;
 pub mod details_view;
+pub mod events;
 pub mod held_catalog;
 pub mod listed;
 pub mod plan;
 pub mod rest;
+pub mod screen;
 pub mod side_rows;
 pub mod size;
 pub mod views;

@@ -113,6 +113,8 @@ enum Staging {
     MemoryEmpty,
     /// A session that changed files, and its server's answers.
     Changed(crate::staged::ChangesWorld),
+    /// A staged feed of one part of the feed's parity page.
+    Feed(crate::staged_feed::FeedWorld),
 }
 
 impl World {
@@ -168,6 +170,7 @@ impl World {
                 Staging::Memory => one(crate::staged::remembering(false), idle),
                 Staging::MemoryEmpty => one(crate::staged::remembering(true), idle),
                 Staging::Changed(world) => one(crate::staged::changed(world), idle),
+                Staging::Feed(world) => one(crate::staged_feed::staged(world), idle),
                 Staging::Archived => (Arc::new(crate::staged::archived()), idle, Vec::new()),
                 Staging::Inbox => {
                     let staged =
@@ -359,6 +362,11 @@ const MEMORY_EMPTY: World = World {
 /// Plan mode with a presented plan.
 const PLANNING: World = World {
     staged: Staging::Planning,
+    ..MESSAGES
+};
+/// The rows around turns: end lines, a missing key, notes.
+const FEED_TURNS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Turns),
     ..MESSAGES
 };
 /// An answer with tables.
@@ -1474,6 +1482,8 @@ static SHOTS: [Shot; 209] = [
         Pose::FindStep,
         NARROW,
     ),
+    shot("325-feed-turns-light", FEED_TURNS, false, Pose::Top),
+    shot("326-feed-turns-dark", FEED_TURNS, true, Pose::Top),
     sized(
         "305-home-picker-failed-light",
         CALM,
