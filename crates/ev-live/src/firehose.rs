@@ -297,6 +297,18 @@ impl Source for Firehose {
         Box::pin(async move { Ok(Arc::from(png::picture(&reference))) })
     }
 
+    fn info(&self, machine: Arc<str>) -> BoxFuture<'static, Result<ev_client::Info, RequestError>> {
+        // the synthetic servers start a session on their first model, at
+        // medium, asking before effects
+        let body = serde_json::json!({
+            "api": 4,
+            "name": &*machine,
+            "defaults": {"model": "synthetic", "effort": "medium", "permissions": "ask"},
+        });
+        let info = serde_json::from_value(body).map_err(|e| RequestError::new(&e.to_string()));
+        Box::pin(async move { info })
+    }
+
     fn models(
         &self,
         _machine: Arc<str>,

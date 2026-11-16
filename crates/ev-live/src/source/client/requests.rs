@@ -52,8 +52,8 @@ pub(super) async fn run(
     })
 }
 
-/// The typed failure of `error`. For a mode switch or a plan handoff,
-/// everything that can arise after the request left is uncertain, never
+/// The typed failure of `error`. For a mode switch, a plan handoff or a
+/// create, everything that can arise after the request left is uncertain, never
 /// a refusal: the connection, a 200 whose body could not be read, and
 /// the answers a proxy gives during a cut, which carry no code of the
 /// server's. `unavailable` is the server's own word for "I cannot tell
@@ -241,6 +241,18 @@ pub(super) async fn models(
         .map_err(|error| RequestError::new(&message(&error)))
 }
 
+/// What `machine`'s server says of itself.
+pub(super) async fn info(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<ev_client::Info, RequestError> {
+    transport_of(&inner, &machine)
+        .await?
+        .info()
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))
+}
+
 /// One question or change for the provider configuration of `machine`'s
 /// server. A refusal says whether it was a conflict of revisions.
 pub(super) async fn providers(
@@ -320,10 +332,13 @@ pub(super) async fn create_session(
     create: ev_client::Create,
 ) -> Result<SessionKey, RequestError> {
     let transport = transport_of(&inner, &machine).await?;
+    // a create is safe to ask again under its id, so what can follow the
+    // server's act (a lost answer, an unreadable 200, a proxy's word) is
+    // uncertain: the session may exist, and a retry answers it
     let info = transport
         .create(&create)
         .await
-        .map_err(|error| RequestError::new(&message(&error)))?;
+        .map_err(|error| failure(&error, true, false))?;
     // the new session shows in the directory without waiting for the
     // next listing.
     inner.wake_listings();

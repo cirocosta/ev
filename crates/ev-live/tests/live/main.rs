@@ -60,6 +60,7 @@ mod queries;
 mod requests;
 mod retire;
 mod rows;
+mod server_defaults;
 mod session;
 mod shell_preview;
 mod sidebar;

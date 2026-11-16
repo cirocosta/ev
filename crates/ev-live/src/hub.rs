@@ -330,6 +330,10 @@ struct Inner {
     archive_task: std::sync::Once,
     /// How many archive lists the task collected.
     archive_lists: Arc<std::sync::atomic::AtomicU64>,
+    /// The defaults the machines' servers answered, and the machines
+    /// being asked.
+    defaults: Slot<crate::defaults::ServerDefaults>,
+    defaults_asking: Mutex<Vec<Arc<str>>>,
     /// Where the follows of notifications send what their servers
     /// stream: the task that folds it starts with the first follow.
     notice_messages: std::sync::OnceLock<UnboundedSender<crate::notifications::Msg>>,
@@ -399,6 +403,8 @@ impl Hub {
             archive_control,
             archive_task: std::sync::Once::new(),
             archive_lists: Arc::default(),
+            defaults: Slot::new(Arc::default(), &wakes),
+            defaults_asking: Mutex::new(Vec::new()),
             notice_messages: std::sync::OnceLock::new(),
             notes,
             next_request: AtomicU64::new(0),
@@ -1226,6 +1232,45 @@ impl Hub {
                 drop(catalogs);
                 inner.projects.publish(Arc::new(merged));
             }
+        });
+    }
+
+    /// The defaults of the machines' servers that answered
+    /// [`Hub::ask_server_defaults`]: see
+    /// [`ServerDefaults`](crate::defaults::ServerDefaults). A watched slot
+    /// wakes the UI when an answer arrives.
+    pub fn server_defaults(&self) -> Slot<crate::defaults::ServerDefaults> {
+        self.inner.defaults.clone()
+    }
+
+    /// Asks `machine`'s server for the defaults it starts a session with
+    /// (`/v1/info`) and publishes the answer, or the failure, in
+    /// [`Hub::server_defaults`]. It returns at once; a machine already
+    /// being asked is not asked again. Not a command: it belongs to no
+    /// session.
+    pub fn ask_server_defaults(&self, machine: &str) {
+        let machine: Arc<str> = machine.into();
+        {
+            let mut asking = self.inner.defaults_asking.lock();
+            if asking.contains(&machine) {
+                return;
+            }
+            asking.push(Arc::clone(&machine));
+        }
+        let inner = Arc::clone(&self.inner);
+        self.inner.handle.spawn(async move {
+            let answer = inner
+                .source
+                .info(Arc::clone(&machine))
+                .await
+                .map(|info| info.defaults)
+                .map_err(|e| Arc::from(e.to_string().as_str()));
+            // folded under the lock: two machines answering at once must
+            // not publish over each other's answer
+            let mut asking = inner.defaults_asking.lock();
+            let next = inner.defaults.load().with(&machine, answer);
+            inner.defaults.publish(Arc::new(next));
+            asking.retain(|m| *m != machine);
         });
     }
 

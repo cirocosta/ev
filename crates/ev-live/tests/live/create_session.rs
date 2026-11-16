@@ -100,3 +100,33 @@ fn a_refusal_carries_the_servers_words_and_an_unknown_machine_says_so() {
     assert!(error.to_string().contains("nowhere"), "{error}");
     hub.shutdown();
 }
+
+#[test]
+fn a_lost_answer_is_uncertain_and_asking_again_under_the_id_answers_the_session() {
+    let (server, hub) = rig();
+    // the server reads the request and the answer never comes back
+    server.set_route("POST", "/v1/sessions", 0, serde_json::Value::Null);
+    let request = Create {
+        id: "abc".into(),
+        general: true,
+        ..Create::default()
+    };
+    let error = create(&hub, "local", request.clone()).unwrap_err();
+    assert!(error.is_uncertain(), "it may have been made: {error:?}");
+    // the server made it: asking again under the same id answers it
+    let mut answer = session("abc", "", "idle", "2026-10-18T10:00:00Z");
+    answer["general"] = true.into();
+    server.set_route("POST", "/v1/sessions", 200, answer);
+    let key = create(&hub, "local", request).expect("the same session");
+    assert_eq!(key, SessionKey::new("local", "abc"));
+    let ids: Vec<_> = server
+        .seen_where("POST", "/v1/sessions")
+        .iter()
+        .map(|seen| seen.body["id"].clone())
+        .collect();
+    assert!(
+        !ids.is_empty() && ids.iter().all(|id| id == "abc"),
+        "one id, however often it was asked: {ids:?}"
+    );
+    hub.shutdown();
+}

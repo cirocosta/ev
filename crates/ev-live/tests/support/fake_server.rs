@@ -4,7 +4,7 @@
 //! It speaks the routes the production source uses, as the real server
 //! does (crates/ev-server/src/stream.rs and docs/http-api*.md):
 //!
-//! - `GET /v1/info`: `{"api", "name", "build"}`.
+//! - `GET /v1/info`: `{"api", "name", "build", "defaults"}`.
 //! - `GET /v1/machines`: the scripted machines.
 //! - `GET /v1/models`: the scripted models and efforts.
 //! - `GET /v1/sessions`: the scripted listing with an `ETag`; a matching
@@ -101,8 +101,11 @@ struct State {
     /// What reading a file answers instead of its text: status, code, words.
     file_refusals: HashMap<(String, String), (u16, String, String)>,
     /// What a route outside the session's own answers, by method and path
-    /// (the query left out): a status and a body.
+    /// (the query left out): a status and a body. Status 0 closes the
+    /// connection without an answer, after reading the request.
     routes: HashMap<(String, String), (u16, Value)>,
+    /// The `defaults` of `/v1/info`.
+    defaults: Value,
     /// What each connection to a stream route gets, in turn: the lines of
     /// its body. A connection after the last gets nothing, and ends.
     streams: HashMap<String, VecDeque<Vec<String>>>,
@@ -170,6 +173,7 @@ impl FakeServer {
                 sessions_directory: "/srv/ev/sessions".into(),
                 labels: HashMap::new(),
                 routes: HashMap::new(),
+                defaults: json!({}),
                 streams: HashMap::new(),
                 dirs: HashMap::new(),
                 statuses: HashMap::new(),
@@ -288,6 +292,11 @@ impl FakeServer {
             s.file_refusals
                 .insert((id.into(), path.into()), (status, code.into(), text.into()));
         });
+    }
+
+    /// The `defaults` `/v1/info` answers: what a session starts with.
+    pub fn set_defaults(&self, defaults: Value) {
+        self.with(|s| s.defaults = defaults);
     }
 
     /// What `method` `path` (no query) answers: a status and a JSON body.
@@ -688,6 +697,10 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
         return;
     }
     if let Some((status, body)) = scripted {
+        if status == 0 {
+            // the answer is lost: the request was read, nothing comes back
+            return;
+        }
         let json_type = [("Content-Type", "application/json".to_owned())];
         let _ = if status == 200 {
             respond(&mut stream, 200, &json_type, body.to_string().as_bytes()).await
@@ -715,7 +728,8 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
             let body = {
                 let state = shared.state.lock();
                 json!({"api": state.api, "name": state.name, "build": "fake",
-                    "sessions_directory": state.sessions_directory})
+                    "sessions_directory": state.sessions_directory,
+                    "defaults": state.defaults})
             };
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }
