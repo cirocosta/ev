@@ -150,6 +150,7 @@ impl Desk {
 
     /// Whether a requested check still waits: the showcase waits for a
     /// refused check to finish before capturing its error.
+    #[cfg(target_os = "macos")]
     pub(crate) fn machine_page_refreshing(&self) -> bool {
         self.machine_page.as_ref().is_some_and(|page| {
             page.refreshing

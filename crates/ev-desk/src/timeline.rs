@@ -151,6 +151,7 @@ pub struct TimelineView {
     /// Scratch for words made each frame (ticks, breaks, the range).
     pub(crate) words: String,
     /// A screenshot's arrangement, made once the spans arrive.
+    #[cfg(target_os = "macos")]
     pub(crate) posing: Option<crate::auto::TimelinePose>,
     #[cfg(feature = "probe")]
     pub(crate) traversal: std::cell::Cell<Traversal>,
@@ -200,6 +201,7 @@ impl TimelineView {
             chart_height: 0.0,
             detail: (None, 0, String::new(), String::new()),
             words: String::with_capacity(64),
+            #[cfg(target_os = "macos")]
             posing: None,
             #[cfg(feature = "probe")]
             traversal: std::cell::Cell::default(),
@@ -304,6 +306,7 @@ impl TimelineView {
         if self.selected.is_none() {
             self.picked = None;
         }
+        #[cfg(target_os = "macos")]
         if self.snap.ready && self.snap.spans > 0 {
             self.arrange();
         }
@@ -313,6 +316,7 @@ impl TimelineView {
 
     /// Makes a screenshot's arrangement: a shell command picked, a slice
     /// of the first turn zoomed into.
+    #[cfg(target_os = "macos")]
     fn arrange(&mut self) {
         use crate::auto::TimelinePose;
         let Some(pose) = self.posing else { return };

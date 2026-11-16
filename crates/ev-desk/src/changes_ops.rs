@@ -165,6 +165,7 @@ impl Desk {
     }
 
     /// Poses the Changes view for a screenshot.
+    #[cfg(target_os = "macos")]
     pub fn pose_changes(&mut self, pose: crate::auto::ChangesPose) {
         use crate::auto::ChangesPose;
         self.open_changes_view();
@@ -182,6 +183,7 @@ impl Desk {
 
     /// Whether the Changes view on screen shows what `pose` asks for, with
     /// its rows prepared: a screenshot waits for it.
+    #[cfg(target_os = "macos")]
     pub fn changes_posed(&mut self, pose: crate::auto::ChangesPose) -> bool {
         use crate::auto::ChangesPose;
         use crate::changes::{Fetch, Mode};

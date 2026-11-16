@@ -154,6 +154,7 @@ impl Desk {
     }
 
     /// Poses the Timeline view for a screenshot.
+    #[cfg(target_os = "macos")]
     pub fn pose_timeline(&mut self, pose: crate::auto::TimelinePose) {
         self.open_timeline_view();
         if let Some(view) = self.shown_timeline_mut() {
@@ -169,10 +170,11 @@ impl Desk {
     /// label it asked for: a screenshot waits for it.
     pub fn timeline_drawn(&mut self) -> bool {
         self.shown_timeline_mut().is_some_and(|view| {
-            view.snapshot().ready
-                && !view.stale()
-                && view.posing.is_none_or(|_| view.snapshot().spans == 0)
-                && view.labels.settled()
+            #[cfg(target_os = "macos")]
+            if view.posing.is_some() && view.snapshot().spans > 0 {
+                return false;
+            }
+            view.snapshot().ready && !view.stale() && view.labels.settled()
         })
     }
 }

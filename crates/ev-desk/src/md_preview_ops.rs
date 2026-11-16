@@ -427,6 +427,7 @@ impl Desk {
 impl Desk {
     /// Poses a Markdown file tab for a screenshot: each pose opens its
     /// file afresh (the tabs of the pose before are gone).
+    #[cfg(target_os = "macos")]
     pub fn pose_preview(&mut self, pose: crate::auto::PreviewPose) {
         use crate::auto::PreviewPose;
         let (path, text) = match pose {
@@ -452,6 +453,7 @@ impl Desk {
 
     /// Whether the pose shows what it asks for, its rows drawn: a
     /// screenshot waits for it.
+    #[cfg(target_os = "macos")]
     pub fn preview_posed(&mut self, pose: crate::auto::PreviewPose) -> bool {
         if pose == crate::auto::PreviewPose::Editor {
             return self.views.shown_file().is_some();

@@ -302,6 +302,7 @@ impl Composer {
             .and_then(|p| p.target.as_ref().map(|t| t.row))
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn decision_waits_for_journal(&self) -> bool {
         self.deciding
             .as_ref()
