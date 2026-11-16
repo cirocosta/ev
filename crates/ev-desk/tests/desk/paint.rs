@@ -21,6 +21,8 @@ use ev_live::{Fold, Folder, RowBody, Signal};
 use ev_protocol::Event;
 use ev_ui::surface::{Prepare, PrepareCx, RowList};
 
+mod image_fetch;
+
 fn fixtures() -> Vec<(String, FeedList)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
     let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -1685,7 +1687,8 @@ fn attachment(
 
 #[test]
 fn images_are_thumbnails_of_the_size_the_metadata_gives_and_other_files_are_chips() {
-    let bench = Bench::new();
+    let mut bench = Bench::new();
+    let held = image_fetch::Hold::new(&mut bench);
     let row = attachments_row(vec![
         attachment("one.png", "image/png", 20_480, (640, 480)),
         attachment("two.png", "image/png", 9_100, (3000, 100)),
@@ -1721,17 +1724,21 @@ fn images_are_thumbnails_of_the_size_the_metadata_gives_and_other_files_are_chip
         "{} vs {guess}",
         painted.height
     );
+    held.finish(&bench);
 }
 
 #[test]
 fn thumbnails_wrap_to_the_next_line_when_the_column_is_full() {
-    let bench = Bench::new();
+    let mut bench = Bench::new();
+    let held = image_fetch::Hold::new(&mut bench);
     let items: Vec<_> = (0..8)
         .map(|n| attachment(&format!("s{n}.png"), "image/png", 100, (640, 480)))
         .collect();
     let row = attachments_row(items);
     let wide = bench.paint(&row, 1600.0, 1.0);
     let narrow = bench.paint(&row, 400.0, 1.0);
+    assert_eq!(wide.chunk.images().len(), 8);
+    assert_eq!(narrow.chunk.images().len(), 8);
     assert!(
         narrow.height > wide.height + 80.0,
         "{} {}",
@@ -1741,24 +1748,19 @@ fn thumbnails_wrap_to_the_next_line_when_the_column_is_full() {
     for d in narrow.chunk.images() {
         assert!(d.rect.x + d.rect.w <= 400.0, "{:?}", d.rect);
     }
+    held.finish(&bench);
 }
 
 #[test]
 fn an_image_that_cannot_load_says_so_in_its_place_once_the_store_has_failed_it() {
-    let bench = Bench::new();
+    let mut bench = Bench::new();
+    let held = image_fetch::Hold::new(&mut bench);
     let row = attachments_row(vec![attachment("gone.png", "image/png", 100, (640, 480))]);
     // the first paint holds a placeholder and the draw
     let first = bench.paint(&row, 900.0, 1.0);
     assert_eq!(first.chunk.images().len(), 1);
-    // the bench's blobs are refused: the store fails the image
-    assert!(
-        bench
-            .prepare
-            .pictures
-            .store()
-            .wait_idle(std::time::Duration::from_secs(10)),
-        "the load ended"
-    );
+    // refusal follows the placeholder assertion, never racing it.
+    held.finish(&bench);
     let failed = bench.paint(&row, 900.0, 1.0);
     assert!(
         failed.chunk.images().is_empty(),
