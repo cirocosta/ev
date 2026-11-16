@@ -52,7 +52,8 @@ pub fn run(args: &[String]) -> u8 {
         Command::DumpHelp => 0,
         Command::Showcase(args) => showcase_command(&args),
         Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
-        Command::SoundTest | Command::DictationPreview => not_built("this window"),
+        Command::DictationPreview => dictation_preview(),
+        Command::SoundTest => not_built("this window"),
     }
 }
 
@@ -73,6 +74,17 @@ fn fail(error: &dyn std::fmt::Display) -> u8 {
 
 fn not_built(what: &str) -> u8 {
     eprintln!("ev-view: the window is not built yet ({what})");
+    2
+}
+
+#[cfg(target_os = "macos")]
+fn dictation_preview() -> u8 {
+    crate::dictation::preview()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dictation_preview() -> u8 {
+    eprintln!("ev-view: dictation preview needs macOS");
     2
 }
 

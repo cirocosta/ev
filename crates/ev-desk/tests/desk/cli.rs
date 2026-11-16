@@ -301,18 +301,27 @@ fn forms_the_cli_never_forwards_are_usage_errors_before_any_window() {
     }
 }
 
-/// The two commands whose windows are not built answer, never hang or
+/// The command whose window is not built answers, never hangs or
 /// panic: the message says what is missing.
 #[test]
 fn commands_whose_window_is_not_built_exit_2_with_a_message() {
     let scratch = Scratch::new();
-    for command in ["sound-test", "dictation-preview"] {
-        let output = scratch.run(&[command]);
-        assert_eq!(output.status.code(), Some(2), "{command}");
-        assert!(
-            text(&output.stderr).starts_with("ev-view: the window is not built yet"),
-            "{command}: {}",
-            text(&output.stderr)
-        );
-    }
+    let output = scratch.run(&["sound-test"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        text(&output.stderr).starts_with("ev-view: the window is not built yet"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn dictation_preview_requires_macos() {
+    let output = Scratch::new().run(&["dictation-preview"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        text(&output.stderr),
+        "ev-view: dictation preview needs macOS\n"
+    );
 }

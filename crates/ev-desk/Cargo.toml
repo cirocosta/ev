@@ -49,6 +49,12 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+ev-dictation = { path = "../ev-dictation" }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWorkspace", "NSRunningApplication"] }
+
 [dev-dependencies]
 ev-desk = { path = ".", features = ["probe"] }
 # the real server, started in process on a socket of a temp directory, so

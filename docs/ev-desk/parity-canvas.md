@@ -4,12 +4,10 @@ Drawing on images before you send them, and dictation into any app. How
 to read the columns is in [Parity](parity.md). Paths are relative to
 `crates/`.
 
-Nothing of either exists in the new tree. The row model has no
-attachment row and no annotation mark, so a drawn image would have
-nowhere to appear in the feed. `ev-draw` has no image decoder or encoder.
-Dictation lives in the `ev-dictation` and `ev-voice` crates, which the
-new viewer must host the way `ev-view` does; no host exists, and only
-the `EV_VIEW_DICTATION` variable is parsed.
+Canvas annotation tools are missing. Dictation's retained `ev-dictation`
+and `ev-voice` core includes the native capsule. `ev-view dictation-preview`
+now runs its synthetic states without activation, microphone, credentials,
+hotkeys or typing. The live viewer host is still in progress.
 
 ## Canvas
 
@@ -58,7 +56,7 @@ the `EV_VIEW_DICTATION` variable is parsed.
 | Only one dictation runs at a time; a press during another is ignored; one dictation records at most 5 minutes | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
 | States run Idle, Starting, Listening, Transcribing; release or Esc before the microphone opens returns to Idle; an error returns to Idle after 3 seconds | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
 | A menu bar microphone icon shows `Hold left Option + Space to dictate`, `Starting microphone...`, `Listening...`, `Transcribing...` or the error text | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
-| A capsule above the Dock on every Space shows the live waveform, dims while the microphone starts, stays 3 seconds after an error, ignores clicks and never takes focus | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
+| A capsule above the Dock on every Space shows the live waveform, dims while the microphone starts, stays 3 seconds after an error, ignores clicks and never takes focus | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | In progress (`ev-desk/src/dictation.rs`, `ev-dictation/src/overlay/native.rs`) | unit: `ev-dictation/src/overlay.rs`; native fixture: `dictation-preview` checks visibility, foreground preservation, click-through and idle animation removal | screenshot read: `dictation-preview` Starting, Listening, waveform, Transcribing and Error presentation-layer captures at 84x32 points, scale 2 (no old capture) | Synthetic preview only at this checkpoint; the live viewer host is not connected. Optional `EV_DICTATION_PREVIEW_CAPTURE` reads only the owned presentation layer, without screen capture |
 | A short sound plays when listening starts, stops, and on an error | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
 | Closing the last viewer window leaves dictation working; quitting ev stops it | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
 | The first time it is turned on macOS asks for Microphone and Accessibility; ev checks once a second for the Accessibility grant and installs the tap without a relaunch | [Dictation: Permissions](../ev-view/dictation.md#permissions) | Missing | None | None | |

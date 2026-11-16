@@ -15,10 +15,10 @@ unicode-segmentation.workspace = true
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSImage", "NSMenu", "NSMenuItem", "NSSound", "NSColor", "NSRunningApplication", "objc2-core-foundation", "objc2-quartz-core", "NSWindow", "NSPanel", "NSScreen", "NSEvent", "NSGraphics", "NSWorkspace", "NSAccessibility", "NSAccessibilityProtocols", "NSAccessibilityConstants", "libc"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSSound", "NSColor", "NSRunningApplication", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSWindow", "NSPanel", "NSScreen", "NSEvent", "NSGraphics", "NSWorkspace", "NSAccessibility", "NSAccessibilityProtocols", "NSAccessibilityConstants", "libc"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGPath", "CGColor"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGPath", "CGColor", "CGContext"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSValue", "NSKeyValueCoding", "NSEnumerator", "NSNotification", "NSOperation", "block2"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAShapeLayer", "CATransaction", "CAAnimation", "CAMediaTiming", "CAMediaTimingFunction", "objc2-core-graphics", "objc2-core-foundation"] }
 
