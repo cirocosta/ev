@@ -17,9 +17,10 @@ use ev_host::{Event, Key, KeyState};
 use ev_live::{Command, Models};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
+use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::metrics;
-use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, slots};
+use crate::icons::Mark;
+use crate::theme::Styles;
 
 /// Which picker is open.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -171,10 +172,8 @@ pub fn show(
     marks: &mut Vec<Mark>,
 ) -> Out {
     let mut out = Out::default();
-    for (at, which) in [Which::Model, Which::Effort].into_iter().enumerate() {
-        if at > 0 {
-            ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
-        }
+    // the ghost buttons' own padding parts the two triggers
+    for which in [Which::Model, Which::Effort] {
         let label = match which {
             Which::Model => facts.model_label(),
             Which::Effort => facts.effort_label(),
@@ -189,7 +188,10 @@ pub fn show(
     out
 }
 
-/// A picker's trigger: quiet text and a chevron.
+/// A picker's trigger: a ghost menu button (the `ui` role, a 12-point
+/// chevron, the pressed fill while its menu is open). Its box hangs a
+/// reading bleed before the label, so the first trigger's label is on
+/// the box's text edge.
 fn trigger(
     ui: &mut Ui,
     styles: &Styles,
@@ -199,28 +201,10 @@ fn trigger(
     marks: &mut Vec<Mark>,
 ) {
     let is_open = *open == Some(which);
-    let mut style = Style::row()
-        .padding(Edges::xy(0.0, 2.0))
-        .gap(4.0)
-        .radius(6.0)
-        .align(Align::Start, Align::Center);
-    if is_open {
-        style = style.fill(Paint::indexed(ev_ui::slot::HOVER));
-    }
     let id = trigger_id(which);
     let scoped = ui.scoped(id);
-    let r = ui.clickable(id, Role::Button, label, &style, |ui, _| {
-        ui.label(Id::new("l"), label, &styles.control_muted, false);
-        marks.push(Mark {
-            id: ui.scoped(Id::new("chevron")),
-            icon: Icon::ChevronDown,
-            size: 11.0,
-            slot: slots::FAINT,
-        });
-        let chevron = Style::row().size(Sizing::Fixed(11.0), Sizing::Fixed(11.0));
-        ui.container(Id::new("chevron"), &chevron, |_| {});
-    });
-    if r.clicked() {
+    let spec = Button::new(Kind::Ghost, label).menu().on(is_open);
+    if button(ui, styles, Some(marks), id, spec) {
         *open = if is_open { None } else { Some(which) };
     }
     // Escape on the trigger closes the menu
