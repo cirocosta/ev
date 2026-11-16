@@ -259,6 +259,18 @@ disappears, the nearest surviving row takes over. New snapshots, heights,
 and resizes never move the reader. The editor and the terminal are not
 surfaces: each has its own retained model that the UI thread edits.
 
+`Ui::logical_flow` combines bounded immediate blocks and virtual spans
+using f64 document positions. `App::logical_layout` runs after local
+measurement and resolves the page once. An embedded Surface first uses
+`work_external` with opaque work hints; after all work, the caller reads
+live `content_extent`, replaces span extents and resolves final geometry.
+`place_external` consumes its work token without preparing or scheduling.
+Stale tokens clear presentation. Before painting or acting, callers must
+require successful placement in this frame and `external_current`; a
+false result requires another frame. Actions also require current row
+hits. Floating logical roots have no work area. This opt-in toolkit path
+has test callers; Machine inventories and Memory embedding are not built.
+
 **Prepare** turns a row's content into its height and chunk for a width.
 It is a pure function that the application supplies. The rules:
 
@@ -269,10 +281,12 @@ It is a pure function that the application supplies. The rules:
 - A row whose new revision is not ready draws its previous chunk.
 - A surface that is not shown (a background tab) prepares nothing: the
   tab only reads its title and status dot from its snapshot (`glance`),
-  and prepares its rows when it is shown. No `Surface::warm` exists.
+  and prepares its rows when it is shown. `Surface::warm` explicitly
+  schedules preparation without presenting; hidden tabs do not call it.
 - A resize re-breaks only rows near the view; other rows keep an
   estimated height until the reader approaches them.
-- A row never takes longer than the budget: big content is many rows.
+- A budget stops admission of another inline prepare; an entered prepare
+  is atomic and can overrun it. Split big content into bounded rows.
 
 ## Host (`ev-host`)
 
