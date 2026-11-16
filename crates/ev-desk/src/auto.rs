@@ -2340,6 +2340,8 @@ impl Script for Auto {
                 // a search a pose typed would leave the next world's
                 // sidebar with no row, which the pose waits for
                 desk.filters.field.clear();
+                // the palette a pose opened stays over the next pose
+                desk.close_palette();
                 desk.set_settings_open(false);
                 desk.set_buttons_gallery(false);
                 if let Some((w, h)) = SHOTS[n].size {
