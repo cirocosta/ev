@@ -819,4 +819,6 @@ pub struct TurnEndRow {
     pub error: Option<Arc<str>>,
     /// The connection whose API key is missing.
     pub missing_key: Option<Arc<str>>,
+    /// The known source machine of this credential end, including inline children.
+    pub missing_key_machine: Option<Arc<str>>,
 }

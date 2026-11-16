@@ -1011,6 +1011,7 @@ impl Folder {
         }
         derive(
             &self.transcript,
+            &self.machine,
             &self.streamed,
             self.pending.stream,
             &mut self.rows,

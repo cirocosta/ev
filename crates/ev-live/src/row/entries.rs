@@ -231,7 +231,7 @@ pub(super) fn end_state(status: &str) -> TurnState {
 }
 
 /// The end row of a turn that ended.
-pub fn turn_end(turn: &Turn) -> Option<RowBody> {
+pub fn turn_end(turn: &Turn, machine: &Arc<str>) -> Option<RowBody> {
     let (time, end) = turn.end.as_ref()?;
     let worked = (*time - turn.start).num_milliseconds();
     let missing = (end.reason == EndReason::Credentials && !end.connection.is_empty())
@@ -257,6 +257,8 @@ pub fn turn_end(turn: &Turn) -> Option<RowBody> {
         cost_usd: tools::cost(end.usage.cost_usd).map(|_| end.usage.cost_usd),
         error: error.map(Into::into),
         missing_key: missing.map(Into::into),
+        missing_key_machine: missing
+            .and_then(|_| (!machine.is_empty()).then(|| Arc::clone(machine))),
     }))
 }
 

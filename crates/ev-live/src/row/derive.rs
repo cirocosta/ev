@@ -26,6 +26,7 @@
 
 use std::hash::Hasher;
 use std::ops::Range;
+use std::sync::Arc;
 
 use ev_protocol::{Entry, Item, Streamed, Touched, Transcript};
 use rustc_hash::{FxHashSet, FxHasher};
@@ -213,6 +214,7 @@ fn stream_id(transcript: &Transcript, index: &EntryIndex) -> RowId {
 
 pub(super) struct Deriver<'a> {
     pub(super) transcript: &'a Transcript,
+    pub(super) machine: &'a Arc<str>,
     pub(super) rows: &'a mut Tree<Row>,
     pub(super) index: &'a mut EntryIndex,
     /// The calls that started processes this pass derived a report of:
@@ -397,7 +399,7 @@ impl Deriver<'_> {
         let rows = &self.index.entries[entry];
         let (key, tail, end) = (rows.key, rows.turn.tail, rows.start + rows.len);
         let id = RowId::of(Kind::TurnEnd, key);
-        match (entries::turn_end(turn), tail) {
+        match (entries::turn_end(turn, self.machine), tail) {
             (Some(body), 1) => {
                 if self.rows.get(end - 1).is_some_and(|old| *old.body == body) {
                     return;
@@ -532,6 +534,7 @@ impl Deriver<'_> {
 /// text changed.
 pub(crate) fn derive(
     transcript: &Transcript,
+    machine: &Arc<str>,
     streamed: &Streamed,
     stream_dirty: bool,
     rows: &mut Tree<Row>,
@@ -544,6 +547,7 @@ pub(crate) fn derive(
     }
     let mut deriver = Deriver {
         transcript,
+        machine,
         rows,
         index,
         origins: Vec::new(),

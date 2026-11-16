@@ -37,6 +37,7 @@ mod calls_watch;
 mod changes;
 mod changeset;
 mod create_session;
+mod credential_origin;
 mod derive;
 mod details;
 mod document_preview_regressions;
