@@ -1,5 +1,6 @@
 //! the real client's reconnect cursor, from an owned loopback socket to painted rows.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -12,12 +13,12 @@ use ev_desk::{
     app::Setup,
     staged_feed::{ID, Journal},
 };
-use ev_live::{ClientConfig, ClientSource, Firehose, Params, Status};
+use ev_live::{ClientConfig, ClientSource, Firehose, Params, SessionSnap, Slot, Status};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::fake_server;
-use fake_server::FakeServer;
+use fake_server::{Attempt, FakeServer};
 
 const BOUND: Duration = Duration::from_secs(20);
 const MARKERS: [&str; 4] = [
@@ -25,6 +26,14 @@ const MARKERS: [&str; 4] = [
     "cursor-old-answer",
     "cursor-new-request",
     "cursor-new-answer",
+];
+const RESET_MARKERS: [&str; 6] = [
+    MARKERS[0],
+    MARKERS[1],
+    MARKERS[2],
+    MARKERS[3],
+    "reset-replacement-request",
+    "reset-replacement-answer",
 ];
 
 fn wait<T>(server: &FakeServer, future: impl Future<Output = T>) -> T {
@@ -47,14 +56,30 @@ fn journals() -> (Vec<String>, Vec<String>) {
     journal.turn(1, (0, 1), MARKERS[0], MARKERS[1], json!({"status": "done"}));
     let old: Vec<String> = journal.text().lines().map(str::to_owned).collect();
     journal.turn(2, (2, 3), MARKERS[2], MARKERS[3], json!({"status": "done"}));
-    let all: Vec<String> = journal.text().lines().map(str::to_owned).collect();
+    (old, admitted(&journal))
+}
+
+fn admitted(journal: &Journal) -> Vec<String> {
+    let lines: Vec<String> = journal.text().lines().map(str::to_owned).collect();
     let mut state = ev_protocol::State::default();
-    for (at, line) in all.iter().enumerate() {
+    for (at, line) in lines.iter().enumerate() {
         let event: ev_protocol::Event = serde_json::from_str(line).expect("event");
         assert_eq!(event.seq, at as u64 + 1);
         state.apply(&event).expect("admitted journal");
     }
-    (old, all)
+    lines
+}
+
+fn replacement() -> Vec<String> {
+    let mut journal = Journal::new(json!({"id": ID, "title": "Replacement journal"}));
+    journal.turn(
+        9,
+        (4, 5),
+        RESET_MARKERS[4],
+        RESET_MARKERS[5],
+        json!({"status": "done"}),
+    );
+    admitted(&journal)
 }
 
 fn request(address: SocketAddr, method: &str, path: &str, body: &str) -> TcpStream {
@@ -175,7 +200,7 @@ fn prepared(desk: &mut ev_desk::app::Desk) -> bool {
     })
 }
 
-fn painted_markers(rig: &mut Rig) -> Vec<&'static str> {
+fn painted_markers(rig: &mut Rig, markers: &[&'static str]) -> Vec<&'static str> {
     let viewport = rig
         .desk()
         .feed()
@@ -185,19 +210,45 @@ fn painted_markers(rig: &mut Rig) -> Vec<&'static str> {
         .shown_viewport();
     let mut painted = Vec::new();
     for row in screen::shown(rig) {
-        if MARKERS.iter().any(|marker| row.has(marker)) {
+        if markers.iter().any(|marker| row.has(marker)) {
             assert!(
                 row.rect.y >= viewport.y && row.rect.y + row.rect.h <= viewport.y + viewport.h,
                 "marker row must fit completely inside the actual viewport: {row:?}, {viewport:?}"
             );
         }
         for text in row.texts {
-            for marker in MARKERS {
+            for &marker in markers {
                 painted.extend(text.text.match_indices(marker).map(|_| marker));
             }
         }
     }
     painted
+}
+
+fn published(
+    server: &FakeServer,
+    slot: &Slot<SessionSnap>,
+    before: u64,
+    check: impl Fn(&SessionSnap) -> bool,
+) -> u64 {
+    wait(server, async {
+        loop {
+            let generation = slot.generation();
+            let snapshot = slot.load();
+            if generation > before && check(&snapshot) {
+                return snapshot.generation;
+            }
+            slot.changed(generation).await;
+        }
+    })
+}
+
+fn consumed(rig: &mut Rig, notifications: &Notifications, generation: u64) {
+    notifications.until(rig, "publication consumed and prepared", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().generation >= generation)
+            && prepared(desk)
+    });
 }
 
 fn window(address: SocketAddr, n: u64) -> (Rig, Notifications) {
@@ -244,7 +295,7 @@ fn a_dropped_stream_resumes_after_the_exact_cursor_and_paints_each_row_once() {
     )]);
     let (mut rig, notifications) = window(address, n);
     assert_eq!(
-        painted_markers(&mut rig),
+        painted_markers(&mut rig, &MARKERS),
         MARKERS[..2],
         "{}",
         screen::dump(&mut rig)
@@ -272,41 +323,28 @@ fn a_dropped_stream_resumes_after_the_exact_cursor_and_paints_each_row_once() {
     }
     rig.nudge();
     assert_eq!(
-        painted_markers(&mut rig),
+        painted_markers(&mut rig, &MARKERS),
         MARKERS[..2],
         "{}",
         screen::dump(&mut rig)
     );
     let before = slot.generation();
     held.release.send(()).expect("release resumed replay");
-    wait(&server, async {
-        loop {
-            let generation = slot.generation();
-            let snapshot = slot.load();
-            if generation > before && snapshot.seq == m && snapshot.status == Status::Live {
-                break;
-            }
-            slot.changed(generation).await;
-        }
+    let published = published(&server, &slot, before, |s| {
+        s.seq == m && s.status == Status::Live
     });
-    let published = slot.load().generation;
-    notifications.until(
-        &mut rig,
-        "resumed publication consumed and prepared",
-        |desk| {
-            desk.feed()
-                .is_some_and(|f| f.snapshot().generation >= published)
-                && prepared(desk)
-        },
-    );
+    consumed(&mut rig, &notifications, published);
     assert_eq!(
-        painted_markers(&mut rig),
+        painted_markers(&mut rig, &MARKERS),
         MARKERS,
         "{}",
         screen::dump(&mut rig)
     );
     assert_eq!(rig.desk().feed().expect("feed").snapshot().seq, m);
-    eprintln!("painted once at seq{m}: {:?}", painted_markers(&mut rig));
+    eprintln!(
+        "painted once at seq{m}: {:?}",
+        painted_markers(&mut rig, &MARKERS)
+    );
     assert_eq!(
         slot.load().reset_epoch,
         epoch,
@@ -318,4 +356,106 @@ fn a_dropped_stream_resumes_after_the_exact_cursor_and_paints_each_row_once() {
     drop(rig);
     observed(&server, &mut activity, || server.open_streams() == 0);
     eprintln!("owned fixture streams drained: {}", server.open_streams());
+}
+
+fn assert_reset_paint(rig: &mut Rig, expected: &[&str]) {
+    assert_eq!(
+        painted_markers(rig, &RESET_MARKERS),
+        expected,
+        "{}",
+        screen::dump(rig)
+    );
+}
+
+#[test]
+fn a_refused_cursor_keeps_old_paint_until_the_gated_zero_replay_replaces_it() {
+    let server = FakeServer::start("alpha");
+    let mut activity = server.observe_activity();
+    let address = server.listen_loopback_read_only();
+    let old = journals().1;
+    let n = old.len() as u64;
+    server.set_journal(ID, old);
+    server.set_sessions(&[fake_server::session(
+        ID,
+        "Cursor proof",
+        "idle",
+        "2026-10-18T10:00:03Z",
+    )]);
+    let (mut rig, notifications) = window(address, n);
+    assert_reset_paint(&mut rig, &MARKERS);
+    let slot = rig.desk().feed().expect("feed").slot().clone();
+    let epoch = slot.load().reset_epoch;
+    let before = slot.generation();
+    let path = format!("/v1/sessions/{ID}/events");
+    // the refusal does not consume the gate for the successful response.
+    server.script(ID, [Attempt::Cursor]);
+    let held = server.hold_next_events(ID);
+    server.drop_streams();
+    observed(&server, &mut activity, || {
+        server.seen_where("GET", &path).len() >= 3
+    });
+    wait(&server, held.entered).expect("zero-cursor response entered");
+    let requests: Vec<_> = server
+        .seen_where("GET", &path)
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            format!("{path}?after=0"),
+            format!("{path}?after={n}"),
+            format!("{path}?after=0")
+        ]
+    );
+    eprintln!("refused-cursor requests: {requests:?}");
+    let reset = published(&server, &slot, before, |s| {
+        s.status == Status::Replaying && s.reset_epoch == epoch + 1 && s.seq == n
+    });
+    consumed(&mut rig, &notifications, reset);
+    assert_reset_paint(&mut rig, &MARKERS);
+    assert_rests(&mut rig, "old rows retained after the real cursor refusal");
+    let replacement = replacement();
+    let m = replacement.len() as u64;
+    assert!(
+        m < n,
+        "replacement must prove a shorter journal replaces the old one"
+    );
+    // only the held after=0 socket exists now; the old socket cannot see this journal.
+    assert_eq!(server.open_streams(), 1);
+    server.set_journal(ID, replacement);
+    rig.nudge();
+    assert_reset_paint(&mut rig, &MARKERS);
+    let before = slot.generation();
+    held.release.send(()).expect("release replacement replay");
+    let replay = published(&server, &slot, before, |s| {
+        s.status == Status::Live && s.reset_epoch == epoch + 1 && s.seq == m
+    });
+    consumed(&mut rig, &notifications, replay);
+    assert_reset_paint(&mut rig, &RESET_MARKERS[4..]);
+    let snapshot = slot.load();
+    assert_eq!(snapshot.events, m, "only replacement events were folded");
+    assert_eq!(
+        snapshot
+            .rows
+            .iter()
+            .map(|r| r.id)
+            .collect::<HashSet<_>>()
+            .len(),
+        snapshot.rows.len(),
+        "replacement row identities are unique"
+    );
+    eprintln!(
+        "replacement painted once at seq{m}, epoch{}: {:?}",
+        snapshot.reset_epoch,
+        painted_markers(&mut rig, &RESET_MARKERS)
+    );
+    assert_rests(&mut rig, "replacement replay painted");
+    assert_eq!(server.open_streams(), 1);
+    drop(rig);
+    observed(&server, &mut activity, || server.open_streams() == 0);
+    eprintln!(
+        "owned fixture streams drained after reset: {}",
+        server.open_streams()
+    );
 }
