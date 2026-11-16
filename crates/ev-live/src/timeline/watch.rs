@@ -93,6 +93,8 @@ struct Task {
     followed: Vec<Followed>,
     changed: UnboundedSender<()>,
     layout: Layout,
+    /// The children the session's subagent calls name.
+    kids: ChildKeys,
     details: bool,
     ready: bool,
     built: bool,
@@ -116,6 +118,7 @@ async fn run(
         followed: Vec::new(),
         changed: woke,
         layout: Layout::default(),
+        kids: ChildKeys::default(),
         details: false,
         ready: false,
         built: false,
@@ -152,6 +155,50 @@ async fn run(
     for followed in std::mem::take(&mut task.followed) {
         followed.waiter.cancel();
         task.hub.close_timeline(&followed.key);
+    }
+}
+
+/// The child sessions a session's subagent calls name, each once, kept
+/// for the spans they were found in: a publish that changed no span (a
+/// streamed delta, a status) finds them again by a pointer comparison,
+/// not a walk of the session.
+#[derive(Default)]
+pub(crate) struct ChildKeys {
+    keys: Vec<SessionKey>,
+    of: Option<(Arc<SessionTimeline>, SessionKey)>,
+}
+
+impl ChildKeys {
+    /// The children `spans` names, other than `root` itself.
+    pub(crate) fn of(&mut self, spans: &Arc<SessionTimeline>, root: &SessionKey) -> &[SessionKey] {
+        if self
+            .of
+            .as_ref()
+            .is_some_and(|(seen, key)| Arc::ptr_eq(seen, spans) && key == root)
+        {
+            return &self.keys;
+        }
+        self.keys.clear();
+        for turn in &spans.turns {
+            for node in &turn.nodes {
+                let Some((machine, id)) = &node.child else {
+                    continue;
+                };
+                let key = SessionKey {
+                    machine: if machine.is_empty() {
+                        Arc::clone(&root.machine)
+                    } else {
+                        Arc::clone(machine)
+                    },
+                    id: Arc::clone(id),
+                };
+                if key != *root && !self.keys.contains(&key) {
+                    self.keys.push(key);
+                }
+            }
+        }
+        self.of = Some((Arc::clone(spans), root.clone()));
+        &self.keys
     }
 }
 
@@ -217,28 +264,11 @@ impl Task {
     /// anything it is built from changed.
     fn sync(&mut self) -> Option<TimelineSnap> {
         let root = self.followed.first()?.slot.load();
-        let own = Arc::clone(&self.followed[0].key.machine);
-        let mut wanted: Vec<SessionKey> = Vec::new();
-        if self.details {
-            for turn in &root.timeline.turns {
-                for node in &turn.nodes {
-                    let Some((machine, id)) = &node.child else {
-                        continue;
-                    };
-                    let key = SessionKey {
-                        machine: if machine.is_empty() {
-                            Arc::clone(&own)
-                        } else {
-                            Arc::clone(machine)
-                        },
-                        id: Arc::clone(id),
-                    };
-                    if key != self.followed[0].key && !wanted.contains(&key) {
-                        wanted.push(key);
-                    }
-                }
-            }
-        }
+        let wanted: Vec<SessionKey> = if self.details {
+            self.kids.of(&root.timeline, &self.followed[0].key).to_vec()
+        } else {
+            Vec::new()
+        };
         let mut dirty = !self.built;
         let before = self.followed.len();
         let mut at = 1;

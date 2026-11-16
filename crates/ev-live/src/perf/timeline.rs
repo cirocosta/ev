@@ -111,3 +111,19 @@ pub(super) fn relayout_100k(run: &mut Run) {
         drop(run.sample(|| layout.build(&spans, &NoChildren, false, true)));
     }
 }
+
+/// The children a watch with "Subagent details" on follows, found again
+/// at a publish of a session of 100,000 events whose spans did not
+/// change (a streamed delta, a status): what each such publish costs.
+pub(super) fn child_keys_100k(run: &mut Run) {
+    let (mut folder, _journal) = history(100_000, "kids-timeline");
+    folder.watch_timeline(true);
+    let spans = folder.snapshot(Duration::ZERO).timeline;
+    let root = crate::directory::SessionKey::new("m", "kids-timeline");
+    let mut kids = crate::timeline::watch::ChildKeys::default();
+    let mut found = 0;
+    for _ in 0..300 {
+        found = run.sample(|| kids.of(&spans, &root).len());
+    }
+    run.note("children", count(found));
+}
