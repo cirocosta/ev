@@ -390,3 +390,32 @@ fn a_changes_tab_rests() {
     });
     assert_rests(&mut rig, "a Changes tab on its steps");
 }
+
+#[test]
+fn a_markdown_preview_rests_shown_and_hidden() {
+    let (mut rig, bus) = window();
+    rig.desk().open_file("README.md", 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    let consumed = rig.desk().documents_consumed();
+    bus.answer_read(
+        0,
+        Ok((
+            "---\ntitle: Notes\n---\n# Notes\n\nSome *text* and a [link](https://example.com).\n\n- one\n- two\n",
+            "v1",
+        )),
+    );
+    rig.settle("the file is shown", |desk| {
+        desk.documents_consumed() > consumed
+    });
+    rig.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
+    rig.settle("the preview is drawn", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.shown().is_some() && !p.asking() && p.drawn())
+    });
+    pointer_away(&mut rig);
+    assert_rests(&mut rig, "a Markdown preview");
+    // the conversation on screen: the hidden preview asks for nothing
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    assert_rests(&mut rig, "a conversation over a hidden preview");
+}

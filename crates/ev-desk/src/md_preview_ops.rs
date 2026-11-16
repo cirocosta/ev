@@ -76,8 +76,8 @@ pub(crate) fn page(
 ) -> PageOut {
     let mut out = PageOut::default();
     if let Some(words) = preview.words() {
+        // borrowed: a frame that shows the same words makes no text
         let failed = preview.failed().is_some();
-        let words: Arc<str> = words.into();
         let column = Style::column()
             .grow()
             .gap(space::S12)
@@ -92,7 +92,7 @@ pub(crate) fn page(
                 paint: ev_draw::color::Paint::indexed(slot),
                 ..styles.row_title
             };
-            ui.label(Id::new("words"), &words, &style, true);
+            ui.label(Id::new("words"), words, &style, true);
             if failed
                 && button(
                     ui,
