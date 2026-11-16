@@ -68,6 +68,10 @@ pub const CASES: &[Case] = &[
     // are those of the neighbours, `desk.scroll` and `desk.open_300k`
     Case::new("desk.changes_scroll_10k", 150, changes_scroll_10k).zero_alloc(),
     Case::new("desk.changes_open_2000", 8000, changes_open_2000),
+    // the neighbours' budget, `desk.changes_scroll_10k`: a frame that
+    // moves the chart lays out the spans in view, a few per point
+    Case::new("desk.timeline_pan_50k", 150, timeline_pan_50k).zero_alloc(),
+    Case::new("desk.timeline_zoom_50k", 150, timeline_zoom_50k).zero_alloc(),
     Case::new(
         "desk.archives_10k_scroll",
         ARCHIVES_BUDGET,
@@ -103,6 +107,9 @@ struct Spec {
     /// of the second number of lines, instead of the firehose's (zero
     /// files: the firehose's own).
     changed: (usize, usize),
+    /// A session of this many timed turns, about ten spans each, instead
+    /// of the firehose's (zero: the firehose's own).
+    timed: usize,
 }
 
 const CALM: Spec = Spec {
@@ -114,6 +121,7 @@ const CALM: Spec = Spec {
     paused: true,
     archived: 0,
     changed: (0, 0),
+    timed: 0,
 };
 
 impl Spec {
@@ -197,6 +205,10 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
     if spec.changed.0 > 0 {
         setup.source = Arc::new(Changed::new(spec.changed.0, spec.changed.1));
         setup.open = vec![ev_live::SessionKey::new("local", CHANGED)];
+    }
+    if spec.timed > 0 {
+        setup.source = Arc::new(Timed::new(spec.timed));
+        setup.open = vec![ev_live::SessionKey::new("local", TIMED)];
     }
     if spec.paused {
         firehose.pause_live();
@@ -1669,5 +1681,196 @@ fn changes_open_2000(run: &mut Run) {
             bench.settle(&mut |_| true);
         }
         run.note("files", 2000.0);
+    });
+}
+
+/// The session of the Timeline cases.
+const TIMED: &str = "71e000000000000000000000000000e7";
+
+/// A finished session of timed turns: each turn four calls, each a model
+/// call that asks for a tool and the tool's run, and a closing answer:
+/// ten spans a turn.
+struct Timed {
+    events: Vec<ev_protocol::Event>,
+}
+
+impl Timed {
+    fn new(turns: usize) -> Self {
+        use serde_json::json;
+        let base = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").expect("a time");
+        let at = |ms: i64| (base + chrono::Duration::milliseconds(ms)).to_rfc3339();
+        let mut lines = vec![json!({"seq": 1, "time": at(0), "type": "session",
+            "session": {"id": TIMED, "cwd": "/work", "title": "Run for a long time"}})];
+        let mut push = |ms: i64, kind: &str, body: serde_json::Value| {
+            let mut line = json!({"seq": lines.len() + 1, "time": at(ms), "type": kind});
+            line[kind.replace('.', "_")] = body;
+            lines.push(line);
+        };
+        let call = |start: i64, ms: i64| {
+            json!({"start": at(start), "duration_ms": ms, "first_output_ms": ms / 2,
+                "usage": {"input_tokens": 1000, "output_tokens": 50}})
+        };
+        let mut t = 0i64;
+        for turn in 0..turns {
+            let id = format!("t{turn}");
+            push(t, "turn.start", json!({"id": id}));
+            push(
+                t,
+                "message",
+                json!({"role": "user", "text": format!("step {turn}")}),
+            );
+            for n in 0..4 {
+                let call_id = format!("c{turn}-{n}");
+                let ms = 1500 + i64::try_from((turn * 7 + n * 3) % 11).unwrap_or(0) * 300;
+                push(
+                    t + ms,
+                    "message",
+                    json!({"role": "assistant", "call": call(t, ms), "tool_calls": [{
+                        "id": call_id, "name": "shell",
+                        "arguments": {"action": "run", "command": format!("cargo test {n}")}}]}),
+                );
+                t += ms;
+                let run = 800 + i64::try_from((turn + n) % 9).unwrap_or(0) * 400;
+                push(
+                    t + run,
+                    "message",
+                    json!({"role": "tool", "tool_call_id": call_id, "text": "ok",
+                        "run": {"start": at(t), "duration_ms": run}}),
+                );
+                t += run;
+            }
+            push(
+                t + 1200,
+                "message",
+                json!({"role": "assistant", "call": call(t, 1200), "text": "done"}),
+            );
+            t += 1200;
+            push(t, "turn.end", json!({"id": id, "status": "done"}));
+            t += 2000;
+        }
+        Self {
+            events: lines
+                .into_iter()
+                .map(|line| serde_json::from_value(line).expect("an event"))
+                .collect(),
+        }
+    }
+}
+
+impl ev_live::Source for Timed {
+    fn follow(
+        &self,
+        _: ev_live::SessionKey,
+        _: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        let mut signals = vec![ev_live::Signal::Connected];
+        signals.extend(
+            self.events
+                .iter()
+                .map(|e| ev_live::Signal::Event(Box::new(e.clone()))),
+        );
+        let live: ev_protocol::Event = serde_json::from_value(serde_json::json!({
+            "seq": 0, "time": "2026-10-18T10:00:00Z", "type": "live",
+            "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
+        .expect("a live frame");
+        signals.push(ev_live::Signal::Event(Box::new(live)));
+        Box::pin(async move {
+            let _ = out.send(ev_live::Batch::now(signals)).await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+}
+
+/// The Timeline view on screen shows its spans with every word drawn.
+fn timeline_ready(desk: &mut Desk) -> bool {
+    desk.shown_timeline_mut()
+        .is_some_and(|v| v.snapshot().spans > 0)
+        && desk.timeline_drawn()
+}
+
+/// Frames that each move the Timeline of 50,000 spans by `step`, over a
+/// path walked twice first so that its words are built.
+fn timeline_frames(run: &mut Run, step: fn(&mut crate::timeline::TimelineView, bool)) {
+    let spec = Spec {
+        sessions: 0,
+        follows: 0,
+        replay: 0,
+        timed: 5000,
+        ..CALM
+    };
+    with_shared(&LONG_TIMELINE, spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.desk().run(crate::keys::Action::ToggleSidebar);
+        bench.desk().open_timeline_view();
+        bench.nudge();
+        bench.settle(&mut timeline_ready);
+        if let Some(view) = bench.desk().shown_timeline_mut()
+            && !view.zoomed()
+        {
+            // a slice of about forty turns: a pan has room, a zoom too
+            view.zoom_about(120.0, 0.5);
+        }
+        bench.nudge();
+        let walk = |bench: &mut dyn Bench| {
+            for forth in [true, false] {
+                for _ in 0..STEPS / 2 {
+                    if let Some(view) = bench.desk().shown_timeline_mut() {
+                        step(view, forth);
+                    }
+                    bench.nudge();
+                    bench.frame();
+                }
+            }
+        };
+        walk(bench);
+        bench.settle(&mut timeline_ready);
+        walk(bench);
+        bench.settle(&mut timeline_ready);
+        let spans = bench
+            .desk()
+            .shown_timeline_mut()
+            .map_or(0, |v| v.snapshot().spans);
+        for forth in [true, false] {
+            for _ in 0..STEPS / 2 {
+                if let Some(view) = bench.desk().shown_timeline_mut() {
+                    step(view, forth);
+                }
+                bench.nudge();
+                bench.sample(run, &mut sums);
+            }
+        }
+        #[allow(clippy::cast_precision_loss)] // a count
+        run.note("spans", spans as f64);
+        finish(bench, run, &sums);
+    });
+}
+
+thread_local! {
+    static LONG_TIMELINE: std::cell::RefCell<Option<Box<dyn Bench>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `desk.timeline_pan_50k`: panning a zoomed slice of a timeline of
+/// 50,000 spans, a fiftieth of the window a frame.
+fn timeline_pan_50k(run: &mut Run) {
+    timeline_frames(run, |view, forth| {
+        view.pan(if forth { 0.02 } else { -0.02 });
+    });
+}
+
+/// `desk.timeline_zoom_50k`: zooming in and out of a slice of a timeline
+/// of 50,000 spans, five percent a frame about its middle.
+fn timeline_zoom_50k(run: &mut Run) {
+    timeline_frames(run, |view, forth| {
+        view.zoom_about(if forth { 1.05 } else { 1.0 / 1.05 }, 0.5);
     });
 }
