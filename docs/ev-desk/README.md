@@ -299,10 +299,10 @@ a `CADisplayLink` attached to the view (macOS 14+); drawables are acquired just
 before encoding. An idle clock draws the first request immediately. Live edge
 drags use resize transactions. Other external resizes wait for the clock,
 coalescing bursts to avoid blocking the window manager on its two drawables.
-Hidden or off-display views and absent clocks use transactional resize
-fallback, including pending resizes. Without a clock, ordinary follow-ups share
-one main-queue callback delayed by the refresh estimate, yielding to input and
-timers. It allocates a closure. A program's own `set_size` gets ordinary frames.
+Hidden/off-display views and absent clocks use transactional fallback, even for pending resizes.
+Without a clock, ordinary follow-ups share one callback delayed by the refresh
+estimate, yielding to input and timers. It allocates a closure. A program's own
+`set_size` gets ordinary frames.
 
 `gallery --latency --lead-ms=N --drawables=N` measures input to screen
 with wheel events, 120 a second (one at a random point of each 8.3 ms
