@@ -85,7 +85,6 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         Command::New => "Starting a session in this directory",
         Command::Fold | Command::Unfold => "Folding every turn",
         Command::Timeline => "The timeline",
-        Command::Changes => "Changes",
         Command::Voice => "Voice",
         Command::Fork => "The fork composer",
         Command::Rename => "Renaming a session",
@@ -98,6 +97,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         | Command::Help
         | Command::Files
         | Command::Archive
+        | Command::Changes
         | Command::Search => return None,
     })
 }
@@ -211,6 +211,7 @@ impl Desk {
                 (Command::Search, _) => then = Then::Run(Action::Search),
                 (Command::Files, _) => then = Then::ShowFiles,
                 (Command::Archive, _) => then = Then::Archive(key.clone()),
+                (Command::Changes, _) => then = Then::Run(Action::ToggleChanges),
                 // `Choose` and `Help` never reach here: the box handles them
                 _ => {}
             }

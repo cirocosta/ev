@@ -232,6 +232,10 @@ pub struct FeedPrepare {
     pub pictures: Arc<Pictures>,
     /// The session whose rows these are: its blobs are fetched by it.
     pub session: SessionKey,
+    /// Where the text goes when not in the reading column: this far in
+    /// from both edges of the surface, as wide as the rest (a diff in the
+    /// Changes view uses the window's width).
+    pub edge: Option<f32>,
 }
 
 impl FeedPrepare {
@@ -242,6 +246,15 @@ impl FeedPrepare {
             shapes,
             pictures: Arc::new(Pictures::none()),
             session: SessionKey::new("", ""),
+            edge: None,
+        }
+    }
+
+    /// The left edge and the width of the text on a surface `width` wide.
+    pub fn column(&self, width: f32) -> (f32, f32) {
+        match self.edge {
+            Some(edge) => (edge, (width - 2.0 * edge).max(120.0)),
+            None => column(width),
         }
     }
 }
@@ -279,7 +292,7 @@ pub struct Canvas<'a, 'b> {
 
 impl<'a, 'b> Canvas<'a, 'b> {
     pub fn new(p: &'a FeedPrepare, cx: &'a mut PrepareCx<'b>, row: &'a FeedRow) -> Self {
-        let (col_left, col_w) = column(cx.width);
+        let (col_left, col_w) = p.column(cx.width);
         let indent = indent_of(row);
         Self {
             st: p.styles,
@@ -643,7 +656,7 @@ impl Prepare for FeedPrepare {
 impl FeedPrepare {
     /// The height of the row's content, without the gap above it.
     fn estimate_content(&self, row: &FeedRow, width: f32) -> f32 {
-        let (_, col_w) = column(width);
+        let (_, col_w) = self.column(width);
         let w = (col_w - indent_of(row)).max(80.0);
         let st = &self.styles;
         // rows that do not fold show everything

@@ -235,7 +235,7 @@ impl Item {
             Target::Action(action) => {
                 let common = [
                     Action::Files,
-                    Action::Unbuilt("app.changes"),
+                    Action::ToggleChanges,
                     Action::NextNeeding,
                     Action::Settings,
                 ];

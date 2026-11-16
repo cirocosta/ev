@@ -35,6 +35,8 @@ pub enum Action {
     Settings,
     /// Show the session's Details view, or the conversation when it shows.
     ToggleDetails,
+    /// Open the session's Changes view, or show it; it never closes.
+    ToggleChanges,
     /// Home: the page that starts a session from a message.
     NewSession,
     /// The page that starts a session in a directory.
@@ -120,7 +122,7 @@ const COMMANDS: [(&str, Action); 34] = [
     ("app.quit", Action::Quit),
     ("app.settings", Action::Settings),
     ("app.next", Action::NextNeeding),
-    ("app.changes", Action::Unbuilt("app.changes")),
+    ("app.changes", Action::ToggleChanges),
     ("app.terminal", Action::OpenTerminal),
     ("app.new_terminal", Action::NewTerminal),
     ("app.inspector", Action::ToggleDetails),

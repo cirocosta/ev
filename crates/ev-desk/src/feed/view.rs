@@ -213,6 +213,7 @@ impl FeedTab {
             shapes: Arc::clone(&cx.shapes),
             pictures: Arc::clone(pictures),
             session: key.clone(),
+            edge: None,
         });
         let mut surface = Surface::new(Arc::clone(&prepare), &cx.pool);
         surface.set_rows(

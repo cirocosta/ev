@@ -104,8 +104,6 @@ fn minimize_asks_the_host_to_minimize_the_window() {
 fn a_command_whose_feature_is_not_built_says_so() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
-    rig.key(Key::char('c'), shift(), code::C);
-    assert_eq!(rig.desk().notice(), Some("Toggle Changes is not built yet"));
     rig.key(
         Key::Left,
         Modifiers::META | Modifiers::ALT | Modifiers::SHIFT,

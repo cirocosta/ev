@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod barrier;
+pub mod changes;
 pub mod listed;
 pub mod plan;
 pub mod rest;
@@ -512,6 +513,9 @@ pub struct Fixture {
     pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     /// Reasons for the uploads of an image of this name to fail.
     pub upload_refusals_named: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// The changes requests asked for, each waiting for
+    /// `Bus::answer_changes`.
+    pub changes: changes::Asks,
 }
 
 /// One file request the source received.
@@ -559,6 +563,7 @@ impl Fixture {
             upload_hold: Arc::default(),
             upload_refusals: Arc::default(),
             upload_refusals_named: Arc::default(),
+            changes: Arc::default(),
         }
     }
 }
@@ -745,6 +750,14 @@ impl ev_live::Source for Fixture {
         })
     }
 
+    /// A request for a session's changes waits until the test answers it.
+    fn changes(
+        &self,
+        session: SessionKey,
+    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_live::FileChange>, ev_live::RequestError>> {
+        changes::ask(&self.changes, &session)
+    }
+
     /// A listing waits until the test answers it.
     fn list_dir(
         &self,
@@ -870,6 +883,7 @@ pub struct Bus {
     pub upload_hold: Arc<std::sync::atomic::AtomicBool>,
     pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     pub upload_refusals_named: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    pub changes: changes::Asks,
 }
 
 impl Bus {
@@ -1189,6 +1203,7 @@ impl Rig {
             upload_hold: Arc::clone(&fixture.upload_hold),
             upload_refusals: Arc::clone(&fixture.upload_refusals),
             upload_refusals_named: Arc::clone(&fixture.upload_refusals_named),
+            changes: Arc::clone(&fixture.changes),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         if let Some(dir) = records {

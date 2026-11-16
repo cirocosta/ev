@@ -594,6 +594,8 @@ impl Desk {
             // a file is on screen, not the feed
         } else if !self.covered() && self.views.paint_term(cx) {
             // a terminal is on screen, not the feed
+        } else if !self.covered() && self.paint_changes(cx) {
+            // a Changes view is on screen, not the feed
         } else if self.conversation_shown()
             && let Some(tab) = self.tabs.active_tab_mut()
         {
@@ -718,7 +720,7 @@ impl Desk {
             (true, _) => Some("sidebar-rows"),
             (false, true) => Some("feed-rows"),
             (false, false) if archives => Some("archives-rows"),
-            (false, false) => None,
+            (false, false) => self.changes_rows_wait().then_some("changes-rows"),
         }
     }
 }

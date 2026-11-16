@@ -386,6 +386,7 @@ impl Desk {
             Action::NewSession => self.open_home(),
             Action::NewDirectory => self.open_directory_page(),
             Action::ToggleDetails => self.toggle_details(),
+            Action::ToggleChanges => self.open_changes_view(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
             Action::Minimize => self.minimize = true,
@@ -660,6 +661,8 @@ impl Desk {
                 Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, ticket, answer),
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
+                Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
+                Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;

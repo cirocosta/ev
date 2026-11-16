@@ -358,6 +358,8 @@ pub struct Desk {
     /// A call of the Details view that was clicked: the row to show once
     /// the conversation's feed is declared.
     pub(crate) pending_jump: Option<(SessionKey, u64)>,
+    /// How many answers of Changes views were taken (a test's barrier).
+    pub(crate) changes_consumed: u64,
     /// A line the status bar shows for a few seconds: what a click could
     /// not do yet.
     pub(crate) notice: Option<Notice>,
@@ -613,6 +615,7 @@ impl Desk {
             restore_focus: false,
             restore_to: None,
             pending_jump: None,
+            changes_consumed: 0,
             notice: None,
             preview: None,
             preview_frame: crate::preview::Placed::default(),
@@ -1586,6 +1589,7 @@ impl App for Desk {
         note(self.details.values().any(|d| d.memory.stale()), "memory");
         note(self.file_wants_frame(), "file");
         note(self.views.terms_want_frame(), "terminal");
+        note(self.changes_want_frame(), "changes");
         note(self.draft_wants_frame(), "draft");
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {

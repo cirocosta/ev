@@ -147,6 +147,11 @@ pub enum Mail {
     /// A machine's providers, for Home's model picker to tell which can
     /// run a turn: the machine, the providers or why there are none.
     Credentials(String, Result<Arc<ev_live::Providers>, String>),
+    /// The net diff a Changes view asked for: the view's serial and the
+    /// answer, with the ticket it is for.
+    ChangesNet(u64, ev_live::NetAnswer),
+    /// The steps a Changes view asked for.
+    ChangesSteps(u64, ev_live::StepsAnswer),
 }
 
 /// Mail for the UI thread, from any thread.

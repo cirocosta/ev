@@ -19,6 +19,8 @@ pub use attach_ops::Step;
 pub use attach_ops::checked_on;
 #[cfg(target_os = "macos")]
 pub mod auto;
+pub mod changes;
+mod changes_ops;
 pub mod chrome;
 pub mod cli;
 mod details_ops;

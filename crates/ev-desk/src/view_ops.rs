@@ -39,7 +39,7 @@ impl Desk {
             .unwrap_or_else(|| Arc::clone(&session.id))
     }
 
-    fn push_view(&mut self, owner: &SessionKey, body: Body) -> u64 {
+    pub(crate) fn push_view(&mut self, owner: &SessionKey, body: Body) -> u64 {
         let serial = self.views.next_serial();
         self.views.list.push(View {
             serial,
@@ -123,7 +123,7 @@ impl Desk {
         match kind {
             Body::File(_) => return self.show_file(serial),
             Body::Terminal(_) => return self.show_terminal(serial),
-            Body::Files(_) | Body::Details | Body::Prompt(_) => {}
+            Body::Files(_) | Body::Details | Body::Prompt(_) | Body::Changes(_) => {}
         }
         self.settings_open = false;
         self.drop_start();
@@ -215,7 +215,12 @@ impl Desk {
         let bound: Vec<u64> = self
             .views
             .of(session)
-            .filter(|view| matches!(view.body, Body::Details | Body::Prompt(_)))
+            .filter(|view| {
+                matches!(
+                    view.body,
+                    Body::Details | Body::Prompt(_) | Body::Changes(_)
+                )
+            })
             .map(|view| view.serial)
             .collect();
         for serial in bound {
@@ -232,6 +237,7 @@ impl Desk {
             Some(Body::Files(_)) => self.files_page(ui, serial),
             Some(Body::Details) => self.details_page(ui, serial),
             Some(Body::Prompt(_)) => self.prompt_page(ui, serial),
+            Some(Body::Changes(_)) => self.changes_page(ui, serial),
             _ => {}
         }
     }
@@ -240,7 +246,10 @@ impl Desk {
     pub(crate) fn retain_views(&self, ui: &mut Ui) {
         for view in self.views.iter() {
             if self.views.shown != Some(view.serial)
-                && matches!(view.body, Body::Files(_) | Body::Details | Body::Prompt(_))
+                && matches!(
+                    view.body,
+                    Body::Files(_) | Body::Details | Body::Prompt(_) | Body::Changes(_)
+                )
             {
                 ui.retain_scope(Id::new("view").with(view.serial));
             }
@@ -368,6 +377,11 @@ impl Desk {
                 enabled,
             },
             Item {
+                label: "Changes",
+                key: key("app.changes"),
+                enabled,
+            },
+            Item {
                 label: "Terminal",
                 key: key("app.terminal"),
                 enabled,
@@ -396,6 +410,7 @@ impl Desk {
         match pick {
             0 => self.open_files_view(),
             1 => self.open_details_view(),
+            2 => self.open_changes_view(),
             _ => self.open_terminal(),
         }
     }
@@ -425,7 +440,16 @@ impl Desk {
                     }
                     self.push_view(&session, Body::Details)
                 }
-                "details" => continue,
+                // a Changes tab comes back with its conversation's, on its
+                // first file, as a new one opens
+                "changes" if self.tabs.find(&session).is_some() => {
+                    if self.views.find_changes(&session).is_some() {
+                        continue;
+                    }
+                    let body = self.new_changes(&session);
+                    self.push_view(&session, body)
+                }
+                "details" | "changes" => continue,
                 _ => {
                     self.unknown_views.push(record);
                     continue;
@@ -453,6 +477,7 @@ impl Desk {
                 let (session, kind, root) = match &view.body {
                     Body::Files(files) => (&files.session, "files", files.root.to_string()),
                     Body::Details => (&view.owner, "details", String::new()),
+                    Body::Changes(_) => (&view.owner, "changes", String::new()),
                     _ => return None,
                 };
                 Some(OpenView {
