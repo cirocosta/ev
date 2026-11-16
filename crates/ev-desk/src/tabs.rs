@@ -124,6 +124,20 @@ impl<T> Tabs<T> {
         self.tabs.iter().position(|tab| tab.key == *key)
     }
 
+    /// Resolves a stable runtime serial at the point of use.
+    pub fn find_serial(&self, serial: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.serial == serial)
+    }
+
+    /// The application's focused-owner compatibility projection.
+    pub(crate) fn derive_active(&mut self, active: Option<usize>) {
+        if let Some(at) = active {
+            self.activate(at);
+        } else {
+            self.active = None;
+        }
+    }
+
     /// The sessions closed lately, newest last.
     pub fn closed(&self) -> impl Iterator<Item = &SessionKey> {
         self.closed.iter()

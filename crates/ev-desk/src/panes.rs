@@ -114,6 +114,28 @@ impl Arrangement {
             .map(|pane| pane.id)
     }
 
+    /// Registers a newly owned resource without changing command focus.
+    pub fn insert_after(
+        &mut self,
+        target: PaneId,
+        resource: Resource,
+        after: Option<Resource>,
+    ) -> bool {
+        let Some(at) = self.index(target) else {
+            return false;
+        };
+        if self.placement(resource).is_some() {
+            return false;
+        }
+        let pane = &mut self.panes[at];
+        let position = after
+            .and_then(|after| pane.tabs.iter().position(|tab| *tab == after))
+            .map_or(pane.tabs.len(), |at| at + 1);
+        pane.tabs.insert(position, resource);
+        pane.selected = pane.selected.or(Some(resource));
+        true
+    }
+
     /// Selected resources in all panes, including panes outside the viewport.
     pub fn selected(&self) -> impl Iterator<Item = Resource> + '_ {
         self.panes.iter().filter_map(|pane| pane.selected)
@@ -134,6 +156,18 @@ impl Arrangement {
         let at = self.index(id).expect("placed pane");
         self.panes[at].selected = Some(resource);
         self.command = id;
+        true
+    }
+
+    /// Changes a pane's selection without taking command focus.
+    pub fn select_in(&mut self, pane: PaneId, resource: Resource) -> bool {
+        let Some(at) = self.index(pane) else {
+            return false;
+        };
+        if !self.panes[at].tabs.contains(&resource) {
+            return false;
+        }
+        self.panes[at].selected = Some(resource);
         true
     }
 

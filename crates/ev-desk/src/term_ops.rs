@@ -10,7 +10,7 @@ use crate::app::Desk;
 impl Desk {
     /// The session a new terminal belongs to: the one on screen.
     fn terminal_owner(&mut self) -> Option<SessionKey> {
-        let owner = self.tabs.active_tab().map(|tab| tab.key.clone());
+        let owner = self.active_key().cloned();
         if owner.is_none() {
             self.notify(
                 "No session open: open a session first, a terminal starts in its column".to_owned(),
@@ -74,17 +74,12 @@ impl Desk {
     /// Shows the terminal tab `serial` over its session and gives it the
     /// keyboard.
     pub fn show_terminal(&mut self, serial: u64) {
-        let Some(session) = self.views.term(serial).map(|tab| tab.session.clone()) else {
+        let Some(_) = self.views.term(serial) else {
             return;
         };
-        // its session is the tab under it; the bookkeeping of a changed
-        // tab (history, header) runs for it, and then the terminal covers
-        if self.tabs.active_tab().map(|tab| &tab.key) != Some(&session) {
-            self.open_session(&session);
-        }
         self.set_settings_open(false);
         self.drop_start();
-        // one page covers the session: a terminal replaces a file
+        self.select_resource(crate::panes::Resource::View(serial));
         self.views.show_term(serial);
         // the focus is saved with the tabs, also when the session was
         // already the one on screen
@@ -97,7 +92,10 @@ impl Desk {
     /// ends in the background.
     pub fn close_terminal(&mut self, serial: u64) {
         // a refused close leaves the tab, with the reason on its line
-        let _ = self.views.close_term(serial);
+        let owner = self.views.get(serial).map(|view| view.owner.clone());
+        if self.views.close_term(serial).is_ok() {
+            self.forget_view(serial, owner.as_ref());
+        }
         self.leave_closed_terminal();
         self.terminals_changed();
         self.sync_watches();
@@ -109,7 +107,8 @@ impl Desk {
     /// any shown view does.
     fn leave_closed_terminal(&mut self) {
         if self.views.take_left_shown() && !self.tabs.is_empty() {
-            self.show_owner(None);
+            self.reconcile_panes();
+            self.focus_selected();
         }
     }
 
@@ -162,6 +161,7 @@ impl Desk {
 
     /// The terminals changed in a way the records keep.
     pub(crate) fn terminals_changed(&mut self) {
+        self.reconcile_panes();
         self.tabs_dirty = true;
         self.again = true;
     }

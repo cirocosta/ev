@@ -75,6 +75,9 @@ pub struct TermTab {
 }
 
 impl TermTab {
+    pub(crate) fn request_focus(&mut self) {
+        self.focus = true;
+    }
     /// The title of the strip: the program's, or the directory's name.
     pub fn label(&self) -> &str {
         &self.snap.title
@@ -240,8 +243,7 @@ impl Views {
     /// Shows the terminal `serial` and gives its grid the keyboard.
     pub fn show_term(&mut self, serial: u64) {
         if let Some(tab) = self.term_mut(serial) {
-            tab.focus = true;
-            self.shown = Some(serial);
+            tab.request_focus();
         }
     }
 
