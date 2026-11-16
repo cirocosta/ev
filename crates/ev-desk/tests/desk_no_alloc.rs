@@ -439,6 +439,27 @@ fn details_open() -> Rig {
     rig
 }
 
+/// The machine page of `alpha` between polls: its host rows with their
+/// four charts drawn, its memory listed.
+fn machine_page() -> Rig {
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
+    let mut rig = warmed(rig);
+    bus.host.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.desk().open_machine_page("alpha");
+    rig.nudge();
+    rig.settle("the first poll is in", |desk| {
+        desk.machine_page_polls() >= 1
+    });
+    rig.settle("the page's memory is listed", |desk| desk.memory_listed());
+    rig.pump();
+    let quads = rig.desk().machine_chart_quads();
+    assert!(
+        quads.iter().all(|n| *n > 0),
+        "the charts are drawn: {quads:?}"
+    );
+    rig
+}
+
 /// The Details view with its memory panel listed: a dozen facts of the
 /// session that wrap, with a code span, as the store lists them.
 fn details_memory() -> Rig {
@@ -867,6 +888,7 @@ states! {
     attachment_chips_allocate_nothing => chips();
     the_details_tab_with_sections_open_allocates_nothing => details_open();
     the_details_memory_panel_with_facts_allocates_nothing => details_memory();
+    an_idle_machine_page_allocates_nothing => machine_page();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     an_open_idle_file_tab_allocates_nothing => file_tab_open();
     a_file_tabs_find_bar_allocates_nothing => file_find_bar();

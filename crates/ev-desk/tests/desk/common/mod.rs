@@ -500,6 +500,9 @@ pub struct Fixture {
     pub children: std::collections::HashMap<String, Vec<ev_protocol::Event>>,
     /// The text of every fact the memory store kept.
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The server reports its machine's host to a machine page's poll;
+    /// unset, the poll is refused, as by a source that has no servers.
+    pub host: Arc<std::sync::atomic::AtomicBool>,
     /// The folder listings asked for, each waiting for `Bus::answer_dir`.
     pub dirs: Dirs,
     /// The file reads and saves asked for, each waiting for
@@ -558,6 +561,7 @@ impl Fixture {
             blobs: Arc::default(),
             children: std::collections::HashMap::new(),
             facts: Arc::default(),
+            host: Arc::default(),
             dirs: Arc::default(),
             files: Arc::default(),
             uploaded: Arc::default(),
@@ -682,6 +686,37 @@ impl ev_live::Source for Fixture {
                 height: 0,
             })
         })
+    }
+
+    /// The machine's host while `host` is set; refused otherwise.
+    fn info(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_client::Info, ev_live::RequestError>> {
+        let host = self.host.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if !host {
+                return Err(ev_live::RequestError::new(
+                    "this source has no server information",
+                ));
+            }
+            let info = serde_json::json!({
+                "api": ev_protocol::API, "name": "alpha", "build": "2026.11.1",
+                "defaults": {}, "sessions_directory": "/tmp/ev",
+                "host": {"os": "macos", "arch": "arm64", "cpus": 8, "load1": 2.5,
+                    "mem_total": 16u64 << 30, "mem_available": 4u64 << 30,
+                    "uptime": 90_000, "shells": 1,
+                    "disk": {"path": "/", "total": 100u64 << 30, "available": 25u64 << 30}},
+            });
+            Ok(serde_json::from_value(info).expect("an info"))
+        })
+    }
+
+    fn machine_report(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_client::MachineReport, ev_live::RequestError>> {
+        Box::pin(async { Ok(ev_client::MachineReport::default()) })
     }
 
     /// A fact added is kept as written; it waits while commands are held
@@ -886,6 +921,8 @@ pub struct Bus {
     pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     pub upload_refusals_named: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     pub changes: changes::Asks,
+    /// See `Fixture::host`.
+    pub host: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Bus {
@@ -1198,6 +1235,7 @@ impl Rig {
             later: Arc::clone(&fixture.later),
             blobs: Arc::clone(&fixture.blobs),
             facts: Arc::clone(&fixture.facts),
+            host: Arc::clone(&fixture.host),
             dirs: Arc::clone(&fixture.dirs),
             files: Arc::clone(&fixture.files),
             uploaded: Arc::clone(&fixture.uploaded),

@@ -38,10 +38,15 @@ fn the_machine_page_is_a_page_of_the_shell() {
     rig.desk().open_machine_page("alpha");
     rig.nudge();
     rig.settle("the page's memory is listed", |desk| desk.memory_listed());
+    rig.settle("the host is polled", |desk| desk.machine_page_polls() >= 1);
     rig.pump();
     let title = node(&rig, Role::Label, "alpha");
     let back = node(&rig, Role::Button, "Back to app");
-    let heading = node(&rig, Role::Label, "Memory");
+    // the system under the title closes the title's block; the host's
+    // section is the first
+    let system = node(&rig, Role::Label, "macos/arm64 \u{b7} up 1d 1h");
+    let heading = node(&rig, Role::Label, "Host");
+    let memory = node(&rig, Role::Label, "Memory");
     let help = node(&rig, Role::Label, MEMORY_HELP);
     let mut off = Vec::new();
     // the strip is 36: the title 48 under it, nothing between
@@ -51,12 +56,16 @@ fn the_machine_page_is_a_page_of_the_shell() {
     if (back.y + back.h / 2.0 - (title.y + title.h / 2.0)).abs() > 0.51 {
         off.push(format!("Back to app {back:?} beside {title:?}"));
     }
-    // one text edge; the section 24 under the title's block
-    if !near(heading.x, title.x) || !near(help.x, title.x) {
-        off.push(format!("edges {title:?} {heading:?} {help:?}"));
+    // one text edge; the first section 24 under the title's block
+    let edges = [system.x, heading.x, memory.x, help.x];
+    if edges.iter().any(|x| !near(*x, title.x)) {
+        off.push(format!("edges {title:?} {edges:?}"));
     }
-    if !near(heading.y - (title.y + title.h), 24.0) {
-        off.push(format!("section {heading:?} under {title:?}"));
+    if !near(system.y - (title.y + title.h), 4.0) {
+        off.push(format!("system {system:?} under {title:?}"));
+    }
+    if !near(heading.y - (system.y + system.h), 24.0) {
+        off.push(format!("section {heading:?} under {system:?}"));
     }
     // Back to app ends on the column's box, a chrome bleed past the words
     let column = title.x - 8.0 + 640.0 + 2.0 * 8.0;

@@ -64,6 +64,7 @@ impl Listed {
             upload_refusals: Arc::clone(&f.upload_refusals),
             upload_refusals_named: Arc::clone(&f.upload_refusals_named),
             changes: Arc::clone(&f.changes),
+            host: Arc::clone(&f.host),
         }
     }
 }

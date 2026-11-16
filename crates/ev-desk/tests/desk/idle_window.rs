@@ -332,6 +332,29 @@ fn the_memory_panel_rests_and_its_forgot_line_is_a_timer() {
     assert!(common::views::tree_node(&rig, &line).is_none(), "it went");
 }
 
+/// A machine page between polls asks for no frame, and a poll's arrival
+/// draws one.
+#[test]
+fn a_machine_page_between_polls_rests_and_a_poll_draws_one_frame() {
+    use crate::memory_rig::{self, Store};
+    let (mut rig, server) = memory_rig::rig(Store::default());
+    rig.desk().open_machine_page("alpha");
+    rig.nudge();
+    rig.settle("the first poll is in", |desk| {
+        desk.machine_page_polls() >= 1
+    });
+    pointer_away(&mut rig);
+    assert_rests(&mut rig, "a machine page between polls");
+    let before = rig.frames();
+    let polls = server.polls();
+    rig.desk().refresh_machine_page();
+    rig.settle("the next poll is in", |desk| desk.machine_page_polls() >= 2);
+    assert!(server.polls() > polls);
+    assert_rests(&mut rig, "after the poll");
+    let drawn = rig.frames() - before;
+    assert_eq!(drawn, 1, "the poll's arrival drew {drawn} frames");
+}
+
 /// A Changes tab rests: its list and a diff shown, nothing arriving.
 #[test]
 fn a_changes_tab_rests() {

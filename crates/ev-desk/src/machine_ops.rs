@@ -25,11 +25,7 @@ impl Desk {
         self.close_archives();
         self.close_project_page();
         self.settings_open = false;
-        self.machine_page = Some(MachinePage {
-            machine: machine.into(),
-            memory: crate::chrome::memory::Panel::default(),
-            scrolled: false,
-        });
+        self.machine_page = Some(MachinePage::new(machine));
         self.again = true;
     }
 
@@ -60,12 +56,80 @@ impl Desk {
             let scope = MemoryScope::Machine(Arc::clone(&page.machine));
             page.memory.show_scope(hub, &scope);
             page.memory.sync();
+            // the poll runs while the page shows, and ends with it
+            let watch = page
+                .watch
+                .get_or_insert_with(|| hub.watch_machine(&page.machine));
+            let slot = watch.slot();
+            if slot.generation() != page.taken {
+                let (health, generation) = slot.load_with_generation();
+                page.health = health;
+                page.taken = generation;
+            }
         }
     }
 
     /// Whether the page's memory has rows it has not shown.
     pub(crate) fn machine_page_wants_frame(&self) -> bool {
-        self.machine_page.as_ref().is_some_and(|p| p.memory.stale())
+        self.machine_page.as_ref().is_some_and(|p| {
+            p.memory.stale()
+                || p.watch
+                    .as_ref()
+                    .is_some_and(|w| w.slot().generation() != p.taken)
+        })
+    }
+
+    /// Whether the machine page polls its machine: a test waits on it.
+    pub fn machine_page_polls(&self) -> u64 {
+        self.machine_page.as_ref().map_or(0, |p| p.health.polls)
+    }
+
+    /// Asks the machine page's server again now.
+    pub fn refresh_machine_page(&mut self) {
+        if let Some(watch) = self.machine_page.as_ref().and_then(|p| p.watch.as_ref()) {
+            watch.refresh();
+        }
+    }
+
+    /// The quads each chart of the machine page was last drawn with:
+    /// load, memory, disk, sessions.
+    pub fn machine_chart_quads(&self) -> [usize; 4] {
+        let mut out = [0; 4];
+        if let Some(page) = &self.machine_page {
+            for (n, view) in out.iter_mut().zip(&page.charts) {
+                *n = view.line.quads();
+            }
+        }
+        out
+    }
+
+    /// Draws the charts of the machine page's host rows over their nodes,
+    /// clipped to the page's scroll. A chart lays its quads again only
+    /// for a new sample, a new box or a new scale.
+    pub(crate) fn paint_machine_charts(&mut self, cx: &mut ev_ui::PaintCx) {
+        use ev_draw::geom::{Point, Size};
+        let Some(page) = self.machine_page.as_mut() else {
+            return;
+        };
+        let health = Arc::clone(&page.health);
+        let clip = page.clip.and_then(|id| cx.rect(id));
+        let scale = cx.scale().0;
+        let charts = [&health.load, &health.memory, &health.disk, &health.sessions];
+        let mut slot = None;
+        for (chart, view) in charts.into_iter().zip(&mut page.charts) {
+            let Some(rect) = view.node.and_then(|id| cx.rect(id)) else {
+                continue;
+            };
+            let size = Size::new(rect.w, rect.h);
+            view.line
+                .update((chart.rev, &chart.points), size, machine::STROKE, scale);
+            let slot = *slot.get_or_insert_with(|| {
+                let at = ev_draw::frame::Slot::new(Point::default(), clip.unwrap_or_default(), 1.0);
+                cx.frame().slot(at)
+            });
+            let ink = ev_draw::color::Paint::indexed(crate::theme::role::TEXT_2);
+            view.line.paint(cx.frame(), slot, (rect.x, rect.y), ink);
+        }
     }
 
     /// Declares the page in the main column.
@@ -83,6 +147,7 @@ impl Desk {
         if let Some((from, area)) = out.marks {
             self.mark_clips.push((from, usize::MAX, area));
         }
+        page.clip = out.clip;
         let owner = Owner::Machine(Arc::clone(&page.machine));
         if let Some(send) = out.memory.take() {
             self.memory_send(&owner, send);

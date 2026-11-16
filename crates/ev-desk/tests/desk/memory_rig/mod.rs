@@ -48,6 +48,10 @@ pub struct Store {
     /// The session is filed under the catalog's project [`PROJECT_ID`]
     /// and works in [`PROJECT`].
     pub filed: bool,
+    /// How many polls of the machine's host were asked.
+    pub polls: usize,
+    /// The machine's polls fail.
+    pub machine_down: bool,
 }
 
 /// The catalog's project, by id and name.
@@ -70,6 +74,11 @@ impl Server {
     /// The next write fails with `error`.
     pub fn fail_next(&self, error: RequestError) {
         self.store.lock().expect("store").refusals.push_back(error);
+    }
+
+    /// How many polls of the machine's host were asked.
+    pub fn polls(&self) -> usize {
+        self.store.lock().expect("store").polls
     }
 
     pub fn writes(&self) -> Vec<MemoryRequest> {
@@ -235,6 +244,40 @@ impl Source for Scripted {
         machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::Models, RequestError>> {
         self.fixture.models(machine)
+    }
+
+    /// The machine's host: a load that rises by one with each poll.
+    fn info(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_client::Info, RequestError>> {
+        let (polls, down) = {
+            let mut store = self.server.store.lock().expect("store");
+            store.polls += 1;
+            (store.polls, store.machine_down)
+        };
+        Box::pin(async move {
+            if down {
+                return Err(RequestError::new("connection refused"));
+            }
+            let load = 1.0 + f64::from(u32::try_from(polls).unwrap_or(0));
+            let info = serde_json::json!({
+                "api": ev_protocol::API, "name": "alpha", "build": "2026.11.1",
+                "defaults": {}, "sessions_directory": "/tmp/ev",
+                "host": {"os": "macos", "arch": "arm64", "cpus": 8, "load1": load,
+                    "mem_total": 16u64 << 30, "mem_available": 4u64 << 30,
+                    "uptime": 90_000, "shells": 1,
+                    "disk": {"path": "/", "total": 100u64 << 30, "available": 25u64 << 30}},
+            });
+            Ok(serde_json::from_value(info).expect("an info"))
+        })
+    }
+
+    fn machine_report(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_client::MachineReport, RequestError>> {
+        Box::pin(async { Ok(ev_client::MachineReport::default()) })
     }
 
     /// The catalog holds the one project.
