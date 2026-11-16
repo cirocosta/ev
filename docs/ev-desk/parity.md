@@ -115,20 +115,20 @@ capture and rows that meet the rule above.
 | Area | Rows | Implemented | Model only | In progress | Missing | Tested | Interaction-tested | Captured | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Feed](parity-feed.md) | 118 | 90 | 8 | 4 | 16 | 102 | 15 | 44 | 1 |
-| [Composer](parity-composer.md) | 72 | 47 | 2 | 7 | 16 | 53 | 47 | 21 | 0 |
+| [Composer](parity-composer.md) | 72 | 47 | 2 | 8 | 15 | 53 | 47 | 21 | 0 |
 | [Workspace](parity-workspace.md) | 88 | 43 | 7 | 21 | 17 | 61 | 18 | 13 | 0 |
-| [Commands](parity-commands.md) | 79 | 61 | 0 | 4 | 14 | 65 | 46 | 24 | 0 |
+| [Commands](parity-commands.md) | 79 | 62 | 0 | 4 | 13 | 66 | 47 | 25 | 0 |
 | [Documents](parity-documents.md) | 70 | 49 | 1 | 5 | 15 | 55 | 23 | 7 | 0 |
-| Panels (four pages, below) | 261 | 86 | 8 | 24 | 143 | 106 | 88 | 41 | 0 |
+| Panels (four pages, below) | 261 | 88 | 8 | 25 | 140 | 109 | 91 | 44 | 0 |
 | [Launch](parity-launch.md) | 63 | 46 | 3 | 1 | 13 | 48 | 3 | 0 | 0 |
-| Total | 751 | 422 | 29 | 66 | 234 | 490 | 240 | 150 | 1 |
+| Total | 751 | 425 | 29 | 68 | 229 | 494 | 244 | 154 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
 
 | Page | Rows | Implemented | Model only | In progress | Missing | Tested |
 | --- | --- | --- | --- | --- | --- | --- |
-| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 49 | 0 | 16 | 35 | 61 |
+| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 51 | 0 | 17 | 32 | 64 |
 | [Terminal](parity-terminal.md) | 42 | 19 | 0 | 6 | 17 | 22 |
 | [Planning and forks](parity-planning.md): Plan mode, goals, separators, forks | 66 | 18 | 7 | 2 | 39 | 22 |
 | [Canvas and dictation](parity-canvas.md) | 53 | 0 | 1 | 0 | 52 | 1 |

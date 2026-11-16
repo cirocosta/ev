@@ -1875,6 +1875,24 @@ static SHOTS: [Shot; 261] = [
         Pose::MachineMemory(MemoryScene::UndoUnverified),
         NARROW,
     ),
+    shot(
+        "341-timeline-dense-overview-light",
+        TIMED_DENSE,
+        false,
+        Pose::Timeline(TimelinePose::Dense),
+    ),
+    shot(
+        "342-timeline-dense-overview-dark",
+        TIMED_DENSE,
+        true,
+        Pose::Timeline(TimelinePose::Dense),
+    ),
+    shot(
+        "343-timeline-dense-zoom-light",
+        TIMED_DENSE,
+        false,
+        Pose::Timeline(TimelinePose::DenseZoom),
+    ),
     sized(
         "195-home-empty-light",
         CALM,
@@ -1944,24 +1962,6 @@ static SHOTS: [Shot; 261] = [
         false,
         Pose::Home(HomeScene::Empty),
         NARROW,
-    ),
-    shot(
-        "341-timeline-dense-overview-light",
-        TIMED_DENSE,
-        false,
-        Pose::Timeline(TimelinePose::Dense),
-    ),
-    shot(
-        "342-timeline-dense-overview-dark",
-        TIMED_DENSE,
-        true,
-        Pose::Timeline(TimelinePose::Dense),
-    ),
-    shot(
-        "343-timeline-dense-zoom-light",
-        TIMED_DENSE,
-        false,
-        Pose::Timeline(TimelinePose::DenseZoom),
     ),
 ];
 

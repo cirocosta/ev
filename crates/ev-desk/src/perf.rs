@@ -2062,7 +2062,6 @@ fn preview_edit_200k(run: &mut Run) {
         }
         #[allow(clippy::cast_precision_loss)] // a byte count
         run.note("bytes", text.len() as f64);
-        finish(bench, run, &sums);
     });
 }
 
