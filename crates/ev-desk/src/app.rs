@@ -254,6 +254,9 @@ pub struct Desk {
     /// The icons of controls that float (the jump button, the find bar):
     /// they draw in their float's layer (`App::paint_float`).
     pub(crate) float_marks: crate::icons::FloatMarks,
+    /// The feed's rectangle in the frame on screen, while the
+    /// conversation shows: where the find bar floats.
+    pub(crate) find_area: Option<ev_draw::geom::Rect>,
     /// What the reader did in the toolbar this frame.
     pub(crate) toolbar_acts: Vec<Act>,
     /// The tabs visited, for Back and Forward.
@@ -553,6 +556,7 @@ impl Desk {
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
             float_marks: crate::icons::FloatMarks::with_capacity(8),
+            find_area: None,
             toolbar_acts: Vec::with_capacity(4),
             history: History::default(),
             ever_opened: false,

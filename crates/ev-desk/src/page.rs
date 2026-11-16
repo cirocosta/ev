@@ -115,6 +115,7 @@ impl Desk {
         self.mark_clips.clear();
         self.float_marks.clear();
         self.draft_frames += 1;
+        self.find_bar(ui);
         let column = Style::column().grow();
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
@@ -415,7 +416,6 @@ impl Desk {
         let (mut click, mut jump, mut copy) = (None, false, None);
         let mut shell_copy = None;
         let mut keys = FeedKeys::default();
-        let mut find = search_bar::Outcome::default();
         let focus_feed = std::mem::take(&mut self.focus_feed);
         if let Some(tab) = self.tabs.active_tab_mut() {
             let below = tab.data.end_below();
@@ -476,15 +476,9 @@ impl Desk {
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
-                // the find bar floats over the feed; the composer stays
-                if let Some(search) = tab.data.search() {
-                    let area = ui.rect(Id::new("feed"));
-                    find = search_bar::bar(ui, &self.styles, search, &mut self.float_marks, area);
-                }
+                // where the find bar floats in the next frame
+                self.find_area = ui.rect(Id::new("feed"));
             });
-        }
-        if find != search_bar::Outcome::default() {
-            self.search_outcome(find, ui);
         }
         if let Some(text) = copy {
             ui.clipboard_set(&text);
@@ -502,6 +496,37 @@ impl Desk {
         self.take_edit_key(ui);
         self.draft_page(ui);
         self.composer_page(ui);
+    }
+
+    /// The find bar of the active conversation, over the feed as the
+    /// frame on screen laid it out. It is the first float declared:
+    /// floats stack in the order they are declared, so every menu and
+    /// panel the window opens draws above it and takes the pointer first.
+    fn find_bar(&mut self, ui: &mut Ui) {
+        let area = self.find_area.take();
+        if !self.conversation_shown() {
+            return;
+        }
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let Some(search) = tab.data.search() else {
+            return;
+        };
+        let Some(area) = area else {
+            // the feed shows from this frame on: the bar from the next
+            ui.request_frame();
+            return;
+        };
+        // the tab's scope: the field's state belongs to its session
+        let mut out = search_bar::Outcome::default();
+        let (styles, marks) = (&self.styles, &mut self.float_marks);
+        ui.scope(Id::new("find").with(tab.serial), |ui| {
+            out = search_bar::bar(ui, styles, search, marks, area);
+        });
+        if out != search_bar::Outcome::default() {
+            self.search_outcome(out, ui);
+        }
     }
 
     /// The composer of the active tab, declared in the tab's scope so its

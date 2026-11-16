@@ -333,3 +333,45 @@ fn cmd_f_while_the_bar_shows_keeps_one_bar_and_selects_the_query() {
         .to_owned();
     assert_eq!(text, "two");
 }
+
+#[test]
+fn a_menu_opened_while_the_bar_shows_draws_above_it_and_takes_the_click() {
+    let mut rig = Rig::with_journal(&journal(&[("one needle", "two needle")]));
+    search_for(&mut rig, "needle");
+    rig.click_label("Open view");
+    let files = node(&rig, Role::MenuItem, "Files").expect("the view menu");
+    let field = find_field(&rig).expect("the bar");
+    let bar = Rect::new(field.x - 4.0, field.y - 4.0, 400.0, field.h + 8.0);
+    assert!(
+        files.y < bar.y + bar.h && files.x + files.w > bar.x,
+        "the menu's first row {files:?} overlaps the bar {bar:?}"
+    );
+    // the frame draws the layers in order: the menu's shadow (its surface)
+    // comes after the bar's
+    let shadows: Vec<f32> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter(|(i, _)| i.blur() > 0.0)
+        .map(|(i, _)| i.rect().h)
+        .collect();
+    let bar_at = shadows
+        .iter()
+        .position(|h| near(*h, bar.h))
+        .expect("the bar's");
+    let menu_at = shadows
+        .iter()
+        .position(|h| *h > bar.h + 1.0)
+        .expect("the menu's");
+    assert!(menu_at > bar_at, "the menu over the bar: {shadows:?}");
+    // a click where the two overlap is the menu's
+    let x = files.x.max(bar.x) + 4.0;
+    let y = files.y + 4.0;
+    rig.click(x, y);
+    assert!(
+        rig.desk().views().shown.is_some(),
+        "the click opened Files, not the bar"
+    );
+}

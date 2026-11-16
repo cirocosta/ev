@@ -121,17 +121,17 @@ pub fn editor_icons(editor: &ev_edit::editor::Editor, marks: &mut FloatMarks) {
 }
 
 /// Declares the bar as a float at the top right of `area` (the feed's
-/// rectangle on screen; `None` before it has one). Its icons go to
-/// `marks`, which paint in the float's layer.
+/// rectangle on screen), 8 inside its top and right edges. Its icons go
+/// to `marks`, which paint in the float's layer.
 pub fn bar(
     ui: &mut Ui,
     styles: &Styles,
     search: &mut Search,
     marks: &mut FloatMarks,
-    area: Option<Rect>,
+    area: Rect,
 ) -> Outcome {
     let popup = Popup::MENU;
-    let width = area.map_or(WIDTH, |a| (a.w - 2.0 * MARGIN).clamp(1.0, WIDTH));
+    let width = (area.w - 2.0 * MARGIN).clamp(1.0, WIDTH);
     let panel = Style {
         direction: Direction::Row,
         ..popup.panel()
@@ -139,12 +139,10 @@ pub fn bar(
     .size(Sizing::Fixed(width), Sizing::Fixed(HEIGHT))
     .gap(space::S8)
     .align(Align::Start, Align::Center);
-    let corner = Anchor::Inside {
-        id: Id::new("feed"),
-        x: Align::End,
-        y: Align::Start,
-        offset: Point::new(-MARGIN, MARGIN),
-    };
+    let corner = Anchor::Point(Point::new(
+        area.x + area.w - MARGIN - width,
+        area.y + MARGIN,
+    ));
     let field = field_style(ui, styles, &popup);
     let count = TextStyle {
         paint: Paint::indexed(role::TEXT_3),
