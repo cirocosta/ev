@@ -566,3 +566,55 @@ fn with_no_catalog_at_all_the_failures_are_all_the_picker_says() {
     assert!(rig.center_of(NO_MATCH).is_none(), "nothing was listed");
     assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
 }
+
+/// A window whose beta failed to list its catalog, alpha's projects in.
+fn beta_failed() -> (Rig, Arc<Ledger>) {
+    let ledger = Arc::new(Ledger::default());
+    ledger.failing.lock().expect("failing").push("beta");
+    let mut rig = rig_with(&ledger);
+    catalog_published(&mut rig, 2);
+    (rig, ledger)
+}
+
+#[test]
+fn a_failed_catalog_is_the_last_row_under_matches_and_the_keys_skip_it() {
+    let (mut rig, ledger) = beta_failed();
+    rig.type_text("@");
+    let shown = rows(&mut rig);
+    assert!(shown.len() >= 2, "rows match: {shown:?}");
+    rig.pump();
+    let failed = rig
+        .center_of(BETA_FAILED)
+        .expect("the failure shows under matches");
+    let last = rig
+        .center_of(&shown[shown.len() - 1])
+        .expect("the last match");
+    assert!(failed.y > last.y, "after the matches");
+    // Up and Down move among the matches only
+    for _ in 0..shown.len() {
+        key(&mut rig, Key::Down, code::ARROW_DOWN);
+        let at = rig.desk().start_picker().expect("the picker").1;
+        assert!(at < shown.len(), "the cursor stays on a match");
+    }
+    key(&mut rig, Key::Up, code::ARROW_UP);
+    assert!(rig.desk().start_picker().expect("the picker").1 < shown.len());
+    // the link asks again
+    ledger.failing.lock().expect("failing").clear();
+    rig.click_label("Retry");
+    catalog_published(&mut rig, 3);
+    assert_eq!(asked_of(&ledger, "beta"), 2, "beta was asked again");
+    assert!(rig.center_of(BETA_FAILED).is_none());
+}
+
+#[test]
+fn with_nothing_to_take_tab_reaches_retry() {
+    let (mut rig, ledger) = beta_failed();
+    rig.type_text("@zzz");
+    rig.pump();
+    assert!(rig.center_of(BETA_FAILED).is_some());
+    // no row to take: Tab moves on to the link, and Return presses it
+    key(&mut rig, Key::Tab, code::TAB);
+    key(&mut rig, Key::Enter, code::RETURN);
+    rig.settle("Retry asked beta again", |_| asked_of(&ledger, "beta") == 2);
+    assert!(created(&ledger).is_empty(), "nothing was sent");
+}

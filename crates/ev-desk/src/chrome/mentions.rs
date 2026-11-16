@@ -366,9 +366,11 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                 out.clicked = Some(n);
             }
         }
-        // a failed catalog says so where nothing matched; with nothing
-        // listed at all, that is all there is to say
-        let failed = !view.loading && view.entries.is_empty();
+        // a failed catalog says so in the last rows, under any matches:
+        // its projects may be missing from them. with nothing listed at
+        // all, that is all there is to say. the keyboard's cursor stays
+        // on the matches; Retry is a button of its own
+        let failed = !view.loading;
         let note = if view.loading {
             Some(LOADING)
         } else if view.entries.is_empty() && (view.listed || view.failed.is_empty()) {

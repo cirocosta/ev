@@ -427,8 +427,9 @@ fn message_box(
         // the row draws the edge: a ring of no ink, as `None` would give
         // the toolkit's own
         inner.focus_border = Some((0.0, Paint::indexed(slots::FAINT)));
-        // while the picker shows, Tab takes its row instead of moving focus
-        inner.wants_tabs = facts.picker.is_some();
+        // while the picker shows a row, Tab takes it instead of moving
+        // focus; with none, Tab moves on (to a failed catalog's Retry)
+        inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| !p.entries.is_empty());
         let response = ui.text_field(Id::new("message-field"), message, PLACEHOLDER, &inner);
         out.submitted = response.submitted && !message.text().trim().is_empty();
         // Escape that closed the picker does not close the page
