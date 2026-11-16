@@ -13,6 +13,8 @@
 // support modules
 mod archive_rig;
 mod common;
+#[path = "../../../ev-live/tests/support/fake_server.rs"]
+mod fake_server;
 mod inbox_rig;
 mod memory_rig;
 mod terminal_support;
@@ -48,6 +50,7 @@ mod composer_mode_footer;
 mod composer_modes;
 mod composer_narrow;
 mod composer_scale;
+mod connection_cursor;
 mod connection_display;
 mod credentials_ready;
 mod desk;

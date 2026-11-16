@@ -9,8 +9,7 @@
 //! source and `ev-client`'s `Input` body.
 
 use crate::common;
-#[path = "../../../ev-live/tests/support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

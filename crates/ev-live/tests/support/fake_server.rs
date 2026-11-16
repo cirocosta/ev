@@ -1,5 +1,6 @@
 //! A fake ev server for tests: HTTP/1.1 on a Unix socket in a temporary
 //! directory, built on tokio only, scripted by the test.
+//! An optional owned loopback listener serves these routes read-only.
 //!
 //! It speaks the routes the production source uses, as the real server
 //! does (crates/ev-server/src/stream.rs and docs/http-api*.md):
@@ -37,10 +38,24 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, UnixListener};
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
+
+trait Wire: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Wire for T {}
+
+/// a single response held before its replay is captured; dropping release ends it.
+pub struct HeldResponse {
+    pub entered: oneshot::Receiver<()>,
+    pub release: oneshot::Sender<()>,
+}
+
+struct ResponseGate {
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
 
 /// What the next connection to a session's event stream gets.
 #[derive(Clone, Debug)]
@@ -121,6 +136,7 @@ struct State {
     sessions: HashMap<String, Journal>,
     controllers: HashMap<String, String>,
     faults: VecDeque<Fault>,
+    event_gates: HashMap<String, VecDeque<ResponseGate>>,
     blobs: HashMap<(String, String), Vec<u8>>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
@@ -131,6 +147,8 @@ struct Shared {
     state: Mutex<State>,
     /// Counts what changed, so streams look at the state again.
     changed: watch::Sender<u64>,
+    /// opt-in request/lifetime hints, separate from journal changes.
+    activity: watch::Sender<u64>,
     connections: AtomicUsize,
     streams: AtomicUsize,
     most_streams: AtomicUsize,
@@ -164,6 +182,7 @@ impl FakeServer {
             .build()
             .expect("runtime");
         let (changed, _) = watch::channel(0);
+        let (activity, _) = watch::channel(0);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 api: ev_protocol::API,
@@ -189,11 +208,13 @@ impl FakeServer {
                 sessions: HashMap::new(),
                 controllers: HashMap::new(),
                 faults: VecDeque::new(),
+                event_gates: HashMap::new(),
                 blobs: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
             }),
             changed,
+            activity,
             connections: AtomicUsize::new(0),
             streams: AtomicUsize::new(0),
             most_streams: AtomicUsize::new(0),
@@ -214,7 +235,7 @@ impl FakeServer {
                     drop(stream);
                     continue;
                 }
-                tokio::spawn(connection(Arc::clone(&accepting), stream));
+                tokio::spawn(connection(Arc::clone(&accepting), stream, false));
             }
         });
         let server = Self {
@@ -226,6 +247,59 @@ impl FakeServer {
         // the server itself is a machine, as the real one lists itself.
         server.set_machines(vec![machine(name, true, None)]);
         server
+    }
+
+    /// serve the same fixture on an owned loopback socket, refusing all effects.
+    pub fn listen_loopback_read_only(&self) -> std::net::SocketAddr {
+        let runtime = self.runtime.as_ref().expect("server alive");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let address = listener.local_addr().expect("loopback address");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let listener = {
+            let _guard = runtime.enter();
+            TcpListener::from_std(listener).expect("tokio listener")
+        };
+        let accepting = Arc::clone(&self.shared);
+        runtime.spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                accepting.connections.fetch_add(1, Ordering::SeqCst);
+                if accepting.state.lock().down {
+                    continue;
+                }
+                tokio::spawn(connection(Arc::clone(&accepting), stream, true));
+            }
+        });
+        address
+    }
+
+    /// observe mutations, then recheck state before waiting for another hint.
+    pub fn observe_activity(&self) -> watch::Receiver<u64> {
+        self.shared.activity.subscribe()
+    }
+
+    /// hold just the next event response of this session, before reading its replay.
+    pub fn hold_next_events(&self, id: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        self.shared
+            .state
+            .lock()
+            .event_gates
+            .entry(id.into())
+            .or_default()
+            .push_back(ResponseGate {
+                entered,
+                release: held,
+            });
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -546,7 +620,7 @@ struct Request {
     body: Vec<u8>,
 }
 
-async fn read_request(stream: &mut UnixStream) -> io::Result<Request> {
+async fn read_request(stream: &mut dyn Wire) -> io::Result<Request> {
     let mut buf = Vec::new();
     let end = loop {
         if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -591,7 +665,7 @@ async fn read_request(stream: &mut UnixStream) -> io::Result<Request> {
 }
 
 async fn respond(
-    stream: &mut UnixStream,
+    stream: &mut dyn Wire,
     status: u16,
     extra: &[(&str, String)],
     body: &[u8],
@@ -616,7 +690,7 @@ async fn respond(
     stream.shutdown().await
 }
 
-async fn refuse(stream: &mut UnixStream, status: u16, code: &str, text: &str) -> io::Result<()> {
+async fn refuse(stream: &mut dyn Wire, status: u16, code: &str, text: &str) -> io::Result<()> {
     let body = serde_json::to_vec(&json!({"error": text, "code": code})).expect("error");
     respond(
         stream,
@@ -627,7 +701,7 @@ async fn refuse(stream: &mut UnixStream, status: u16, code: &str, text: &str) ->
     .await
 }
 
-async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
+async fn connection(shared: Arc<Shared>, mut stream: impl Wire, read_only: bool) {
     let Ok(request) = read_request(&mut stream).await else {
         return;
     };
@@ -658,6 +732,17 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
             state.drop_puts && request.method == "PUT",
         )
     };
+    activity(&shared);
+    if read_only && request.method != "GET" {
+        let _ = refuse(
+            &mut stream,
+            403,
+            "read_only",
+            "this fixture refuses effects",
+        )
+        .await;
+        return;
+    }
     if drop_put {
         return;
     }
@@ -717,7 +802,7 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
     let _ = route(&shared, &mut stream, &request).await;
 }
 
-async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request) -> io::Result<()> {
+async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -> io::Result<()> {
     let (path, query) = request
         .path
         .split_once('?')
@@ -807,7 +892,7 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
 /// A file's text for a read, or a save that checks the version.
 async fn file_route(
     shared: &Arc<Shared>,
-    stream: &mut UnixStream,
+    stream: &mut dyn Wire,
     id: &str,
     request: &Request,
     query: &str,
@@ -865,7 +950,7 @@ async fn file_route(
 /// A directory's listing, or its git status, as the test set it.
 async fn files_route(
     shared: &Arc<Shared>,
-    stream: &mut UnixStream,
+    stream: &mut dyn Wire,
     (id, route): (&str, &str),
     query: &str,
 ) -> io::Result<()> {
@@ -896,7 +981,7 @@ async fn files_route(
 /// the next scripted refusal.
 async fn upload_route(
     shared: &Arc<Shared>,
-    stream: &mut UnixStream,
+    stream: &mut dyn Wire,
     id: &str,
     request: &Request,
 ) -> io::Result<()> {
@@ -927,7 +1012,7 @@ async fn upload_route(
 }
 
 /// What a label refresh answers.
-async fn label_route(shared: &Arc<Shared>, stream: &mut UnixStream, id: &str) -> io::Result<()> {
+async fn label_route(shared: &Arc<Shared>, stream: &mut dyn Wire, id: &str) -> io::Result<()> {
     let label = {
         let state = shared.state.lock();
         state.sessions.contains_key(id).then(|| {
@@ -972,7 +1057,7 @@ fn percent_decoded(text: &str) -> String {
 
 async fn command(
     shared: &Arc<Shared>,
-    stream: &mut UnixStream,
+    stream: &mut dyn Wire,
     id: &str,
     request: &Request,
 ) -> io::Result<()> {
@@ -1023,7 +1108,7 @@ async fn command(
 }
 
 /// One chunk of a chunked body.
-async fn chunk(stream: &mut UnixStream, data: &[u8]) -> io::Result<()> {
+async fn chunk(stream: &mut dyn Wire, data: &[u8]) -> io::Result<()> {
     if data.is_empty() {
         return Ok(());
     }
@@ -1047,12 +1132,45 @@ fn ping_frame() -> String {
     json!({"time": time(), "type": "ping"}).to_string()
 }
 
+fn activity(shared: &Shared) {
+    if shared.activity.receiver_count() != 0 {
+        shared.activity.send_modify(|generation| *generation += 1);
+    }
+}
+
+/// take the one-shot before any replay snapshot; never hold state across the gate.
+async fn event_gate(shared: &Arc<Shared>, stream: &mut dyn Wire, id: &str, kill: u64) -> bool {
+    let gate = shared
+        .state
+        .lock()
+        .event_gates
+        .get_mut(id)
+        .and_then(VecDeque::pop_front);
+    let Some(mut gate) = gate else {
+        return true;
+    };
+    let _ = gate.entered.send(());
+    let mut changes = shared.changed.subscribe();
+    let mut gone = [0u8; 16];
+    loop {
+        if shared.state.lock().kill != kill {
+            return false;
+        }
+        tokio::select! {
+            result = &mut gate.release => return result.is_ok(),
+            _ = changes.changed() => {},
+            _ = stream.read(&mut gone) => return false,
+        }
+    }
+}
+
 struct OpenStream(Arc<Shared>);
 
 impl OpenStream {
     fn new(shared: &Arc<Shared>) -> Self {
         let now = shared.streams.fetch_add(1, Ordering::SeqCst) + 1;
         shared.most_streams.fetch_max(now, Ordering::SeqCst);
+        activity(shared);
         Self(Arc::clone(shared))
     }
 }
@@ -1060,13 +1178,14 @@ impl OpenStream {
 impl Drop for OpenStream {
     fn drop(&mut self) {
         self.0.streams.fetch_sub(1, Ordering::SeqCst);
+        activity(&self.0);
     }
 }
 
 #[allow(clippy::too_many_lines)] // one stream's life, read top to bottom.
 async fn events(
     shared: &Arc<Shared>,
-    stream: &mut UnixStream,
+    stream: &mut dyn Wire,
     id: &str,
     after: usize,
 ) -> io::Result<()> {
@@ -1104,6 +1223,9 @@ async fn events(
     };
     let _open = OpenStream::new(shared);
     let kill = shared.state.lock().kill;
+    if !event_gate(shared, stream, id, kill).await {
+        return Ok(());
+    }
     stream
         .write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
@@ -1144,7 +1266,7 @@ async fn events(
     // then live: new records and frames, and pings, until the client goes.
     let mut frames_sent = frames_seen;
     let mut changes = shared.changed.subscribe();
-    let (mut reader, mut writer) = stream.split();
+    let (mut reader, mut writer) = tokio::io::split(stream);
     let mut gone = [0u8; 16];
     loop {
         let (lines, frames, ping_every) = {
