@@ -41,10 +41,12 @@ use crate::text::{ellipsize, run};
 use crate::theme::{Styles, Type, role, space};
 
 mod adopt;
+mod keys;
 mod retire;
 #[cfg(feature = "probe")]
 pub use adopt::Preparation;
 use adopt::{Built, Candidate, Request};
+use keys::DiagramKeys;
 #[cfg(feature = "probe")]
 pub use retire::CloseStats;
 pub(crate) use retire::Retirement;
@@ -556,6 +558,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 pub struct MdPreview {
     pub view: SurfaceView<PreviewList, PreviewPrepare>,
     list: PreviewList,
+    diagram_keys: Arc<DiagramKeys>,
     /// Names this preview's requests.
     generation: u64,
     /// The revision of the editor's text the rows show.
@@ -615,6 +618,7 @@ impl MdPreview {
         Self {
             view,
             list,
+            diagram_keys: Arc::default(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             shown: None,
             asked: None,

@@ -9,8 +9,8 @@ use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Id, PaintCx};
 
 use super::{
-    Answer, Derived, MdPreview, PreviewList, PreviewPrepare, Retirement, derive_with_limits,
-    text_of,
+    Answer, Derived, DiagramKeys, MdPreview, PreviewList, PreviewPrepare, Retirement,
+    derive_with_limits, text_of,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +57,7 @@ pub(super) struct Built {
     list: PreviewList,
     base: PreviewList,
     changes: Vec<Change>,
+    diagram_keys: Arc<DiagramKeys>,
     #[cfg(feature = "probe")]
     alive: Arc<()>,
     // both witnesses follow every data owner, including the index
@@ -94,11 +95,13 @@ impl Built {
         let list = PreviewList::new(Arc::clone(&doc), base.feed.with_rows(doc.rows.clone()));
         let mut surface = Surface::new(prepare, pool);
         surface.fill(list.clone(), [], width);
+        let diagram_keys = Arc::new(DiagramKeys::new(&doc));
         Self {
             surface,
             list,
             base,
             changes,
+            diagram_keys,
             #[cfg(feature = "probe")]
             alive: Arc::new(()),
             #[cfg(feature = "probe")]
@@ -205,6 +208,8 @@ impl MdPreview {
             .surface_mut()
             .adopt(&mut built.surface, &built.changes);
         std::mem::swap(&mut self.list, &mut built.list);
+        // keep displaced keys inside the complete payload sent to retirement.
+        std::mem::swap(&mut self.diagram_keys, &mut built.diagram_keys);
         self.shown = Some(answer.revision);
         self.failed = answer
             .result
@@ -310,3 +315,6 @@ impl MdPreview {
         );
     }
 }
+
+#[cfg(test)]
+mod keys_tests;

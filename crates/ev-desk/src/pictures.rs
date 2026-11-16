@@ -189,12 +189,17 @@ impl Pictures {
         key
     }
 
+    // previews cache the same source identity on their document worker.
+    pub(crate) fn layout_key(source: &str) -> ImageKey {
+        ImageKey::of(source.as_bytes()).derive(&[3])
+    }
+
     /// Starts laying out the Mermaid `source` unless it is known, and
     /// says where it stands. The key names the layout; a row whose layout
     /// is pending notes it with [`Pictures::note`].
     pub fn layout(&self, source: &str) -> (ImageKey, Layout) {
         use ev_draw::image::ImageState;
-        let key = ImageKey::of(source.as_bytes()).derive(&[3]);
+        let key = Self::layout_key(source);
         let (text, table) = (source.to_owned(), Arc::clone(&self.layouts));
         self.store.request(key, move |_| {
             let made = diagram::layout(&text).map(Arc::new);
@@ -223,7 +228,7 @@ impl Pictures {
     /// The size of the Mermaid `source` in diagram units, when it is laid
     /// out already: for an estimate, which starts nothing.
     pub fn laid_out_size(&self, source: &str) -> Option<(f32, f32)> {
-        let key = ImageKey::of(source.as_bytes()).derive(&[3]);
+        let key = Self::layout_key(source);
         match self.layouts.lock().get(&key) {
             Some(Ok(diagram)) => Some(diagram.size()),
             _ => None,
