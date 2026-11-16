@@ -55,6 +55,7 @@ pub mod perf_surface;
 mod perf_text_field;
 #[cfg(all(feature = "perf", target_os = "macos"))]
 pub mod perf_window;
+pub mod polyline;
 mod present;
 mod state;
 mod style;
