@@ -290,11 +290,6 @@ fn snapshot(
     }
 }
 
-/// Lists built since the process started, for a test that proves a
-/// quiet directory builds none (`probe` only).
-#[cfg(feature = "probe")]
-pub static LISTS_BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// What the task keeps between directory generations.
 #[derive(Default)]
 pub(crate) struct Builder {
@@ -310,7 +305,8 @@ pub(crate) struct Builder {
     print: Option<(u64, usize)>,
     scratch: Vec<bool>,
     /// How many lists this builder collected: a test proves a quiet
-    /// directory collects none.
+    /// directory collects none (`probe` only).
+    #[cfg(feature = "probe")]
     pub(crate) lists: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -333,6 +329,7 @@ impl Builder {
             let print = fingerprint(dir, &mut self.scratch);
             if self.print != Some(print) {
                 let next = collect(dir);
+                #[cfg(feature = "probe")]
                 self.lists
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.print = Some(print);
@@ -377,9 +374,10 @@ pub(crate) async fn run(
     mut control: watch::Receiver<Control>,
     cancel: CancellationToken,
     interval: Duration,
-    lists: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(feature = "probe")] lists: Arc<std::sync::atomic::AtomicU64>,
 ) {
     let mut builder = Builder {
+        #[cfg(feature = "probe")]
         lists,
         ..Builder::default()
     };
