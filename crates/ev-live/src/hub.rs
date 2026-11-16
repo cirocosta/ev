@@ -142,6 +142,8 @@ impl Drop for NotificationsWatch {
 struct Catalogs {
     answered: Vec<(Arc<str>, Vec<ev_protocol::WorkProject>)>,
     asking: Vec<Arc<str>>,
+    /// The machines whose last ask failed, with why.
+    failed: Vec<(Arc<str>, Arc<str>)>,
 }
 
 /// A reader of a session's call index
@@ -1229,9 +1231,10 @@ impl Hub {
 
     /// Asks `machine`'s server for its catalog of projects and publishes
     /// the merged result in [`Hub::projects`]. It returns at once. A
-    /// machine already being asked is not asked again, and a failure
-    /// keeps the catalog the machine last answered with. Not a command:
-    /// it belongs to no session, so it is not [`Hub::request`].
+    /// machine already being asked is not asked again. A failure keeps
+    /// the catalog the machine last answered with and is published too,
+    /// recorded beside it until the machine answers. Not a command: it
+    /// belongs to no session, so it is not [`Hub::request`].
     pub fn refresh_projects(&self, machine: &str) {
         let machine: Arc<str> = machine.into();
         {
@@ -1245,16 +1248,23 @@ impl Hub {
         self.inner.handle.spawn(async move {
             let answer = inner.source.work_projects(Arc::clone(&machine)).await;
             let mut catalogs = inner.catalogs.lock();
+            // the ask ends before the publish: a reader that takes the
+            // snapshot sees it ended
             catalogs.asking.retain(|m| *m != machine);
-            if let Ok(projects) = answer {
-                match catalogs.answered.iter_mut().find(|(m, _)| *m == machine) {
+            catalogs.failed.retain(|(m, _)| *m != machine);
+            match answer {
+                Ok(projects) => match catalogs.answered.iter_mut().find(|(m, _)| *m == machine) {
                     Some(known) => known.1 = projects,
                     None => catalogs.answered.push((machine, projects)),
-                }
-                let merged = crate::projects::Projects::merge(&catalogs.answered);
-                drop(catalogs);
-                inner.projects.publish(Arc::new(merged));
+                },
+                Err(error) => catalogs
+                    .failed
+                    .push((machine, error.to_string().as_str().into())),
             }
+            let merged = crate::projects::Projects::merge(&catalogs.answered, &catalogs.failed);
+            // under the lock: two machines answering at once must not
+            // publish over each other's answer
+            inner.projects.publish(Arc::new(merged));
         });
     }
 

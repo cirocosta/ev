@@ -229,15 +229,48 @@ fn the_project_catalog_is_published_merged_and_a_failure_keeps_the_last_answer()
         .collect();
     assert_eq!(names, ["Atlas", "Billing"]);
     assert_eq!(slot.load().name_of("p2"), Some("Billing"));
+    let published = |slot: &ev_live::Slot<ev_live::Projects>, after: u64| {
+        while slot.generation() == after {
+            woken
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a publish");
+            hub.wakes().take();
+        }
+    };
+    let failed = |slot: &ev_live::Slot<ev_live::Projects>| -> Vec<String> {
+        slot.load()
+            .failed()
+            .iter()
+            .map(|(machine, why)| {
+                assert!(!why.is_empty(), "{machine} says why");
+                machine.to_string()
+            })
+            .collect()
+    };
     let generation = slot.generation();
     server.set_route("GET", "/v1/projects", 500, json!("down"));
     hub.refresh_projects("local");
-    // a refusal is asked, answered and changes nothing
-    while server.seen_where("GET", "/v1/projects").len() < 2 {
-        std::thread::yield_now();
-    }
-    hub.refresh_projects("nowhere");
-    assert_eq!(slot.generation(), generation);
+    // a refusal keeps the last answer and is published beside it, so a
+    // reader hears that the ask ended
+    published(&slot, generation);
     assert_eq!(slot.load().list().len(), 2);
+    assert_eq!(failed(&slot), ["local"]);
+    let generation = slot.generation();
+    hub.refresh_projects("nowhere");
+    published(&slot, generation);
+    assert_eq!(slot.load().list().len(), 2);
+    assert_eq!(failed(&slot), ["local", "nowhere"]);
+    // an answer clears its machine's failure
+    let generation = slot.generation();
+    server.set_route(
+        "GET",
+        "/v1/projects",
+        200,
+        json!([{"id": "p1", "name": "Atlas"}]),
+    );
+    hub.refresh_projects("local");
+    published(&slot, generation);
+    assert_eq!(slot.load().list().len(), 1);
+    assert_eq!(failed(&slot), ["nowhere"]);
     hub.shutdown();
 }

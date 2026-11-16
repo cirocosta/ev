@@ -28,6 +28,10 @@ struct Ledger {
     hold_projects: AtomicBool,
     /// The machines whose catalog is not answered while they are listed.
     held: Mutex<Vec<&'static str>>,
+    /// The machines whose catalog fails while they are listed.
+    failing: Mutex<Vec<&'static str>>,
+    /// The machines asked for their catalogs, in order.
+    asked: Mutex<Vec<String>>,
 }
 
 impl Ledger {
@@ -91,9 +95,17 @@ impl Source for Server {
         machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<Vec<WorkProject>, RequestError>> {
         let ledger = Arc::clone(&self.0);
+        ledger
+            .asked
+            .lock()
+            .expect("asked")
+            .push(machine.to_string());
         Box::pin(async move {
             while ledger.holds(&machine) {
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            if ledger.failing.lock().expect("failing").contains(&&*machine) {
+                return Err(RequestError::new("the server is down"));
             }
             Ok(vec![project("p1", "Research"), project("p2", "Website")])
         })
@@ -147,6 +159,25 @@ fn catalogs_answered(rig: &mut Rig, machines: u64) {
     });
     // the frame that takes the last publish
     rig.pump();
+}
+
+/// Waits until the catalog was published `publishes` times, an answer or
+/// a failure each, and the window took the last.
+fn catalog_published(rig: &mut Rig, publishes: u64) {
+    rig.settle("the catalog was published", |desk| {
+        desk.hub().projects().generation() == publishes && !desk.hub().projects_asking()
+    });
+    rig.pump();
+}
+
+fn asked_of(ledger: &Ledger, machine: &str) -> usize {
+    ledger
+        .asked
+        .lock()
+        .expect("asked")
+        .iter()
+        .filter(|m| *m == machine)
+        .count()
 }
 
 /// A window on Home with the catalog in.
@@ -472,5 +503,66 @@ fn nothing_matches_reads_loading_while_another_machine_is_still_asked() {
     ledger.held.lock().expect("held").clear();
     catalogs_answered(&mut rig, 2);
     assert!(rig.center_of(NO_MATCH).is_some());
+    assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
+}
+
+const BETA_FAILED: &str = "Could not list projects on beta: the server is down";
+
+#[test]
+fn a_failed_catalog_says_so_instead_of_loading_and_retry_asks_again() {
+    let ledger = Arc::new(Ledger::default());
+    ledger.held.lock().expect("held").push("beta");
+    ledger.failing.lock().expect("failing").push("beta");
+    let mut rig = rig_with(&ledger);
+    catalogs_answered(&mut rig, 1);
+    // the picker is open while beta is still asked
+    rig.type_text("@zzz");
+    rig.pump();
+    assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
+    ledger.held.lock().expect("held").clear();
+    catalog_published(&mut rig, 2);
+    assert!(
+        rig.center_of(ev_desk::mention::LOADING).is_none(),
+        "the asking ended"
+    );
+    assert!(
+        rig.center_of(NO_MATCH).is_some(),
+        "alpha's projects are listed"
+    );
+    assert!(
+        rig.center_of(BETA_FAILED).is_some(),
+        "beta's failure is said"
+    );
+    // a failure leaves the window at rest
+    let frames = rig.frames();
+    rig.pump();
+    assert_eq!(rig.frames(), frames, "nothing asked for a frame");
+    // Retry asks again, and an answer clears the failure
+    ledger.failing.lock().expect("failing").clear();
+    rig.click_label("Retry");
+    catalog_published(&mut rig, 3);
+    assert_eq!(asked_of(&ledger, "beta"), 2, "beta was asked again");
+    assert!(rig.center_of(BETA_FAILED).is_none());
+    assert!(rig.center_of(NO_MATCH).is_some());
+}
+
+#[test]
+fn with_no_catalog_at_all_the_failures_are_all_the_picker_says() {
+    let ledger = Arc::new(Ledger::default());
+    ledger
+        .failing
+        .lock()
+        .expect("failing")
+        .extend(["alpha", "beta"]);
+    let mut rig = rig_with(&ledger);
+    catalog_published(&mut rig, 2);
+    rig.type_text("@zzz");
+    rig.pump();
+    assert!(rig.center_of(BETA_FAILED).is_some());
+    assert!(
+        rig.center_of("Could not list projects on alpha: the server is down")
+            .is_some()
+    );
+    assert!(rig.center_of(NO_MATCH).is_none(), "nothing was listed");
     assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
 }

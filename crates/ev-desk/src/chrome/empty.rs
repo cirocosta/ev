@@ -129,6 +129,8 @@ pub(crate) struct HomeOut {
     pub clicked: Option<usize>,
     /// A press outside the picker and the box.
     pub dismissed: bool,
+    /// The Retry of the picker's failed catalog at this index.
+    pub retry: Option<usize>,
     /// The remove control of a chip.
     pub remove: Option<usize>,
     /// A word of the line under the box: change that part.
@@ -225,6 +227,7 @@ pub(crate) fn home(
                 let picked = mentions::picker(ui, styles, Id::new("message"), view);
                 out.clicked = picked.clicked;
                 out.dismissed = picked.dismissed;
+                out.retry = picked.retry;
             }
             let in_row = control_row(ui, styles, facts, picks, pickers, marks, &mut out);
             if facts.show_line && !in_row {

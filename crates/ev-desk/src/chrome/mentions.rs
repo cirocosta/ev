@@ -17,11 +17,14 @@
 //! Return and Tab take it, Escape closes the picker and keeps the text
 //! (`keys`). The row the keyboard is on is a fill, not a ring.
 
+use std::sync::Arc;
+
 use ev_draw::color::Paint;
 use ev_draw::text::{ShapedGlyph, Shaper, StyleRun, TextStyle};
 use ev_host::{Event, Key, KeyState};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
+use super::controls::{self, Button};
 use crate::icons::{Icon, Mark};
 use crate::mention::{Entry, Kind, LOADING, Mention, NO_MATCH};
 use crate::theme::{Styles, Type, height, icon, radius, role, space};
@@ -75,6 +78,11 @@ pub struct PickerView<'a> {
     pub at: usize,
     /// A machine's projects are being asked for.
     pub loading: bool,
+    /// The machines whose catalog could not be listed, each with the
+    /// line that says so.
+    pub failed: &'a [(Arc<str>, String)],
+    /// Some machine's projects are listed.
+    pub listed: bool,
 }
 
 /// What the keys asked of the picker and the chips in a frame.
@@ -275,6 +283,8 @@ pub struct PickerOut {
     pub clicked: Option<usize>,
     /// A press outside it.
     pub dismissed: bool,
+    /// The Retry of the failed catalog at this index.
+    pub retry: Option<usize>,
 }
 
 /// The picker, floating under the node `under` (declared in this scope),
@@ -356,9 +366,12 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                 out.clicked = Some(n);
             }
         }
+        // a failed catalog says so where nothing matched; with nothing
+        // listed at all, that is all there is to say
+        let failed = !view.loading && view.entries.is_empty();
         let note = if view.loading {
             Some(LOADING)
-        } else if view.entries.is_empty() {
+        } else if view.entries.is_empty() && (view.listed || view.failed.is_empty()) {
             Some(NO_MATCH)
         } else {
             None
@@ -372,9 +385,45 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                 ui.label_truncated(Id::new("l"), note, &styles.small);
             });
         }
+        if failed {
+            out.retry = failed_lines(ui, styles, view.failed);
+        }
     });
     if !placed {
         ui.request_frame();
     }
     out
+}
+
+/// One `text_3` line per machine whose catalog could not be listed, each
+/// with a Retry link; the index of the Retry clicked.
+fn failed_lines(ui: &mut Ui, styles: &Styles, failed: &[(Arc<str>, String)]) -> Option<usize> {
+    let quiet = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.small
+    };
+    let mut retry = None;
+    for (n, (_, line)) in failed.iter().enumerate() {
+        let style = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+            .padding(Edges::xy(space::S8, 0.0))
+            .gap(space::S8)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("failed").with(n as u64), &style, |ui| {
+            let words = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("words"), &words, |ui| {
+                ui.label_truncated(Id::new("l"), line, &quiet);
+            });
+            let link = Button {
+                flush: true,
+                ..Button::new(controls::Kind::Link, "Retry")
+            };
+            if controls::button(ui, styles, None, Id::new("retry"), link) {
+                retry = Some(n);
+            }
+        });
+    }
+    retry
 }

@@ -7,8 +7,11 @@
 //! by id (a project is the same on every machine that lists it; the first
 //! machine by name wins), archived ones left out: the project menu and the
 //! search list the live projects. A machine that fails keeps the catalog
-//! it last answered with. Nothing is asked until a reader refreshes, so
-//! a hub nobody asks costs nothing.
+//! it last answered with, and the snapshot records the failure beside it
+//! (the machine and why) until the machine answers again: a failure is
+//! published like an answer, so a reader waiting on the ask hears that it
+//! ended. Nothing is asked until a reader refreshes, so a hub nobody asks
+//! costs nothing.
 
 use std::sync::Arc;
 
@@ -27,6 +30,7 @@ pub struct Project {
 pub struct Projects {
     by_name: Arc<[Project]>,
     by_id: Arc<[(Arc<str>, Arc<str>)]>,
+    failed: Arc<[(Arc<str>, Arc<str>)]>,
 }
 
 impl Projects {
@@ -47,14 +51,23 @@ impl Projects {
         Some(&self.by_id[at].1)
     }
 
+    /// The machines whose last ask failed, by name, each with why.
+    pub fn failed(&self) -> &[(Arc<str>, Arc<str>)] {
+        &self.failed
+    }
+
     /// Whether there is no project.
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
     }
 
     /// The snapshot of `catalogs`, each a machine's name and its projects,
-    /// in the order of the machines' names.
-    pub(crate) fn merge(catalogs: &[(Arc<str>, Vec<WorkProject>)]) -> Self {
+    /// in the order of the machines' names, and of the machines whose last
+    /// ask `failed`, each with why.
+    pub(crate) fn merge(
+        catalogs: &[(Arc<str>, Vec<WorkProject>)],
+        failed: &[(Arc<str>, Arc<str>)],
+    ) -> Self {
         let mut ordered: Vec<&(Arc<str>, Vec<WorkProject>)> = catalogs.iter().collect();
         ordered.sort_by(|a, b| a.0.cmp(&b.0));
         let mut by_id: Vec<(Arc<str>, Arc<str>)> = Vec::new();
@@ -79,9 +92,12 @@ impl Projects {
                 .then_with(|| a.id.cmp(&b.id))
         });
         by_id.sort();
+        let mut failed = failed.to_vec();
+        failed.sort();
         Self {
             by_name: by_name.into(),
             by_id: by_id.into(),
+            failed: failed.into(),
         }
     }
 }
@@ -113,7 +129,7 @@ mod tests {
             ],
         );
         // the order of the machines in the list does not matter
-        let merged = Projects::merge(&[two, one]);
+        let merged = Projects::merge(&[two, one], &[]);
         let shown: Vec<_> = merged.list().iter().map(|p| (&*p.id, &*p.name)).collect();
         assert_eq!(shown, [("p1", "Atlas"), ("p2", "billing")]);
         assert_eq!(merged.name_of("p2"), Some("billing"));

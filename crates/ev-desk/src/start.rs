@@ -140,6 +140,11 @@ pub(crate) struct Picker {
     pub at: usize,
     /// A machine's projects are being asked for.
     pub loading: bool,
+    /// The machines whose catalog could not be listed, each with the
+    /// line that says so: made with the rows, not every frame.
+    pub failed: Vec<(Arc<str>, String)>,
+    /// Some machine's projects are listed.
+    pub listed: bool,
     /// The kind it replaces, opened from the line.
     pub replacing: Option<MentionKind>,
     /// What the rows were made from.
@@ -666,6 +671,16 @@ impl Desk {
             entries,
             at,
             loading: self.wiring.hub().projects_asking(),
+            failed: self
+                .catalog_failed
+                .iter()
+                .map(|(machine, why)| {
+                    let line = format!("Could not list projects on {machine}: {why}");
+                    (Arc::clone(machine), line)
+                })
+                .collect(),
+            // "Unassigned" is always there
+            listed: self.side_projects.len() > 1,
             replacing,
             made: key,
         });
@@ -783,6 +798,14 @@ impl Desk {
         }
         if out.keys.dismiss || out.dismissed {
             Self::dismiss_mention(start);
+            changed = true;
+        }
+        if let Some(picker) = &mut start.picker
+            && let Some((machine, _)) = out.retry.and_then(|at| picker.failed.get(at))
+        {
+            self.wiring.hub().refresh_projects(machine);
+            // asked again: the picker says so until the answer comes
+            picker.loading = true;
             changed = true;
         }
         if let Some(kind) = out.change {
@@ -980,6 +1003,8 @@ impl Desk {
             entries: &p.entries,
             at: p.at,
             loading: p.loading,
+            failed: &p.failed,
+            listed: p.listed,
         });
         // the directory page's session can only be asked again
         let retry = start.retry || start.kind == Kind::Directory;
