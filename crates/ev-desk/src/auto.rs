@@ -3513,6 +3513,11 @@ impl Script for Auto {
             }
             Stage::Settle { n, ready, since } => {
                 let def = &PHASES[n];
+                if def.kind == Kind::Idle && ready == 0 {
+                    // the idle scene has no animation: a focused composer
+                    // intentionally wakes every 500 ms to blink its caret.
+                    desk.focus_feed();
+                }
                 // an opening is measured from the start: no settling
                 let ok = def.kind == Kind::Open
                     || (def.kind == Kind::IdleHidden && ready > 30)
@@ -3552,6 +3557,13 @@ impl Script for Auto {
                     }
                     self.stage = Stage::PhaseWorld(self.index + 1);
                     return self.frame(desk, ui, None);
+                }
+                if matches!(PHASES[self.index].kind, Kind::Idle | Kind::IdleHidden) {
+                    eprintln!(
+                        "unexpected idle frame: {}: {}",
+                        PHASES[self.index].name,
+                        ui.stats().cause
+                    );
                 }
                 self.drive(desk, ui, elapsed, dt);
             }
