@@ -67,7 +67,10 @@ impl Expanded {
         let scene = Arc::new(Scene {
             key,
             diagram,
+            #[cfg(target_os = "macos")]
             document: doc,
+            #[cfg(not(target_os = "macos"))]
+            _doc: doc,
             pictures: Arc::clone(pictures),
             observer: Arc::clone(&observer),
         });

@@ -1,7 +1,7 @@
 //! The exact showcase worlds on a 640x800 scripted window at scale two.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -19,11 +19,46 @@ use crate::auto::{Auto, Pose, SHOTS};
 
 type Window = Script<Driver<Desk, NullPresenter>>;
 
+const ENABLED: u8 = 1;
+const READY: u8 = 2;
+const REJECTED: u8 = 4;
+const OBSERVE: u8 = 8;
+
+struct Readiness(Arc<AtomicU8>);
+
+impl crate::meter::Script for Readiness {
+    fn frame(
+        &mut self,
+        desk: &mut Desk,
+        ui: &mut ev_ui::Ui,
+        _: Option<&crate::meter::FrameSample>,
+    ) {
+        let state = self.0.fetch_and(!OBSERVE, Ordering::AcqRel);
+        if state & ENABLED == 0 {
+            return;
+        }
+        // sampling may invalidate a chunk. stay in declaration, and let
+        // each real wake fund one later observation of the painted result.
+        // bit operations preserve a wake arriving during this callback.
+        if ready(desk) {
+            check(desk).expect("complete fitted panel and ready current source");
+            self.0.fetch_or(READY, Ordering::Release);
+        } else {
+            self.0.fetch_or(REJECTED, Ordering::Release);
+            self.0.fetch_and(!READY, Ordering::Release);
+            if state & OBSERVE != 0 {
+                ui.request_frame();
+            }
+        }
+    }
+}
+
 struct Harness {
     script: Window,
     window: WindowId,
     pool: Arc<Pool>,
     received: Receiver<()>,
+    readiness: Arc<AtomicU8>,
 }
 
 impl Harness {
@@ -70,24 +105,30 @@ impl Harness {
         let arena = Arena::new(heap.clone(), 1 << 16);
         let atlas = Atlas::default();
         let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
-        let pool = Arc::new(Pool::inline(
-            Arc::clone(&shaper),
-            atlas.clone(),
-            arena.clone(),
-        ));
         let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone()).with_images(images);
         let (sent, received) = channel();
+        let readiness = Arc::new(AtomicU8::new(0));
         let mut script = Script::with_waker(|forward| {
             let pending = Arc::new(AtomicBool::new(false));
             let rearm = Arc::clone(&pending);
+            let observed = Arc::clone(&readiness);
             let waker = Waker::new(
                 pending,
                 Arc::new(move || {
                     rearm.store(false, Ordering::Release);
+                    observed.fetch_or(OBSERVE, Ordering::Release);
                     forward.wake();
                     let _ = sent.send(());
                 }),
             );
+            let completion = waker.clone();
+            let pool = Arc::new(Pool::new(
+                0,
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+                Arc::new(move || completion.wake()),
+            ));
             let context = Context {
                 shaper: Arc::clone(&shaper),
                 shapes: Arc::new(ShapeCache::new(1 << 22)),
@@ -98,7 +139,8 @@ impl Harness {
                 appearance: Appearance::Dark,
                 waker,
             };
-            let desk = Desk::new(&context, setup);
+            let mut desk = Desk::new(&context, setup);
+            desk.set_script(Box::new(Readiness(Arc::clone(&readiness))));
             let theme = desk.theme();
             Driver::new(
                 desk,
@@ -113,6 +155,7 @@ impl Harness {
                 theme,
             )
         });
+        let pool = Arc::clone(&script.handler().app().cx.pool);
         let window = script.windows()[0];
         script.send(
             window,
@@ -126,6 +169,7 @@ impl Harness {
             window,
             pool,
             received,
+            readiness,
         }
     }
 
@@ -153,6 +197,7 @@ impl Harness {
     }
 
     fn open(&mut self) {
+        self.readiness.store(0, Ordering::Release);
         pose(self.desk());
         self.script.send(self.window, Event::Visibility(true));
         self.wait("accepted ready inline source", |desk| {
@@ -168,9 +213,22 @@ impl Harness {
                         .is_some()
             })
         });
-        assert!(!ready(self.desk()), "opening has not painted a modal");
+        assert!(
+            self.desk()
+                .shown_preview()
+                .expect("preview")
+                .expanded
+                .is_none()
+        );
+        self.wait_ready("painted current finite modal tiles");
+    }
+
+    fn wait_ready(&mut self, what: &str) {
+        self.readiness.fetch_and(OBSERVE, Ordering::AcqRel);
+        self.readiness.fetch_or(ENABLED, Ordering::Release);
         self.script.send(self.window, Event::Visibility(true));
-        self.wait("painted current finite modal tiles", ready);
+        let readiness = Arc::clone(&self.readiness);
+        self.wait(what, |_| readiness.load(Ordering::Acquire) & READY != 0);
     }
 }
 
@@ -179,16 +237,14 @@ fn both_expanded_poses_fit_the_actual_narrow_window_and_keep_commands_refused() 
     for name in ["353-preview-expanded-light", "354-preview-expanded-dark"] {
         let mut harness = Harness::new(name);
         harness.open();
-        check(harness.desk()).expect("complete fitted panel and ready current source");
         let preview = harness.desk().shown_preview_mut().expect("preview");
         preview.expanded.as_mut().expect("modal").changed();
-        assert!(
-            !ready(harness.desk()),
-            "retained prior-revision chunk is not ready"
+        harness.wait_ready("new current chunk");
+        assert_ne!(
+            harness.readiness.load(Ordering::Acquire) & REJECTED,
+            0,
+            "frame callback rejected the retained prior-revision chunk"
         );
-        harness.script.send(harness.window, Event::Visibility(true));
-        harness.wait("new current chunk", ready);
-        check(harness.desk()).expect("new current canvas");
         // a real panel press owns its release; changing synthetic worlds
         // must close this owner before clearing that outstanding fence.
         harness.script.send(
@@ -200,6 +256,7 @@ fn both_expanded_poses_fit_the_actual_narrow_window_and_keep_commands_refused() 
         );
         let serial = harness.desk().views.shown_file().expect("file").serial;
         assert!(!harness.desk().expansion_pose_owned(serial));
+        harness.readiness.store(0, Ordering::Release);
         Auto::start(harness.desk(), &crate::auto::DETAILED);
         assert!(
             !harness.desk().expansion.blocked(),
@@ -212,6 +269,5 @@ fn both_expanded_poses_fit_the_actual_narrow_window_and_keep_commands_refused() 
                 .is_none_or(|p| p.expanded.is_none())
         );
         harness.open();
-        check(harness.desk()).expect("fresh owner after transition");
     }
 }

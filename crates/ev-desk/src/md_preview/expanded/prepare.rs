@@ -18,7 +18,10 @@ use crate::theme::Styles;
 pub(super) struct Scene {
     pub key: ImageKey,
     pub diagram: Arc<Diagram>,
+    #[cfg(target_os = "macos")]
     pub document: Arc<Document>,
+    #[cfg(not(target_os = "macos"))]
+    pub _doc: Arc<Document>,
     pub pictures: Arc<Pictures>,
     pub observer: Arc<Observer>,
 }
