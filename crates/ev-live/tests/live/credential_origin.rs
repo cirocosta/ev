@@ -247,3 +247,98 @@ fn a_known_parent_does_not_supply_the_origin_of_an_unknown_inline_folder() {
     assert_eq!(e.missing_key.as_deref(), Some(CONNECTION));
     assert_eq!(e.missing_key_machine, None);
 }
+
+#[test]
+fn an_incremental_credential_end_reaches_both_already_open_inline_levels_without_restarting() {
+    let alpha = SessionKey::new("alpha", ID);
+    let beta = SessionKey::new("beta", &child_id(ID, "child-call"));
+    let gamma = SessionKey::new("gamma", &child_id(&beta.id, "child-call"));
+    let (mut root, root_own) = derive(
+        Folder::for_session(&alpha, "".into()),
+        &journal(
+            ID,
+            Some((&beta.machine, &beta.id)),
+            "credentials",
+            CONNECTION,
+        ),
+        false,
+    );
+    let (mut middle, middle_own) = derive(
+        Folder::for_session(&beta, "".into()),
+        &journal(
+            &beta.id,
+            Some((&gamma.machine, &gamma.id)),
+            "credentials",
+            CONNECTION,
+        ),
+        false,
+    );
+    let events = journal(&gamma.id, None, "credentials", CONNECTION);
+    let mut leaf = Folder::for_session(&gamma, "".into());
+    leaf.apply(
+        events[..events.len() - 1]
+            .iter()
+            .cloned()
+            .map(|e| Signal::Event(Box::new(e))),
+    );
+    let prefix = Arc::new(leaf.snapshot(Duration::ZERO));
+    assert!(
+        !prefix
+            .rows
+            .iter()
+            .any(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
+    );
+    middle.inline_child(child(&middle_own), true);
+    assert_eq!(middle.take_actions(), [ChildAction::Follow(gamma.clone())]);
+    middle.child_snapshot(&gamma, &prefix);
+    let middle_open = Arc::new(middle.snapshot(Duration::ZERO));
+    root.inline_child(child(&root_own), true);
+    assert_eq!(root.take_actions(), [ChildAction::Follow(beta.clone())]);
+    root.child_snapshot(&beta, &middle_open);
+    let before = root.snapshot(Duration::ZERO);
+    assert_eq!(
+        before
+            .rows
+            .iter()
+            .filter(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
+            .count(),
+        2
+    );
+    leaf.apply([Signal::Event(Box::new(
+        events.last().expect("credential end").clone(),
+    ))]);
+    let leaf_end = Arc::new(leaf.snapshot(Duration::ZERO));
+    assert!(!leaf_end.full);
+    let original = end(&leaf_end);
+    assert_origin(original, &gamma);
+    middle.child_snapshot(&gamma, &leaf_end);
+    let middle_new = Arc::new(middle.snapshot(Duration::ZERO));
+    let nested = middle_new
+        .rows
+        .iter()
+        .find(|r| Arc::ptr_eq(&r.body, &original.body))
+        .expect("new gamma body in beta");
+    root.child_snapshot(&beta, &middle_new);
+    let after = root.snapshot(Duration::ZERO);
+    assert!(after.generation > before.generation);
+    assert_eq!(
+        after
+            .rows
+            .iter()
+            .filter(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
+            .count(),
+        3
+    );
+    let row = after
+        .rows
+        .iter()
+        .find(|r| Arc::ptr_eq(&r.body, &original.body))
+        .expect("new gamma body in alpha");
+    assert_origin(row, &gamma);
+    assert_eq!(row.rev, original.rev);
+    assert_ne!(row.id, original.id);
+    assert_ne!(row.id, nested.id);
+    assert_eq!(root.take_actions(), []);
+    assert_eq!(middle.take_actions(), []);
+    assert_eq!(leaf.take_actions(), []);
+}
