@@ -3,7 +3,8 @@
 //! title (ui 13/18) and meta (caption 11/14) 8 after the box, the meta
 //! right under the title. The list's head shares those edges (words at
 //! 16, fills 8 in from either side) with control-tall rows 8 apart. The
-//! record beside it is on the page: words on one edge, boxes one reading
+//! page's title and Back to app head the reading column; the record in
+//! it is on the page: words on one edge, boxes one reading
 //! bleed left of it, and no bordered box. The delete dialog is one panel
 //! with its buttons right-aligned 8 apart, 24 in, no band of its own and
 //! nothing drawn over it.
@@ -107,28 +108,31 @@ fn a_record_is_the_sidebars_row() {
 }
 
 #[test]
-fn the_head_shares_the_lists_edges() {
+fn the_list_shares_the_sidebars_edges_and_the_title_heads_the_column() {
     let (mut rig, _world) = world();
     open_page(&mut rig, 3);
     let (x, _, width, _) = rig.desk().archive_rect(0).expect("a row");
-    let title = node(&rig, Role::Label, "Archives");
-    let back = node(&rig, Role::Button, "Back to app");
     let field = node(&rig, Role::TextField, "Search records");
     let all = node(&rig, Role::Button, "Select all");
+    let count = node(&rig, Role::Label, "3 records");
+    let title = node(&rig, Role::Label, "Archives");
+    let back = node(&rig, Role::Button, "Back to app");
     let mut off = Vec::new();
-    if !near(title.x, x + 16.0) {
-        off.push(format!("title at {}", title.x));
-    }
-    if !near(back.x + back.w, x + width - 8.0) {
-        off.push(format!("Back to app ends at {}", back.x + back.w));
-    }
+    // the list's head: fills 8 in from either side, words at 16
     if !near(field.x, x + 8.0) || !near(field.x + field.w, x + width - 8.0) || !near(field.h, 28.0)
     {
         off.push(format!("field {field:?}"));
     }
-    let gaps = [field.y - (back.y + back.h), all.y - (field.y + field.h)];
-    if gaps.iter().any(|&g| !near(g, 8.0)) || !near(all.h, 28.0) {
-        off.push(format!("head rows {gaps:?} apart"));
+    if !near(count.x, x + 16.0) || !near(all.h, 28.0) || !near(all.y - (field.y + field.h), 8.0) {
+        off.push(format!("selection bar {count:?} {all:?}"));
+    }
+    // the page's title in the reading column, 32 and a bleed from the
+    // list, Back to app on its row at the column's end
+    if !near(title.x, x + width + 32.0 + 12.0) || !near(title.h, 28.0) {
+        off.push(format!("title {title:?}"));
+    }
+    if (back.y + back.h / 2.0 - (title.y + title.h / 2.0)).abs() > 0.51 {
+        off.push(format!("Back to app {back:?} beside {title:?}"));
     }
     assert_eq!(off, Vec::<String>::new());
 }
@@ -175,8 +179,8 @@ fn the_record_is_on_the_page() {
             off.push(format!("{label:?} box at {} (edge {edge})", r.x));
         }
     }
-    // the words stand 32 from the list
-    if !near(edge, x + width + 32.0) {
+    // the words stand 32 and a bleed from the list
+    if !near(edge, x + width + 32.0 + 12.0) {
         off.push(format!("edge {edge}, list ends at {}", x + width));
     }
     let edged = edged_right_of(&rig, x + width);

@@ -197,12 +197,7 @@ impl Desk {
         {
             self.load_providers(&machine);
         }
-        let side = if self.sidebar_open {
-            self.sidebar_width
-        } else {
-            0.0
-        };
-        let width = ui.input().size.w - side;
+        let width = self.page_width(ui);
         let stacked = !settings::roomy(width);
         let styles = &self.styles;
         let machines = &self.side_machines;
@@ -319,6 +314,25 @@ impl Desk {
             self.request_close_settings();
         }
         self.sync_menus(ui);
+    }
+
+    /// A full-window page's width this frame: the window's less the
+    /// sidebar's.
+    pub(crate) fn page_width(&self, ui: &Ui) -> f32 {
+        let side = if self.sidebar_open {
+            self.sidebar_width
+        } else {
+            0.0
+        };
+        ui.input().size.w - side
+    }
+
+    /// Whether a full-window page shows, scrolled: content sits under
+    /// the strip.
+    pub(crate) fn page_scrolled(&self) -> bool {
+        self.settings_scrolled()
+            || self.archives.as_ref().is_some_and(|a| a.scrolled)
+            || self.machine_page.as_ref().is_some_and(|m| m.scrolled)
     }
 
     /// Whether the Settings page shows, scrolled: content sits under the

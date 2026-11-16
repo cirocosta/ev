@@ -365,6 +365,8 @@ pub struct Detail {
 }
 
 /// The page.
+// independent facts of the page, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 pub struct Library {
     pub search: TextFieldState,
     pub focus: bool,
@@ -393,6 +395,9 @@ pub struct Library {
     pub pose: Option<(usize, bool)>,
     /// The keyboard is on the list: Up and Down move the selection.
     pub list_focus: bool,
+    /// The page's record or list was scrolled in its last frame: the
+    /// strip, declared before it, shows its scroll edge. Layout only.
+    pub scrolled: bool,
 }
 
 impl Library {
@@ -433,6 +438,7 @@ impl Library {
             texts: Texts::default(),
             pose: None,
             list_focus: false,
+            scrolled: false,
         }
     }
 

@@ -4,10 +4,11 @@
 //! `root/delete.rs`).
 //!
 //! The old page had a header row of its own under the toolbar and its
-//! list on the panel tone behind a hairline. Here the whole page is on
-//! the background: the title and "Back to app" head the list column, the
-//! list keeps the sidebar's edges (words 16 in, fills 8 in) and rows,
-//! and the record is a title and prose on the page, not a card.
+//! list on the panel tone behind a hairline. Here it is a page of the
+//! shell ([`super::page_shell`]): the whole page on the background, the
+//! list in the side column with the sidebar's edges (words 16 in, fills
+//! 8 in) and rows, and in the reading column the page's title, "Back to
+//! app", and the record as a title and prose on the page, not a card.
 //!
 //! The records are a surface the page only reserves a node for; its rows
 //! are the data plane's. Everything else is declared each frame from
@@ -21,6 +22,8 @@ use ev_host::{Event, Key, KeyState, Modifiers};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use super::controls::{self, Button, Kind, button};
+use super::page_shell::{self, Shell};
+use super::popup::Popup;
 use crate::archives::{Library, Stage, describe};
 use crate::theme::{Styles, Type, bleed, height, page, radius, role, side, space};
 
@@ -55,6 +58,8 @@ pub struct Out {
     pub confirm: bool,
     pub cancel: bool,
     pub dismiss: bool,
+    /// The record's column is scrolled: the strip shows its scroll edge.
+    pub scrolled: bool,
 }
 
 /// A button of the page on the button component, of `kind`.
@@ -81,46 +86,57 @@ fn record_action(
     )
 }
 
-/// The text style of a type role in `slot`, from the window's fonts.
+/// The text style of a type role in `slot`.
 fn typed(styles: &Styles, kind: Type, slot: u8) -> TextStyle {
-    let font = match kind.weight {
-        600 => styles.fonts.bold,
-        500 => styles.ui_medium.font,
-        _ => styles.fonts.regular,
-    };
-    TextStyle {
-        font,
-        size: kind.size,
-        line_height: kind.line,
-        paint: Paint::indexed(slot),
-        ..styles.ui
-    }
+    page_shell::typed(styles, kind, slot)
 }
 
-/// Words in a row padded `pad` on either side: on the list's text edge
-/// (a chrome bleed in from a fill's box) or the record's (a reading
-/// bleed).
+/// Words on the list's text edge (`pad` a chrome bleed in from a fill's
+/// box) or the record's (a reading bleed).
 fn words(ui: &mut Ui, id: Id, text: &str, style: &TextStyle, (pad, wrap): (f32, bool)) {
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(pad, 0.0));
-    ui.container(id, &row, |ui| ui.label(Id::new("l"), text, style, wrap));
+    page_shell::words(ui, id, text, style, (pad, wrap));
 }
 
-/// Declares the page for one frame.
-pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library) -> Out {
+/// Declares the page for one frame, `width` wide (the window's less the
+/// sidebar's).
+pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library, width: f32) -> Out {
     let mut out = Out::default();
     lib.texts();
     let window = ui.input().size;
-    let row = Style::row().grow().fill(Paint::indexed(role::BG));
-    ui.container(Id::new("archives"), &row, |ui| {
-        let width = (window.w * 0.30).clamp(220.0, 340.0);
-        let left = Style::column().size(Sizing::Fixed(width), Sizing::GROW);
-        ui.container(Id::new("archives-left"), &left, |ui| {
-            list_pane(ui, styles, lib, &mut out);
-        });
-        detail_pane(ui, styles, lib, &mut out);
-    });
+    let side = (window.w * 0.30).clamp(220.0, 340.0);
+    // every control of the record's column is scoped by the record, and
+    // its scroll too: a press made on one record cannot release on the
+    // next, and each record opens at its top
+    let key = lib
+        .selected_record()
+        .map_or(0, |r| crate::sidebar::row_id(&r.summary.key));
+    let shell = Shell {
+        title: "Archives",
+        description: None,
+        bleed: bleed::READING,
+        side: Some(side),
+        key,
+        scroll_to: None,
+        footed: false,
+        width,
+    };
+    let shown = page_shell::page(
+        ui,
+        styles,
+        &shell,
+        &mut (&mut *lib, &mut out),
+        (
+            |ui: &mut Ui, (lib, out): &mut (&mut Library, &mut Out)| {
+                list_pane(ui, styles, lib, out);
+            },
+            |ui: &mut Ui, (lib, out): &mut (&mut Library, &mut Out)| {
+                detail(ui, styles, lib, out);
+            },
+            |_: &mut Ui, _: &mut (&mut Library, &mut Out)| {},
+        ),
+    );
+    out.back = shown.back;
+    out.scrolled = shown.scrolled;
     dialog(ui, styles, lib, &mut out);
     out
 }
@@ -145,42 +161,20 @@ fn search_style(ui: &Ui, styles: &Styles) -> TextFieldStyle {
     style
 }
 
-/// The head of the list column: the page's title (the title role) and
-/// "Back to app" on one line, the search and the selection bar, 8 apart,
-/// the column's fills [`side::FILL`] in and its words [`side::TEXT`].
+/// The head of the list column: the search and the selection bar, 8
+/// apart, the column's fills [`side::FILL`] in and its words
+/// [`side::TEXT`].
 fn head(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     let head = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
             left: side::FILL,
             right: side::FILL,
-            top: space::S24,
+            top: 0.0,
             bottom: space::S8,
         })
         .gap(space::S8);
     ui.container(Id::new("archives-head"), &head, |ui| {
-        let line = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-            .padding(Edges {
-                left: side::TEXT - side::FILL,
-                right: 0.0,
-                top: 0.0,
-                bottom: 0.0,
-            })
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("title-line"), &line, |ui| {
-            let title = Style::row().size(Sizing::GROW, Sizing::FIT);
-            ui.container(Id::new("title"), &title, |ui| {
-                ui.label(
-                    Id::new("t"),
-                    "Archives",
-                    &typed(styles, Type::TITLE, role::TEXT),
-                    false,
-                );
-            });
-            let back = Button::new(Kind::Ghost, "Back to app").chrome();
-            out.back = button(ui, styles, None, Id::new("archive-back"), back);
-        });
         if std::mem::take(&mut lib.focus) {
             ui.focus(Id::new("archive-search"));
         }
@@ -340,69 +334,47 @@ fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     });
 }
 
-/// The record's column: words one reading bleed inside its box, which
-/// stands [`space::S32`] less that bleed from the list.
+/// The record in the reading column: the banner of how something ended,
+/// then the record's state, title, place and tags, its actions, notices,
+/// summary and details, 24 apart; or what the list holds when no record
+/// is selected.
 #[allow(clippy::too_many_lines)]
-fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
-    let pane = Style::column().size(Sizing::GROW, Sizing::GROW);
+fn detail(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     let text = (bleed::READING, true);
-    ui.container(Id::new("archives-right"), &pane, |ui| {
-        if let Some(banner) = &lib.banner {
-            let outer = Style::column()
-                .size(Sizing::GROW, Sizing::FIT)
-                .padding(Edges {
-                    left: space::S32 - bleed::READING,
-                    right: space::S32 - bleed::READING,
-                    top: space::S24,
-                    bottom: 0.0,
-                });
-            ui.container(Id::new("archives-banner-outer"), &outer, |ui| {
-                let style = Style::column()
-                    .size(Sizing::grow_between(0.0, page::COLUMN), Sizing::FIT)
-                    .padding(Edges::xy(bleed::READING, space::S12))
-                    .gap(space::S4)
-                    .fill(Paint::indexed(role::FILL_1))
-                    .radius(radius::BLOCK);
-                ui.container(Id::new("archives-banner"), &style, |ui| {
-                    let ink = if banner.failed {
-                        styles.error
-                    } else {
-                        typed(styles, Type::UI.weight(500), role::TEXT)
-                    };
-                    ui.label(Id::new("t"), &banner.title, &ink, true);
-                    if !banner.detail.is_empty() {
-                        ui.label(
-                            Id::new("d"),
-                            &banner.detail,
-                            &typed(styles, Type::LABEL, role::TEXT_2),
-                            true,
-                        );
-                    }
-                    out.dismiss |= action(ui, styles, "archive-dismiss", "Dismiss", Kind::Ghost);
-                });
-            });
-        }
-        let Some(record) = lib.selected_record().cloned() else {
-            nothing(ui, styles, lib.snap.total == 0);
-            return;
-        };
-        let body = Style::column()
+    if let Some(banner) = &lib.banner {
+        let style = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges {
-                left: space::S32 - bleed::READING,
-                right: space::S32 - bleed::READING,
-                top: space::S24,
-                bottom: space::S48,
-            })
-            .align(Align::Start, Align::Start);
-        // every control of the pane is scoped by the record: a press made
-        // on one record cannot release on the next
-        let scope = crate::sidebar::row_id(&record.summary.key);
-        ui.scroll(Id::new("archive-detail").with(scope), &body, |ui| {
-            let column = Style::column()
-                .size(Sizing::grow_between(0.0, page::COLUMN), Sizing::FIT)
-                .gap(space::S24);
-            ui.container(Id::new("archive-column"), &column, |ui| {
+            .padding(Edges::xy(bleed::READING, space::S12))
+            .gap(space::S4)
+            .fill(Paint::indexed(role::FILL_1))
+            .radius(radius::BLOCK);
+        ui.container(Id::new("archives-banner"), &style, |ui| {
+            let ink = if banner.failed {
+                styles.error
+            } else {
+                typed(styles, Type::UI.weight(500), role::TEXT)
+            };
+            ui.label(Id::new("t"), &banner.title, &ink, true);
+            if !banner.detail.is_empty() {
+                ui.label(
+                    Id::new("d"),
+                    &banner.detail,
+                    &typed(styles, Type::LABEL, role::TEXT_2),
+                    true,
+                );
+            }
+            out.dismiss |= action(ui, styles, "archive-dismiss", "Dismiss", Kind::Ghost);
+        });
+    }
+    let Some(record) = lib.selected_record().cloned() else {
+        nothing(ui, styles, lib.snap.total == 0);
+        return;
+    };
+    let scope = crate::sidebar::row_id(&record.summary.key);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S24);
+    ui.container(Id::new("archive-column").with(scope), &column, |ui| {
                 let detail = &lib.texts.detail;
                 let head = Style::column()
                     .size(Sizing::GROW, Sizing::FIT)
@@ -515,8 +487,6 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     }
                 });
             });
-        });
-    });
 }
 
 /// The centered words when no record is selected.
@@ -681,7 +651,7 @@ fn summary(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, out: &
 }
 
 /// The delete dialog, over the page: the popup look (`bg_raised`, the
-/// `line` edge, [`radius::FLOAT`], 24 in), its title in the title role,
+/// `line` edge, the float shadow, [`radius::FLOAT`], 24 in), its title in the title role,
 /// what it removes in the `ui` role's second ink, Cancel (secondary) and
 /// the confirm (danger) right-aligned 8 apart, on the panel, with no band
 /// of their own.
@@ -726,13 +696,13 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                 "Close dialog",
                 &covering,
                 |ui, _| {
-                    let panel = Style::column()
+                    // the popup look at the floating radius (the
+                    // palette's), with a dialog's 24 of padding
+                    let panel = Popup::PALETTE
+                        .panel()
                         .size(Sizing::Fixed(page::DIALOG), Sizing::FIT)
                         .padding(Edges::all(space::S24))
-                        .gap(space::S24)
-                        .fill(Paint::indexed(role::BG_RAISED))
-                        .border(1.0, Paint::indexed(role::LINE))
-                        .radius(radius::FLOAT);
+                        .gap(space::S24);
                     // it takes the press so the scrim does not, and draws
                     // no hover: a panel is not a button
                     ui.control(Id::new("panel"), Role::Group, "Delete", &panel, |ui, _| {

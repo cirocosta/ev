@@ -27,6 +27,7 @@ impl Desk {
         self.machine_page = Some(MachinePage {
             machine: machine.into(),
             memory: crate::chrome::memory::Panel::default(),
+            scrolled: false,
         });
         self.again = true;
     }
@@ -68,10 +69,16 @@ impl Desk {
 
     /// Declares the page in the main column.
     pub(crate) fn declare_machine_page(&mut self, ui: &mut Ui) {
+        let width = self.page_width(ui);
         let Some(page) = self.machine_page.as_mut() else {
             return;
         };
-        let mut out = machine::declare(ui, &self.styles, &mut self.marks, page);
+        let mut out = machine::declare(ui, &self.styles, &mut self.marks, page, width);
+        // the strip was declared with the last frame's answer
+        if out.scrolled != page.scrolled {
+            page.scrolled = out.scrolled;
+            self.again = true;
+        }
         if let Some((from, area)) = out.marks {
             self.mark_clips.push((from, usize::MAX, area));
         }

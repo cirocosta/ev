@@ -19,6 +19,7 @@ pub mod memory;
 pub mod mentions;
 pub mod message;
 pub mod metrics;
+pub mod page_shell;
 pub mod pending;
 pub mod picker;
 pub mod plan;

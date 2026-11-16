@@ -89,6 +89,7 @@ mod message_chip;
 mod messages;
 mod mode_separators;
 mod open_lookup;
+mod page_shell;
 mod paint;
 mod palette;
 mod palette_first_row;

@@ -4,7 +4,7 @@
 //! on one text edge; every box that holds words (a field, a filled
 //! button, the selected row) starts one 12-point reading bleed left of
 //! it; fields are 28 tall, 4 under their label and 16 apart; a section's
-//! title is 12 above its rows and sections are 32 apart; the footer's
+//! title is 12 above its rows and sections are 24 apart; the footer's
 //! buttons end on the column's right edge with Save, the ink one, last;
 //! a hairline edges the footer, or the strip, only while content lies
 //! under it.
@@ -177,7 +177,7 @@ fn fields_sections_and_rows_are_spaced_from_the_scale() {
     let details = node(&rig, Role::Label, "Connection details");
     gap("section title to its rows", details, name, 12.0);
     let router = node(&rig, Role::ListItem, "Router");
-    gap("sections", router, details, 32.0);
+    gap("sections", router, details, 24.0);
     let add = node(&rig, Role::Label, "Add a connection");
     let claude = node(&rig, Role::Button, "Add Claude");
     gap("adds title to its buttons", add, claude, 12.0);

@@ -339,10 +339,17 @@ impl Desk {
 
     /// Declares the page in the main column.
     pub(crate) fn declare_archives(&mut self, ui: &mut Ui) {
+        let width = self.page_width(ui);
         let Some(page) = self.archives.as_mut() else {
             return;
         };
-        let out = archives::declare(ui, &self.styles, page);
+        let out = archives::declare(ui, &self.styles, page, width);
+        // the strip was declared with the last frame's answer
+        let scrolled = out.scrolled || page.view.layout().is_some_and(|l| l.scroll > 0.5);
+        if scrolled != page.scrolled {
+            page.scrolled = scrolled;
+            self.again = true;
+        }
         self.archives_acts(&out, ui);
     }
 

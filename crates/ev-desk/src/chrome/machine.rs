@@ -1,25 +1,19 @@
 //! The machine page: what one ev server is doing, as a full-window page
-//! (`144c5067:crates/ev-view/src/machine.rs`). This is its shell: the
-//! bar with "Back to app", the machine's name, and its memory, the panel
-//! of the session's Details in the machine's scope. The host rows and
-//! their charts, providers, activity, projects, running commands and
-//! sessions are not built yet.
+//! (`144c5067:crates/ev-view/src/machine.rs`), on the page shell
+//! ([`super::page_shell`]): the machine's name as the page's title, "Back
+//! to app" on its row, and its memory, the panel of the session's Details
+//! in the machine's scope. The host rows and their charts, providers,
+//! activity, projects, running commands and sessions are not built yet.
 //!
-//! Layout: a page of the design system, a centered column of 640 with 48
-//! above the `display` title, sections 32 apart, 12 from a section's
-//! heading to its content, helper text in `label` and `text_2`.
+//! The column's words sit one chrome bleed in: the memory panel's rows
+//! hang their fill that far out of them.
 
-use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use ev_ui::{Id, Ui};
 
-use super::controls::{Button, Kind, button};
 use super::memory::{Panel, Place, Send};
+use super::page_shell::{self, Shell};
 use crate::icons::Mark;
-use crate::theme::{Styles, Type, bleed, height, role, space};
-
-/// The width of the page's column.
-const COLUMN: f32 = 640.0;
+use crate::theme::{Styles, Type, bleed, role};
 
 /// What the page says under its Memory heading.
 pub const MEMORY_HELP: &str = "Facts every session on this machine starts with.";
@@ -30,6 +24,9 @@ pub struct MachinePage {
     pub machine: std::sync::Arc<str>,
     /// Its memory.
     pub memory: Panel,
+    /// The page was scrolled in its last frame: the strip, declared
+    /// before it, shows its scroll edge. Layout only.
+    pub scrolled: bool,
 }
 
 /// What the reader did in the page in one frame.
@@ -42,80 +39,49 @@ pub struct Out {
     /// The first palette mark the page declared and the node that clips
     /// the marks.
     pub marks: Option<(usize, Id)>,
+    /// The page is scrolled.
+    pub scrolled: bool,
 }
 
-/// Declares the page for one frame.
-pub fn declare(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, page: &mut MachinePage) -> Out {
+/// Declares the page for one frame, `width` wide (the window's less the
+/// sidebar's).
+pub fn declare(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    page: &mut MachinePage,
+    width: f32,
+) -> Out {
     let mut out = Out::default();
     let first = marks.len();
-    let mut clip = None;
-    let background = ui.theme().background;
-    let root = Style::column().grow().fill(background);
-    ui.container(Id::new("machine-page"), &root, |ui| {
-        let bar = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
-            .padding(Edges::xy(space::S24, 0.0))
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("machine-bar"), &bar, |ui| {
-            ui.label(Id::new("title"), "Machine", &styles.control_muted, false);
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            out.back = button(
-                ui,
-                styles,
-                None,
-                Id::new("machine-back"),
-                Button::new(Kind::Ghost, "Back to app"),
-            );
-        });
-        let scroll = Style::column()
-            .size(Sizing::GROW, Sizing::GROW)
-            .padding(Edges {
-                left: space::S48,
-                right: space::S48,
-                top: space::S48,
-                bottom: space::S48,
-            })
-            .align(Align::Start, Align::Center);
-        // the node that clips the icons, in the scope it is declared in
-        clip = Some(ui.scoped(Id::new("machine-scroll")));
-        ui.scroll(Id::new("machine-scroll"), &scroll, |ui| {
-            let column = Style::column()
-                .size(
-                    Sizing::grow_between(0.0, COLUMN + 2.0 * bleed::CHROME),
-                    Sizing::FIT,
-                )
-                .gap(space::S32);
-            ui.container(Id::new("machine-column"), &column, |ui| {
-                let display = role_style(styles, Type::DISPLAY);
-                padded(ui, Id::new("name"), |ui| {
-                    ui.label(Id::new("t"), &page.machine, &display, false);
-                });
-                memory(ui, styles, marks, page, &mut out);
-            });
-        });
-    });
-    out.marks = clip.map(|clip| (first, clip));
+    let machine = std::sync::Arc::clone(&page.machine);
+    let shell = Shell {
+        title: &machine,
+        description: None,
+        bleed: bleed::CHROME,
+        side: None,
+        key: 0,
+        scroll_to: None,
+        footed: false,
+        width,
+    };
+    let shown = page_shell::page(
+        ui,
+        styles,
+        &shell,
+        &mut (marks, page, &mut out),
+        (
+            |_: &mut Ui, _: &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {},
+            |ui: &mut Ui, (marks, page, out): &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {
+                memory(ui, styles, marks, page, out);
+            },
+            |_: &mut Ui, _: &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {},
+        ),
+    );
+    out.back = shown.back;
+    out.scrolled = shown.scrolled;
+    out.marks = shown.scroll.map(|clip| (first, clip));
     out
-}
-
-/// A role of weight 600 (`display`, `title`) in the text ink, on the
-/// window's semibold font.
-fn role_style(styles: &Styles, role_type: Type) -> TextStyle {
-    TextStyle {
-        size: role_type.size,
-        line_height: role_type.line,
-        paint: Paint::indexed(role::TEXT),
-        ..styles.ui_strong
-    }
-}
-
-/// A row on the column's text edge: the panel's rows hang their fill
-/// [`bleed::CHROME`] out of it, so the column is that much wider.
-fn padded(ui: &mut Ui, id: Id, children: impl FnOnce(&mut Ui)) {
-    let style = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(bleed::CHROME, 0.0));
-    ui.container(id, &style, children);
 }
 
 /// The Memory section: its heading, what it holds, and the panel.
@@ -126,22 +92,15 @@ fn memory(
     page: &mut MachinePage,
     out: &mut Out,
 ) {
-    let section = Style::column()
-        .size(Sizing::GROW, Sizing::FIT)
-        .gap(space::S12);
-    ui.container(Id::new("memory"), &section, |ui| {
-        let head = Style::column()
-            .size(Sizing::GROW, Sizing::FIT)
-            .gap(space::S4);
-        ui.container(Id::new("head"), &head, |ui| {
-            let title = role_style(styles, Type::TITLE);
-            padded(ui, Id::new("title"), |ui| {
-                ui.label(Id::new("t"), "Memory", &title, false);
-            });
-            padded(ui, Id::new("help"), |ui| {
-                ui.label(Id::new("t"), MEMORY_HELP, &styles.label, true);
-            });
-        });
+    let edge = (bleed::CHROME, true);
+    page_shell::section(ui, styles, ("memory", bleed::CHROME), "Memory", |ui| {
+        page_shell::words(
+            ui,
+            Id::new("help"),
+            MEMORY_HELP,
+            &page_shell::typed(styles, Type::LABEL, role::TEXT_2),
+            edge,
+        );
         let place = Place {
             session: false,
             scope: "this machine",
