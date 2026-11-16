@@ -25,6 +25,7 @@ mod dump;
 mod frame_cause;
 mod grid_view;
 mod guides;
+mod identity_scope;
 mod interaction;
 mod intrinsic_width;
 mod latency;

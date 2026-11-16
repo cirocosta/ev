@@ -81,6 +81,8 @@ pub(crate) struct Core {
     scope: Id,
     /// The ids of the open nodes and explicit scopes, outermost first.
     pub chain: Vec<Id>,
+    /// The first retained ancestor inside the current absolute identity scope.
+    pub chain_start: usize,
     /// Scratch: style indices of the frame on screen to this frame's.
     style_map: Vec<u16>,
     /// The events since the last frame, in arrival order.
@@ -146,6 +148,7 @@ impl Core {
             unit_stack: Vec::new(),
             scope: ROOT,
             chain: Vec::new(),
+            chain_start: 0,
             style_map: Vec::new(),
             events: Vec::new(),
             request: false,
@@ -178,6 +181,7 @@ impl Core {
         self.open.clear();
         self.unit_stack.clear();
         self.chain.clear();
+        self.chain_start = 0;
         self.scope = ROOT;
         self.texts.begin();
         self.states.begin();
@@ -254,6 +258,19 @@ impl Core {
     pub fn pop_scope(&mut self, saved: Id) {
         self.chain.pop();
         self.scope = saved;
+    }
+
+    pub fn push_absolute_scope(&mut self, id: Id) -> (Id, usize) {
+        let saved = (self.scope, self.chain_start);
+        self.scope = id;
+        self.chain_start = self.chain.len();
+        self.chain.push(id);
+        saved
+    }
+
+    pub fn pop_absolute_scope(&mut self, saved: (Id, usize)) {
+        self.pop_scope(saved.0);
+        self.chain_start = saved.1;
     }
 
     /// Opens a node under the innermost open one; returns its index. The
@@ -708,12 +725,16 @@ impl Core {
 
     /// The retained scroll offset of a scroll container.
     pub fn scroll_offset(&mut self, id: Id) -> f32 {
-        self.states.get::<ScrollState>(&self.chain, id).offset
+        self.states
+            .get::<ScrollState>(&self.chain[self.chain_start..], id)
+            .offset
     }
 
     /// Sets the retained scroll offset of a scroll container.
     pub fn set_scroll_offset(&mut self, id: Id, offset: f32) {
-        self.states.get::<ScrollState>(&self.chain, id).offset = offset.max(0.0);
+        self.states
+            .get::<ScrollState>(&self.chain[self.chain_start..], id)
+            .offset = offset.max(0.0);
     }
 
     /// Ends the frame's bookkeeping after layout and paint: writes back
