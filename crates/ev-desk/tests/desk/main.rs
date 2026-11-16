@@ -117,6 +117,7 @@ mod memory_panel;
 mod memory_prepare;
 mod memory_recall_ink;
 mod memory_reopen;
+mod memory_retarget;
 mod memory_rows;
 mod menu_focus;
 mod message_chip;

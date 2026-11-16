@@ -91,6 +91,9 @@ pub struct MachineHealth {
     /// The newest explicit refresh whose discovery and poll ended. A
     /// poll already running when it was requested cannot complete it.
     pub refreshed: u64,
+    /// The memory endpoint selected by the latest explicit check, or
+    /// its definite binding failure. Periodic polls do not replace it.
+    pub memory_connection: Option<Result<Arc<crate::MemoryConnection>, RequestError>>,
 }
 
 /// One answer's values for the charts.
@@ -406,6 +409,12 @@ impl MachineWatch {
         &self.machine
     }
 
+    /// Asks for the next periodic health sample now, without rediscovery.
+    /// Used by synthetic chart fixtures and poll measurements.
+    pub fn poll(&self) {
+        self.refresh.send_modify(|_| {});
+    }
+
     /// Rediscovers the machine and asks again, after a poll already on
     /// its way ends. The returned ticket completes in
     /// [`MachineHealth::refreshed`]. Repeated requests coalesce.
@@ -439,21 +448,37 @@ async fn run(
             slot.publish(Arc::new(state.snap.clone()));
         }
         let answers = async {
-            if refresh && let Err(error) = source.refresh_machine(Arc::clone(&machine)).await {
-                return (Err(error.clone()), Err(error));
-            }
-            tokio::join!(
+            let connection = if refresh {
+                match source.refresh_machine(Arc::clone(&machine)).await {
+                    Ok(()) => match Arc::clone(&source).bind_memory(Arc::clone(&machine)).await {
+                        Ok(connection) => Some(Ok(connection)),
+                        Err(error) => {
+                            return (Err(error.clone()), Err(error.clone()), Some(Err(error)));
+                        }
+                    },
+                    Err(error) => {
+                        return (Err(error.clone()), Err(error.clone()), Some(Err(error)));
+                    }
+                }
+            } else {
+                None
+            };
+            let (info, report) = tokio::join!(
                 source.info(Arc::clone(&machine)),
                 source.machine_report(Arc::clone(&machine))
-            )
+            );
+            (info, report, connection)
         };
-        let (info, report) = tokio::select! {
+        let (info, report, connection) = tokio::select! {
             () = cancel.cancelled() => return,
             answers = answers => answers,
         };
         let tally = Tally::of(&directory.load(), &machine);
         state.apply(info, report, tally);
         state.snap.refreshed = ticket;
+        if refresh {
+            state.snap.memory_connection = connection;
+        }
         slot.publish(Arc::new(state.snap.clone()));
         tokio::select! {
             () = cancel.cancelled() => return,

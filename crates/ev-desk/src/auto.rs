@@ -772,6 +772,8 @@ enum Pose {
     Machine,
     /// The machine page with an explicit refresh held or refused.
     MachineRefresh(bool),
+    /// The machine's memory after its endpoint changed.
+    MachineMemory(MemoryScene),
     /// A project's page with the memory of its one repository, listed.
     Project,
 }
@@ -886,7 +888,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 245] = [
+static SHOTS: [Shot; 248] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1819,6 +1821,25 @@ static SHOTS: [Shot; 245] = [
         Pose::MachineRefresh(true),
         NARROW,
     ),
+    shot(
+        "365-machine-memory-rebound-light",
+        MEMORY,
+        false,
+        Pose::MachineMemory(MemoryScene::Rebound),
+    ),
+    sized(
+        "366-machine-memory-orphaned-narrow-dark",
+        MEMORY_EMPTY,
+        true,
+        Pose::MachineMemory(MemoryScene::Orphaned),
+        NARROW,
+    ),
+    shot(
+        "367-machine-memory-previous-undo-light",
+        MEMORY_EMPTY,
+        false,
+        Pose::MachineMemory(MemoryScene::PreviousUndo),
+    ),
 ];
 
 /// The catalog Home's poses show.
@@ -2304,7 +2325,9 @@ impl Auto {
                 }
             }
             Pose::Details | Pose::Memory(_) => desk.show_details(),
-            Pose::Machine | Pose::MachineRefresh(_) => desk.open_machine_page("alpha"),
+            Pose::Machine | Pose::MachineRefresh(_) | Pose::MachineMemory(_) => {
+                desk.open_machine_page("alpha");
+            }
             Pose::Project => desk.pose_project_page(
                 "Atlas",
                 &[ev_live::ProjectRepo {
@@ -3024,10 +3047,19 @@ impl Script for Auto {
                 }
                 // the machine page's charts fill with a dozen polls,
                 // asked at once rather than every 3 seconds
-                if matches!(shot.pose, Pose::Machine | Pose::MachineRefresh(_))
-                    && desk.machine_page_polls() < 12
+                if matches!(
+                    shot.pose,
+                    Pose::Machine | Pose::MachineRefresh(_) | Pose::MachineMemory(_)
+                ) && desk.machine_page_polls() < 12
                 {
-                    desk.refresh_machine_page();
+                    desk.poll_machine_page();
+                }
+                if let (Pose::MachineMemory(scene), Some(frames), None) =
+                    (shot.pose, posed, self.late)
+                    && desk.machine_page_polls() >= 12
+                    && desk.pose_machine_memory(scene)
+                {
+                    self.late = Some(frames);
                 }
                 if let (Pose::MachineRefresh(_), Some(frames), None) = (shot.pose, posed, self.late)
                     && desk.memory_listed()
@@ -3052,6 +3084,7 @@ impl Script for Auto {
                 let read = match shot.pose {
                     Pose::SettingsKey(_)
                     | Pose::Memory(_)
+                    | Pose::MachineMemory(_)
                     | Pose::Machine
                     | Pose::Project
                     | Pose::FindStep => self.late.is_some_and(|at| posed >= Some(at + 8)),

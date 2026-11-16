@@ -106,7 +106,11 @@ pub enum Mail {
     Journal(Result<String, String>),
     /// How a change of a memory panel ended: the panel, the ticket of the
     /// change, and the end.
-    Memory(crate::memory_ops::Owner, u64, ev_live::MemoryDone),
+    Memory(
+        crate::memory_ops::Owner,
+        crate::chrome::memory::Ticket,
+        ev_live::MemoryDone,
+    ),
     /// The server's answer to a refresh of the AI title and summary.
     Refreshed(SessionKey, Result<(), String>),
     /// The listing of a folder of a session's workspace, or why there
@@ -165,6 +169,8 @@ pub enum Mail {
 pub struct Inbox {
     queue: Mutex<InboxQueue>,
     any: AtomicBool,
+    #[cfg(feature = "probe")]
+    pushed: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -186,6 +192,8 @@ impl Inbox {
         queue.mail.push_back(mail);
         self.any.store(true, Ordering::Release);
         drop(queue);
+        #[cfg(feature = "probe")]
+        self.pushed.notify_waiters();
         waker.wake();
     }
 
@@ -196,6 +204,17 @@ impl Inbox {
         queue.closed = true;
         self.any.store(false, Ordering::Release);
         std::mem::take(&mut queue.mail)
+    }
+
+    /// A deterministic test barrier: register before checking state so
+    /// a push between registration and waiting cannot be lost.
+    #[cfg(feature = "probe")]
+    pub async fn wait_for_mail(&self) {
+        let mut wait = std::pin::pin!(self.pushed.notified());
+        wait.as_mut().enable();
+        if !self.waiting() {
+            wait.await;
+        }
     }
 
     /// Whether mail waits; a flag read, no lock.

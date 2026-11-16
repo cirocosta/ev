@@ -111,6 +111,16 @@ impl Desk {
             .find_map(|panel| panel.watch().map(|watch| watch.slot().clone()))
     }
 
+    #[cfg(feature = "probe")]
+    pub fn machine_memory_field(&self) -> Option<&str> {
+        self.machine_page
+            .as_ref()?
+            .memory
+            .edit
+            .as_ref()
+            .map(|edit| edit.state.text())
+    }
+
     /// Whether a memory panel has rows its watch published and it has not
     /// taken, and whether those are listed: a test that measures the
     /// frame taking them waits on this without drawing.
@@ -140,6 +150,20 @@ impl Desk {
             return false;
         }
         details.memory.pose(scene, true);
+        self.again = true;
+        true
+    }
+
+    /// Poses the machine's memory after its listing, without sending a
+    /// write. The empty staged report can retain an orphaned editor.
+    pub fn pose_machine_memory(&mut self, scene: crate::chrome::memory::Scene) -> bool {
+        let Some(page) = self.machine_page.as_mut() else {
+            return false;
+        };
+        if !page.memory.snap().listed {
+            return false;
+        }
+        page.memory.pose(scene, false);
         self.again = true;
         true
     }
@@ -178,7 +202,12 @@ impl Desk {
     }
 
     /// The end of a change of `owner`'s panel.
-    pub(crate) fn memory_answer(&mut self, owner: &Owner, ticket: u64, answer: MemoryDone) {
+    pub(crate) fn memory_answer(
+        &mut self,
+        owner: &Owner,
+        ticket: &crate::chrome::memory::Ticket,
+        answer: MemoryDone,
+    ) {
         let words = owner.words();
         let told = panel_of(
             (

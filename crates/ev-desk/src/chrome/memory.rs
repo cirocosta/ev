@@ -54,6 +54,24 @@ pub const HINT: &str = "Enter to save \u{b7} Esc to cancel";
 pub const EMPTY_SESSION: &str = "This session used no memory yet.";
 /// The empty line of a machine's or a project's panel.
 pub const EMPTY: &str = "Nothing remembered yet.";
+pub const CONNECTION_WARNING: &str = "The machine connection changed while memory edits were in flight. Check whether they applied before trying again.";
+const UNDO_CONNECTION_NOTE: &str = "The machine connection changed. Undo for the previous connection is no longer available; check its memory before changing it.";
+
+/// A callback's panel incarnation and exact ticket. Keeping the Arc in
+/// flight prevents a recreated panel from reusing its identity.
+#[derive(Clone, Debug)]
+pub struct Ticket {
+    incarnation: Arc<()>,
+    number: u64,
+}
+
+impl PartialEq for Ticket {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number && Arc::ptr_eq(&self.incarnation, &other.incarnation)
+    }
+}
+
+impl Eq for Ticket {}
 
 /// What a change was, for its answer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -114,6 +132,7 @@ pub struct Send {
 
 /// A change on its way, as its answer finds it again.
 pub struct Sent {
+    binding: u64,
     kind: Kind,
     id: Arc<str>,
     text: String,
@@ -122,6 +141,9 @@ pub struct Sent {
 
 /// The field of a fact being written in place.
 pub struct FactEdit {
+    /// The original target survives a replacement report that omits it.
+    target: Option<Arc<Fact>>,
+    orphaned: bool,
     /// The fact's id; empty for a new fact.
     pub id: Arc<str>,
     /// Which opening of a field this is: an answer acts on the field that
@@ -162,6 +184,10 @@ struct Forgot {
 /// The state of one panel, kept in memory only.
 #[derive(Default)]
 pub struct Panel {
+    incarnation: Arc<()>,
+    binding: u64,
+    uncertain_writes: bool,
+    connection_note: bool,
     watch: Option<MemoryListWatch>,
     /// Counts the watches the panel started: a watch's generations count
     /// from zero, so what was taken is known by the watch and the
@@ -316,6 +342,12 @@ pub enum Scene {
     Forgot,
     /// The "Move to" menu of the first fact.
     Move,
+    /// The panel-wide warning after an endpoint changes during a write.
+    Rebound,
+    /// A retained editor whose fact is absent from the new report.
+    Orphaned,
+    /// Why an Undo from the previous endpoint is no longer offered.
+    PreviousUndo,
 }
 
 /// The key of a fact's row, from its id.
@@ -351,6 +383,42 @@ impl Panel {
             self.drafts.clear();
             self.moving = None;
         }
+    }
+
+    /// Reopens list and stream on a selected endpoint, retaining local
+    /// input and old tickets. Old-binding callbacks only consume theirs.
+    pub(crate) fn rebind(
+        &mut self,
+        hub: &Hub,
+        scope: &MemoryScope,
+        connection: Arc<ev_live::MemoryConnection>,
+        changed: bool,
+    ) {
+        let pending = self.sent.values().any(|sent| sent.binding == self.binding);
+        self.uncertain_writes |= changed && pending;
+        self.connection_note |= self.forgot.is_some();
+        self.forgot = None;
+        self.binding += 1;
+        self.busy.clear();
+        if let Some(edit) = &mut self.edit {
+            if edit.saving {
+                edit.note = Some(if changed {
+                    Told {
+                        text: CONNECTION_WARNING.into(),
+                        uncertain: true,
+                    }
+                } else {
+                    Told { text: "The previous memory connection could not be bound; this change was not sent. Your text is kept.".into(), uncertain: false }
+                });
+            }
+            edit.saving = false;
+        }
+        self.watch.take();
+        self.serial += 1;
+        self.inline = Inline::default();
+        self.watch = Some(hub.watch_memory_list_bound(scope.clone(), connection));
+        self.uses = 0;
+        self.moves += 1;
     }
 
     /// The watch, while the panel is on screen.
@@ -428,6 +496,8 @@ impl Panel {
             && self.edit.is_none()
             && self.forgot.is_none()
             && self.told.is_none()
+            && !self.uncertain_writes
+            && !self.connection_note
     }
 
     /// Opens the field of a new fact, with the text an Escape kept.
@@ -445,6 +515,13 @@ impl Panel {
         self.moving = None;
         self.told = None;
         self.edit = Some(FactEdit {
+            orphaned: false,
+            target: self
+                .snap
+                .rows
+                .iter()
+                .find(|row| *row.fact.id == *id)
+                .map(|row| Arc::clone(&row.fact)),
             id,
             generation: self.opened,
             state,
@@ -469,7 +546,7 @@ impl Panel {
     }
 
     /// Notes a change that is sent, and gives the ticket its answer names.
-    pub fn track(&mut self, send: &Send) -> u64 {
+    pub fn track(&mut self, send: &Send) -> Ticket {
         self.next += 1;
         if !send.id.is_empty() {
             self.busy.insert(Arc::clone(&send.id));
@@ -485,6 +562,7 @@ impl Panel {
         self.sent.insert(
             self.next,
             Sent {
+                binding: self.binding,
                 kind: send.kind,
                 id: Arc::clone(&send.id),
                 text: send.text.clone(),
@@ -492,17 +570,31 @@ impl Panel {
             },
         );
         self.moves += 1;
-        self.next
+        Ticket {
+            incarnation: Arc::clone(&self.incarnation),
+            number: self.next,
+        }
     }
 
     /// Takes the answer of the change `ticket`. An answer the panel does
     /// not wait for (the panel was replaced since) is dropped. What the
     /// window says elsewhere is returned: the end of a fact written from a
     /// field that is gone, or an addition the list may not show yet.
-    pub fn answered(&mut self, ticket: u64, answer: MemoryDone, scope: &str) -> Option<String> {
-        let sent = self.sent.remove(&ticket)?;
+    pub fn answered(&mut self, ticket: &Ticket, answer: MemoryDone, scope: &str) -> Option<String> {
+        if !Arc::ptr_eq(&ticket.incarnation, &self.incarnation) {
+            return None;
+        }
+        let sent = self.sent.remove(&ticket.number)?;
+        if sent.binding != self.binding {
+            return None;
+        }
         self.moves += 1;
-        if !sent.id.is_empty() && !self.sent.values().any(|s| s.id == sent.id) {
+        if !sent.id.is_empty()
+            && !self
+                .sent
+                .values()
+                .any(|s| s.binding == self.binding && s.id == sent.id)
+        {
             self.busy.remove(&sent.id);
         }
         match sent.kind {
@@ -573,6 +665,36 @@ impl Panel {
 
     /// Poses the listed panel for a screenshot: nothing is sent.
     pub fn pose(&mut self, scene: Scene, session: bool) {
+        self.uncertain_writes = false;
+        self.connection_note = false;
+        match scene {
+            Scene::Rebound => {
+                self.uncertain_writes = true;
+                return;
+            }
+            Scene::PreviousUndo => {
+                self.connection_note = true;
+                return;
+            }
+            Scene::Orphaned => {
+                self.uncertain_writes = true;
+                let fact = Arc::new(Fact {
+                    id: "retained-fact".into(),
+                    level: LEVEL_MACHINE.into(),
+                    text: "Deploys need the VPN.".into(),
+                    ..Fact::default()
+                });
+                self.start(
+                    fact.id.as_str().into(),
+                    "Deploys need the VPN and the signed release tag.",
+                );
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.target = Some(fact);
+                }
+                return;
+            }
+            Scene::List | Scene::Actions | Scene::Edit | Scene::Forgot | Scene::Move => {}
+        }
         let rows = Arc::clone(&self.snap.rows);
         let live = |r: &&MemoryRow| r.gone == Gone::No;
         let (Some(first), Some(last)) = (rows.iter().find(live), rows.iter().rfind(live)) else {
@@ -586,7 +708,7 @@ impl Panel {
         self.moving = None;
         self.edit = None;
         match scene {
-            Scene::List => {}
+            Scene::Rebound | Scene::Orphaned | Scene::PreviousUndo | Scene::List => {}
             Scene::Actions => self.posed = Some(id),
             Scene::Edit => {
                 let text = format!("{} Check it after each change.", last.fact.text);
@@ -737,16 +859,52 @@ pub fn show(
         .size(Sizing::GROW, Sizing::FIT)
         .gap(space::S4);
     ui.container(Id::new("memory-panel"), &column, |ui| {
+        if panel.uncertain_writes {
+            padded(ui, Id::new("connection-warning"), |ui| {
+                ui.label(Id::new("t"), CONNECTION_WARNING, &look.label, true);
+            });
+        }
+        if panel.connection_note {
+            padded(ui, Id::new("connection-note"), |ui| {
+                ui.label(Id::new("t"), UNDO_CONNECTION_NOTE, &look.label, true);
+            });
+        }
         let snap = Arc::clone(&panel.snap);
         for (at, suggestion) in snap.suggestions.iter().enumerate() {
             suggest(ui, styles, &look, panel, at as u64, suggestion, &mut out);
         }
         let rows = Style::column().size(Sizing::GROW, Sizing::FIT);
+        let mut edited_row = false;
         ui.container(Id::new("rows"), &rows, |ui| {
             for (at, row) in snap.rows[..shown].iter().enumerate() {
+                edited_row |= panel
+                    .edit
+                    .as_ref()
+                    .is_some_and(|edit| *edit.id == *row.fact.id);
                 fact_row(ui, styles, &look, marks, panel, (at, row), place, &mut out);
+                edited_row |= panel
+                    .edit
+                    .as_ref()
+                    .is_some_and(|edit| *edit.id == *row.fact.id);
             }
         });
+        if !edited_row && panel.edit.as_ref().is_some_and(|edit| !edit.id.is_empty()) {
+            if let Some(edit) = panel.edit.as_mut()
+                && !edit.orphaned
+            {
+                edit.orphaned = true;
+                edit.focus = true;
+            }
+            padded(ui, Id::new("retained-editor-note"), |ui| {
+                ui.label(
+                    Id::new("t"),
+                    "Editing a fact not in the current report. Your text is kept.",
+                    &look.label,
+                    true,
+                );
+            });
+            field(ui, &look, panel, &mut out);
+        }
         if snap.rows.len() > shown {
             // worded when the count changes, not every frame
             let hidden = snap.rows.len() - shown;
@@ -933,6 +1091,12 @@ fn fact_row(
     let fact = &row.fact;
     let id = Id::new("fact").with(key(&fact.id));
     if panel.edit.as_ref().is_some_and(|e| *e.id == *fact.id) {
+        if let Some(edit) = panel.edit.as_mut()
+            && edit.orphaned
+        {
+            edit.orphaned = false;
+            edit.focus = true;
+        }
         ui.scope(id, |ui| field(ui, look, panel, out));
         return;
     }
@@ -1312,7 +1476,9 @@ fn field(ui: &mut Ui, look: &Look, panel: &mut Panel, out: &mut Out) {
                     .iter()
                     .find(|r| *r.fact.id == *id)
                     .map(|r| Arc::clone(&r.fact))
+                    .or_else(|| edit.target.clone())
                 else {
+                    edit.note = Some(Told { text: "This fact is missing from the current report. Your text is kept; refresh before saving.".into(), uncertain: false });
                     return;
                 };
                 Send {
@@ -1332,6 +1498,10 @@ fn field(ui: &mut Ui, look: &Look, panel: &mut Panel, out: &mut Out) {
         None => {}
     }
 }
+
+#[cfg(test)]
+#[path = "memory_binding_tests.rs"]
+mod binding_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1369,12 +1539,12 @@ mod tests {
         if let Some(edit) = panel.edit.as_mut() {
             edit.state.set_text("fact A!");
         }
-        let told = panel.answered(ticket, Ok(Some(fact("f1", "fact A"))), "this session");
+        let told = panel.answered(&ticket, Ok(Some(fact("f1", "fact A"))), "this session");
         assert_eq!(told.as_deref(), Some("Remembered for this session"));
         let edit = panel.edit.as_ref().expect("the field stays open");
         assert_eq!((edit.state.text(), edit.saving), ("fact A!", false));
         // an answer nobody waits for is dropped
-        assert_eq!(panel.answered(ticket, Ok(None), "this session"), None);
+        assert_eq!(panel.answered(&ticket, Ok(None), "this session"), None);
     }
 
     #[test]
@@ -1387,7 +1557,7 @@ mod tests {
         }
         let ticket = panel.track(&send(Kind::Remember, "", "fact A", generation));
         let lost = RequestError::Uncertain("connection reset".into());
-        assert_eq!(panel.answered(ticket, Err(lost), "this session"), None);
+        assert_eq!(panel.answered(&ticket, Err(lost), "this session"), None);
         let edit = panel.edit.as_ref().expect("the field stays open");
         assert_eq!(edit.state.text(), "fact A");
         let note = edit.note.as_ref().expect("a note");

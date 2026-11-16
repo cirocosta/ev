@@ -347,7 +347,7 @@ fn a_machine_page_between_polls_rests_and_a_poll_draws_one_frame() {
     assert_rests(&mut rig, "a machine page between polls");
     let before = rig.frames();
     let polls = server.polls();
-    rig.desk().refresh_machine_page();
+    rig.desk().poll_machine_page();
     rig.settle("the next poll is in", |desk| desk.machine_page_polls() >= 2);
     assert!(server.polls() > polls);
     assert_rests(&mut rig, "after the poll");

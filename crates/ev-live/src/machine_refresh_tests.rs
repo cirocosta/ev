@@ -9,6 +9,7 @@ type InfoAnswer = oneshot::Sender<Result<ev_client::Info, RequestError>>;
 enum Call {
     Info(InfoAnswer),
     Discovery(oneshot::Sender<Result<(), RequestError>>),
+    Binding(oneshot::Sender<Result<(), RequestError>>),
 }
 
 struct Gated {
@@ -47,6 +48,20 @@ impl Source for Gated {
         let (answer, wait) = oneshot::channel();
         assert!(self.entered.send(Call::Discovery(answer)).is_ok());
         Box::pin(async { wait.await.expect("the test answers discovery") })
+    }
+
+    fn bind_memory(
+        self: Arc<Self>,
+        machine: Arc<str>,
+    ) -> crate::BoxFuture<'static, Result<Arc<crate::MemoryConnection>, RequestError>> {
+        let (answer, wait) = oneshot::channel();
+        assert!(self.entered.send(Call::Binding(answer)).is_ok());
+        Box::pin(async move {
+            wait.await.expect("the test answers binding")?;
+            Ok(Arc::new(crate::MemoryConnection::from_source(
+                self, machine,
+            )))
+        })
     }
 
     fn machine_report(
@@ -108,6 +123,12 @@ async fn a_refresh_during_an_old_poll_starts_its_own_check() {
     );
     assert!(calls.try_recv().is_err(), "health waits for discovery");
     discover.send(Ok(())).expect("discovery waits");
+    let Call::Binding(binding) = call(&mut calls).await else {
+        panic!("binding follows discovery");
+    };
+    assert_eq!(watch.slot().load().refreshed, 0);
+    assert!(calls.try_recv().is_err(), "health waits for binding");
+    binding.send(Ok(())).expect("binding waits");
     let Call::Info(fresh) = call(&mut calls).await else {
         panic!("the new route is polled after discovery");
     };
@@ -190,4 +211,62 @@ async fn leaving_during_discovery_cancels_the_check() {
         calls.try_recv().is_err(),
         "no health request follows cancellation"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_binding_failure_completes_the_refresh_without_polling_health() {
+    let (watch, mut calls, tasks) = start();
+    let Call::Info(first) = call(&mut calls).await else {
+        panic!("first poll")
+    };
+    first
+        .send(Err(RequestError::new("first")))
+        .expect("poll waits");
+    completed(&watch, 0).await;
+    let ticket = watch.refresh();
+    let Call::Discovery(discover) = call(&mut calls).await else {
+        panic!("discovery")
+    };
+    discover.send(Ok(())).expect("discovery waits");
+    let Call::Binding(binding) = call(&mut calls).await else {
+        panic!("binding")
+    };
+    binding
+        .send(Err(RequestError::new("binding refused")))
+        .expect("binding waits");
+    let snap = completed(&watch, ticket).await;
+    assert_eq!(snap.error.as_deref(), Some("binding refused"));
+    assert!(matches!(snap.memory_connection.as_ref(), Some(Err(_))));
+    assert!(
+        calls.try_recv().is_err(),
+        "failed binding starts no health request"
+    );
+    drop(watch);
+    tasks.close();
+    tasks.wait().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_during_binding_cancels_the_refresh() {
+    let (watch, mut calls, tasks) = start();
+    let Call::Info(first) = call(&mut calls).await else {
+        panic!("first poll")
+    };
+    first
+        .send(Err(RequestError::new("first")))
+        .expect("poll waits");
+    completed(&watch, 0).await;
+    watch.refresh();
+    let Call::Discovery(discover) = call(&mut calls).await else {
+        panic!("discovery")
+    };
+    discover.send(Ok(())).expect("discovery waits");
+    let Call::Binding(binding) = call(&mut calls).await else {
+        panic!("binding")
+    };
+    drop(watch);
+    tasks.close();
+    tasks.wait().await;
+    assert!(binding.is_closed(), "leaving drops the binding future");
+    assert!(calls.try_recv().is_err(), "no health follows cancellation");
 }

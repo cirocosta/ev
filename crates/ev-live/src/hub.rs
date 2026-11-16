@@ -1242,6 +1242,24 @@ impl Hub {
         )
     }
 
+    /// Opens a memory watch on a capability already selected by a
+    /// completed machine check. Reads, stream and writes share it.
+    pub fn watch_memory_list_bound(
+        &self,
+        scope: crate::MemoryScope,
+        connection: Arc<crate::MemoryConnection>,
+    ) -> crate::MemoryListWatch {
+        crate::memory::MemoryListWatch::start_bound(
+            Arc::clone(&self.inner.source),
+            &self.inner.tasks,
+            &self.inner.handle,
+            &self.inner.wakes,
+            self.inner.cancel.child_token(),
+            scope,
+            Some(connection),
+        )
+    }
+
     /// Polls `machine`'s server for what its machine is doing while the
     /// watch lives: see [`crate::machine`]. Dropping the watch ends the
     /// poll.
@@ -2405,6 +2423,16 @@ async fn upload_in(
 pub(crate) async fn follow_memory(
     source: Arc<dyn Source>,
     machine: Arc<str>,
+    after: u64,
+    on_event: Box<dyn FnMut(MemoryEvent) + Send>,
+    cancel: CancellationToken,
+) {
+    let connection = Arc::new(crate::MemoryConnection::from_source(source, machine));
+    follow_bound_memory(connection, after, on_event, cancel).await;
+}
+
+pub(crate) async fn follow_bound_memory(
+    connection: Arc<crate::MemoryConnection>,
     mut after: u64,
     mut on_event: Box<dyn FnMut(MemoryEvent) + Send>,
     cancel: CancellationToken,
@@ -2412,7 +2440,7 @@ pub(crate) async fn follow_memory(
     let mut delay = WATCH_BACKOFF.0;
     loop {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let stream = source.watch_memory(Arc::clone(&machine), after, tx);
+        let stream = connection.watch(after, tx);
         tokio::pin!(stream);
         let (mut ready, mut delivered) = (false, false);
         let mut deliver = |version: Version, after: &mut u64| {

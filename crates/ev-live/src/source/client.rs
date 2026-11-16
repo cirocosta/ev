@@ -269,6 +269,13 @@ impl Source for ClientSource {
         ))
     }
 
+    fn bind_memory(
+        self: Arc<Self>,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<Arc<crate::MemoryConnection>, RequestError>> {
+        Box::pin(requests::bind_memory(Arc::clone(&self.inner), machine))
+    }
+
     fn memory(
         &self,
         machine: Arc<str>,

@@ -66,6 +66,36 @@ impl Desk {
                 page.health = health;
                 page.taken = generation;
             }
+            if page
+                .refreshing
+                .is_some_and(|ticket| page.health.refreshed >= ticket)
+            {
+                page.refreshing = None;
+                page.memory_check = page
+                    .health
+                    .memory_connection
+                    .as_ref()
+                    .and_then(|answer| answer.as_ref().ok())
+                    .cloned();
+            }
+            if let Some(next) = page.memory_check.as_ref()
+                && let Some(bound) = page
+                    .memory
+                    .watch()
+                    .and_then(ev_live::MemoryListWatch::connection)
+            {
+                match bound {
+                    Ok(old) if old.same_route(next) => {
+                        if let Some(watch) = page.memory.watch() {
+                            watch.refresh();
+                        }
+                    }
+                    old => page
+                        .memory
+                        .rebind(hub, &scope, Arc::clone(next), old.is_ok()),
+                }
+                page.memory_check = None;
+            }
         }
     }
 
@@ -92,6 +122,17 @@ impl Desk {
             .watch
             .as_ref()
             .map(|watch| watch.slot().clone())
+    }
+
+    /// Triggers a periodic health sample for chart fixtures and measurements.
+    pub fn poll_machine_page(&self) {
+        if let Some(watch) = self
+            .machine_page
+            .as_ref()
+            .and_then(|page| page.watch.as_ref())
+        {
+            watch.poll();
+        }
     }
 
     /// Asks the machine page's server again now.

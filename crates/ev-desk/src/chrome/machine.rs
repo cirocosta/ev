@@ -71,6 +71,9 @@ pub struct MachinePage {
     pub clip: Option<Id>,
     /// The explicit refresh ticket, until its discovery and poll end.
     pub refreshing: Option<u64>,
+    /// The completed check's endpoint, while the old watch resolves its
+    /// actual binding for comparison. None is not an endpoint identity.
+    pub memory_check: Option<Arc<ev_live::MemoryConnection>>,
 }
 
 impl MachinePage {
@@ -86,6 +89,7 @@ impl MachinePage {
             charts: Default::default(),
             clip: None,
             refreshing: None,
+            memory_check: None,
         }
     }
 }

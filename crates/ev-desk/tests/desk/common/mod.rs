@@ -15,6 +15,7 @@ pub mod ink;
 pub mod listed;
 pub mod machine;
 pub mod memory_cache;
+pub mod memory_retarget;
 pub mod plan;
 pub mod rest;
 pub mod screen;

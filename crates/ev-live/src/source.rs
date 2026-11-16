@@ -244,6 +244,20 @@ pub trait Source: Send + Sync + 'static {
         })
     }
 
+    /// Pins the memory endpoint for a watch's facts, proposals, stream
+    /// and multi-step writes. The synthetic default delegates to this
+    /// fixed source; a routed source overrides it with its bound client.
+    fn bind_memory(
+        self: Arc<Self>,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<Arc<crate::MemoryConnection>, RequestError>> {
+        Box::pin(async move {
+            Ok(Arc::new(crate::MemoryConnection::from_source(
+                self, machine,
+            )))
+        })
+    }
+
     /// Asks the memory store of `machine`'s server. A server with memory
     /// off refuses. A source that has no memory keeps this default, which
     /// refuses.

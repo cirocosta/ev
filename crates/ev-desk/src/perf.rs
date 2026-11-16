@@ -1446,12 +1446,12 @@ fn machine_page(run: &mut Run) {
         // fill the charts' rings
         while bench.desk().machine_page_polls() < 41 {
             let polls = bench.desk().machine_page_polls();
-            bench.desk().refresh_machine_page();
+            bench.desk().poll_machine_page();
             bench.settle(&mut |d| d.machine_page_polls() > polls);
         }
         for _ in 0..60 {
             let polls = bench.desk().machine_page_polls();
-            bench.desk().refresh_machine_page();
+            bench.desk().poll_machine_page();
             // the poll arrives off the frame; the sample is the frame
             // that takes it
             let started = Instant::now();

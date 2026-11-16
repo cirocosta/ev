@@ -624,6 +624,54 @@ pub(super) async fn upload(
     }
 }
 
+/// Pins the selected transport and its opaque route generation together.
+pub(super) async fn bind_memory(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<Arc<crate::MemoryConnection>, RequestError> {
+    if inner.registry.routed(&machine).is_none() {
+        let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
+    }
+    let route = inner
+        .registry
+        .routed(&machine)
+        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))?;
+    let origin = Arc::as_ptr(&inner) as usize;
+    Ok(Arc::new(crate::MemoryConnection::bound(
+        origin,
+        machine,
+        route.generation,
+        Arc::new(MemoryEndpoint {
+            _origin: inner,
+            transport: route.transport,
+        }),
+    )))
+}
+
+struct MemoryEndpoint {
+    _origin: Arc<Inner>,
+    transport: Transport,
+}
+
+impl crate::memory_connection::Endpoint for MemoryEndpoint {
+    fn request(
+        &self,
+        request: MemoryRequest,
+    ) -> crate::BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
+        let transport = self.transport.clone();
+        Box::pin(async move { memory_at(&transport, request).await })
+    }
+
+    fn watch(
+        &self,
+        after: u64,
+        out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
+    ) -> crate::BoxFuture<'static, Result<(), RequestError>> {
+        let transport = self.transport.clone();
+        Box::pin(async move { watch_memory_at(&transport, after, out).await })
+    }
+}
+
 /// One question or change for the memory store of `machine`'s server.
 pub(super) async fn memory(
     inner: Arc<Inner>,
@@ -631,6 +679,13 @@ pub(super) async fn memory(
     request: MemoryRequest,
 ) -> Result<MemoryAnswer, RequestError> {
     let transport = transport_of(&inner, &machine).await?;
+    memory_at(&transport, request).await
+}
+
+async fn memory_at(
+    transport: &Transport,
+    request: MemoryRequest,
+) -> Result<MemoryAnswer, RequestError> {
     let refused = |error: Error| RequestError::new(&message(&error));
     // a write's failure after the request left may hide a change that was
     // made: the connection, a 200 whose body could not be read, a proxy's
@@ -677,6 +732,14 @@ pub(super) async fn watch_memory(
     out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
 ) -> Result<(), RequestError> {
     let transport = transport_of(&inner, &machine).await?;
+    watch_memory_at(&transport, after, out).await
+}
+
+async fn watch_memory_at(
+    transport: &Transport,
+    after: u64,
+    out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
+) -> Result<(), RequestError> {
     let ended = transport
         .watch_memory(after, |version| {
             // a closed receiver is the caller leaving.

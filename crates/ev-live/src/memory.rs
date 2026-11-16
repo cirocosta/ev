@@ -46,10 +46,15 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::MemoryConnection;
 use crate::directory::SessionKey;
 use crate::request::{MemoryAnswer, MemoryEvent, MemoryRequest, RequestError};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
+
+/// The most queued or active changes of one panel, including changes
+/// waiting for its initial binding. Overflow is definitely not sent.
+pub const MEMORY_PENDING: usize = 32;
 
 /// How long the panel waits after a change before it lists again, so a
 /// burst of changes costs one listing (the old panel's `SETTLE`).
@@ -153,6 +158,8 @@ pub struct Suggestion {
 /// The facts of a scope, immutable and shared.
 #[derive(Clone, Debug, Default)]
 pub struct MemorySnap {
+    /// The actual endpoint shared by this watch's reads and writes.
+    pub connection: Option<Arc<MemoryConnection>>,
     /// The store has answered once: until then `rows` are only what a
     /// session's log says.
     pub listed: bool,
@@ -202,17 +209,31 @@ pub type MemoryDone = Result<Option<Arc<Fact>>, RequestError>;
 
 /// The caller's `done`, called exactly once: with the change's end, or,
 /// when that end is dropped unread (a runtime that shut down drops the
-/// change's future), with an end that says the change may have been
-/// made.
-struct Done(Option<Box<dyn FnOnce(MemoryDone) + Send>>);
+/// change's future), definitely not sent before dispatch or uncertain
+/// after dispatch.
+struct Done {
+    callback: Option<Box<dyn FnOnce(MemoryDone) + Send>>,
+    dispatched: bool,
+}
 
 impl Done {
+    #[cfg(test)]
     fn new(done: impl FnOnce(MemoryDone) + Send + 'static) -> Self {
-        Self(Some(Box::new(done)))
+        Self {
+            callback: Some(Box::new(done)),
+            dispatched: true,
+        }
+    }
+
+    fn queued(done: impl FnOnce(MemoryDone) + Send + 'static) -> Self {
+        Self {
+            callback: Some(Box::new(done)),
+            dispatched: false,
+        }
     }
 
     fn finish(mut self, answer: MemoryDone) {
-        if let Some(done) = self.0.take() {
+        if let Some(done) = self.callback.take() {
             done(answer);
         }
     }
@@ -220,10 +241,14 @@ impl Done {
 
 impl Drop for Done {
     fn drop(&mut self) {
-        if let Some(done) = self.0.take() {
-            done(Err(RequestError::Uncertain(
-                "the change ended without an answer; it may have been made".into(),
-            )));
+        if let Some(done) = self.callback.take() {
+            done(Err(if self.dispatched {
+                RequestError::Uncertain(
+                    "the change ended without an answer; it may have been made".into(),
+                )
+            } else {
+                RequestError::new("the memory change ended before dispatch; it was not sent")
+            }));
         }
     }
 }
@@ -243,9 +268,18 @@ pub struct MemoryListWatch {
     scope: MemoryScope,
     uses: watch::Sender<Arc<[MemoryUse]>>,
     nudges: mpsc::UnboundedSender<Nudge>,
-    source: Arc<dyn Source>,
+    binding: Slot<Binding>,
+    pending: Arc<tokio::sync::Semaphore>,
     handle: Handle,
     cancel: CancellationToken,
+}
+
+#[derive(Clone, Default)]
+enum Binding {
+    #[default]
+    Connecting,
+    Ready(Arc<MemoryConnection>),
+    Failed(RequestError),
 }
 
 impl Drop for MemoryListWatch {
@@ -263,7 +297,20 @@ impl MemoryListWatch {
         cancel: CancellationToken,
         scope: MemoryScope,
     ) -> Self {
+        Self::start_bound(source, tasks, handle, wakes, cancel, scope, None)
+    }
+
+    pub(crate) fn start_bound(
+        source: Arc<dyn Source>,
+        tasks: &TaskTracker,
+        handle: &Handle,
+        wakes: &Wakes,
+        cancel: CancellationToken,
+        scope: MemoryScope,
+        connection: Option<Arc<MemoryConnection>>,
+    ) -> Self {
         let slot = Slot::new(Arc::new(MemorySnap::default()), wakes);
+        let binding = Slot::new(Arc::new(Binding::Connecting), wakes);
         // a watch exists while its panel is on screen: its slot wakes the
         // window from the first listing on
         slot.watch(true);
@@ -271,12 +318,13 @@ impl MemoryListWatch {
         let (nudges, inbox) = mpsc::unbounded_channel();
         tasks.spawn_on(
             run(
-                Arc::clone(&source),
+                source,
                 scope.clone(),
                 slot.clone(),
                 uses_rx,
                 inbox,
                 cancel.clone(),
+                (binding.clone(), connection),
             ),
             handle,
         );
@@ -285,7 +333,8 @@ impl MemoryListWatch {
             scope,
             uses,
             nudges,
-            source,
+            binding,
+            pending: Arc::new(tokio::sync::Semaphore::new(MEMORY_PENDING)),
             handle: handle.clone(),
             cancel,
         }
@@ -298,6 +347,16 @@ impl MemoryListWatch {
 
     pub fn scope(&self) -> &MemoryScope {
         &self.scope
+    }
+
+    /// The actual binding, or a definite failure to acquire it. None
+    /// means acquisition still runs; it says nothing about a new route.
+    pub fn connection(&self) -> Option<Result<Arc<MemoryConnection>, RequestError>> {
+        match &*self.binding.load() {
+            Binding::Connecting => None,
+            Binding::Ready(connection) => Some(Ok(Arc::clone(connection))),
+            Binding::Failed(error) => Some(Err(error.clone())),
+        }
     }
 
     /// Hands in what the session met, as its newest facts say. The same
@@ -322,14 +381,47 @@ impl MemoryListWatch {
     /// published, exactly once on every path: a panel that left meanwhile
     /// still hears it. It returns at once.
     pub fn act(&self, act: MemoryAct, done: impl FnOnce(MemoryDone) + Send + 'static) {
-        let (source, scope, nudges) = (
-            Arc::clone(&self.source),
+        let (binding, scope, nudges, cancel) = (
+            self.binding.clone(),
             self.scope.clone(),
             self.nudges.clone(),
+            self.cancel.clone(),
         );
-        let done = Done::new(done);
+        let mut done = Done::queued(done);
+        let permit = Arc::clone(&self.pending).try_acquire_owned();
         self.handle.spawn(async move {
-            let answer = perform(&*source, &scope, act).await;
+            let Ok(_permit) = permit else {
+                done.finish(Err(RequestError::new(
+                    "too many pending memory changes; this change was not sent",
+                )));
+                return;
+            };
+            let connection = loop {
+                if cancel.is_cancelled() {
+                    done.finish(Err(RequestError::new(
+                        "the panel closed before dispatch; this change was not sent",
+                    )));
+                    return;
+                }
+                let (state, generation) = binding.load_with_generation();
+                match &*state {
+                    Binding::Ready(connection) => break Arc::clone(connection),
+                    Binding::Failed(error) => {
+                        done.finish(Err(RequestError::new(&format!(
+                            "{error}; this change was not sent"
+                        ))));
+                        return;
+                    }
+                    Binding::Connecting => {}
+                }
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {},
+                    () = binding.changed(generation) => {},
+                }
+            };
+            done.dispatched = true;
+            let answer = perform(&connection, &scope, act).await;
             // the task publishes the fact and calls `done`; a task that
             // ended (the panel left) has closed its inbox, and leaves
             // `done` to this one
@@ -355,15 +447,15 @@ fn session_of(scope: &MemoryScope, fact: &Fact) -> String {
 }
 
 async fn ask(
-    source: &dyn Source,
-    machine: &Arc<str>,
+    source: &MemoryConnection,
+    _machine: &Arc<str>,
     request: MemoryRequest,
 ) -> Result<MemoryAnswer, RequestError> {
-    source.memory(Arc::clone(machine), request).await
+    source.request(request).await
 }
 
 async fn change(
-    source: &dyn Source,
+    source: &MemoryConnection,
     machine: &Arc<str>,
     id: &str,
     change: FactChange,
@@ -381,7 +473,7 @@ async fn change(
 }
 
 /// Runs one change on the scope's server.
-async fn perform(source: &dyn Source, scope: &MemoryScope, act: MemoryAct) -> MemoryDone {
+async fn perform(source: &MemoryConnection, scope: &MemoryScope, act: MemoryAct) -> MemoryDone {
     let machine = scope.machine();
     let fact = |fact: Arc<Fact>| Ok(Some(fact));
     match act {
@@ -469,7 +561,7 @@ async fn perform(source: &dyn Source, scope: &MemoryScope, act: MemoryAct) -> Me
 /// and the facts it merged into it, as the old panel's `undo_tidy`: only
 /// the routine's own change is undone, not a later one.
 async fn undo_merge(
-    source: &dyn Source,
+    source: &MemoryConnection,
     scope: &MemoryScope,
     id: &str,
     merged: &[String],
@@ -544,6 +636,7 @@ struct Listing {
 
 /// What the task keeps between listings.
 struct Builder {
+    connection: Option<Arc<MemoryConnection>>,
     scope: MemoryScope,
     uses: Arc<[MemoryUse]>,
     listing: Option<Listing>,
@@ -555,6 +648,7 @@ struct Builder {
 impl Builder {
     fn new(scope: MemoryScope) -> Self {
         Self {
+            connection: None,
             scope,
             uses: Arc::from(Vec::new()),
             listing: None,
@@ -705,6 +799,7 @@ impl Builder {
             self.project(),
         );
         MemorySnap {
+            connection: self.connection.clone(),
             listed: self.listing.is_some(),
             rows: rows.into(),
             suggestions,
@@ -859,8 +954,7 @@ fn inline(fact: &Fact) -> (Arc<str>, Arc<[crate::row::Span]>) {
 /// the proposals keeps the last ones.
 type Listed = (Result<MemoryList, RequestError>, Option<Vec<Proposal>>);
 
-async fn list(source: Arc<dyn Source>, scope: MemoryScope) -> Listed {
-    let machine = Arc::clone(scope.machine());
+async fn list(source: Arc<MemoryConnection>, scope: MemoryScope) -> Listed {
     let request = match &scope {
         MemoryScope::Session(key) => MemoryRequest::Session(key.id.to_string()),
         MemoryScope::Machine(_) => MemoryRequest::Scope {
@@ -872,7 +966,7 @@ async fn list(source: Arc<dyn Source>, scope: MemoryScope) -> Listed {
             scope: key.to_string(),
         },
     };
-    let facts = match source.memory(Arc::clone(&machine), request).await {
+    let facts = match source.request(request).await {
         Ok(MemoryAnswer::List(list)) => Ok(Arc::unwrap_or_clone(list)),
         Ok(_) => Err(RequestError::new("the store answered something else")),
         Err(error) => Err(error),
@@ -880,7 +974,7 @@ async fn list(source: Arc<dyn Source>, scope: MemoryScope) -> Listed {
     if facts.is_err() {
         return (facts, None);
     }
-    let proposals = match source.memory(machine, MemoryRequest::Proposals).await {
+    let proposals = match source.request(MemoryRequest::Proposals).await {
         Ok(MemoryAnswer::Proposals(list)) => Some(list.to_vec()),
         _ => None,
     };
@@ -891,7 +985,6 @@ type Pending = Pin<Box<dyn Future<Output = Listed> + Send>>;
 
 /// What the task holds between its wakes.
 struct Task {
-    source: Arc<dyn Source>,
     scope: MemoryScope,
     slot: Slot<MemorySnap>,
     builder: Builder,
@@ -911,6 +1004,31 @@ struct Task {
 }
 
 impl Task {
+    /// Publishes acquisition of the endpoint shared by this watch's
+    /// reads and writes. Failure is definite: no request was dispatched.
+    fn bound(
+        &mut self,
+        answer: Result<Arc<MemoryConnection>, RequestError>,
+        binding: &Slot<Binding>,
+    ) -> bool {
+        let ready = match answer {
+            Ok(connection) => {
+                binding.publish(Arc::new(Binding::Ready(Arc::clone(&connection))));
+                self.builder.connection = Some(connection);
+                self.builder.error = None;
+                self.due = Some(tokio::time::Instant::now());
+                true
+            }
+            Err(error) => {
+                binding.publish(Arc::new(Binding::Failed(error.clone())));
+                self.builder.error = Some(format!("Could not load memory: {error}").into());
+                false
+            }
+        };
+        self.publish();
+        ready
+    }
+
     fn publish(&mut self) {
         self.slot.publish(Arc::new(self.builder.snapshot()));
     }
@@ -975,9 +1093,13 @@ impl Task {
                 if self.follow.is_none() {
                     let token = self.cancel.child_token();
                     let events = self.events.clone();
-                    tokio::spawn(crate::hub::follow_memory(
-                        Arc::clone(&self.source),
-                        Arc::clone(self.scope.machine()),
+                    tokio::spawn(crate::hub::follow_bound_memory(
+                        Arc::clone(
+                            self.builder
+                                .connection
+                                .as_ref()
+                                .expect("listed on a binding"),
+                        ),
                         seq,
                         Box::new(move |event| {
                             let _ = events.send(event);
@@ -1012,10 +1134,10 @@ async fn run(
     mut uses: watch::Receiver<Arc<[MemoryUse]>>,
     mut nudges: mpsc::UnboundedReceiver<Nudge>,
     cancel: CancellationToken,
+    (binding, initial): (Slot<Binding>, Option<Arc<MemoryConnection>>),
 ) {
     let (events, mut followed) = mpsc::unbounded_channel::<MemoryEvent>();
     let mut task = Task {
-        source,
         builder: Builder::new(scope.clone()),
         scope,
         slot,
@@ -1029,16 +1151,38 @@ async fn run(
         retry: crate::hub::WATCH_BACKOFF.0,
     };
     let mut pending: Option<Pending> = None;
+    let mut connecting = Some(initial.map_or_else(
+        || Arc::clone(&source).bind_memory(Arc::clone(task.scope.machine())),
+        |connection| Box::pin(async { Ok(connection) }) as crate::BoxFuture<'static, _>,
+    ));
+    let mut bind_at = None;
+    let mut bind_delay = crate::hub::WATCH_BACKOFF.0;
     loop {
+        if connecting.is_none()
+            && task.builder.connection.is_none()
+            && bind_at.is_some_and(|at| at <= tokio::time::Instant::now())
+        {
+            binding.publish(Arc::new(Binding::Connecting));
+            connecting = Some(Arc::clone(&source).bind_memory(Arc::clone(task.scope.machine())));
+            bind_at = None;
+        }
         if pending.is_none()
+            && task.builder.connection.is_some()
             && let Some(at) = task.due
             && at <= tokio::time::Instant::now()
         {
             task.due = None;
-            pending = Some(Box::pin(list(Arc::clone(&task.source), task.scope.clone())));
+            pending = Some(Box::pin(list(
+                Arc::clone(task.builder.connection.as_ref().expect("bound")),
+                task.scope.clone(),
+            )));
         }
         // a listing that is out is waited for before the next is due
-        let wake_at = task.due.filter(|_| pending.is_none());
+        let wake_at = if task.builder.connection.is_some() {
+            task.due.filter(|_| pending.is_none())
+        } else {
+            bind_at
+        };
         tokio::select! {
             // a panel that left does no more work
             biased;
@@ -1049,6 +1193,18 @@ async fn run(
                 }
                 let next = Arc::clone(&uses.borrow_and_update());
                 task.uses(next);
+            }
+            connected = async {
+                match connecting.as_mut() {
+                    Some(future) => future.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                connecting = None;
+                if !task.bound(connected, &binding) {
+                    bind_at = Some(tokio::time::Instant::now() + bind_delay);
+                    bind_delay = (bind_delay * 2).min(crate::hub::WATCH_BACKOFF.1);
+                }
             }
             nudge = nudges.recv() => match nudge {
                 Some(nudge) => task.nudged(nudge),
@@ -1085,6 +1241,10 @@ async fn run(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "memory_binding_tests.rs"]
+mod binding_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1312,6 +1472,10 @@ mod tests {
             uses_rx,
             inbox,
             cancel.clone(),
+            (
+                Slot::new(Arc::new(Binding::Connecting), &Wakes::new(|| {})),
+                None,
+            ),
         );
         (run, (slot, nudges, cancel, uses))
     }

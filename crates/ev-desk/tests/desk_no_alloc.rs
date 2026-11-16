@@ -1286,3 +1286,40 @@ fn report_memory_cache_frame_samples() {
         }
     }
 }
+
+/// Both new steady notices and a retained editor must keep the steady contract.
+#[test]
+fn a_rebound_memory_warning_and_orphaned_editor_allocate_nothing() {
+    use common::{machine, memory_retarget as world};
+    let (mut rig, server) = world::page();
+    server.bind().ready();
+    let (_, list) = server.list();
+    world::listed(&mut rig, list, world::facts("old fact"));
+    rig.click_label("old fact");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("retained draft");
+    rig.enter(false);
+    let old = server.write();
+    server.select(1);
+    rig.click_label("Refresh");
+    server.bind().ready();
+    machine::published(&mut rig, |snap| snap.refreshed == 1);
+    let (_, list) = server.list();
+    world::listed(&mut rig, list, vec![]);
+    assert_eq!(rig.desk().machine_memory_field(), Some("retained draft"));
+    assert!(
+        rig.rect_of(ev_desk::chrome::memory::CONNECTION_WARNING)
+            .is_some()
+    );
+    assert_eq!(steady(&mut rig, "rebound memory editor"), 0);
+    assert!(
+        rig.desk()
+            .pose_machine_memory(ev_desk::chrome::memory::Scene::PreviousUndo)
+    );
+    rig.nudge();
+    assert_eq!(steady(&mut rig, "previous connection Undo notice"), 0);
+    old.answer
+        .send(Err(ev_live::RequestError::new("old answer")))
+        .expect("old request lives");
+    world::answer_consumed(&mut rig);
+}

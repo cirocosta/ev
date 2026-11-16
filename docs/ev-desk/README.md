@@ -154,9 +154,25 @@ source generates sessions and events in process, for perf cases.
 
 `Hub::watch_machine` polls host facts and running work while the machine
 page shows. Explicit Refresh calls `Source::refresh_machine` to rediscover
-the route first, then polls it. `MachineWatch::refresh` returns a ticket;
-`MachineHealth::refreshed` completes only tickets captured before that
-check started. Closing the page cancels discovery and polling together.
+the route, then `Source::bind_memory` to bind its actual transport before
+polling. `MachineWatch::refresh` returns a ticket; `MachineHealth::refreshed`
+completes only tickets captured before that check started, including bind
+failure. Closing the page cancels pending discovery, binding and polling.
+`MachineWatch::poll` only triggers a health sample for synthetic fixtures
+and measurements.
+
+`MemoryConnection` pins one endpoint for a watch's listing, proposals,
+stream and every step of a write. `Source::bind_memory` has an object-safe
+default for stable synthetic sources; `ClientSource` binds the actual
+transport and generation together. Existing Source memory methods remain
+available. `Hub::watch_memory_list_bound` starts with an existing capability.
+A watch admits at most `MEMORY_PENDING` (32) queued or active actions.
+Overflow, binding failure and cancellation before dispatch answer as not
+sent; dispatched writes finish on their original endpoint after cancellation.
+After Refresh changes endpoints, the page restarts its memory watch, keeps
+visible draft text and warns about all outstanding old writes. Old callbacks
+consume their exact ticket without changing the new binding's editor or busy
+state; callbacks also carry the panel incarnation to reject reopened owners.
 
 ## Drawing (`ev-draw`)
 

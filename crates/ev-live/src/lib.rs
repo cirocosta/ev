@@ -13,6 +13,7 @@ pub mod firehose;
 pub mod hub;
 pub mod machine;
 pub mod memory;
+mod memory_connection;
 pub mod notifications;
 mod pace;
 #[cfg(feature = "perf")]
@@ -60,6 +61,7 @@ pub use memory::{
     Gone, MemoryAct, MemoryDone, MemoryListWatch, MemoryRow, MemoryScope, MemorySnap, Recover,
     Suggestion,
 };
+pub use memory_connection::MemoryConnection;
 pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use plan::{PlanDraft, PlanState};
 pub use projects::{Project, ProjectRepo, Projects};

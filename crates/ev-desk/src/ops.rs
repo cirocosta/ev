@@ -658,7 +658,7 @@ impl Desk {
                 Mail::Copy(Ok(text)) => ui.clipboard_set(&text),
                 Mail::Copy(Err(why)) => self.notify(format!("Could not copy: {why}")),
                 Mail::Journal(answer) => self.journal_answer(answer),
-                Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, ticket, answer),
+                Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, &ticket, answer),
                 Mail::ProjectRepos(ticket, repos) => self.project_repositories(ticket, &repos),
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
