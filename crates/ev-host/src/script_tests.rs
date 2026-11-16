@@ -60,6 +60,7 @@ fn label(event: &Event) -> &'static str {
         Event::Resized { .. } => "resized",
         Event::Pointer(_) => "pointer",
         Event::Focus(_) => "focus",
+        Event::Magnify(_) => "magnify",
         _ => "other",
     }
 }
@@ -761,5 +762,39 @@ fn sync_and_lead_are_recorded() {
     assert_eq!(
         script.window(two).expect("open").frame_lead(),
         Some(Duration::from_millis(2))
+    );
+}
+
+#[test]
+fn a_pinch_reaches_the_handler_with_its_amount_and_the_pointer() {
+    fn keep(rec: &mut Rec, _: &mut dyn Host, _: WindowId, event: &Event) {
+        if let Event::Magnify(m) = event {
+            rec.log.push(format!(
+                "pinch {} at {:?} {:?} t={}",
+                m.amount,
+                m.position,
+                m.phase,
+                m.time.as_nanos()
+            ));
+        }
+    }
+    let mut script = Script::new(Rec {
+        hook: Some(keep),
+        ..Rec::default()
+    });
+    let id = first(&script);
+    let mut pinch = crate::Magnify::new(0.25, (120.0, 40.0));
+    pinch.time = at(7);
+    assert_eq!(Event::Magnify(pinch).time(), Some(at(7)));
+    script.send(id, Event::Magnify(pinch));
+    let log = &script.handler().log;
+    let n = log.len();
+    assert_eq!(
+        log[n - 3..],
+        [
+            "event 1 magnify".to_owned(),
+            "pinch 0.25 at (120.0, 40.0) Changed t=7".to_owned(),
+            "event-end".to_owned(),
+        ]
     );
 }

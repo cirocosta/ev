@@ -16,8 +16,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearanceCustomization, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
-    NSPasteboardTypeFileURL, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
+    NSEventPhase, NSPasteboardTypeFileURL, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol, NSPoint, NSRange,
@@ -30,7 +30,7 @@ use super::host::appearance_of;
 use super::pointer::{dropped_paths, other_button, scroll_phase, to_f32};
 use super::window::WindowShared;
 use super::{cursor, input};
-use crate::{Button, Event, Pointer, PointerKind, Scroll, ScrollUnit};
+use crate::{Button, Event, Magnify, Pointer, PointerKind, Scroll, ScrollUnit};
 
 define_class!(
     // SAFETY: NSView's subclassing requirements are met: the overrides below
@@ -222,6 +222,20 @@ define_class!(
                     time: input::stamp(event),
                 };
                 self.ivars().post(Event::Scroll(scroll));
+            });
+        }
+
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify_with_event(&self, event: &NSEvent) {
+            guard(|| {
+                let magnify = Magnify {
+                    amount: to_f32(event.magnification()),
+                    phase: scroll_phase(event.phase(), NSEventPhase::empty()),
+                    position: self.position(event),
+                    modifiers: input::modifiers(event.modifierFlags()),
+                    time: input::stamp(event),
+                };
+                self.ivars().post(Event::Magnify(magnify));
             });
         }
 

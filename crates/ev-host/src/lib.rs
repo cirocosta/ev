@@ -21,7 +21,7 @@ use std::any::Any;
 use std::time::Duration;
 
 pub use event::{
-    Button, Event, FrameKind, FrameTime, KeyEvent, KeyState, Pointer, PointerKind, Scroll,
+    Button, Event, FrameKind, FrameTime, KeyEvent, KeyState, Magnify, Pointer, PointerKind, Scroll,
     ScrollPhase, ScrollUnit, TextEvent,
 };
 pub use keys::{Key, Modifiers};

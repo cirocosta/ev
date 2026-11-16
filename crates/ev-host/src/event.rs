@@ -29,6 +29,9 @@ pub enum Event {
     Pointer(Pointer),
     /// A scroll wheel or trackpad delta. Never coalesced or dropped.
     Scroll(Scroll),
+    /// A pinch on the trackpad, delivered to what the pointer is over as
+    /// the wheel is. Never coalesced or dropped.
+    Magnify(Magnify),
     /// A key went down or up. Every delivered down has an up, unless the
     /// window loses focus first: then `Focus(false)` stands for the ups.
     Key(KeyEvent),
@@ -65,6 +68,7 @@ impl Event {
         match self {
             Event::Pointer(p) => Some(p.time),
             Event::Scroll(s) => Some(s.time),
+            Event::Magnify(m) => Some(m.time),
             Event::Key(k) => Some(k.time),
             Event::Text(_, time) => Some(*time),
             _ => None,
@@ -314,6 +318,35 @@ impl Scroll {
     pub fn with_time(mut self, time: Time) -> Self {
         self.time = time;
         self
+    }
+}
+
+/// A pinch: the content should grow by `amount` of its size (0.1 is
+/// ten percent larger, a negative amount shrinks it), about `position`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Magnify {
+    pub amount: f32,
+    /// The gesture phase: `Began`, `Changed`, `Ended` or `Cancelled`.
+    pub phase: ScrollPhase,
+    /// Pointer position in logical pixels.
+    pub position: (f32, f32),
+    /// Modifiers down.
+    pub modifiers: Modifiers,
+    /// When the OS stamped the event.
+    pub time: Time,
+}
+
+impl Magnify {
+    /// A pinch by `amount` at `position`, mid-gesture, with no modifiers,
+    /// at time zero: what a test sends to the scripted host.
+    pub fn new(amount: f32, position: (f32, f32)) -> Self {
+        Self {
+            amount,
+            phase: ScrollPhase::Changed,
+            position,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        }
     }
 }
 
