@@ -318,11 +318,12 @@ fn turn_spans(
         .iter()
         .map(|step| {
             let stop = ms(step.end);
+            let ended = ended(turn, step);
             let mut node = Node {
                 span: Span {
                     start: ms(step.start),
                     end: stop,
-                    open: open(stop),
+                    open: !ended && open(stop),
                     kind: Kind::Model,
                     label: Arc::clone(&model),
                     target: Some(RowId::of(row::Kind::TurnStart, key)),
@@ -476,6 +477,25 @@ fn nest(
         }
     }
     out
+}
+
+/// Whether something ended the step: a model call recorded, a result, a
+/// decision. A step that ends at the newest event runs only when nothing
+/// did.
+fn ended(turn: &Turn, step: &ev_protocol::TurnStep) -> bool {
+    match step.kind {
+        StepKind::Model | StepKind::Compact => step.call.is_some(),
+        StepKind::Tool | StepKind::Queued => {
+            tool_at(turn, step.item).is_some_and(|tool| tool.result.is_some())
+        }
+        StepKind::Approval => matches!(
+            step.item.and_then(|i| turn.items.get(i)),
+            Some(Item::Approval {
+                decided: Some(_),
+                ..
+            })
+        ),
+    }
 }
 
 fn tool_at(turn: &Turn, item: Option<usize>) -> Option<&ToolCallItem> {

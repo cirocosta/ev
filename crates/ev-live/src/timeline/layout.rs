@@ -149,6 +149,15 @@ impl Axis {
         from + ((at - start) / scale.max(f64::MIN_POSITIVE)).round() as i64
     }
 
+    /// The busy stretches of the axis, in order: each one's real start
+    /// and end, and where it starts on the axis (one unit a millisecond).
+    pub fn busy(&self) -> impl Iterator<Item = (i64, i64, f64)> + '_ {
+        self.pieces
+            .iter()
+            .filter(|p| p.3 >= 1.0)
+            .map(|&(from, to, start, _)| (from, to, start))
+    }
+
     /// The real time the axis starts at.
     pub fn first(&self) -> i64 {
         self.pieces.first().map_or(0, |p| p.0)

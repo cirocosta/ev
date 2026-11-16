@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ev_protocol::{Event, Transcript};
+use ev_protocol::{Entry, Event, Transcript};
 
 use super::layout::{Children, Layout};
 use super::*;
@@ -158,6 +158,32 @@ fn an_open_turn_marks_what_runs_open_up_to_the_newest_event() {
     assert_eq!(snap.end_at(at + 5_000), at + 5_000);
     let finished: Vec<&Span> = snap.rows[1].iter().filter(|s| !s.open).collect();
     assert!(!finished.is_empty(), "the steps that ended stay closed");
+}
+
+#[test]
+fn a_model_call_that_ended_at_the_newest_event_is_not_running() {
+    let mut events = events("timed");
+    events.pop();
+    let t = Transcript::from_events(&events);
+    // the newest event is the moment the last model call ended
+    let Some(Entry::Turn(turn)) = t.entries.last() else {
+        panic!("a turn");
+    };
+    let end = turn
+        .calls
+        .iter()
+        .rev()
+        .find_map(|c| c.call)
+        .expect("a call")
+        .end();
+    let mut log = TimelineLog::default();
+    log.watch(true);
+    let own = log.current(&t, end);
+    let snap = Layout::default().build(&own, &None_, false, true);
+    let last = snap.rows[1].iter().last().expect("a step");
+    assert_eq!((last.kind, last.end), (Kind::Model, ms(end)));
+    assert!(!last.open, "a recorded model call has ended");
+    assert!(snap.rows[0].get(0).expect("the turn").open, "the turn runs");
 }
 
 #[test]
