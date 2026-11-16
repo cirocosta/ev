@@ -100,6 +100,9 @@ struct Shared {
     calls: Mutex<FxHashMap<SessionKey, UnboundedSender<Call>>>,
     /// The synthetic machines' provider configuration.
     providers: Mutex<providers::Store>,
+    /// Counts the asks of a server's information: the synthetic host's
+    /// load follows it, so a machine page's charts move.
+    infos: std::sync::atomic::AtomicU64,
 }
 
 /// A command and where to say how it went.
@@ -149,6 +152,7 @@ impl Firehose {
                 delivered: Mutex::new(FxHashMap::default()),
                 calls: Mutex::new(FxHashMap::default()),
                 providers: Mutex::new(providers::Store::default()),
+                infos: std::sync::atomic::AtomicU64::new(0),
             }),
         }
     }
@@ -299,11 +303,20 @@ impl Source for Firehose {
 
     fn info(&self, machine: Arc<str>) -> BoxFuture<'static, Result<ev_client::Info, RequestError>> {
         // the synthetic servers start a session on their first model, at
-        // medium, asking before effects
+        // medium, asking before effects; their host's load waves with each
+        // ask, between 1 and 7 of 8 CPUs
+        let n = self.shared.infos.fetch_add(1, Ordering::Relaxed);
+        let wave = [3.0, 4.2, 5.1, 4.4, 2.9, 1.8, 2.6, 6.3, 5.0, 3.7];
+        let load = wave[usize::try_from(n % 10).unwrap_or(0)];
         let body = serde_json::json!({
             "api": 4,
             "name": &*machine,
+            "build": "2026.11.15-synthetic",
             "defaults": {"model": "synthetic", "effort": "medium", "permissions": "ask"},
+            "host": {"os": "macos", "arch": "arm64", "cpus": 8, "load1": load,
+                "mem_total": 32u64 << 30, "mem_available": (12u64 + n % 5) << 30,
+                "uptime": 3 * 86_400 + 4 * 3600, "shells": 2,
+                "disk": {"path": "/", "total": 1000u64 << 30, "available": 412u64 << 30}},
         });
         let info = serde_json::from_value(body).map_err(|e| RequestError::new(&e.to_string()));
         Box::pin(async move { info })
