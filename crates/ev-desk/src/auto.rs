@@ -323,6 +323,10 @@ const TIMED_EMPTY: World = World {
     staged: Staging::Timed(crate::staged::TimelineWorld::Empty),
     ..MESSAGES
 };
+const TIMED_DENSE: World = World {
+    staged: Staging::Timed(crate::staged::TimelineWorld::Dense),
+    ..TIMED
+};
 /// One file whose net diff is 10,000 lines.
 const CHANGED_LONG: World = World {
     staged: Staging::Changed(crate::staged::ChangesWorld::Long),
@@ -631,6 +635,10 @@ pub enum TimelinePose {
     Details,
     /// As it opens: nothing picked.
     Plain,
+    /// A subpixel operation picked in a whole-session overview.
+    Dense,
+    /// The same operation zoomed to its exact duration.
+    DenseZoom,
 }
 
 /// How a screenshot is arranged.
@@ -921,7 +929,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 258] = [
+static SHOTS: [Shot; 261] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1548,7 +1556,7 @@ static SHOTS: [Shot; 258] = [
         Pose::Timeline(TimelinePose::Zoomed),
         NARROW,
     ),
-    // Home leaves its page open: it comes last, with the poses after it none
+    // Home leaves its page open; later poses must start a new world
     shot(
         "194-settings-key-saved-dark",
         CALM,
@@ -1936,6 +1944,24 @@ static SHOTS: [Shot; 258] = [
         false,
         Pose::Home(HomeScene::Empty),
         NARROW,
+    ),
+    shot(
+        "341-timeline-dense-overview-light",
+        TIMED_DENSE,
+        false,
+        Pose::Timeline(TimelinePose::Dense),
+    ),
+    shot(
+        "342-timeline-dense-overview-dark",
+        TIMED_DENSE,
+        true,
+        Pose::Timeline(TimelinePose::Dense),
+    ),
+    shot(
+        "343-timeline-dense-zoom-light",
+        TIMED_DENSE,
+        false,
+        Pose::Timeline(TimelinePose::DenseZoom),
     ),
 ];
 

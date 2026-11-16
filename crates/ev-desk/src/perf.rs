@@ -79,6 +79,8 @@ pub const CASES: &[Case] = &[
     // moves the chart lays out the spans in view, a few per point
     Case::new("desk.timeline_pan_50k", 150, timeline_pan_50k).zero_alloc(),
     Case::new("desk.timeline_zoom_50k", 150, timeline_zoom_50k).zero_alloc(),
+    Case::new("desk.timeline_overview_100", 150, timeline_overview_100).zero_alloc(),
+    Case::new("desk.timeline_overview_100k", 150, timeline_overview_100k).zero_alloc(),
     Case::new(
         "desk.archives_10k_scroll",
         ARCHIVES_BUDGET,
@@ -2008,6 +2010,67 @@ fn preview_edit_200k(run: &mut Run) {
 
 thread_local! {
     static LONG_TIMELINE: std::cell::RefCell<Option<Box<dyn Bench>>> = const { std::cell::RefCell::new(None) };
+    static OVERVIEW_100: std::cell::RefCell<Option<Box<dyn Bench>>> = const { std::cell::RefCell::new(None) };
+    static OVERVIEW_100K: std::cell::RefCell<Option<Box<dyn Bench>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn timeline_overview(
+    run: &mut Run,
+    turns: usize,
+    shared: &'static std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn Bench>>>>,
+) {
+    let spec = Spec {
+        sessions: 0,
+        follows: 0,
+        replay: 0,
+        timed: turns,
+        ..CALM
+    };
+    with_shared(shared, spec, run, |bench, run| {
+        bench.desk().run(crate::keys::Action::ToggleSidebar);
+        bench.desk().open_timeline_view();
+        bench.nudge();
+        bench.settle(&mut timeline_ready);
+        let mut sums = Sums::default();
+        for _ in 0..STEPS {
+            bench.nudge();
+            bench.sample(run, &mut sums);
+        }
+        if let Some(view) = bench.desk().shown_timeline_mut() {
+            run.note("spans", view.snapshot().spans as f64);
+            run.note("span_visits", view.traversal().spans as f64);
+            run.note("span_predicates", view.traversal().span_predicates as f64);
+            run.note("busy_pieces", view.traversal().busy_pieces as f64);
+            run.note("break_visits", view.traversal().breaks as f64);
+            run.note("axis_predicates", view.traversal().axis_predicates as f64);
+            run.note("break_predicates", view.traversal().break_predicates as f64);
+            let snap = view.snapshot();
+            run.note(
+                "index_bytes",
+                snap.endpoints.iter().map(|row| row.bytes()).sum::<usize>() as f64,
+            );
+            let memory = snap.index_probe.memory();
+            run.note("index_handle_capacity", snap.endpoints.capacity() as f64);
+            run.note(
+                "index_handle_bytes",
+                (snap.endpoints.capacity()
+                    * std::mem::size_of::<Arc<ev_live::timeline::RowIndex>>())
+                    as f64,
+            );
+            run.note("index_live_arrays", memory.arrays as f64);
+            run.note("index_live_bytes", memory.bytes as f64);
+            run.note("index_peak_arrays", memory.peak_arrays as f64);
+            run.note("index_peak_bytes", memory.peak_bytes as f64);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+fn timeline_overview_100(run: &mut Run) {
+    timeline_overview(run, 10, &OVERVIEW_100);
+}
+fn timeline_overview_100k(run: &mut Run) {
+    timeline_overview(run, 10_000, &OVERVIEW_100K);
 }
 
 /// `desk.timeline_pan_50k`: panning a zoomed slice of a timeline of

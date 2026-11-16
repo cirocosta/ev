@@ -24,6 +24,7 @@ use crate::theme::{Styles, height, space};
 use crate::wiring::Inbox;
 
 pub(crate) mod labels;
+mod overview;
 pub(crate) mod paint;
 
 pub(crate) use labels::Labels;
@@ -39,6 +40,19 @@ pub const EDGE: f32 = space::S16;
 pub const MIN_WINDOW: f64 = 50.0;
 /// How far a drag goes before it is a slice, not a click, in points.
 pub const DRAG: f32 = 3.0;
+
+/// Work performed by the last chart frame and hit, for tests and gauges.
+#[cfg(feature = "probe")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Traversal {
+    pub spans: usize,
+    pub span_predicates: usize,
+    pub break_predicates: usize,
+    pub busy_pieces: usize,
+    pub breaks: usize,
+    pub hit_predicates: usize,
+    pub axis_predicates: u64,
+}
 
 /// What the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -120,6 +134,8 @@ pub struct TimelineView {
     pub(crate) words: String,
     /// A screenshot's arrangement, made once the spans arrive.
     pub(crate) posing: Option<crate::auto::TimelinePose>,
+    #[cfg(feature = "probe")]
+    pub(crate) traversal: std::cell::Cell<Traversal>,
 }
 
 impl Drop for TimelineView {
@@ -165,12 +181,28 @@ impl TimelineView {
             detail: (None, 0, String::new(), String::new()),
             words: String::with_capacity(64),
             posing: None,
+            #[cfg(feature = "probe")]
+            traversal: std::cell::Cell::default(),
         }
     }
 
     /// The layout on screen.
     pub fn snapshot(&self) -> &Arc<TimelineSnap> {
         &self.snap
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn traversal(&self) -> Traversal {
+        let mut counts = self.traversal.get();
+        counts.axis_predicates = ev_live::timeline::Axis::lookup_comparisons();
+        counts
+    }
+
+    #[cfg(feature = "probe")]
+    pub(crate) fn count(&self, add: impl FnOnce(&mut Traversal)) {
+        let mut traversal = self.traversal.get();
+        add(&mut traversal);
+        self.traversal.set(traversal);
     }
 
     /// Whether the watch's slot wakes the window: only while the view is
@@ -229,16 +261,33 @@ impl TimelineView {
             return;
         }
         self.posing = None;
-        let shell = (0..self.snap.row_count()).find_map(|r| {
-            let row = self.snap.row(r)?;
-            let i = row.iter().position(|s| s.kind == Kind::Shell)?;
-            Some(At {
-                row: u32::try_from(r).ok()?,
-                index: u32::try_from(i).ok()?,
+        let shell = if matches!(pose, TimelinePose::Dense | TimelinePose::DenseZoom) {
+            self.snap
+                .rows
+                .get(1)
+                .filter(|row| !row.is_empty())
+                .map(|row| At {
+                    row: 1,
+                    index: u32::try_from(row.len() / 2).unwrap_or(0),
+                })
+        } else {
+            (0..self.snap.row_count()).find_map(|r| {
+                let row = self.snap.row(r)?;
+                let i = row.iter().position(|s| s.kind == Kind::Shell)?;
+                Some(At {
+                    row: u32::try_from(r).ok()?,
+                    index: u32::try_from(i).ok()?,
+                })
             })
-        });
+        };
         match pose {
-            TimelinePose::Whole | TimelinePose::Details => self.pick(shell),
+            TimelinePose::Whole | TimelinePose::Details | TimelinePose::Dense => self.pick(shell),
+            TimelinePose::DenseZoom => {
+                self.pick(shell);
+                if let Some(at) = shell {
+                    self.zoom_span(at);
+                }
+            }
             TimelinePose::Zoomed => {
                 let full = self.full();
                 self.zoom_to(full * 0.0, full * 0.32);
@@ -513,37 +562,17 @@ impl TimelineView {
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked >= 0
         let row = self.row_of_line(line as usize)?;
-        let spans = self.snap.row(row)?;
+        let spans = self.snap.endpoints.get(row)?;
         let (from, to) = self.window();
         let scale = f64::from(width.max(1.0)) / (to - from);
         let axis = &self.snap.axis;
         let slack = f64::from(DRAG) / scale;
         let at = from + f64::from(x) / scale;
-        let (lo, hi) = (axis.time_at(at - slack), axis.time_at(at + slack));
         let now = self.now;
-        let first = spans.partition_point(|s| s.end_at(now) < lo);
-        let mut best: Option<(f64, usize)> = None;
-        let mut hint = 0;
-        for (i, span) in spans.range(first..spans.len()).enumerate() {
-            if span.start > hi {
-                break;
-            }
-            let (a, b) = (
-                axis.at(span.start, &mut hint),
-                axis.at(span.end_at(now), &mut hint),
-            );
-            let distance = if at < a {
-                a - at
-            } else if at > b {
-                at - b
-            } else {
-                0.0
-            };
-            if best.is_none_or(|(d, _)| distance < d) {
-                best = Some((distance, first + i));
-            }
-        }
-        let (_, index) = best?;
+        let hit = overview::hit(spans, axis, at, slack, now);
+        #[cfg(feature = "probe")]
+        self.count(|counts| counts.hit_predicates = hit.predicates);
+        let index = hit.index?;
         Some(At {
             row: u32::try_from(row).ok()?,
             index: u32::try_from(index).ok()?,

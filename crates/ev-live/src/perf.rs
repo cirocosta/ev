@@ -105,6 +105,12 @@ pub const CASES: &[Case] = &[
     )
     .report_only(),
     Case::new(
+        "live.timeline.active_tail_100k",
+        1_000,
+        timeline::active_tail_100k,
+    )
+    .report_only(),
+    Case::new(
         "live.timeline.child_keys_100k",
         100,
         timeline::child_keys_100k,

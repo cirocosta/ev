@@ -1569,6 +1569,8 @@ pub enum TimelineWorld {
     Running,
     /// A session that has done nothing yet.
     Empty,
+    /// A fixed journal of 100,000 spans, for whole-session overview poses.
+    Dense,
 }
 
 /// A journal written step by step: each event at `at` seconds after the
@@ -1653,7 +1655,12 @@ impl Writer {
 pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
     let title = "Make the timeline a tab";
     // the running world's open turn ends at the showcase's clock
-    let base = crate::showcase::NOW_MS - 1_100_000;
+    let base = crate::showcase::NOW_MS
+        - if world == TimelineWorld::Dense {
+            100_000_000
+        } else {
+            1_100_000
+        };
     let mut w = Writer {
         lines: Vec::new(),
         base,
@@ -1664,6 +1671,36 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
         json!({"id": TIMELINE_ID, "cwd": "/work/ev", "title": title,
             "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}),
     );
+    if world == TimelineWorld::Dense {
+        for n in 0..25_000 {
+            let start = f64::from(n) * 4.0;
+            let id = format!("dense-{n}");
+            let call = format!("shell-{n}");
+            w.turn(
+                start,
+                &id,
+                "Inspect a synthetic overview; nothing is executed",
+            );
+            w.answer(
+                start,
+                start + 0.5,
+                &[(
+                    &call,
+                    "shell",
+                    json!({"action":"run","command":"cargo test"}),
+                )],
+                "",
+            );
+            w.result(&call, start + 0.5, start + 2.5, "synthetic result");
+            w.answer(start + 2.5, start + 3.0, &[], "done");
+            w.end(start + 3.0, &id);
+        }
+        return single(
+            (TIMELINE_ID.to_owned(), lines_to_events(w.lines)),
+            "Inspect 100,000 synthetic spans",
+            SessionStatus::Idle,
+        );
+    }
     let child = ev_protocol::child_id(TIMELINE_ID, "sub");
     let mut kid = Writer {
         lines: Vec::new(),

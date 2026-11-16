@@ -1,11 +1,10 @@
 //! Painting the chart: the spans of the rows in view as instanced quads,
 //! their labels, the axis's ticks and breaks, the picked span's edge and a
-//! drag's slice. Laid out each frame from the snapshot: per row in view, a
-//! binary search finds the first span that ends after the window starts,
-//! and the walk stops at the first that starts after it ends. Spans
-//! narrower than a point that touch are drawn as one quad, so a zoomed-out
-//! chart of 50,000 spans draws at most a few per point of width. Nothing
-//! here allocates once the frame's lists have grown.
+//! drag's slice. Binary searches skip subpixel detail in screen buckets,
+//! preserving exact source endpoints. Per visible row the work is bounded
+//! by screen width with logarithmic span/axis lookups; the full-overview
+//! cases `desk.timeline_overview_100` and `desk.timeline_overview_100k`
+//! measure this path. Nothing allocates after the frame's lists have grown.
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::frame::{Slot, SlotId};
@@ -15,11 +14,10 @@ use ev_live::timeline::{Kind, Span};
 use ev_ui::PaintCx;
 
 use super::labels::Look;
+use super::overview::{Breaks, Buckets, NARROW};
 use super::{PITCH, ROW, TimelineView, write_clock, write_duration};
 use crate::theme::{radius, role, space};
 
-/// Spans narrower than this, in points, merge with a neighbor they touch.
-const NARROW: f32 = 1.5;
 /// A label shows inside a span at least this wide when it does not fit
 /// whole; narrower, only a label that fits whole shows.
 const CLIPPED_LABEL: f32 = 48.0;
@@ -65,6 +63,10 @@ impl Map {
 
 /// Paints the view's chart, axis and range text, as of the frame's clock.
 pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
+    #[cfg(feature = "probe")]
+    view.traversal.set(super::Traversal::default());
+    #[cfg(feature = "probe")]
+    ev_live::timeline::Axis::reset_lookup_comparisons();
     view.labels.set_scale(cx.scale().0);
     let Some(chart) = view.chart.and_then(|id| cx.rect(id)) else {
         return;
@@ -93,7 +95,6 @@ fn rows(view: &mut TimelineView, cx: &mut PaintCx, map: &Map, clip: SlotId) {
     let axis = &snap.axis;
     let now = view.now;
     let (from, to) = view.window();
-    let (t0, t1) = (axis.time_at(from), axis.time_at(to));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // >= 0
     let first = (view.scroll / PITCH).floor().max(0.0) as usize;
     let selected = view.selected;
@@ -108,48 +109,40 @@ fn rows(view: &mut TimelineView, cx: &mut PaintCx, map: &Map, clip: SlotId) {
             continue;
         };
         let Some(spans) = snap.row(row) else { continue };
-        let start = spans.partition_point(|s| s.end_at(now) < t0);
-        let mut hint = 0;
-        // a run of narrow spans drawn as one quad: its ends and its kind
-        let mut run: Option<(f32, f32, Kind)> = None;
-        for (i, span) in spans.range(start..spans.len()).enumerate() {
-            if span.start > t1 {
-                break;
-            }
-            let x0 = map.x(axis.at(span.start, &mut hint));
-            let x1 = map.x(axis.at(span.end_at(now), &mut hint)).max(x0);
-            if x1 - x0 < NARROW {
-                match &mut run {
-                    Some((_, end, _)) if x0 <= *end + 1.0 => *end = x1.max(*end + 0.5),
-                    _ => {
-                        if let Some(done) = run.take() {
-                            quad(cx, done, y, clip);
-                        }
-                        run = Some((x0, x1.max(x0 + 1.0), span.kind));
-                    }
-                }
+        let Some(endpoints) = snap.endpoints.get(row) else {
+            continue;
+        };
+        let mut buckets = Buckets::new(endpoints, axis, (from, to), f64::from(rect.w), now);
+        for bucket in buckets.by_ref() {
+            let (x0, x1) = (map.x(bucket.from), map.x(bucket.to));
+            quad(cx, (x0, x1, bucket.kind.unwrap_or(Kind::Tool)), y, clip);
+            if bucket.end != bucket.first + 1 || x1 - x0 < NARROW {
                 continue;
             }
-            if let Some(done) = run.take() {
-                quad(cx, done, y, clip);
-            }
-            let index = u32::try_from(start + i).unwrap_or(u32::MAX);
+            let Some(span) = spans.get(bucket.first) else {
+                continue;
+            };
+            #[cfg(feature = "probe")]
+            view.count(|counts| counts.spans += 1);
+            let index = u32::try_from(bucket.first).unwrap_or(u32::MAX);
             let picked = selected.is_some_and(|at| at.row as usize == row && at.index == index);
             if picked {
-                quad(cx, (x0, x1, span.kind), y, clip);
                 edge(cx, Rect::new(x0, y, x1 - x0, ROW), clip);
-            } else {
-                quad(cx, (x0, x1, span.kind), y, clip);
             }
             label(view, cx, span, (x0, x1, y), rect);
         }
-        if let Some(done) = run.take() {
-            quad(cx, done, y, clip);
-        }
+        #[cfg(feature = "probe")]
+        view.count(|counts| {
+            counts.spans += buckets.visits;
+            counts.span_predicates += buckets.predicates;
+        });
         // a picked span too narrow for its own quad still shows its edge
         if let Some(at) = selected.filter(|at| at.row as usize == row)
             && let Some(span) = spans.get(at.index as usize)
         {
+            #[cfg(feature = "probe")]
+            view.count(|counts| counts.spans += 1);
+            let mut hint = 0;
             let x0 = map.x(axis.at(span.start, &mut hint));
             let x1 = map.x(axis.at(span.end_at(now), &mut hint));
             if x1 - x0 < NARROW {
@@ -258,47 +251,42 @@ fn ticks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
     );
     let lines = cx.frame().slot(Slot::new(Point::default(), full, 1.0));
     let start = snap.start;
-    let mut pieces = snap.axis.busy().peekable();
-    while let Some((a, b, at)) = pieces.next() {
-        // the last stretch runs on while a turn does
-        let b = if pieces.peek().is_none() {
-            b.max(snap.end_at(view.now))
-        } else {
-            b
+    let room = f64::from(TICK_ROOM) / map.scale;
+    let mut position = from;
+    while position <= to {
+        let Some((a, b, _)) = snap.axis.busy_at_or_after(position, snap.end_at(view.now)) else {
+            break;
         };
-        #[allow(clippy::cast_precision_loss)]
-        let (lo, hi) = (at, at + (b - a) as f64);
-        if hi < from || lo > to {
-            continue;
+        #[cfg(feature = "probe")]
+        view.count(|counts| counts.busy_pieces += 1);
+        let mut hint = 0;
+        let floor = snap.axis.time_before(position).max(a);
+        let first = floor + i64::from(snap.axis.at(floor, &mut hint) < position);
+        let aligned = start + (first - start + step - 1).div_euclid(step) * step;
+        let t = if aligned <= b { aligned } else { first };
+        let pos = snap.axis.at(t, &mut hint);
+        if pos > to {
+            break;
         }
-        #[allow(clippy::cast_possible_truncation)]
-        let first = a + (from - at).max(0.0) as i64;
-        let mut t = start + (first - start + step - 1).div_euclid(step) * step;
-        while t <= b {
-            #[allow(clippy::cast_precision_loss)]
-            let pos = at + (t - a) as f64;
-            if pos > to {
-                break;
-            }
-            let x = map.x(pos);
-            cx.frame().mid(
-                Instance::quad(
-                    Rect::new(x.round(), row.y + row.h, 1.0, full.h - row.h),
-                    Paint::indexed(role::LINE),
-                ),
-                lines,
-            );
-            view.words.clear();
-            write_clock(&mut view.words, t - start);
-            let words = std::mem::take(&mut view.words);
-            if let Some(label) = view.labels.get(Look::Faint, &words) {
-                let at = Point::new(x + space::S4, row.y + (row.h - label.size.h) / 2.0);
-                let slot = cx.frame().slot(Slot::new(at, full, 1.0));
-                cx.frame().draw(&label.chunk, slot);
-            }
-            view.words = words;
-            t += step;
+        // rounding or jumping over an idle gap never reduces screen progress
+        position = (position + room).max(pos + room).max(position.next_up());
+        let x = map.x(pos);
+        cx.frame().mid(
+            Instance::quad(
+                Rect::new(x.round(), row.y + row.h, 1.0, full.h - row.h),
+                Paint::indexed(role::LINE),
+            ),
+            lines,
+        );
+        view.words.clear();
+        write_clock(&mut view.words, t - start);
+        let words = std::mem::take(&mut view.words);
+        if let Some(label) = view.labels.get(Look::Faint, &words) {
+            let at = Point::new(x + space::S4, row.y + (row.h - label.size.h) / 2.0);
+            let slot = cx.frame().slot(Slot::new(at, full, 1.0));
+            cx.frame().draw(&label.chunk, slot);
         }
+        view.words = words;
     }
 }
 
@@ -317,10 +305,10 @@ fn breaks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
         map.rect.y + map.rect.h - row.y,
     );
     let lines = cx.frame().slot(Slot::new(Point::default(), full, 1.0));
-    for gap in &snap.axis.breaks {
-        if gap.end < from || gap.start > to {
-            continue;
-        }
+    let mut gaps = Breaks::new(&snap.axis.breaks, (from, to), f64::from(map.rect.w));
+    for gap in gaps.by_ref() {
+        #[cfg(feature = "probe")]
+        view.count(|counts| counts.breaks += 1);
         let (x0, x1) = (map.x(gap.start), map.x(gap.end));
         for x in [x0, x1] {
             cx.frame().mid(
@@ -347,6 +335,8 @@ fn breaks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
         }
         view.words = words;
     }
+    #[cfg(feature = "probe")]
+    view.count(|counts| counts.break_predicates += gaps.predicates);
 }
 
 /// A drag's slice: a light fill between two strong edges.

@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use ev_gauge::Run;
 
+use crate::Tree;
 use crate::firehose::journal::Journal;
 use crate::session::Folder;
 use crate::source::Signal;
-use crate::timeline::SessionTimeline;
 use crate::timeline::layout::{Children, Layout};
+use crate::timeline::{Busy, Endpoint, Kind, Node, SessionTimeline, Span, TimelineSnap, TurnSpans};
+use std::sync::Arc;
 
 /// A session of `events` events with tool calls and turns as a real one
 /// has them (the firehose's rich journal), folded.
@@ -89,8 +91,9 @@ pub(super) fn layout_100k(run: &mut Run) {
     let spans = folder.snapshot(Duration::ZERO).timeline;
     let mut placed = 0;
     for _ in 0..10 {
-        let snap = run.sample(|| Layout::default().build(&spans, &NoChildren, false, true));
+        let snap = run.sample(|| Layout::default().build(&spans, &NoChildren, false, true, None));
         placed = snap.spans;
+        index_notes(run, &snap);
     }
     run.note("spans", count(placed));
 }
@@ -102,19 +105,21 @@ pub(super) fn relayout_100k(run: &mut Run) {
     folder.watch_timeline(true);
     let mut layout = Layout::default();
     let first = folder.snapshot(Duration::ZERO).timeline;
-    drop(layout.build(&first, &NoChildren, false, true));
+    drop(layout.build(&first, &NoChildren, false, true, None));
     for _ in 0..300 {
         let mut batch = Vec::with_capacity(8);
         journal.step(&mut batch, false);
         folder.apply(batch);
         let spans = folder.snapshot(Duration::ZERO).timeline;
-        drop(run.sample(|| layout.build(&spans, &NoChildren, false, true)));
+        let snap = run.sample(|| layout.build(&spans, &NoChildren, false, true, None));
+        index_notes(run, &snap);
     }
 }
 
 /// The children a watch with "Subagent details" on follows, found again
 /// at a publish of a session of 100,000 events whose spans did not
-/// change (a streamed delta, a status): what each such publish costs.
+/// change (a streamed delta, a status). Measures `ChildKeys::of` only;
+/// follow reconciliation and the rest of `Task::sync` are outside it.
 pub(super) fn child_keys_100k(run: &mut Run) {
     let (mut folder, _journal) = history(100_000, "kids-timeline");
     folder.watch_timeline(true);
@@ -126,4 +131,90 @@ pub(super) fn child_keys_100k(run: &mut Run) {
         found = run.sample(|| kids.of(&spans, &root).len());
     }
     run.note("children", count(found));
+}
+
+fn index_notes(run: &mut Run, snap: &TimelineSnap) {
+    let memory = snap.index_probe.memory();
+    run.note("endpoint_bytes", count(std::mem::size_of::<Endpoint>()));
+    run.note(
+        "index_entries",
+        count(snap.endpoints.iter().map(|row| row.len()).sum()),
+    );
+    run.note("index_handle_capacity", count(snap.endpoints.capacity()));
+    run.note(
+        "index_handle_bytes",
+        count(snap.endpoints.capacity() * std::mem::size_of::<Arc<crate::timeline::RowIndex>>()),
+    );
+    run.note(
+        "index_bytes",
+        count(snap.endpoints.iter().map(|row| row.bytes()).sum()),
+    );
+    run.note("index_rebuilt_spans", count(snap.index_build.rebuilt_spans));
+    run.note(
+        "index_rebuilt_arrays",
+        count(snap.index_build.rebuilt_arrays),
+    );
+    run.note("index_reused_arrays", count(snap.index_build.reused_arrays));
+    run.note("index_live_arrays", count(memory.arrays));
+    run.note("index_live_bytes", count(memory.bytes));
+    run.note("index_peak_arrays", count(memory.peak_arrays));
+    run.note("index_peak_bytes", count(memory.peak_bytes));
+}
+
+/// Fixed finished prefix, a folded idle gap, and an advancing open tail.
+/// Each new layout borrows its predecessor as a real watch does.
+pub(super) fn active_tail_100k(run: &mut Run) {
+    fn turn(start: i64, end: i64, finished: bool, many: bool) -> Arc<TurnSpans> {
+        let operation = |start, end, kind, depth| Node {
+            span: Span {
+                start,
+                end,
+                kind,
+                open: !finished,
+                label: "operation".into(),
+                target: None,
+                nested: false,
+            },
+            depth,
+            child: None,
+        };
+        let mut nodes = vec![operation(start, end, Kind::Turn, 0)];
+        for i in 0..if many { 9 } else { 1 } {
+            nodes.push(operation(
+                start + i * 10,
+                if finished { start + (i + 1) * 10 } else { end },
+                Kind::Model,
+                1,
+            ));
+        }
+        Arc::new(TurnSpans {
+            entry: 0,
+            finished,
+            nodes: nodes.into_boxed_slice(),
+            bounds: vec![(start, end)].into(),
+            busy: Busy::default(),
+        })
+    }
+    let prefix: Tree<_> = (0..10_000)
+        .map(|n| turn(n * 1000, n * 1000 + 100, true, true))
+        .collect();
+    let mut own = SessionTimeline {
+        turns: prefix,
+        running: true,
+        ..Default::default()
+    };
+    let tail = 10_100_000;
+    own.turns.push(turn(tail, tail + 1000, false, false));
+    let mut layout = Layout::default();
+    let mut previous = layout.build(&own, &NoChildren, false, true, None);
+    previous.index_probe.reset_peak();
+    for n in 1..=120 {
+        own.turns.truncate(10_000);
+        own.turns
+            .push(turn(tail, tail + 1000 + n * 10, false, false));
+        let next = run.sample(|| layout.build(&own, &NoChildren, false, true, Some(&previous)));
+        index_notes(run, &next);
+        previous = next;
+    }
+    run.note("spans", count(previous.spans));
 }

@@ -62,7 +62,7 @@ fn assert_rows_ordered(snap: &TimelineSnap) {
 #[test]
 fn turns_lie_on_the_first_row_and_their_steps_under_them() {
     let own = spans(&events("timeline-study"));
-    let snap = Layout::default().build(&own, &None_, false, true);
+    let snap = Layout::default().build(&own, &None_, false, true, None);
     assert_rows_ordered(&snap);
     let top = kinds(&snap, 0);
     assert_eq!(top.len(), 2, "{top:?}");
@@ -131,11 +131,11 @@ fn a_layout_from_kept_turns_is_the_layout_of_a_fresh_build() {
     log.watch(true);
     let first = log.current(&t, now);
     let mut kept = Layout::default();
-    kept.build(&first, &None_, false, true);
+    kept.build(&first, &None_, false, true, None);
     log.touched(t.entries.len() - 1);
     let second = log.current(&t, now);
-    let again = kept.build(&second, &None_, false, true);
-    let fresh = Layout::default().build(&second, &None_, false, true);
+    let again = kept.build(&second, &None_, false, true, None);
+    let fresh = Layout::default().build(&second, &None_, false, true, None);
     let flat = |s: &TimelineSnap| -> Vec<Vec<Span>> {
         s.rows.iter().map(|r| r.iter().cloned().collect()).collect()
     };
@@ -149,7 +149,7 @@ fn an_open_turn_marks_what_runs_open_up_to_the_newest_event() {
     // the turn has not ended
     events.pop();
     let own = spans(&events);
-    let snap = Layout::default().build(&own, &None_, false, true);
+    let snap = Layout::default().build(&own, &None_, false, true, None);
     assert!(snap.running);
     let at = own.at;
     let turn = snap.rows[0].get(0).expect("the turn");
@@ -179,7 +179,7 @@ fn a_model_call_that_ended_at_the_newest_event_is_not_running() {
     let mut log = TimelineLog::default();
     log.watch(true);
     let own = log.current(&t, end);
-    let snap = Layout::default().build(&own, &None_, false, true);
+    let snap = Layout::default().build(&own, &None_, false, true, None);
     let last = snap.rows[1].iter().last().expect("a step");
     assert_eq!((last.kind, last.end), (Kind::Model, ms(end)));
     assert!(!last.open, "a recorded model call has ended");
@@ -200,9 +200,9 @@ fn a_subagent_call_is_one_span_unless_details_open_it_into_its_child() {
         .find(|n| n.span.kind == Kind::Subagent)
         .expect("a subagent call");
     let (_, id) = call.child.clone().expect("the call names its child");
-    let closed = Layout::default().build(&own, &One(&id, &child), false, true);
+    let closed = Layout::default().build(&own, &One(&id, &child), false, true, None);
     assert!(all(&closed).iter().all(|s| !s.nested));
-    let open = Layout::default().build(&own, &One(&id, &child), true, true);
+    let open = Layout::default().build(&own, &One(&id, &child), true, true, None);
     let nested: Vec<Span> = all(&open).into_iter().filter(|s| s.nested).collect();
     assert!(!nested.is_empty(), "details open the child's work");
     // the child's work lies under the call, and a jump goes to the call
@@ -256,7 +256,7 @@ fn the_processes_lane_shows_what_no_call_waited_for() {
     let mut log = TimelineLog::default();
     log.watch(true);
     let own = log.current(&t, events.last().expect("events").time);
-    let snap = Layout::default().build(&own, &None_, false, true);
+    let snap = Layout::default().build(&own, &None_, false, true, None);
     let shown: Vec<Span> = snap
         .processes
         .iter()

@@ -2,13 +2,18 @@
 
 use std::sync::Arc;
 
-use super::{Busy, Kind, SessionTimeline, Span, TurnSpans, merge};
+use super::{Busy, Kind, RowIndex, SessionTimeline, Span, TurnSpans, merge};
 use crate::tree::Tree;
 
 /// The share of the busy time all breaks take together, at most.
 const BREAKS_SHARE: f64 = 0.3;
 /// The share one break takes, at most.
 const BREAK_SHARE: f64 = 0.06;
+
+#[cfg(feature = "probe")]
+thread_local! {
+    static LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// What the Timeline view draws: the session's spans placed in rows, the
 /// Processes lane's rows, the axis, and the totals.
@@ -25,6 +30,12 @@ pub struct TimelineSnap {
     pub rows: Vec<Tree<Span>>,
     /// The rows of the Processes lane, laid out the same way.
     pub processes: Vec<Tree<Span>>,
+    /// Worker-prepared endpoints, in source row/index order, both lanes.
+    pub endpoints: Vec<Arc<RowIndex>>,
+    #[cfg(feature = "probe")]
+    pub index_probe: super::IndexProbe,
+    #[cfg(feature = "probe")]
+    pub index_build: super::IndexBuild,
     pub axis: Axis,
     /// The first start and the last end of all spans.
     pub start: i64,
@@ -85,6 +96,23 @@ pub struct Axis {
 }
 
 impl Axis {
+    #[inline]
+    fn compared() {
+        #[cfg(feature = "probe")]
+        LOOKUPS.with(|count| count.set(count.get() + 1));
+    }
+
+    #[cfg(feature = "probe")]
+    /// Starts counting axis lookup predicates on the calling thread.
+    pub fn reset_lookup_comparisons() {
+        LOOKUPS.with(|count| count.set(0));
+    }
+
+    #[cfg(feature = "probe")]
+    /// Axis lookup predicates on this thread since the last reset.
+    pub fn lookup_comparisons() -> u64 {
+        LOOKUPS.with(std::cell::Cell::get)
+    }
     /// The axis of the busy stretches `busy`, sorted and joined.
     #[allow(clippy::cast_precision_loss)] // an axis needs no precision
     pub fn new(busy: &[(i64, i64)]) -> Self {
@@ -125,12 +153,16 @@ impl Axis {
             return 0.0;
         }
         let fits = |i: usize| {
+            Self::compared();
             self.pieces.get(i).is_some_and(|p| p.1 >= t) && (i == 0 || self.pieces[i - 1].1 < t)
         };
         if !fits(*hint) {
             *hint = self
                 .pieces
-                .partition_point(|&(_, to, _, _)| to < t)
+                .partition_point(|&(_, to, _, _)| {
+                    Self::compared();
+                    to < t
+                })
                 .min(self.pieces.len() - 1);
         }
         let (from, _, start, scale) = self.pieces[*hint];
@@ -139,17 +171,46 @@ impl Axis {
 
     /// The time at axis position `position`; past the end, at the last
     /// piece's scale.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn time_at(&self, position: f64) -> i64 {
+        self.time(position, false)
+    }
+
+    /// The latest integer timestamp at or before `position`, clamped to
+    /// the first busy time. Useful for inclusive end-time searches.
+    pub fn time_before(&self, position: f64) -> i64 {
+        self.time(position, true)
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn time(&self, position: f64, floor: bool) -> i64 {
         let at = position.max(0.0);
-        let i = self
-            .pieces
-            .partition_point(|&(from, to, start, scale)| start + (to - from) as f64 * scale < at);
+        let i = self.pieces.partition_point(|&(from, to, start, scale)| {
+            Self::compared();
+            start + (to - from) as f64 * scale < at
+        });
         let Some(&(from, _, start, scale)) = self.pieces.get(i).or_else(|| self.pieces.last())
         else {
             return 0;
         };
-        from + ((at - start) / scale.max(f64::MIN_POSITIVE)).round() as i64
+        let time = (at - start) / scale.max(f64::MIN_POSITIVE);
+        from + (if floor { time.floor() } else { time.round() }) as i64
+    }
+
+    /// The busy piece containing or following `position`. Only the last
+    /// piece extends to `end`, for an open turn; the lookup is binary.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn busy_at_or_after(&self, position: f64, end: i64) -> Option<(i64, i64, f64)> {
+        let last = *self.busy.last()?;
+        let extend = |i: usize| {
+            let (from, to, start, _) = self.pieces[i];
+            (from, if i == last { to.max(end) } else { to }, start)
+        };
+        let at = self.busy.partition_point(|&index| {
+            Self::compared();
+            let (from, to, start) = extend(index);
+            start + ((to - from) as f64) < position
+        });
+        self.busy.get(at).map(|&index| extend(index))
     }
 
     /// The busy stretches of the axis, in order: each one's real start
@@ -186,6 +247,8 @@ pub(crate) struct Layout {
     placed: Vec<Placed>,
     details: bool,
     generation: u64,
+    #[cfg(feature = "probe")]
+    index_probe: super::IndexProbe,
 }
 
 /// The spans of the children a turn's subagent calls opened into, found
@@ -204,6 +267,7 @@ impl Layout {
         children: &dyn Children,
         details: bool,
         ready: bool,
+        previous: Option<&TimelineSnap>,
     ) -> TimelineSnap {
         if details != self.details {
             self.placed.clear();
@@ -282,13 +346,19 @@ impl Layout {
         self.generation += 1;
         let spans = self.rows.iter().map(Tree::len).sum::<usize>()
             + processes.iter().map(Tree::len).sum::<usize>();
-        TimelineSnap {
+        let axis = Axis::new(&busy_stretches);
+        let mut snap = TimelineSnap {
             ready,
             details,
             generation: self.generation,
             rows: self.rows.clone(),
             processes,
-            axis: Axis::new(&busy_stretches),
+            endpoints: Vec::new(),
+            #[cfg(feature = "probe")]
+            index_probe: self.index_probe.clone(),
+            #[cfg(feature = "probe")]
+            index_build: super::IndexBuild::default(),
+            axis,
             start,
             end,
             at: own.at,
@@ -296,7 +366,9 @@ impl Layout {
             busy,
             tokens: own.tokens,
             spans,
-        }
+        };
+        snap.build_index(previous);
+        snap
     }
 
     /// Places a turn's nodes, each in the first row at or below its

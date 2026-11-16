@@ -15,7 +15,7 @@ fn time(ms: i64) -> String {
         .to_rfc3339()
 }
 
-fn turn(n: u32) -> String {
+pub fn turn(n: u32) -> String {
     let start = i64::from(n) * 100_000;
     let id = format!("t{n}");
     let events = [

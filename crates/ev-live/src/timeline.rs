@@ -37,9 +37,15 @@ use rustc_hash::FxHashMap;
 use crate::row::{self, RowId, tool_id, turn_key};
 use crate::tree::Tree;
 
+mod index;
+#[cfg(test)]
+mod index_tests;
 pub(crate) mod layout;
 pub(crate) mod watch;
 
+pub use index::{Endpoint, RowIndex};
+#[cfg(feature = "probe")]
+pub use index::{IndexBuild, IndexMemory, IndexProbe};
 pub use layout::{Axis, Break, TimelineSnap, idle_label};
 pub use watch::TimelineWatch;
 #[cfg(feature = "probe")]

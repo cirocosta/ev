@@ -4,8 +4,9 @@
 //!
 //! Each followed session has a waiter that turns its slot's publishes
 //! into one message to the task; the task loads the slots and compares
-//! their spans by pointer, so a publish that changed no span (a streamed
-//! delta, a status) costs a load.
+//! their spans by pointer. A publish that changed no span (a streamed
+//! delta, a status) reuses child discovery and layout; follow reconciliation
+//! still depends on the number of followed children.
 
 use std::sync::Arc;
 
@@ -157,7 +158,7 @@ async fn run(
         return;
     }
     loop {
-        if let Some(snap) = task.sync() {
+        if let Some(snap) = task.sync(&slot.load()) {
             slot.publish(Arc::new(snap));
             #[cfg(feature = "probe")]
             published.store(slot.generation(), std::sync::atomic::Ordering::Release);
@@ -294,7 +295,7 @@ impl Task {
     /// Follows the children the session's subagent calls name while
     /// details are on and releases the others; returns a new layout when
     /// anything it is built from changed.
-    fn sync(&mut self) -> Option<TimelineSnap> {
+    fn sync(&mut self, previous: &TimelineSnap) -> Option<TimelineSnap> {
         let root = self.followed.first()?.slot.load();
         let wanted: Vec<SessionKey> = if self.details {
             self.kids.of(&root.timeline, &self.followed[0].key).to_vec()
@@ -339,7 +340,10 @@ impl Task {
         self.built = true;
         let spans = Arc::clone(&self.followed[0].spans);
         let kids = Kids(&self.followed);
-        Some(self.layout.build(&spans, &kids, self.details, ready))
+        Some(
+            self.layout
+                .build(&spans, &kids, self.details, ready, Some(previous)),
+        )
     }
 }
 
