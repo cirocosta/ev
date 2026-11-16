@@ -37,4 +37,5 @@ mod perf_metal;
 #[cfg(all(feature = "perf", target_os = "macos"))]
 mod perf_workers;
 pub mod render;
+pub mod stroke;
 pub mod text;
