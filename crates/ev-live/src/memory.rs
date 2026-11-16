@@ -191,7 +191,33 @@ pub enum MemoryAct {
 /// decision), or why not.
 pub type MemoryDone = Result<Option<Arc<Fact>>, RequestError>;
 
-type Done = Box<dyn FnOnce(MemoryDone) + Send>;
+/// The caller's `done`, called exactly once: with the change's end, or,
+/// when that end is dropped unread (a runtime that shut down drops the
+/// change's future), with an end that says the change may have been
+/// made.
+struct Done(Option<Box<dyn FnOnce(MemoryDone) + Send>>);
+
+impl Done {
+    fn new(done: impl FnOnce(MemoryDone) + Send + 'static) -> Self {
+        Self(Some(Box::new(done)))
+    }
+
+    fn finish(mut self, answer: MemoryDone) {
+        if let Some(done) = self.0.take() {
+            done(answer);
+        }
+    }
+}
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done(Err(RequestError::Uncertain(
+                "the change ended without an answer; it may have been made".into(),
+            )));
+        }
+    }
+}
 
 /// What reaches the task besides the uses.
 enum Nudge {
@@ -284,21 +310,24 @@ impl MemoryListWatch {
 
     /// Sends `act` to the scope's server and calls `done` from a runtime
     /// thread with how it ended, after the snapshot that follows it was
-    /// published. It returns at once.
+    /// published, exactly once on every path: a panel that left meanwhile
+    /// still hears it. It returns at once.
     pub fn act(&self, act: MemoryAct, done: impl FnOnce(MemoryDone) + Send + 'static) {
         let (source, scope, nudges) = (
             Arc::clone(&self.source),
             self.scope.clone(),
             self.nudges.clone(),
         );
+        let done = Done::new(done);
         self.handle.spawn(async move {
             let answer = perform(&*source, &scope, act).await;
             // the task publishes the fact and calls `done`; a task that
-            // ended (the panel left) leaves `done` to this one
+            // ended (the panel left) has closed its inbox, and leaves
+            // `done` to this one
             if let Err(mpsc::error::SendError(Nudge::Applied(answer, done))) =
-                nudges.send(Nudge::Applied(answer, Box::new(done)))
+                nudges.send(Nudge::Applied(answer, done))
             {
-                done(answer);
+                done.finish(answer);
             }
         });
     }
@@ -892,7 +921,7 @@ impl Task {
                     Err(error) if error.is_uncertain() => self.settle(),
                     Err(_) => {}
                 }
-                done(answer);
+                done.finish(answer);
             }
         }
     }
@@ -987,6 +1016,8 @@ async fn run(
         // a listing that is out is waited for before the next is due
         let wake_at = task.due.filter(|_| pending.is_none());
         tokio::select! {
+            // a panel that left does no more work
+            biased;
             () = task.cancel.cancelled() => break,
             changed = uses.changed() => {
                 if changed.is_err() {
@@ -1019,6 +1050,15 @@ async fn run(
     }
     if let Some(follow) = task.follow {
         follow.cancel();
+    }
+    // the ends of changes that were queued when the panel left are told:
+    // closed first, so that a change that ends later is told by its own
+    // future, and none is dropped between the two
+    nudges.close();
+    while let Ok(nudge) = nudges.try_recv() {
+        if let Nudge::Applied(answer, done) = nudge {
+            done.finish(answer);
+        }
     }
 }
 
@@ -1313,6 +1353,44 @@ mod tests {
             lists.load(Ordering::SeqCst),
             after,
             "no retry after the panel left"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_whose_end_is_queued_when_the_panel_leaves_still_ends() {
+        let (run, (_slot, nudges, cancel, _uses)) = task(Flaky {
+            down: Arc::default(),
+            lists: Arc::default(),
+        });
+        // the gate: the end is queued and the panel left before the task
+        // looks at either, so the task sees both at once
+        let (tx, rx) = std::sync::mpsc::channel();
+        let queued = nudges.send(Nudge::Applied(
+            Ok(None),
+            Done::new(move |answer| {
+                let _ = tx.send(answer);
+            }),
+        ));
+        assert!(queued.is_ok());
+        cancel.cancel();
+        run.await;
+        let ends: Vec<MemoryDone> = rx.try_iter().collect();
+        assert_eq!(ends, [Ok(None)], "the change's own end, once");
+        // a change that ends after the task left ends on the sender's side
+        assert!(nudges.send(Nudge::Refresh).is_err(), "the inbox is closed");
+    }
+
+    #[test]
+    fn an_end_dropped_unread_is_told_as_uncertain() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let done = Done::new(move |answer| {
+            let _ = tx.send(answer);
+        });
+        drop(done);
+        let ends: Vec<MemoryDone> = rx.try_iter().collect();
+        assert!(
+            matches!(ends.as_slice(), [Err(e)] if e.is_uncertain()),
+            "{ends:?}"
         );
     }
 }
