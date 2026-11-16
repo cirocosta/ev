@@ -41,33 +41,34 @@ fn hovering_a_shell_reference_shows_the_command_it_cites() {
     let mut rig = Rig::with_journal(&journal);
     rig.pump();
     // the answer's span that cites a call, and that call's command
-    let (row_id, span, command) = {
-        let feed = rig.desk().feed().expect("feed");
-        let rows = &feed.snapshot().rows;
-        let (row_id, span, call) = rows
-            .iter()
-            .find_map(|r| match &*r.body {
-                RowBody::Text(t) => t.spans.iter().enumerate().find_map(|(n, s)| {
-                    match s.target.as_deref() {
-                        Some(LinkTarget::Shell { row: Some(call), .. }) => {
-                            Some((r.id.0, n, call.0))
-                        }
+    let (row_id, span, command) =
+        {
+            let feed = rig.desk().feed().expect("feed");
+            let rows = &feed.snapshot().rows;
+            let (row_id, span, call) =
+                rows.iter()
+                    .find_map(|r| match &*r.body {
+                        RowBody::Text(t) => t.spans.iter().enumerate().find_map(|(n, s)| {
+                            match s.target.as_deref() {
+                                Some(LinkTarget::Shell {
+                                    row: Some(call), ..
+                                }) => Some((r.id.0, n, call.0)),
+                                _ => None,
+                            }
+                        }),
                         _ => None,
-                    }
-                }),
-                _ => None,
-            })
-            .expect("a resolved shell reference");
-        let command = rows
-            .iter()
-            .find(|r| r.id.0 == call)
-            .and_then(|r| match &*r.body {
-                RowBody::Tool(tool) => Some(tool.hint.to_string()),
-                _ => None,
-            })
-            .expect("the cited call");
-        (row_id, span, command)
-    };
+                    })
+                    .expect("a resolved shell reference");
+            let command = rows
+                .iter()
+                .find(|r| r.id.0 == call)
+                .and_then(|r| match &*r.body {
+                    RowBody::Tool(tool) => Some(tool.hint.to_string()),
+                    _ => None,
+                })
+                .expect("the cited call");
+            (row_id, span, command)
+        };
     // where the span is drawn
     let at = {
         let feed = rig.desk().feed().expect("feed");
