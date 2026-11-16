@@ -273,7 +273,8 @@ fn a_watch_lays_out_the_session_and_opens_subagent_calls_only_with_details() {
         .find(|s| s.kind == Kind::Subagent)
         .expect("the call");
     assert!(spans.iter().all(|s| !s.nested), "one span for the call");
-    assert!(call.open, "the call runs");
+    assert!(!call.open, "the call has its result");
+    assert!(snap.rows[0].iter().last().is_some_and(|t| t.open), "the turn runs");
     assert!(
         !followed.lock().expect("followed").contains(&child),
         "nobody follows the child while details are off"
