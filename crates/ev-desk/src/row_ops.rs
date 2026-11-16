@@ -15,6 +15,11 @@ impl Desk {
                 .sidebar
                 .row(index)
                 .and_then(|row| crate::chrome::rowmenu::RowMenu::of(&row, at));
+            let origin = (self.panes.command(), self.command_resource());
+            if let Some(menu) = self.row_menu.as_mut() {
+                menu.origin = Some(origin);
+                menu.open = self.tabs.find(&menu.key).is_some();
+            }
             self.again = true;
             // a focused message box would take the Escape that closes it
             if self.row_menu.is_some() && !self.covered() {
@@ -35,6 +40,16 @@ impl Desk {
         self.again = true;
         match pick {
             Pick::Open => self.open_session(&state.key),
+            Pick::Beside => {
+                if let Some((origin, resource)) = state.origin
+                    && self
+                        .panes
+                        .pane(origin)
+                        .is_some_and(|pane| pane.selected() == resource)
+                {
+                    self.open_session_beside(origin, &state.key);
+                }
+            }
             Pick::CopyId => ui.clipboard_set(&state.key.id),
             Pick::CopyDirectory => ui.clipboard_set(&state.cwd),
             Pick::Archive => self.archive(&state.key),

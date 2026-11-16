@@ -197,6 +197,21 @@ impl Desk {
         line: u32,
         preview: bool,
     ) {
+        self.open_workspace_file_as_in(self.panes.command(), session, cwd, path, line, preview);
+    }
+
+    pub(crate) fn open_workspace_file_as_in(
+        &mut self,
+        origin: crate::panes::PaneId,
+        session: &SessionKey,
+        cwd: &Arc<str>,
+        path: &str,
+        line: u32,
+        preview: bool,
+    ) {
+        if self.panes.pane(origin).is_none() {
+            return;
+        }
         let path = normalized(path);
         if path.is_empty() {
             return;
@@ -215,7 +230,7 @@ impl Desk {
                 self.views.reparent(serial, session);
                 serial
             }
-            None => self.make_file_tab(session, identity, line, true),
+            None => self.make_file_tab(origin, session, identity, line, true),
         };
         let markdown = crate::md_preview::is_markdown(&path_of(&self.views, serial));
         self.set_file_preview(serial, Some(preview && markdown));
@@ -245,6 +260,7 @@ impl Desk {
     /// window that opens with many remembered files asks for none.
     fn make_file_tab(
         &mut self,
+        origin: crate::panes::PaneId,
         session: &SessionKey,
         identity: Identity,
         line: u32,
@@ -291,7 +307,7 @@ impl Desk {
             owner: session.clone(),
             body: Body::File(Box::new(tab)),
         });
-        self.register_view(serial);
+        self.register_view_in(origin, serial);
         serial
     }
 
@@ -310,7 +326,8 @@ impl Desk {
                 continue;
             }
             let session = SessionKey::new(&record.session.0, &record.session.1);
-            let serial = self.make_file_tab(&session, identity, record.line, false);
+            let serial =
+                self.make_file_tab(self.panes.command(), &session, identity, record.line, false);
             if record.shown {
                 shown = Some(serial);
             }
@@ -456,12 +473,11 @@ impl Desk {
     /// stands in place of them. A Markdown file has a header row with
     /// "Edit | Preview".
     #[allow(clippy::too_many_lines)] // one declaration of the page, top to bottom
-    pub(crate) fn file_page(&mut self, ui: &mut Ui) {
-        let Some(serial) = self.views.shown else {
-            return;
-        };
+    pub(crate) fn file_page(&mut self, ui: &mut Ui, serial: u64) {
         // the key is the window's even while the editor has the keyboard
-        if self.take_preview_key(ui) {
+        if self.command_resource() == Some(crate::panes::Resource::View(serial))
+            && self.take_preview_key(ui)
+        {
             self.set_file_preview(serial, None);
         }
         self.sync_file_preview(serial);
@@ -548,25 +564,17 @@ impl Desk {
         self.file_preview_out(serial, &preview_out);
     }
 
-    /// Keeps the state of the file tabs that are not on screen.
-    pub(crate) fn retain_file_tabs(&self, ui: &mut Ui) {
-        for tab in self.views.file_iter() {
-            if self.views.shown != Some(tab.serial) {
-                ui.retain_scope(Id::new("file").with(tab.serial));
-            }
-        }
-    }
-
     /// Whether the editor on screen asks for a frame.
     pub(crate) fn file_wants_frame(&self) -> bool {
-        self.views
-            .shown_file()
-            .is_some_and(|tab| tab.host.editor().wants_frame())
+        self.views.iter().any(|view| {
+            self.resource_visible(crate::panes::Resource::View(view.serial))
+                && matches!(&view.body, crate::views::Body::File(tab) if tab.host.editor().wants_frame())
+        })
     }
 
     /// Draws the editor on screen.
-    pub(crate) fn paint_file(&mut self, cx: &mut ev_ui::PaintCx) -> bool {
-        let Some(tab) = self.views.shown_file_mut() else {
+    pub(crate) fn paint_file(&mut self, cx: &mut ev_ui::PaintCx, serial: u64) -> bool {
+        let Some(tab) = self.views.file_mut(serial) else {
             return false;
         };
         let serial = tab.serial;

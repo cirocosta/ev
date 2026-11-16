@@ -40,13 +40,22 @@ impl Desk {
     }
 
     pub(crate) fn push_view(&mut self, owner: &SessionKey, body: Body) -> u64 {
+        self.push_view_in(self.panes.command(), owner, body)
+    }
+
+    pub(crate) fn push_view_in(
+        &mut self,
+        origin: crate::panes::PaneId,
+        owner: &SessionKey,
+        body: Body,
+    ) -> u64 {
         let serial = self.views.next_serial();
         self.views.list.push(View {
             serial,
             owner: owner.clone(),
             body,
         });
-        self.register_view(serial);
+        self.register_view_in(origin, serial);
         serial
     }
 
@@ -100,14 +109,22 @@ impl Desk {
         session: &SessionKey,
         page: crate::chrome::prompt::Page,
     ) {
-        let serial = match self.views.find_prompt(session) {
-            Some(serial) => {
-                if let Some(old) = self.views.prompt_of_mut(session) {
-                    *old = page;
-                }
-                serial
+        let serial = if let Some(serial) = self.views.find_prompt(session) {
+            if let Some(old) = self.views.prompt_of_mut(session) {
+                *old = page;
             }
-            None => self.push_view(session, Body::Prompt(Box::new(page))),
+            serial
+        } else {
+            let origin = self
+                .tabs
+                .find(session)
+                .and_then(|at| self.tabs.get(at))
+                .and_then(|tab| {
+                    self.panes
+                        .placement(crate::panes::Resource::Session(tab.serial))
+                })
+                .unwrap_or(self.panes.command());
+            self.push_view_in(origin, session, Body::Prompt(Box::new(page)))
         };
         self.show_view(serial);
     }
@@ -224,10 +241,7 @@ impl Desk {
     }
 
     /// Declares the view on screen, when it is one of these kinds.
-    pub(crate) fn view_page(&mut self, ui: &mut Ui) {
-        let Some(serial) = self.views.shown else {
-            return;
-        };
+    pub(crate) fn view_page(&mut self, ui: &mut Ui, serial: u64) {
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::Files(_)) => self.files_page(ui, serial),
             Some(Body::Details) => self.details_page(ui, serial),
@@ -238,25 +252,10 @@ impl Desk {
         }
     }
 
-    /// Keeps the state of the views that are not on screen.
-    pub(crate) fn retain_views(&self, ui: &mut Ui) {
-        for view in self.views.iter() {
-            if self.views.shown != Some(view.serial)
-                && matches!(
-                    view.body,
-                    Body::Files(_)
-                        | Body::Details
-                        | Body::Prompt(_)
-                        | Body::Changes(_)
-                        | Body::Timeline(_)
-                )
-            {
-                ui.retain_scope(Id::new("view").with(view.serial));
-            }
-        }
-    }
-
     fn files_page(&mut self, ui: &mut Ui, serial: u64) {
+        let grab = self.command_resource() == Some(crate::panes::Resource::View(serial))
+            && std::mem::take(&mut self.focus_view);
+
         let Some(view) = self.views.files_view(serial) else {
             return;
         };
@@ -271,7 +270,6 @@ impl Desk {
         let tree = self.files.entry(session.clone()).or_default();
         let (styles, marks) = (&self.styles, &mut self.marks);
         let mut shown = (files::Out::default(), false);
-        let grab = std::mem::take(&mut self.focus_view);
         ui.scope(Id::new("view").with(serial), |ui| {
             shown = files::view(ui, styles, marks, tree, location, running, grab);
         });
@@ -279,10 +277,15 @@ impl Desk {
         if let Some((from, area)) = out.marks {
             self.mark_clips.push((from, usize::MAX, area));
         }
-        self.files_out(&session, &mut out, refresh, &root);
+        if let Some(origin) = self.panes.placement(crate::panes::Resource::View(serial)) {
+            self.files_out(origin, &session, &mut out, refresh, &root);
+        }
     }
 
     fn details_page(&mut self, ui: &mut Ui, serial: u64) {
+        let grab = self.command_resource() == Some(crate::panes::Resource::View(serial))
+            && std::mem::take(&mut self.focus_view);
+
         let Some(key) = self.views.get(serial).map(|view| view.owner.clone()) else {
             return;
         };
@@ -301,7 +304,6 @@ impl Desk {
         let cx = Context { key: &key, now };
         let (styles, marks) = (&self.styles, &mut self.marks);
         let mut out = details::Out::default();
-        let grab = std::mem::take(&mut self.focus_view);
         ui.scope(Id::new("view").with(serial), |ui| {
             if grab {
                 ui.focus(Id::new("details"));
@@ -333,7 +335,7 @@ impl Desk {
     /// Whether a view can be opened now: a conversation is open and no
     /// page covers it.
     pub(crate) fn can_open_view(&self) -> bool {
-        !self.covered() && self.tabs.active().is_some()
+        !self.covered() && self.active_key().is_some()
     }
 
     /// Closes every view and the view menu, so that a pose of the
@@ -356,6 +358,10 @@ impl Desk {
 
     /// The "+" of the strip: opens the menu, or closes it.
     pub(crate) fn toggle_view_menu(&mut self) {
+        self.toggle_view_menu_at(self.panes.command());
+    }
+
+    pub(crate) fn toggle_view_menu_at(&mut self, origin: crate::panes::PaneId) {
         self.again = true;
         if self.view_menu.take().is_some() {
             return;
@@ -363,6 +369,14 @@ impl Desk {
         if !self.can_open_view() {
             return;
         }
+        let Some(resource) = self
+            .panes
+            .pane(origin)
+            .and_then(crate::panes::Pane::selected)
+        else {
+            return;
+        };
+        self.view_menu_origin = Some((origin, resource));
         let key = |id: &str| self.keys.key_of(id).unwrap_or_default();
         let enabled = true;
         self.view_menu_cursor.set(0);
@@ -413,13 +427,55 @@ impl Desk {
         // the view that opens takes the keyboard for itself
         self.focus_was = Was::None;
         self.again = true;
-        match pick {
-            0 => self.open_files_view(),
-            1 => self.open_details_view(),
-            2 => self.open_changes_view(),
-            3 => self.open_timeline_view(),
-            _ => self.open_terminal(),
+        let Some((origin, resource)) = self.view_menu_origin.take() else {
+            return;
+        };
+        let Some(owner) = self.resource_owner(resource).cloned().filter(|_| {
+            self.panes
+                .pane(origin)
+                .is_some_and(|pane| pane.selected() == Some(resource))
+        }) else {
+            return;
+        };
+        self.open_view_in(origin, &owner, pick);
+    }
+
+    pub(crate) fn open_view_in(
+        &mut self,
+        origin: crate::panes::PaneId,
+        owner: &SessionKey,
+        choice: usize,
+    ) {
+        if self.panes.pane(origin).is_none() || self.covered() {
+            return;
         }
+        if choice >= 4 {
+            self.open_terminal_in(origin, owner, false);
+            return;
+        }
+        let root = self.session_root(owner);
+        let existing = match choice {
+            0 => self.views.find_files(&owner.machine, &root),
+            1 => self.views.find_details(owner),
+            2 => self.views.find_changes(owner),
+            _ => self.views.find_timeline(owner),
+        };
+        let serial = if let Some(serial) = existing {
+            serial
+        } else {
+            if choice == 1 && self.tabs.find(owner).is_none() {
+                let resource = self.ensure_tab(owner);
+                self.panes.insert_after(origin, resource, None);
+            }
+            let body = match choice {
+                0 => Body::Files(Box::new(FilesView::new(owner, &root))),
+                1 => Body::Details,
+                2 => self.new_changes(owner),
+                _ => self.new_timeline(owner),
+            };
+            self.push_view_in(origin, owner, body)
+        };
+        self.show_view(serial);
     }
 
     /// Opens the views the records keep, after the conversations they sit
@@ -532,28 +588,28 @@ impl Desk {
 
     /// Opens the context menu of the tab at `entry`, at `at`: its full
     /// title, where it is, and Close.
-    fn open_tab_menu(&mut self, entry: crate::views::Entry, at: ev_draw::geom::Point) {
+    fn open_tab_menu(&mut self, entry: crate::panes::Resource, at: ev_draw::geom::Point) {
         use crate::chrome::titlebar::TabAction;
-        use crate::views::Entry;
+        use crate::panes::Resource;
         let (title, place, close) = match entry {
-            Entry::Tab(index) => {
-                let Some(tab) = self.tabs.get(index) else {
+            Resource::Session(serial) => {
+                let Some(tab) = self
+                    .tabs
+                    .find_serial(serial)
+                    .and_then(|at| self.tabs.get(at))
+                else {
                     return;
                 };
                 let key = tab.key.clone();
                 let title = tab.data.label().to_owned();
                 let place = format!("{} - {}", self.project_name(&key), key.machine);
-                (title, place, TabAction::Close(index))
+                (title, place, TabAction::Close(entry))
             }
-            Entry::View(serial) => {
+            Resource::View(serial) => {
                 let Some(view) = self.views.get(serial) else {
                     return;
                 };
-                let close = match view.body {
-                    Body::File(_) => TabAction::CloseFile(serial),
-                    Body::Terminal(_) => TabAction::CloseTerm(serial),
-                    _ => TabAction::CloseView(serial),
-                };
+                let close = TabAction::Close(entry);
                 (
                     view.label().to_owned(),
                     view.owner.machine.to_string(),

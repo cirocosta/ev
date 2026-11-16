@@ -148,8 +148,8 @@ impl Desk {
     /// every frame the composer shows: a session without plan state
     /// returns at once, and one whose state did not change compares a
     /// pointer.
-    pub(crate) fn plan_sync(&mut self) {
-        let Some(tab) = self.tabs.active_tab() else {
+    pub(crate) fn plan_sync(&mut self, tab_index: usize) {
+        let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
         let Some(plan) = tab.data.facts().facts.planning.clone() else {
@@ -220,8 +220,8 @@ impl Desk {
     }
 
     /// What the reader did to the Plan line.
-    pub(crate) fn plan_act(&mut self, act: Act) {
-        let Some(tab) = self.tabs.active_tab() else {
+    pub(crate) fn plan_act_at(&mut self, tab_index: usize, act: Act) {
+        let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
         let key = tab.key.clone();
@@ -235,11 +235,11 @@ impl Desk {
                     .as_ref()
                     .map(|plan| plan.path.clone());
                 if let Some(path) = path {
-                    self.open_file(&path, 0);
+                    self.open_file_as_at(tab_index, &path, 0, false);
                 }
             }
             Act::Implement => {
-                self.implement_plan(true);
+                self.implement_plan_at(tab_index, true);
                 return;
             }
             Act::Recheck => self.plan_read(&key),
@@ -257,9 +257,9 @@ impl Desk {
     /// the reader the text in the box. Asking leaves the box as it was
     /// when the click came from the line (the old header button never
     /// touched it).
-    pub(crate) fn implement_plan(&mut self, from_line: bool) {
+    pub(crate) fn implement_plan_at(&mut self, tab_index: usize, from_line: bool) {
         let unsaved = self.file_tabs().first_blocking().is_some();
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let hub = self.wiring.hub();

@@ -161,3 +161,27 @@ fn an_absolute_path_stays_absolute_and_is_not_the_relative_one() {
     assert_eq!(rig.desk().file_tabs().len(), 2);
     assert_eq!(bus.file_calls().len(), 2, "no read again");
 }
+
+#[test]
+fn split_panes_move_and_merge_a_dirty_file_without_reloading_it() {
+    use ev_desk::keys::{Action, PaneAction};
+    use ev_host::{Key, Modifiers, code};
+    let (mut rig, bus) = with_tree(&["notes.txt"]);
+    open(&mut rig, &bus, "notes.txt", 1);
+    answer(&mut rig, &bus, 0, "original\n", "v1");
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text("draft ");
+    let serial = rig.desk().file_tabs().shown.unwrap();
+    let text = shown_text(&mut rig).unwrap();
+    assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    rig.desk().run(Action::Pane(PaneAction::Merge));
+    rig.nudge();
+    assert_eq!(rig.desk().file_tabs().shown, Some(serial));
+    assert_eq!(shown_text(&mut rig), Some(text));
+    assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
+    assert_eq!(bus.file_calls().len(), 1, "moves do not reopen the file");
+    assert_eq!(rig.desk().panes().panes().len(), 1);
+}

@@ -145,6 +145,9 @@ pub struct FeedTab {
     /// The session's newest snapshot while the one shown stands in for
     /// rows a worker builds (a warm open): its facts are the session's.
     facts: Option<Arc<SessionSnap>>,
+    facts_seen: u64,
+    pub(crate) seen_at: Option<i64>,
+    pub(crate) find_area: Option<ev_draw::geom::Rect>,
     /// A test's hold on the catch-up builds.
     #[cfg(feature = "probe")]
     gate: Option<catch_up::CatchGate>,
@@ -262,6 +265,9 @@ impl FeedTab {
             inline_once: false,
             waited: None,
             facts: None,
+            facts_seen: 0,
+            seen_at: None,
+            find_area: None,
             #[cfg(feature = "probe")]
             gate: None,
             prepare,
@@ -329,9 +335,9 @@ impl FeedTab {
 
     /// The snapshot to read the session's facts from (title, model and
     /// effort, status, controller, what waits, the plan): the one shown,
-    /// unless it only stands in for rows a worker builds (a warm open),
-    /// and then the session's newest. [`snapshot`](Self::snapshot) is
-    /// the one whose rows are on screen.
+    /// or the newest owner facts while a secondary view shows or a worker
+    /// builds the feed rows. [`snapshot`](Self::snapshot) is the retained
+    /// snapshot whose rows the feed surface presents.
     pub fn facts(&self) -> &Arc<SessionSnap> {
         self.facts.as_ref().unwrap_or(&self.snap)
     }
@@ -511,6 +517,47 @@ impl FeedTab {
         self.glance_settled = settled(&next);
         self.retitle();
         hub.retire(next);
+    }
+
+    /// Takes owner facts without adopting rows into the feed surface.
+    pub(crate) fn sync_facts(&mut self, hub: &Hub) {
+        let generation = self.slot.generation();
+        if generation == self.facts_seen || generation == self.seen {
+            return;
+        }
+        let (next, generation) = self.slot.load_with_generation();
+        self.facts_seen = generation;
+        self.glance_seen = generation;
+        self.glance_title = Arc::clone(&next.title);
+        self.glance_dot = snapshot_dot(&next);
+        self.glance_settled = settled(&next);
+        self.retitle();
+        if let Some(previous) = self.facts.replace(next) {
+            hub.retire(previous);
+        }
+    }
+
+    pub(crate) fn facts_stale(&self, details: bool) -> bool {
+        let generation = self.slot.generation();
+        if generation == self.facts_seen || generation == self.seen {
+            return false;
+        }
+        let next = self.slot.load();
+        let shown = self.facts();
+        next.running != shown.running
+            || (details
+                && (!Arc::ptr_eq(&next.facts, &shown.facts)
+                    || !Arc::ptr_eq(&next.summary, &shown.summary)
+                    || next.closed != shown.closed
+                    || next.status != shown.status
+                    || next.totals != shown.totals
+                    || next.controller != shown.controller
+                    || !Arc::ptr_eq(&next.model, &shown.model)
+                    || !Arc::ptr_eq(&next.effort, &shown.effort)
+                    || !Arc::ptr_eq(&next.title, &shown.title)
+                    || !Arc::ptr_eq(&next.activity, &shown.activity)
+                    || next.question.is_some() != shown.question.is_some()
+                    || next.approval.is_some() != shown.approval.is_some()))
     }
 
     /// Puts the reader at the recorded anchor once its row exists; gives

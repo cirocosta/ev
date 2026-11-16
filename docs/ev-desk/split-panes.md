@@ -2,6 +2,13 @@
 
 Design for restoring side-by-side panes. Implementation is in progress.
 
+The first functional checkpoint renders selected resources together, with one
+strip per pane. Move Beside, focus, move, merge and swap use the arrangement;
+sidebar Beside opens a second pane from a single open tab. Current layout fits
+all columns proportionally into the available width. The minimum-width solver,
+horizontal overflow, dividers, dragging and arrangement persistence follow in
+later checkpoints.
+
 The old viewer's [columns](../ev-view/workspace.md#columns) are the behavior
 reference. The new implementation keeps the current viewer's resource owners,
 retained surfaces and shared worker pool. It does not copy the old UI stack.

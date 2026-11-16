@@ -117,10 +117,15 @@ impl Desk {
     /// Runs `command` (with `value`, the choice that came with its chip)
     /// for the open session.
     #[allow(clippy::too_many_lines)] // one arm for every command
-    pub(crate) fn run_slash(&mut self, command: Command, value: Option<String>) {
+    pub(crate) fn run_slash_at(
+        &mut self,
+        tab_index: usize,
+        command: Command,
+        value: Option<String>,
+    ) {
         let send_key = self.keys.key_of("composer.send");
         let saving = self.file_tabs().any_saving();
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let hub = self.wiring.hub();
@@ -137,7 +142,7 @@ impl Desk {
                 .as_deref()
                 .is_some_and(|v| matches!(v.trim(), "implement" | "implement goal"))
         {
-            self.implement_plan(false);
+            self.implement_plan_at(tab_index, false);
             self.again = true;
             return;
         }
@@ -221,8 +226,31 @@ impl Desk {
         self.again = true;
         match then {
             Then::Nothing => {}
-            Then::Run(action) => self.run(action),
-            Then::ShowFiles => self.open_files_panel(),
+            Then::Run(action) => {
+                if let Some(tab) = self.tabs.get(tab_index)
+                    && let Some(origin) = self
+                        .panes
+                        .placement(crate::panes::Resource::Session(tab.serial))
+                {
+                    let key = tab.key.clone();
+                    match action {
+                        Action::Search => self.start_search_at(tab_index),
+                        Action::ToggleChanges => self.open_view_in(origin, &key, 2),
+                        Action::ToggleTimeline => self.open_view_in(origin, &key, 3),
+                        _ => {}
+                    }
+                }
+            }
+            Then::ShowFiles => {
+                if let Some(tab) = self.tabs.get(tab_index)
+                    && let Some(origin) = self
+                        .panes
+                        .placement(crate::panes::Resource::Session(tab.serial))
+                {
+                    let key = tab.key.clone();
+                    self.open_view_in(origin, &key, 0);
+                }
+            }
             Then::Archive(key) => self.archive(&key),
         }
     }

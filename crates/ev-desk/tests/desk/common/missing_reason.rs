@@ -134,9 +134,7 @@ impl Harness {
             "exact Folder snapshot prepared by the window",
             |desk| {
                 desk.feed().is_some_and(|f| {
-                    f.snapshot().generation == next.generation
-                        && f.snapshot().status == next.status
-                        && f.facts().generation == next.generation
+                    f.facts().generation == next.generation
                         && f.facts().status == next.status
                         && f.view()
                             .layout()

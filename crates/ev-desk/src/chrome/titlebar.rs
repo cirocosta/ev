@@ -31,52 +31,42 @@ use super::toolbar::LIGHTS;
 use super::viewmenu;
 use crate::feed::FeedTab;
 use crate::icons::{Icon, Mark};
+use crate::panes::{Pane, PaneId, Resource};
 use crate::tabs::Tabs;
 use crate::theme::{Styles, height, icon, radius, role, slots, space};
-use crate::views::{Body, Entry, Views, strip as order};
+use crate::views::{Body, Views};
 
 /// What the user did in the strip.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TabAction {
-    /// Show the tab at this index.
-    Activate(usize),
-    /// Close the tab at this index.
-    Close(usize),
-    /// Show the file tab with this serial.
-    ActivateFile(u64),
-    /// Close the file tab with this serial.
-    CloseFile(u64),
-    /// Show the terminal tab with this serial.
-    ActivateTerm(u64),
-    /// Close the terminal tab with this serial.
-    CloseTerm(u64),
-    /// Show the Files, Details or Prompt view with this serial.
-    ActivateView(u64),
-    /// Close the Files, Details or Prompt view with this serial.
-    CloseView(u64),
+    /// Show this stable resource.
+    Activate(Resource),
+    /// Close this stable resource after its normal close guard.
+    Close(Resource),
     /// Show or hide the sidebar.
     ToggleSidebar,
     /// Open or close the view menu.
-    ViewMenu,
+    ViewMenu(PaneId),
     /// A right click on the tab at this place of the strip: its menu.
-    Context(Entry),
+    Context(Resource),
 }
 
 /// The view menu's button: whether a view can be opened now, and the
-/// menu's rows while it is open. The menu is declared with the button: a
-/// float names its anchor in the scope of its own declaration.
+/// menu's rows while it is open. The window declares the popup after all
+/// pane content, using the button's namespace for its anchor.
 pub struct MenuButton<'a> {
     pub enabled: bool,
     pub items: Option<&'a [viewmenu::Item]>,
-    /// The row the keyboard is on.
-    pub cursor: &'a std::cell::Cell<usize>,
 }
 
 /// What the strip shows besides the tabs.
+#[allow(clippy::struct_excessive_bools)] // independent strip presentation facts
 pub struct Facts<'a> {
     /// The sidebar shows: the strip does not have to leave room for the
     /// traffic lights and carry the sidebar's toggle.
     pub sidebar_open: bool,
+    pub leading: bool,
+    pub focused: bool,
     /// A page covers the conversation (Home, Settings, the empty page):
     /// no tab is selected.
     pub covered: bool,
@@ -146,7 +136,7 @@ struct One<'a> {
     selected: bool,
     activate: TabAction,
     close: TabAction,
-    entry: Entry,
+    entry: Resource,
     /// The end of the name matters (a file): cut in the middle.
     middle: bool,
     /// The lines added and removed, after the label when the tab has room
@@ -174,12 +164,12 @@ const CLOSE: f32 = height::INLINE;
 fn one_of<'a>(
     tabs: &'a Tabs<FeedTab>,
     views: &'a Views,
-    entry: Entry,
-    selected: Option<Entry>,
+    entry: Resource,
+    selected: Option<Resource>,
 ) -> Option<One<'a>> {
     match entry {
-        Entry::Tab(index) => {
-            let tab = tabs.get(index)?;
+        Resource::Session(serial) => {
+            let tab = tabs.get(tabs.find_serial(serial)?)?;
             Some(One {
                 id: Id::new("tab").with(tab.serial),
                 label: tab.data.label(),
@@ -188,14 +178,14 @@ fn one_of<'a>(
                     dot => Lead::Dot(dot),
                 },
                 selected: selected == Some(entry),
-                activate: TabAction::Activate(index),
-                close: TabAction::Close(index),
+                activate: TabAction::Activate(entry),
+                close: TabAction::Close(entry),
                 entry,
                 middle: false,
                 counts: None,
             })
         }
-        Entry::View(serial) => {
+        Resource::View(serial) => {
             let view = views.get(serial)?;
             let selected = selected == Some(entry);
             Some(match &view.body {
@@ -210,8 +200,8 @@ fn one_of<'a>(
                         Lead::Icon(Icon::FileText)
                     },
                     selected,
-                    activate: TabAction::ActivateFile(serial),
-                    close: TabAction::CloseFile(serial),
+                    activate: TabAction::Activate(entry),
+                    close: TabAction::Close(entry),
                     entry,
                     middle: true,
                     counts: None,
@@ -221,8 +211,8 @@ fn one_of<'a>(
                     label: tab.label(),
                     lead: Lead::Icon(Icon::Terminal),
                     selected,
-                    activate: TabAction::ActivateTerm(serial),
-                    close: TabAction::CloseTerm(serial),
+                    activate: TabAction::Activate(entry),
+                    close: TabAction::Close(entry),
                     entry,
                     middle: false,
                     counts: None,
@@ -242,8 +232,8 @@ fn one_of<'a>(
                         _ => Icon::MessageSquareText,
                     }),
                     selected,
-                    activate: TabAction::ActivateView(serial),
-                    close: TabAction::CloseView(serial),
+                    activate: TabAction::Activate(entry),
+                    close: TabAction::Close(entry),
                     entry,
                     middle: false,
                     counts: match &view.body {
@@ -256,8 +246,7 @@ fn one_of<'a>(
     }
 }
 
-/// Declares the strip: each conversation followed by its views, then the
-/// view menu's button. Returns what the reader did in the menu.
+/// Declares the pane's ordered tabs and the view menu's button.
 #[allow(clippy::too_many_arguments)] // the pieces of one frame
 #[allow(clippy::too_many_lines)] // one declaration of the strip
 pub fn strip(
@@ -266,11 +255,12 @@ pub fn strip(
     (shaper, widths): (&dyn Shaper, &mut Widths),
     tabs: &Tabs<FeedTab>,
     views: &Views,
+    pane: &Pane,
     facts: &Facts,
     marks: &mut Vec<Mark>,
     clips: &mut Vec<(usize, usize, Id)>,
     out: &mut Vec<TabAction>,
-) -> viewmenu::Out {
+) {
     let t = ui.theme();
     let (background, border) = (t.background, t.border);
     let bar = Style::row()
@@ -288,16 +278,10 @@ pub fn strip(
         .gap(space::S4)
         .align(Align::Start, Align::Center);
     // what is selected: a page covers a conversation and its views
-    let selected = (!facts.covered)
-        .then(|| match views.shown {
-            Some(serial) => Some(Entry::View(serial)),
-            None => tabs.active().map(Entry::Tab),
-        })
-        .flatten();
-    let count = tabs.len() + views.len();
-    let mut chosen = viewmenu::Out::default();
+    let selected = (!facts.covered).then(|| pane.selected()).flatten();
+    let count = pane.tabs().len();
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
-        if !facts.sidebar_open {
+        if facts.leading && !facts.sidebar_open {
             // the traffic lights, which sit on the strip, then the toggle
             ui.spacer(Sizing::Fixed(LIGHTS), Sizing::Fixed(1.0));
             let toggle = IconButton {
@@ -321,7 +305,7 @@ pub fn strip(
         }
         let room = ui.rect(Id::new("tabs")).map(|r| r.w);
         let mut sum = 0.0;
-        for entry in order(tabs, views) {
+        for entry in pane.tabs().iter().copied() {
             if let Some(one) = one_of(tabs, views, entry, selected) {
                 sum += natural(widths, shaper, styles, &one) + GAP;
             }
@@ -330,7 +314,7 @@ pub fn strip(
         // where the selected tab lies, known before layout
         let mut left = 0.0;
         let mut lies = None;
-        for entry in order(tabs, views) {
+        for entry in pane.tabs().iter().copied() {
             let Some(one) = one_of(tabs, views, entry, selected) else {
                 continue;
             };
@@ -344,12 +328,12 @@ pub fn strip(
         reveal(ui, (selected, count, plan.share), lies);
         let (first, scroll) = (marks.len(), ui.scoped(Id::new("tabs")));
         ui.scroll(Id::new("tabs"), &row, |ui| {
-            for entry in order(tabs, views) {
+            for entry in pane.tabs().iter().copied() {
                 let Some(one) = one_of(tabs, views, entry, selected) else {
                     continue;
                 };
                 let width = plan.width(natural(widths, shaper, styles, &one), one.selected);
-                one_tab(ui, styles, marks, out, &one, width);
+                one_tab(ui, styles, marks, out, &one, width, facts.focused);
             }
         });
         // icons of tabs scrolled out are not drawn: the toolkit does not
@@ -372,10 +356,7 @@ pub fn strip(
             Icon::Plus,
             plus,
         ) {
-            out.push(TabAction::ViewMenu);
-        }
-        if let Some(items) = facts.menu.items {
-            chosen = viewmenu::menu(ui, styles, Id::new("view-menu"), items, facts.menu.cursor);
+            out.push(TabAction::ViewMenu(pane.id()));
         }
     });
     // declared beside the bar, not in it: a node's id is scoped by its
@@ -393,7 +374,6 @@ pub fn strip(
             .fill(border);
         ui.floating(Id::new("strip-edge"), at, &line, |_| {});
     }
-    chosen
 }
 
 /// How wide the tabs are: each as wide as its label asks (within 112 to
@@ -453,8 +433,8 @@ fn natural(widths: &mut Widths, shaper: &dyn Shaper, styles: &Styles, one: &One)
 /// Scrolls the strip so that the selected tab, which lies at `(left,
 /// width)` in the row, is inside the column, when the selection, the count
 /// or the widths changed since the last frame.
-fn reveal(ui: &mut Ui, seen: (Option<Entry>, usize, f32), lies: Option<(f32, f32)>) {
-    type Seen = (Option<Entry>, usize, u32, u32);
+fn reveal(ui: &mut Ui, seen: (Option<Resource>, usize, f32), lies: Option<(f32, f32)>) {
+    type Seen = (Option<Resource>, usize, u32, u32);
     // the width of the viewport comes from the frame before: wait for one
     let view = ui.rect(Id::new("tabs"));
     let now: Seen = (
@@ -494,6 +474,7 @@ fn one_tab(
     out: &mut Vec<TabAction>,
     tab: &One,
     width: f32,
+    focused: bool,
 ) {
     let mut style = Style::row()
         .size(Sizing::Fixed(width), Sizing::Fixed(height::CONTROL))
@@ -526,7 +507,7 @@ fn one_tab(
                 ui.container(Id::new("kind"), &glyph, |_| {});
             }
         }
-        let text = if selected {
+        let text = if selected && focused {
             styles.control
         } else {
             styles.control_muted

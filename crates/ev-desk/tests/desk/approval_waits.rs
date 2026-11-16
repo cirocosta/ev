@@ -349,3 +349,42 @@ fn release_after_effect_change(paint_new: bool) {
     }
     h.absence();
 }
+
+#[test]
+fn split_panes_update_a_background_question_without_taking_the_keyboard() {
+    use ev_desk::keys::{Action, PaneAction};
+    use ev_desk::staged_feed::ID;
+    use ev_live::SessionKey;
+    let mut h = Harness::new(false, true);
+    let parent = SessionKey::new("alpha", ID);
+    let child = SessionKey::new("alpha", &ev_protocol::child_id(ID, "spawn"));
+    h.rig.desk().open_session(&child);
+    h.rig.desk().run(Action::Pane(PaneAction::Beside));
+    h.rig.desk().focus_composer();
+    h.rig.nudge();
+    h.rig.ready();
+    h.rig.type_text("keep ");
+    h.publish(
+        "message",
+        json!({"role":"assistant", "tool_calls":[
+            {"id":"ask", "name":"ask", "arguments":{"questions":[{"question":"Which?"}]}}
+        ]}),
+    );
+    let seq = h.publish(
+        "question",
+        json!({"id":"q", "call_id":"ask", "questions":[{"question":"Which?"}]}),
+    );
+    h.notifications
+        .until(&mut h.rig, "the other pane takes its question", |desk| {
+            let at = desk.tabs().find(&parent).unwrap();
+            let feed = &desk.tabs().get(at).unwrap().data;
+            feed.snapshot().seq >= seq && feed.snapshot().question_row.is_some()
+        });
+    h.rig.type_text("typing");
+    assert_eq!(h.rig.desk().active_key(), Some(&child));
+    assert_eq!(
+        h.rig.desk().feed().unwrap().composer.field.text(),
+        "keep typing"
+    );
+    assert_eq!(h.rig.desk().panes().panes().len(), 2);
+}

@@ -61,6 +61,7 @@ pub(crate) enum Kind {
 
 /// A session the server is asked for.
 pub(crate) struct Prep {
+    pub origin: crate::panes::PaneId,
     /// The id of the request, which a retry keeps.
     pub id: String,
     pub machine: String,
@@ -278,13 +279,22 @@ impl Desk {
     /// Whether a page covers the conversation: Settings, or a page that
     /// starts a session.
     pub(crate) fn covered(&self) -> bool {
-        self.settings_open || self.start.is_some() || self.archives.is_some()
+        self.settings_open
+            || self.start.is_some()
+            || self.archives.is_some()
+            || self.machine_page.is_some()
+            || self.project_page.is_some()
+            || self.buttons_gallery
     }
 
     /// Whether the active conversation's feed is what the page shows:
     /// no page covers it and no file or terminal view lies over it.
     pub fn conversation_shown(&self) -> bool {
-        !self.covered() && self.views.shown.is_none()
+        !self.covered()
+            && matches!(
+                self.command_resource(),
+                Some(crate::panes::Resource::Session(_))
+            )
     }
 
     /// Shows Home (Cmd-N, New, Go > Home). Creates nothing.
@@ -388,6 +398,7 @@ impl Desk {
         let machine = self.default_machine().unwrap_or_else(|| "alpha".to_owned());
         if let Some(start) = &mut self.start {
             start.prep = Some(Prep {
+                origin: self.panes.command(),
                 id: ev_client::new_input_id(),
                 status: format!("Starting a General session on {machine}\u{2026}"),
                 machine,
@@ -885,6 +896,12 @@ impl Desk {
             _ => ev_client::new_input_id(),
         };
         let prep = Prep {
+            origin: self
+                .start
+                .as_ref()
+                .and_then(|start| start.prep.as_ref())
+                .filter(|old| old.id == create.id)
+                .map_or(self.panes.command(), |old| old.origin),
             id: create.id.clone(),
             machine,
             status,
@@ -948,8 +965,19 @@ impl Desk {
         match answer {
             Ok(key) => {
                 let id = prep.input.clone();
+                let origin = prep.origin;
+                if self.panes.pane(origin).is_none() {
+                    self.close_start();
+                    self.notify(
+                        "Session created. Its pane closed; your message is kept on Home."
+                            .to_owned(),
+                    );
+                    return;
+                }
                 let text = start.message.text().trim().to_owned();
                 self.start = None;
+                self.panes.focus(origin);
+                self.derive_selection();
                 self.open_session(&key);
                 if !text.is_empty() {
                     // the tab's follow opened with the session

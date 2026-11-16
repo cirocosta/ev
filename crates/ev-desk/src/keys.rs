@@ -17,6 +17,7 @@ use crate::shortcuts::{Chord, Focus, KeyEvent as ChordEvent, Keymap};
 /// What the application does for a key or a menu item.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
+    Pane(PaneAction),
     /// Quit the application.
     Quit,
     /// Show or hide the sidebar.
@@ -74,6 +75,20 @@ pub enum Action {
     /// A catalog command whose feature the window does not have yet,
     /// by its ID: it says so in the status bar.
     Unbuilt(&'static str),
+}
+
+/// Commands that change the flat pane arrangement.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PaneAction {
+    Beside,
+    Next,
+    Previous,
+    MoveNext,
+    MovePrevious,
+    Merge,
+    Swap,
+    Widen,
+    Narrow,
 }
 
 /// Menu command numbers: the action's index in this list plus one.
@@ -143,28 +158,19 @@ const COMMANDS: [(&str, Action); 35] = [
     ("app.focus_composer", Action::FocusComposer),
     ("app.move_tab_left", Action::Unbuilt("app.move_tab_left")),
     ("app.move_tab_right", Action::Unbuilt("app.move_tab_right")),
-    ("app.close_column", Action::Unbuilt("app.close_column")),
-    (
-        "app.collapse_auxiliary",
-        Action::Unbuilt("app.collapse_auxiliary"),
-    ),
-    ("app.swap_companion", Action::Unbuilt("app.swap_companion")),
-    (
-        "app.promote_surface",
-        Action::Unbuilt("app.promote_surface"),
-    ),
-    ("app.widen_pane", Action::Unbuilt("app.widen_pane")),
-    ("app.narrow_pane", Action::Unbuilt("app.narrow_pane")),
-    ("app.move_beside", Action::Unbuilt("app.move_beside")),
-    ("app.next_pane", Action::Unbuilt("app.next_pane")),
-    ("app.previous_pane", Action::Unbuilt("app.previous_pane")),
-    (
-        "app.move_next_column",
-        Action::Unbuilt("app.move_next_column"),
-    ),
+    ("app.close_column", Action::Pane(PaneAction::Merge)),
+    ("app.collapse_auxiliary", Action::Pane(PaneAction::Merge)),
+    ("app.swap_companion", Action::Pane(PaneAction::Swap)),
+    ("app.promote_surface", Action::Pane(PaneAction::Beside)),
+    ("app.widen_pane", Action::Pane(PaneAction::Widen)),
+    ("app.narrow_pane", Action::Pane(PaneAction::Narrow)),
+    ("app.move_beside", Action::Pane(PaneAction::Beside)),
+    ("app.next_pane", Action::Pane(PaneAction::Next)),
+    ("app.previous_pane", Action::Pane(PaneAction::Previous)),
+    ("app.move_next_column", Action::Pane(PaneAction::MoveNext)),
     (
         "app.move_previous_column",
-        Action::Unbuilt("app.move_previous_column"),
+        Action::Pane(PaneAction::MovePrevious),
     ),
     (
         "app.recovery_drafts",

@@ -132,12 +132,19 @@ impl Desk {
     /// keyboard to it when it is open. Refused while the box has marked
     /// text of an input method, which opening would cut.
     pub(crate) fn open_draft(&mut self) {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.open_draft_at(tab_index);
+    }
+
+    pub(crate) fn open_draft_at(&mut self, tab_index: usize) {
         if self.covered() {
             return;
         }
         let env = EditEnv::from(&self.cx);
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let serial = tab.serial;
@@ -186,8 +193,12 @@ impl Desk {
     /// Opens the editor in the frame whose events hold Ctrl-G for the
     /// box, before the split is declared: the editor then takes the
     /// keyboard in this very frame, and the next key goes to it.
-    pub(crate) fn take_edit_key(&mut self, ui: &Ui) {
-        let Some(field) = self.focused.composer else {
+    pub(crate) fn take_edit_key_at(&mut self, tab_index: usize, ui: &Ui) {
+        let Some(field) = self
+            .tabs
+            .get(tab_index)
+            .and_then(|tab| tab.data.composer.field_id)
+        else {
             return;
         };
         let asked = ui.events().any(|e| {
@@ -196,7 +207,7 @@ impl Desk {
                     if self.keys.composer_action(key) == Some(crate::keys::ComposerAction::Edit))
         });
         if asked {
-            self.open_draft();
+            self.open_draft_at(tab_index);
         }
     }
 
@@ -204,7 +215,14 @@ impl Desk {
     /// or Cancel): at once when nothing is unsaved, and with the question
     /// `Save changes before closing?` otherwise. Whether there was one.
     pub(crate) fn close_draft(&mut self) -> bool {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab_index) = self.tabs.active() else {
+            return false;
+        };
+        self.close_draft_at(tab_index)
+    }
+
+    pub(crate) fn close_draft_at(&mut self, tab_index: usize) -> bool {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return false;
         };
         let composer = &mut tab.data.composer;
@@ -274,8 +292,8 @@ impl Desk {
     /// Declares the split of the active session: the divider, the header
     /// and the editor, between the feed and the box.
     #[allow(clippy::too_many_lines)] // one declaration, top to bottom
-    pub(crate) fn draft_page(&mut self, ui: &mut Ui) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+    pub(crate) fn draft_page(&mut self, ui: &mut Ui, tab_index: usize) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let serial = tab.serial;
@@ -377,7 +395,7 @@ impl Desk {
             composer.focus();
             self.again = true;
         } else if cancel {
-            self.close_draft();
+            self.close_draft_at(tab_index);
         }
     }
 
@@ -415,12 +433,15 @@ impl Desk {
 
     /// Whether the editor on screen asks for a frame.
     pub(crate) fn draft_wants_frame(&self) -> bool {
-        self.conversation_shown()
-            && self
-                .tabs
-                .active_tab()
-                .and_then(|tab| tab.data.composer.draft.as_ref())
-                .is_some_and(|draft| draft.host.editor().wants_frame())
+        self.tabs.iter().any(|tab| {
+            self.resource_visible(crate::panes::Resource::Session(tab.serial))
+                && tab
+                    .data
+                    .composer
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.host.editor().wants_frame())
+        })
     }
 }
 

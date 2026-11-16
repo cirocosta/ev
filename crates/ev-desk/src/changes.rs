@@ -674,13 +674,12 @@ impl ChangesView {
         }
         self.remember_pick();
         // a pose's pick: the last file a subagent changed, once it is listed
-        let last = self
-            .snap
-            .files
-            .iter()
-            .rposition(|f| author(&self.snap, f).is_some());
         if self.pick_last
-            && let Some(last) = last
+            && let Some(last) = self
+                .snap
+                .files
+                .iter()
+                .rposition(|file| author(&self.snap, file).is_some())
         {
             self.pick_last = false;
             self.pick(last, cx);

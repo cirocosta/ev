@@ -104,7 +104,11 @@ impl Desk {
             recent.entry(key.clone()).or_insert(at);
         }
         palette.set_recent(recent);
-        palette.context = self.tabs.active_tab().map(|t| t.key.clone());
+        palette.context = self
+            .command_resource()
+            .and_then(|resource| self.resource_owner(resource))
+            .cloned();
+        palette.origin = Some((self.panes.command(), self.command_resource()));
         palette.back = self.focused.kind();
         // the sessions come from the directory: the palette builds
         // their items for the scopes that search them
@@ -158,6 +162,12 @@ impl Desk {
             ));
         }
         for (name, key, action) in self.keys.actions() {
+            if items
+                .iter()
+                .any(|item| item.target == Target::Action(action))
+            {
+                continue;
+            }
             items.push(Item::new(
                 "Action",
                 name.to_owned(),
@@ -218,9 +228,17 @@ impl Desk {
     /// did.
     pub(crate) fn declare_palette(&mut self, ui: &mut Ui) {
         if let Some(palette) = &self.palette {
-            let here = self.tabs.active_tab().map(|t| &t.key);
+            let here = self
+                .command_resource()
+                .and_then(|resource| self.resource_owner(resource));
             // another session shows: the palette's context is gone
-            if palette.context.as_ref() != here {
+            if palette.context.as_ref() != here
+                || palette.origin.is_some_and(|(pane, resource)| {
+                    self.panes
+                        .pane(pane)
+                        .is_none_or(|pane| pane.selected() != resource)
+                })
+            {
                 self.palette = None;
                 self.again = true;
                 return;
@@ -251,6 +269,19 @@ impl Desk {
     /// What Enter, Tab or a click does with a row.
     fn run_target(&mut self, target: Target) {
         let context = self.palette.as_ref().and_then(|p| p.context.clone());
+        let origin = self.palette.as_ref().and_then(|p| p.origin);
+        if let Some((pane, resource)) = origin {
+            if self
+                .panes
+                .pane(pane)
+                .is_none_or(|pane| pane.selected() != resource)
+            {
+                self.palette = None;
+                return;
+            }
+            self.panes.focus(pane);
+            self.derive_selection();
+        }
         self.palette = None;
         self.again = true;
         match target {
@@ -272,7 +303,12 @@ impl Desk {
                 self.notify("Machine pages are not built yet".to_owned());
                 self.focus_composer();
             }
-            Target::File(path) => self.open_file(&path, 0),
+            Target::File(path) => {
+                if let Some(key) = context {
+                    let root = self.session_root(&key);
+                    self.open_workspace_file_in(&key, &root, &path, 0);
+                }
+            }
             // the editor takes the keyboard, not the box
             Target::Action(crate::keys::Action::EditDraft) => self.open_draft(),
             Target::Action(action) => {

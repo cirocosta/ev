@@ -15,6 +15,7 @@ impl Desk {
     /// Applies what the reader did in the Files tab of the session `key`.
     pub(crate) fn files_out(
         &mut self,
+        origin: crate::panes::PaneId,
         key: &SessionKey,
         out: &mut Out,
         refresh: bool,
@@ -30,7 +31,7 @@ impl Desk {
             self.list_folder(key, &path);
         }
         if let Some(path) = out.file.take() {
-            self.open_workspace_file_in(key, root, &path, 0);
+            self.open_workspace_file_as_in(origin, key, root, &path, 0, false);
         }
     }
 

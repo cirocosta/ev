@@ -722,3 +722,31 @@ fn a_refused_input_does_not_hide_the_states_that_follow() {
             .is_none()
     );
 }
+
+#[test]
+fn split_panes_move_and_merge_the_live_terminal_without_starting_a_shell() {
+    use ev_desk::keys::{Action, PaneAction};
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let serial = rig.desk().terms().shown.unwrap();
+    rig.type_text("echo pane identity");
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    rig.ready();
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    rig.desk().run(Action::Pane(PaneAction::Merge));
+    rig.nudge();
+    live(&mut rig);
+    rig.enter(false);
+    rig.settle("the same shell received the pending command", |desk| {
+        desk.terms().shown_tab().is_some_and(|tab| {
+            tab.snapshot()
+                .lines()
+                .any(|line| line.text.starts_with("pane identity"))
+        })
+    });
+    assert_eq!(rig.desk().terms().shown, Some(serial));
+    assert_eq!(source.stats().starts, 1);
+    assert_eq!(rig.desk().panes().panes().len(), 1);
+}
