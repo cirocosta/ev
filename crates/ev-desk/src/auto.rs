@@ -32,6 +32,7 @@ use ev_live::{Firehose, Params, SessionKey, Source, Status};
 use ev_ui::surface::Anchor;
 use ev_ui::{Guides, Ui};
 
+mod expanded_preview;
 mod mcp;
 mod waits;
 
@@ -666,6 +667,8 @@ enum Pose {
     Changes(ChangesPose),
     /// A Markdown file tab, as [`PreviewPose`] says.
     MdPreview(PreviewPose),
+    /// A ready Mermaid diagram fitted independently to the window.
+    ExpandedPreview,
     /// As the world opens: the view is at the latest message.
     Plain,
     /// An answer with a list and a code block.
@@ -951,7 +954,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 267] = [
+static SHOTS: [Shot; 269] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1946,6 +1949,20 @@ static SHOTS: [Shot; 267] = [
     sized("383-feed-mcp-light", FEED_MCP, false, Pose::FeedMcp, NARROW),
     sized("384-feed-mcp-dark", FEED_MCP, true, Pose::FeedMcp, NARROW),
     sized(
+        "353-preview-expanded-light",
+        DETAILED,
+        false,
+        Pose::ExpandedPreview,
+        NARROW,
+    ),
+    sized(
+        "354-preview-expanded-dark",
+        DETAILED,
+        true,
+        Pose::ExpandedPreview,
+        NARROW,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2168,6 +2185,7 @@ impl Auto {
 
     /// Replaces the window's world.
     fn start(desk: &mut Desk, world: &World) {
+        desk.reset_expansion_pose();
         let (source, firehose, keys) = world.build();
         desk.restart(source, firehose, &keys);
         // a page a pose left open would cover the feed the next pose waits
@@ -2529,6 +2547,7 @@ impl Auto {
                 }],
             ),
             Pose::MdPreview(pose) => desk.pose_preview(pose),
+            Pose::ExpandedPreview => expanded_preview::pose(desk),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
                 desk.show_files(&["crates", "app"]);
@@ -3304,6 +3323,7 @@ impl Script for Auto {
                     }
                     Pose::Changes(pose) => desk.changes_posed(pose),
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
+                    Pose::ExpandedPreview => expanded_preview::ready(desk),
                     Pose::Timeline(_) => desk.timeline_drawn(),
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     Pose::FeedMcp => {
@@ -3335,6 +3355,13 @@ impl Script for Auto {
                     } {
                         self.failures.push(format!("{}: {error}", shot.name));
                         self.late = None;
+                        self.stage = Stage::ShotWorld(n + 1);
+                        return;
+                    }
+                    if matches!(shot.pose, Pose::ExpandedPreview)
+                        && let Err(error) = expanded_preview::check(desk)
+                    {
+                        self.failures.push(format!("{}: {error}", shot.name));
                         self.stage = Stage::ShotWorld(n + 1);
                         return;
                     }

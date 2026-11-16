@@ -19,6 +19,8 @@ use crate::pictures::Pictures;
 use crate::theme::Styles;
 
 pub(crate) mod observe;
+#[cfg(target_os = "macos")]
+mod pose;
 mod prepare;
 #[cfg(all(test, feature = "probe"))]
 mod tests;
@@ -65,7 +67,7 @@ impl Expanded {
         let scene = Arc::new(Scene {
             key,
             diagram,
-            _doc: doc,
+            document: doc,
             pictures: Arc::clone(pictures),
             observer: Arc::clone(&observer),
         });

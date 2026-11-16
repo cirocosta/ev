@@ -118,30 +118,62 @@ impl Desk {
         {
             return;
         }
-        let Some(key) = preview.expansion_key(hit.id) else {
-            return;
+        let serial = tab.serial;
+        if self.open_ready_expansion(serial, hit.id) {
+            self.expansion.release = true;
+            cx.handled();
+            cx.request_frame();
+        }
+    }
+
+    // input validates the presented hit first; synthetic poses share only
+    // the accepted row's ready scene construction, never release capture.
+    pub(crate) fn open_ready_expansion(&mut self, serial: u64, row: u64) -> bool {
+        let Some(preview) = self
+            .views
+            .shown_file_mut()
+            .filter(|tab| tab.serial == serial && tab.previewing)
+            .and_then(|tab| tab.preview.as_mut())
+        else {
+            return false;
+        };
+        if preview.expanded.is_some() || preview.list().feed().sources().contains(&row) {
+            return false;
+        }
+        let Some(key) = preview.expansion_key(row) else {
+            return false;
         };
         let Some(diagram) = self.pictures.ready_layout(key) else {
-            return;
+            return false;
         };
         let (width, height) = diagram.size();
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
-            return;
+            return false;
         }
         preview.expanded = Some(Box::new(Expanded::new(
             &self.cx,
             &self.styles,
             &self.pictures,
-            tab.serial,
+            serial,
             key,
             diagram,
             Arc::clone(preview.document()),
         )));
-        self.expansion.owner = Some(tab.serial);
-        self.expansion.release = true;
+        self.expansion.owner = Some(serial);
         self.expansion.barrier = true;
-        cx.handled();
-        cx.request_frame();
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reset_expansion_pose(&mut self) {
+        // close and retire the old owner while its hub is still alive.
+        self.dismiss_expansion(false);
+        self.expansion = Input::default();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn expansion_pose_owned(&self, serial: u64) -> bool {
+        self.expansion.owner == Some(serial) && !self.expansion.release
     }
 
     fn owned_expansion_input(&mut self, cx: &mut EventCx, event: &Event) {

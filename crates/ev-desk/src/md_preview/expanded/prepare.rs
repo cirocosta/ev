@@ -18,7 +18,7 @@ use crate::theme::Styles;
 pub(super) struct Scene {
     pub key: ImageKey,
     pub diagram: Arc<Diagram>,
-    pub _doc: Arc<Document>,
+    pub document: Arc<Document>,
     pub pictures: Arc<Pictures>,
     pub observer: Arc<Observer>,
 }
