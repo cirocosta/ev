@@ -888,7 +888,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 248] = [
+static SHOTS: [Shot; 250] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1839,6 +1839,20 @@ static SHOTS: [Shot; 248] = [
         MEMORY_EMPTY,
         false,
         Pose::MachineMemory(MemoryScene::PreviousUndo),
+    ),
+    sized(
+        "368-machine-memory-unverified-narrow-light",
+        MEMORY_EMPTY,
+        false,
+        Pose::MachineMemory(MemoryScene::Unverified),
+        NARROW,
+    ),
+    sized(
+        "369-machine-memory-undo-unverified-narrow-dark",
+        MEMORY,
+        true,
+        Pose::MachineMemory(MemoryScene::UndoUnverified),
+        NARROW,
     ),
 ];
 

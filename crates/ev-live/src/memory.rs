@@ -35,7 +35,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ev_client::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
@@ -269,9 +269,17 @@ pub struct MemoryListWatch {
     uses: watch::Sender<Arc<[MemoryUse]>>,
     nudges: mpsc::UnboundedSender<Nudge>,
     binding: Slot<Binding>,
+    admission: Arc<Mutex<Admission>>,
     pending: Arc<tokio::sync::Semaphore>,
     handle: Handle,
     cancel: CancellationToken,
+}
+
+/// The dispatch boundary and stop share this lock; snapshots only observe it.
+#[derive(Default)]
+struct Admission {
+    stopped: bool,
+    connection: Option<Arc<MemoryConnection>>,
 }
 
 #[derive(Clone, Default)]
@@ -284,7 +292,7 @@ enum Binding {
 
 impl Drop for MemoryListWatch {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        self.stop_binding();
     }
 }
 
@@ -311,6 +319,7 @@ impl MemoryListWatch {
     ) -> Self {
         let slot = Slot::new(Arc::new(MemorySnap::default()), wakes);
         let binding = Slot::new(Arc::new(Binding::Connecting), wakes);
+        let admission = Arc::new(Mutex::new(Admission::default()));
         // a watch exists while its panel is on screen: its slot wakes the
         // window from the first listing on
         slot.watch(true);
@@ -324,7 +333,7 @@ impl MemoryListWatch {
                 uses_rx,
                 inbox,
                 cancel.clone(),
-                (binding.clone(), connection),
+                (binding.clone(), connection, Arc::clone(&admission)),
             ),
             handle,
         );
@@ -334,6 +343,7 @@ impl MemoryListWatch {
             uses,
             nudges,
             binding,
+            admission,
             pending: Arc::new(tokio::sync::Semaphore::new(MEMORY_PENDING)),
             handle: handle.clone(),
             cancel,
@@ -349,9 +359,35 @@ impl MemoryListWatch {
         &self.scope
     }
 
+    /// Closes binding and dispatch admission before canceling the watch.
+    /// Some is the actual capability finalized before stop. None proves
+    /// this watch never acquired one and cannot dispatch afterward.
+    /// Dispatched operations retain their capability and still finish.
+    pub fn stop_binding(&self) -> Option<Arc<MemoryConnection>> {
+        let connection = {
+            let mut admission = self
+                .admission
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            admission.stopped = true;
+            admission.connection.clone()
+        };
+        self.cancel.cancel();
+        connection
+    }
+
     /// The actual binding, or a definite failure to acquire it. None
     /// means acquisition still runs; it says nothing about a new route.
     pub fn connection(&self) -> Option<Result<Arc<MemoryConnection>, RequestError>> {
+        if let Some(connection) = self
+            .admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .connection
+            .clone()
+        {
+            return Some(Ok(connection));
+        }
         match &*self.binding.load() {
             Binding::Connecting => None,
             Binding::Ready(connection) => Some(Ok(Arc::clone(connection))),
@@ -387,6 +423,7 @@ impl MemoryListWatch {
             self.nudges.clone(),
             self.cancel.clone(),
         );
+        let admission = Arc::clone(&self.admission);
         let mut done = Done::queued(done);
         let permit = Arc::clone(&self.pending).try_acquire_owned();
         self.handle.spawn(async move {
@@ -403,9 +440,30 @@ impl MemoryListWatch {
                     )));
                     return;
                 }
+                let selected = {
+                    let admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
+                    if admission.stopped {
+                        Err(())
+                    } else {
+                        Ok(admission.connection.as_ref().map(|connection| {
+                            done.dispatched = true;
+                            Arc::clone(connection)
+                        }))
+                    }
+                };
+                match selected {
+                    Ok(Some(connection)) => break connection,
+                    Err(()) => {
+                        done.finish(Err(RequestError::new(
+                            "the memory watch stopped before dispatch; this change was not sent",
+                        )));
+                        return;
+                    }
+                    Ok(None) => {}
+                }
                 let (state, generation) = binding.load_with_generation();
                 match &*state {
-                    Binding::Ready(connection) => break Arc::clone(connection),
+                    Binding::Ready(_) => continue,
                     Binding::Failed(error) => {
                         done.finish(Err(RequestError::new(&format!(
                             "{error}; this change was not sent"
@@ -420,7 +478,6 @@ impl MemoryListWatch {
                     () = binding.changed(generation) => {},
                 }
             };
-            done.dispatched = true;
             let answer = perform(&connection, &scope, act).await;
             // the task publishes the fact and calls `done`; a task that
             // ended (the panel left) has closed its inbox, and leaves
@@ -988,6 +1045,7 @@ struct Task {
     scope: MemoryScope,
     slot: Slot<MemorySnap>,
     builder: Builder,
+    admission: Arc<Mutex<Admission>>,
     cancel: CancellationToken,
     /// The follow of the store, from the first listing on.
     follow: Option<CancellationToken>,
@@ -1004,6 +1062,26 @@ struct Task {
 }
 
 impl Task {
+    fn finish(&mut self, nudges: &mut mpsc::UnboundedReceiver<Nudge>) {
+        {
+            let mut admission = self
+                .admission
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            admission.stopped = true;
+        }
+        if let Some(follow) = self.follow.take() {
+            follow.cancel();
+        }
+        // close first: later completions invoke their callback in their own task
+        nudges.close();
+        while let Ok(nudge) = nudges.try_recv() {
+            if let Nudge::Applied(answer, done) = nudge {
+                done.finish(answer);
+            }
+        }
+    }
+
     /// Publishes acquisition of the endpoint shared by this watch's
     /// reads and writes. Failure is definite: no request was dispatched.
     fn bound(
@@ -1013,6 +1091,21 @@ impl Task {
     ) -> bool {
         let ready = match answer {
             Ok(connection) => {
+                let accepted = {
+                    let mut admission = self
+                        .admission
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if admission.stopped {
+                        false
+                    } else {
+                        admission.connection = Some(Arc::clone(&connection));
+                        true
+                    }
+                };
+                if !accepted {
+                    return false;
+                }
                 binding.publish(Arc::new(Binding::Ready(Arc::clone(&connection))));
                 self.builder.connection = Some(connection);
                 self.builder.error = None;
@@ -1134,13 +1227,18 @@ async fn run(
     mut uses: watch::Receiver<Arc<[MemoryUse]>>,
     mut nudges: mpsc::UnboundedReceiver<Nudge>,
     cancel: CancellationToken,
-    (binding, initial): (Slot<Binding>, Option<Arc<MemoryConnection>>),
+    (binding, initial, admission): (
+        Slot<Binding>,
+        Option<Arc<MemoryConnection>>,
+        Arc<Mutex<Admission>>,
+    ),
 ) {
     let (events, mut followed) = mpsc::unbounded_channel::<MemoryEvent>();
     let mut task = Task {
         builder: Builder::new(scope.clone()),
         scope,
         slot,
+        admission,
         cancel,
         follow: None,
         events,
@@ -1228,18 +1326,7 @@ async fn run(
             } => {}
         }
     }
-    if let Some(follow) = task.follow {
-        follow.cancel();
-    }
-    // the ends of changes that were queued when the panel left are told:
-    // closed first, so that a change that ends later is told by its own
-    // future, and none is dropped between the two
-    nudges.close();
-    while let Ok(nudge) = nudges.try_recv() {
-        if let Nudge::Applied(answer, done) = nudge {
-            done.finish(answer);
-        }
-    }
+    task.finish(&mut nudges);
 }
 
 #[cfg(test)]
@@ -1475,6 +1562,7 @@ mod tests {
             (
                 Slot::new(Arc::new(Binding::Connecting), &Wakes::new(|| {})),
                 None,
+                Arc::new(Mutex::new(Admission::default())),
             ),
         );
         (run, (slot, nudges, cancel, uses))

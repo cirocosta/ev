@@ -54,6 +54,8 @@ pub const HINT: &str = "Enter to save \u{b7} Esc to cancel";
 pub const EMPTY_SESSION: &str = "This session used no memory yet.";
 /// The empty line of a machine's or a project's panel.
 pub const EMPTY: &str = "Nothing remembered yet.";
+const UNVERIFIED_WARNING: &str = "The memory connection could not be verified while edits were in flight. Previous changes may have applied. Your input is kept; check before trying again.";
+const UNDO_VERIFY_NOTE: &str = "Undo is unavailable until this memory connection is verified.";
 pub const CONNECTION_WARNING: &str = "The machine connection changed while memory edits were in flight. Check whether they applied before trying again.";
 const UNDO_CONNECTION_NOTE: &str = "The machine connection changed. Undo for the previous connection is no longer available; check its memory before changing it.";
 
@@ -133,10 +135,20 @@ pub struct Send {
 /// A change on its way, as its answer finds it again.
 pub struct Sent {
     binding: u64,
+    origin: Origin,
+    equivalent: Option<u64>,
+    retired: bool,
+    answer: Option<MemoryDone>,
     kind: Kind,
     id: Arc<str>,
     text: String,
     generation: u64,
+}
+
+/// Finalized at watch stop; the inner None proves no capability was acquired.
+enum Origin {
+    Live,
+    Stopped(Option<Arc<ev_live::MemoryConnection>>),
 }
 
 /// The field of a fact being written in place.
@@ -144,6 +156,7 @@ pub struct FactEdit {
     /// The original target survives a replacement report that omits it.
     target: Option<Arc<Fact>>,
     orphaned: bool,
+    send: Option<u64>,
     /// The fact's id; empty for a new fact.
     pub id: Arc<str>,
     /// Which opening of a field this is: an answer acts on the field that
@@ -175,10 +188,20 @@ struct Moving {
 
 /// A fact just forgotten, which Undo brings back while its line shows.
 struct Forgot {
+    connection: Option<Arc<ev_live::MemoryConnection>>,
+    verified: bool,
     fact: Arc<Fact>,
     line: String,
     /// When the line goes, set by the first frame that draws it.
     until: Option<Time>,
+}
+
+/// Connection notices persist independently of later binding recovery.
+#[derive(Default)]
+struct ConnectionNotices {
+    changed: bool,
+    unverified: bool,
+    undo_retired: bool,
 }
 
 /// The state of one panel, kept in memory only.
@@ -186,8 +209,10 @@ struct Forgot {
 pub struct Panel {
     incarnation: Arc<()>,
     binding: u64,
-    uncertain_writes: bool,
-    connection_note: bool,
+    scope: Option<MemoryScope>,
+    compared: Option<Result<Arc<ev_live::MemoryConnection>, ()>>,
+    buffered: usize,
+    notices: ConnectionNotices,
     watch: Option<MemoryListWatch>,
     /// Counts the watches the panel started: a watch's generations count
     /// from zero, so what was taken is known by the watch and the
@@ -348,6 +373,10 @@ pub enum Scene {
     Orphaned,
     /// Why an Undo from the previous endpoint is no longer offered.
     PreviousUndo,
+    /// An unverified replacement with a retained draft.
+    Unverified,
+    /// Completed Undo awaiting verification of its original endpoint.
+    UndoUnverified,
 }
 
 /// The key of a fact's row, from its id.
@@ -364,60 +393,34 @@ impl Panel {
         if self.watch.as_ref().is_some_and(|w| w.scope() == scope) {
             return;
         }
-        let other = self.watch.as_ref().is_some_and(|w| w.scope() != scope);
-        if other {
+        if self.scope.as_ref().is_some_and(|old| old != scope) {
             *self = Self::default();
         }
-        // a new watch: nothing taken from the last one stands for it
-        self.serial += 1;
-        self.inline = Inline::default();
-        self.watch = Some(hub.watch_memory_list(scope.clone()));
-        self.uses = 0;
+        self.start_watch(hub.watch_memory_list(scope.clone()), scope);
     }
 
-    /// The panel left the screen: the watch ends, and the text an Escape
-    /// put aside is dropped. A field still open keeps its text, and the
-    /// answers of changes on their way still arrive.
+    /// The panel left the screen. Finalize its admission before retaining
+    /// its input and tickets for comparison with a later watch.
     pub fn leave(&mut self) {
-        if self.watch.take().is_some() {
+        if self.stop_watch().is_some() {
             self.drafts.clear();
             self.moving = None;
         }
     }
 
-    /// Reopens list and stream on a selected endpoint, retaining local
-    /// input and old tickets. Old-binding callbacks only consume theirs.
+    /// Finalizes old admission and opens on the selected actual capability.
     pub(crate) fn rebind(
         &mut self,
         hub: &Hub,
         scope: &MemoryScope,
         connection: Arc<ev_live::MemoryConnection>,
-        changed: bool,
     ) {
-        let pending = self.sent.values().any(|sent| sent.binding == self.binding);
-        self.uncertain_writes |= changed && pending;
-        self.connection_note |= self.forgot.is_some();
-        self.forgot = None;
-        self.binding += 1;
-        self.busy.clear();
-        if let Some(edit) = &mut self.edit {
-            if edit.saving {
-                edit.note = Some(if changed {
-                    Told {
-                        text: CONNECTION_WARNING.into(),
-                        uncertain: true,
-                    }
-                } else {
-                    Told { text: "The previous memory connection could not be bound; this change was not sent. Your text is kept.".into(), uncertain: false }
-                });
-            }
-            edit.saving = false;
-        }
-        self.watch.take();
-        self.serial += 1;
-        self.inline = Inline::default();
-        self.watch = Some(hub.watch_memory_list_bound(scope.clone(), connection));
-        self.uses = 0;
+        self.stop_watch();
+        self.start_watch(
+            hub.watch_memory_list_bound(scope.clone(), Arc::clone(&connection)),
+            scope,
+        );
+        self.compare(&Ok(connection));
         self.moves += 1;
     }
 
@@ -446,6 +449,7 @@ impl Panel {
 
     /// Takes the newest rows. Whether they changed.
     pub fn sync(&mut self) -> bool {
+        self.reconcile();
         let Some(watch) = &self.watch else {
             return false;
         };
@@ -496,8 +500,9 @@ impl Panel {
             && self.edit.is_none()
             && self.forgot.is_none()
             && self.told.is_none()
-            && !self.uncertain_writes
-            && !self.connection_note
+            && !self.notices.changed
+            && !self.notices.unverified
+            && !self.notices.undo_retired
     }
 
     /// Opens the field of a new fact, with the text an Escape kept.
@@ -516,6 +521,7 @@ impl Panel {
         self.told = None;
         self.edit = Some(FactEdit {
             orphaned: false,
+            send: None,
             target: self
                 .snap
                 .rows
@@ -556,6 +562,7 @@ impl Panel {
             && edit.generation == send.generation
         {
             edit.saving = true;
+            edit.send = Some(self.next);
             edit.note = None;
         }
         self.told = None;
@@ -563,6 +570,10 @@ impl Panel {
             self.next,
             Sent {
                 binding: self.binding,
+                origin: Origin::Live,
+                equivalent: None,
+                retired: false,
+                answer: None,
                 kind: send.kind,
                 id: Arc::clone(&send.id),
                 text: send.text.clone(),
@@ -584,8 +595,16 @@ impl Panel {
         if !Arc::ptr_eq(&ticket.incarnation, &self.incarnation) {
             return None;
         }
+        let sent = self.sent.get_mut(&ticket.number)?;
+        if !sent.retired && !sent.current(self.binding) {
+            if sent.answer.is_none() {
+                sent.answer = Some(answer);
+                self.buffered += 1;
+            }
+            return None;
+        }
         let sent = self.sent.remove(&ticket.number)?;
-        if sent.binding != self.binding {
+        if sent.retired {
             return None;
         }
         self.moves += 1;
@@ -593,12 +612,12 @@ impl Panel {
             && !self
                 .sent
                 .values()
-                .any(|s| s.binding == self.binding && s.id == sent.id)
+                .any(|s| s.current(self.binding) && s.id == sent.id)
         {
             self.busy.remove(&sent.id);
         }
         match sent.kind {
-            Kind::Remember | Kind::Edit => self.written(&sent, answer, scope),
+            Kind::Remember | Kind::Edit => self.written(ticket.number, &sent, answer, scope),
             kind => {
                 match (kind, answer) {
                     (Kind::Forget, Ok(Some(fact))) => {
@@ -606,6 +625,8 @@ impl Panel {
                         let words = ev_live::row::inline_words(&fact.text);
                         let line = format!("Forgot \u{201c}{words}\u{201d}");
                         self.forgot = Some(Forgot {
+                            connection: self.origin_of(&sent),
+                            verified: true,
                             fact,
                             line,
                             until: None,
@@ -623,11 +644,17 @@ impl Panel {
     /// The end of a fact written from a field: it closes the field that
     /// sent it while the field still holds what was sent; text typed
     /// since is never lost.
-    fn written(&mut self, sent: &Sent, answer: MemoryDone, scope: &str) -> Option<String> {
+    fn written(
+        &mut self,
+        ticket: u64,
+        sent: &Sent,
+        answer: MemoryDone,
+        scope: &str,
+    ) -> Option<String> {
         let edit = self
             .edit
             .as_mut()
-            .filter(|e| e.generation == sent.generation);
+            .filter(|e| e.generation == sent.generation && e.send == Some(ticket));
         match (answer, edit) {
             (Ok(_), Some(edit)) => {
                 if edit.state.text().trim() == sent.text {
@@ -665,19 +692,33 @@ impl Panel {
 
     /// Poses the listed panel for a screenshot: nothing is sent.
     pub fn pose(&mut self, scene: Scene, session: bool) {
-        self.uncertain_writes = false;
-        self.connection_note = false;
+        self.notices.changed = false;
+        self.notices.unverified = false;
+        self.notices.undo_retired = false;
         match scene {
+            Scene::Unverified => {
+                self.pose(Scene::Orphaned, session);
+                self.notices.changed = false;
+                self.notices.unverified = true;
+                return;
+            }
+            Scene::UndoUnverified => {
+                self.pose(Scene::Forgot, session);
+                if let Some(forgot) = self.forgot.as_mut() {
+                    forgot.verified = false;
+                }
+                return;
+            }
             Scene::Rebound => {
-                self.uncertain_writes = true;
+                self.notices.changed = true;
                 return;
             }
             Scene::PreviousUndo => {
-                self.connection_note = true;
+                self.notices.undo_retired = true;
                 return;
             }
             Scene::Orphaned => {
-                self.uncertain_writes = true;
+                self.notices.changed = true;
                 let fact = Arc::new(Fact {
                     id: "retained-fact".into(),
                     level: LEVEL_MACHINE.into(),
@@ -708,7 +749,12 @@ impl Panel {
         self.moving = None;
         self.edit = None;
         match scene {
-            Scene::Rebound | Scene::Orphaned | Scene::PreviousUndo | Scene::List => {}
+            Scene::Rebound
+            | Scene::Orphaned
+            | Scene::PreviousUndo
+            | Scene::Unverified
+            | Scene::UndoUnverified
+            | Scene::List => {}
             Scene::Actions => self.posed = Some(id),
             Scene::Edit => {
                 let text = format!("{} Check it after each change.", last.fact.text);
@@ -716,6 +762,12 @@ impl Panel {
             }
             Scene::Forgot => {
                 self.forgot = Some(Forgot {
+                    connection: self
+                        .watch
+                        .as_ref()
+                        .and_then(MemoryListWatch::connection)
+                        .and_then(Result::ok),
+                    verified: true,
                     line: format!("Forgot \u{201c}{}\u{201d}", first.words),
                     fact: Arc::clone(&first.fact),
                     until: None,
@@ -859,12 +911,17 @@ pub fn show(
         .size(Sizing::GROW, Sizing::FIT)
         .gap(space::S4);
     ui.container(Id::new("memory-panel"), &column, |ui| {
-        if panel.uncertain_writes {
+        if panel.notices.changed {
             padded(ui, Id::new("connection-warning"), |ui| {
                 ui.label(Id::new("t"), CONNECTION_WARNING, &look.label, true);
             });
         }
-        if panel.connection_note {
+        if panel.notices.unverified {
+            padded(ui, Id::new("unverified-warning"), |ui| {
+                ui.label(Id::new("t"), UNVERIFIED_WARNING, &look.label, true);
+            });
+        }
+        if panel.notices.undo_retired {
             padded(ui, Id::new("connection-note"), |ui| {
                 ui.label(Id::new("t"), UNDO_CONNECTION_NOTE, &look.label, true);
             });
@@ -1381,7 +1438,13 @@ fn forgot_line(ui: &mut Ui, look: &Look, panel: &Panel, out: &mut Out) {
         ui.container(Id::new("words"), &words, |ui| {
             ui.label_truncated(Id::new("t"), &forgot.line, &look.note);
         });
-        if link(ui, look, Id::new("undo"), "Undo", (!busy, false)) {
+        if link(
+            ui,
+            look,
+            Id::new("undo"),
+            "Undo",
+            (!busy && forgot.verified, false),
+        ) {
             out.send = Some(Send {
                 kind: Kind::Undo,
                 act: MemoryAct::Restore {
@@ -1393,6 +1456,11 @@ fn forgot_line(ui: &mut Ui, look: &Look, panel: &Panel, out: &mut Out) {
             });
         }
     });
+    if !forgot.verified {
+        padded(ui, Id::new("undo-verification"), |ui| {
+            ui.label(Id::new("t"), UNDO_VERIFY_NOTE, &look.label, true);
+        });
+    }
     let id: &str = &forgot.fact.id;
     if let Some((_, told)) = panel.told.as_ref().filter(|(told, _)| **told == *id) {
         told_line(ui, look, told, true);
@@ -1499,9 +1567,16 @@ fn field(ui: &mut Ui, look: &Look, panel: &mut Panel, out: &mut Out) {
     }
 }
 
+#[path = "memory_lifecycle.rs"]
+mod lifecycle;
+
 #[cfg(test)]
 #[path = "memory_binding_tests.rs"]
 mod binding_tests;
+
+#[cfg(test)]
+#[path = "memory_lifecycle_tests.rs"]
+mod lifecycle_tests;
 
 #[cfg(test)]
 mod tests {

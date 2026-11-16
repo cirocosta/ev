@@ -142,6 +142,10 @@ async fn a_refresh_during_an_old_poll_starts_its_own_check() {
         .expect("the new check is waiting");
     let snap = completed(&watch, ticket).await;
     assert_eq!(snap.error.as_deref(), Some("the requested answer"));
+    assert!(
+        matches!(snap.memory_connection.as_ref(), Some(Ok(_))),
+        "the acquired binding survives the later health failure"
+    );
     assert_eq!(snap.polls, 2);
     drop(watch);
     tasks.close();

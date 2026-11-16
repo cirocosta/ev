@@ -1318,8 +1318,33 @@ fn a_rebound_memory_warning_and_orphaned_editor_allocate_nothing() {
     );
     rig.nudge();
     assert_eq!(steady(&mut rig, "previous connection Undo notice"), 0);
+    assert!(
+        rig.desk()
+            .pose_machine_memory(ev_desk::chrome::memory::Scene::Unverified)
+    );
+    rig.nudge();
+    assert_eq!(
+        steady(&mut rig, "unverified connection warning and draft"),
+        0
+    );
+
     old.answer
         .send(Err(ev_live::RequestError::new("old answer")))
         .expect("old request lives");
     world::answer_consumed(&mut rig);
+}
+
+#[test]
+fn a_completed_undo_waiting_for_verification_allocates_nothing() {
+    use common::memory_retarget as world;
+    let (mut rig, server) = world::page();
+    server.bind().ready();
+    let (_, list) = server.list();
+    world::listed(&mut rig, list, world::facts("old fact"));
+    assert!(
+        rig.desk()
+            .pose_machine_memory(ev_desk::chrome::memory::Scene::UndoUnverified)
+    );
+    rig.nudge();
+    assert_eq!(steady(&mut rig, "completed Undo pending verification"), 0);
 }

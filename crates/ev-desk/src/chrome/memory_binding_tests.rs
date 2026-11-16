@@ -66,13 +66,24 @@ fn every_pending_kind_stays_uncertain_and_old_tickets_cannot_hold_new_busy_state
         send.id = "f".into();
         let old = panel.track(&send);
         let _other_old = panel.track(&send);
+        let old_source = Arc::new(ev_live::Firehose::new(ev_live::Params {
+            sessions: 0,
+            ..ev_live::Params::default()
+        }));
+        old_source.pause_live();
+        let old_connection = Arc::new(ev_live::MemoryConnection::from_source(
+            old_source,
+            "alpha".into(),
+        ));
+        for sent in panel.sent.values_mut() {
+            sent.origin = Origin::Stopped(Some(Arc::clone(&old_connection)));
+        }
         panel.rebind(
             &hub,
             &MemoryScope::Machine("alpha".into()),
             Arc::clone(&connection),
-            true,
         );
-        assert!(panel.uncertain_writes, "{kind:?}");
+        assert!(panel.notices.changed, "{kind:?}");
         assert!(
             panel.snap.rows.is_empty(),
             "warning must outlive a missing row"
@@ -90,6 +101,6 @@ fn every_pending_kind_stays_uncertain_and_old_tickets_cannot_hold_new_busy_state
             !panel.busy.contains("f"),
             "old {kind:?} tickets cannot keep a current row busy"
         );
-        assert!(panel.uncertain_writes);
+        assert!(panel.notices.changed);
     }
 }

@@ -174,6 +174,22 @@ visible draft text and warns about all outstanding old writes. Old callbacks
 consume their exact ticket without changing the new binding's editor or busy
 state; callbacks also carry the panel incarnation to reject reopened owners.
 
+`MemoryListWatch::stop_binding` closes binding and dispatch admission under
+one short lock before cancellation. It returns the actual finalized capability;
+None proves no request can have dispatched from that watch. A transient failed
+snapshot cannot prove this. Explicit stop, Drop and task exit close admission;
+bind/dispatch work, callbacks and wakes run outside its lock.
+
+Retained Details and project panels compare each send's finalized origin when
+reopened. Same-route outcomes keep their original ticket namespace; an exact
+send ticket owns editor Saving and notices. Unresolved outcomes occupy one
+payload in the existing pending ticket. Memory mail is applied after route
+reconciliation, including a Refresh completion in that same frame.
+A failed comparison retires old outcomes
+once, keeps input and a panel-wide uncertainty notice through later recovery.
+Completed Undo keeps its origin but cannot act until the replacement endpoint
+is verified equal; a proven change retires it with an explanation.
+
 ## Drawing (`ev-draw`)
 
 One **instance** format draws everything: a rectangle with a fill, a

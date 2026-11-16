@@ -417,3 +417,33 @@ fn undo_merge_keeps_its_transport_when_discovery_moves_between_writes() {
         "no step escaped to the new route"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn stopping_before_binding_is_final_even_if_the_watch_handle_remains() {
+    let (watch, mut calls, tasks) = watch();
+    let bind = calls.recv().await.expect("binding entered");
+    assert!(
+        watch.stop_binding().is_none(),
+        "no capability finalized before stop"
+    );
+    let (done, mut answers) = mpsc::unbounded_channel();
+    watch.act(
+        MemoryAct::Remember {
+            text: "not dispatched".into(),
+        },
+        move |answer| {
+            let _ = done.send(answer);
+        },
+    );
+    let error = answers
+        .recv()
+        .await
+        .expect("callback")
+        .expect_err("not sent");
+    assert!(!error.is_uncertain() && error.to_string().contains("not sent"));
+    tasks.close();
+    tasks.wait().await;
+    assert!(bind.is_closed(), "stop cancels the in-flight binding");
+    assert!(watch.stop_binding().is_none(), "stop is idempotent");
+    assert!(answers.try_recv().is_err(), "one exact callback");
+}

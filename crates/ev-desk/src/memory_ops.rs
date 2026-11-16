@@ -31,15 +31,6 @@ impl Owner {
             Self::Project(scope) => scope.clone(),
         }
     }
-
-    /// How the panel's notices name its scope.
-    fn words(&self) -> &'static str {
-        match self {
-            Self::Session(_) => "this session",
-            Self::Machine(_) => "this machine",
-            Self::Project(_) => "this project",
-        }
-    }
 }
 
 /// The panels of the window: the sessions' Details, the machine page and
@@ -208,18 +199,15 @@ impl Desk {
         ticket: &crate::chrome::memory::Ticket,
         answer: MemoryDone,
     ) {
-        let words = owner.words();
-        let told = panel_of(
+        if let Some(panel) = panel_of(
             (
                 &mut self.details,
                 &mut self.machine_page,
                 &mut self.project_page,
             ),
             owner,
-        )
-        .and_then(|panel| panel.answered(ticket, answer, words));
-        if let Some(told) = told {
-            self.notify(told);
+        ) {
+            panel.queue_answer(ticket, answer);
         }
         self.memory_answers += 1;
         self.again = true;

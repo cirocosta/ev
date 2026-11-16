@@ -43,6 +43,7 @@ struct Routed {
     selected: Arc<AtomicUsize>,
     endpoints: [Arc<Backend>; 2],
     binds: mpsc::Sender<Bound>,
+    events: Vec<ev_protocol::Event>,
 }
 
 macro_rules! inert {
@@ -73,7 +74,7 @@ impl Source for Backend {
         request: MemoryRequest,
     ) -> BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
         match request {
-            MemoryRequest::Scope { .. } => {
+            MemoryRequest::Session(_) | MemoryRequest::Scope { .. } => {
                 let (answer, wait) = oneshot::channel();
                 let _ = self.lists.send((self.id, answer));
                 Box::pin(async {
@@ -116,7 +117,39 @@ impl Source for Backend {
     }
 }
 impl Source for Routed {
-    inert!();
+    fn follow(
+        &self,
+        _: ev_live::SessionKey,
+        _: u64,
+        cancel: CancellationToken,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> BoxFuture<'static, ()> {
+        let events = self.events.clone();
+        Box::pin(async move {
+            let mut signals = vec![ev_live::Signal::Connected];
+            signals.extend(
+                events
+                    .into_iter()
+                    .map(|event| ev_live::Signal::Event(Box::new(event))),
+            );
+            let live = serde_json::from_value(serde_json::json!({
+                "seq":0,"time":"2026-10-18T12:00:00Z","type":"live",
+                "live":{"status":{"activity":""},"controller":"","text":""}
+            }))
+            .expect("live event");
+            signals.push(ev_live::Signal::Event(Box::new(live)));
+            if out.send(ev_live::Batch::now(signals)).await.is_ok() {
+                cancel.cancelled().await;
+            }
+        })
+    }
+    fn watch(
+        &self,
+        cancel: CancellationToken,
+        _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
     fn bind_memory(
         self: Arc<Self>,
         machine: Arc<str>,
@@ -171,6 +204,9 @@ impl Server {
     pub fn write(&self) -> Write {
         receive(&self.writes)
     }
+    pub fn no_write(&self) -> bool {
+        self.writes.try_recv().is_err()
+    }
     pub fn stream(&self) -> (usize, memory_cache::Stream) {
         receive(&self.streams)
     }
@@ -179,7 +215,7 @@ impl Server {
     }
 }
 
-pub fn page() -> (Rig, Server) {
+fn rig(machine: bool) -> (Rig, Server) {
     let (binds, bind_rx) = mpsc::channel();
     let (lists, list_rx) = mpsc::channel();
     let (writes, write_rx) = mpsc::channel();
@@ -197,6 +233,11 @@ pub fn page() -> (Rig, Server) {
         selected: Arc::clone(&selected),
         endpoints,
         binds,
+        events: super::Fixture::parse(&super::journal_titled(
+            "A named session",
+            &[("hi", "hello")],
+        ))
+        .events,
     });
     let mut setup = ev_desk::app::Setup::new(source);
     setup.open = vec![ev_live::SessionKey::new("alpha", "fixture")];
@@ -206,7 +247,9 @@ pub fn page() -> (Rig, Server) {
     }));
     firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.desk().open_machine_page("alpha");
+    if machine {
+        rig.desk().open_machine_page("alpha");
+    }
     rig.nudge();
     (
         rig,
@@ -218,6 +261,22 @@ pub fn page() -> (Rig, Server) {
             streams: stream_rx,
         },
     )
+}
+
+pub fn page() -> (Rig, Server) {
+    rig(true)
+}
+
+pub fn details() -> (Rig, Server) {
+    let (mut rig, server) = rig(false);
+    let key = ev_live::SessionKey::new("alpha", "fixture");
+    let slot = rig.desk().hub().open(key.clone());
+    memory_cache::wait(&slot, |snap| snap.status == ev_live::Status::Live);
+    rig.desk().hub().close(&key);
+    rig.nudge();
+    rig.desk().show_details();
+    rig.nudge();
+    (rig, server)
 }
 
 pub fn facts(text: &str) -> Vec<ev_protocol::Fact> {

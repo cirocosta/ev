@@ -122,10 +122,15 @@ impl Desk {
                 page.name = name.into();
             }
         }
+        let mut notices = Vec::new();
         let repos = self.project_page.as_mut().and_then(|p| p.repos.as_mut());
         for repo in repos.into_iter().flatten() {
             repo.memory.show_scope(hub, &scope_of(&repo.repo));
             repo.memory.sync();
+            notices.extend(repo.memory.take_answers());
+        }
+        for notice in notices {
+            self.notify(notice);
         }
     }
 

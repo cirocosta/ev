@@ -52,6 +52,7 @@ impl Desk {
             return;
         }
         let hub = self.wiring.hub();
+        let mut notices = Vec::new();
         if let Some(page) = self.machine_page.as_mut() {
             let scope = MemoryScope::Machine(Arc::clone(&page.machine));
             page.memory.show_scope(hub, &scope);
@@ -90,12 +91,14 @@ impl Desk {
                             watch.refresh();
                         }
                     }
-                    old => page
-                        .memory
-                        .rebind(hub, &scope, Arc::clone(next), old.is_ok()),
+                    _ => page.memory.rebind(hub, &scope, Arc::clone(next)),
                 }
                 page.memory_check = None;
             }
+            notices = page.memory.take_answers();
+        }
+        for notice in notices {
+            self.notify(notice);
         }
     }
 

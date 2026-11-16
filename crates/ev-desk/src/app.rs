@@ -996,6 +996,7 @@ impl Desk {
         let hub = self.wiring.hub();
         let shown = self.shown_tab();
         let mut opened = false;
+        let mut memory_notices = Vec::new();
         let mut shown_key = None;
         let mut jump = None;
         for (at, tab) in self.tabs.iter_mut().enumerate() {
@@ -1009,6 +1010,7 @@ impl Desk {
                     details.memory.show_scope(hub, &scope);
                     details.memory.set_uses(&tab.data.facts().facts.memory);
                     details.memory.sync();
+                    memory_notices.extend(details.memory.take_answers());
                 }
                 if let Some(details) = self.details.get_mut(&tab.key) {
                     // the call index is watched, and the rows of the calls
@@ -1049,6 +1051,9 @@ impl Desk {
         }
         if opened {
             self.remember_folds();
+        }
+        for notice in memory_notices {
+            self.notify(notice);
         }
         self.sync_watches();
         self.sync_terminals();
