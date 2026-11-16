@@ -136,6 +136,7 @@ mod slash;
 mod slash_chips;
 mod start;
 mod start_mentions;
+mod start_narrow;
 mod start_settings;
 mod strip_overflow;
 mod strip_resize;

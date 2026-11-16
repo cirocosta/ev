@@ -211,7 +211,7 @@ pub struct Out {
     pub permission: Option<String>,
 }
 
-fn trigger_id(which: Which) -> Id {
+pub(crate) fn trigger_id(which: Which) -> Id {
     match which {
         Which::Model => Id::new("picker-model"),
         Which::Effort => Id::new("picker-effort"),

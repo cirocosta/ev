@@ -250,22 +250,76 @@ pub(crate) fn home(
 }
 
 /// What the control row measured of itself, for the next frame to tell
-/// whether it fits on one row.
+/// how it fits.
 #[derive(Copy, Clone, Default, PartialEq)]
 struct RowWidths {
+    /// The pickers side by side, whether or not they are now.
     pickers: f32,
     start: f32,
-    /// How the row was laid out: the line in it, Start on a row of its
-    /// own.
-    layout: (bool, bool),
+    /// How the row was laid out.
+    layout: Fit,
+}
+
+/// How the controls under the box are laid out, widest first.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+enum Fit {
+    /// The line, the pickers and Start on one row.
+    InRow,
+    /// The pickers and Start on one row; the line under them.
+    #[default]
+    OneRow,
+    /// The pickers on one row; the line and Start under them.
+    Paired,
+    /// The pickers on one row (each on its own when they do not fit
+    /// side by side), then the line, then Start at the right.
+    Stacked { pickers: bool },
+}
+
+/// Declares Start and notes its width; returns whether it was clicked.
+fn start(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    spec: Button<'_>,
+    measured: &mut RowWidths,
+) -> bool {
+    let clicked = button(ui, styles, Some(marks), Id::new("start"), spec);
+    if let Some(r) = ui.rect(Id::new("start")) {
+        measured.start = r.w;
+    }
+    clicked
+}
+
+/// Chooses the layout for a row `room` wide from what the last frame
+/// measured: nothing is cut or pushed past the box's edge before the
+/// row wraps.
+fn fit(room: f32, widths: &RowWidths, line: Option<f32>) -> Fit {
+    let controls = widths.pickers + metrics::PICKER_GAP + widths.start;
+    if LINE_IN_ROW && line.is_some_and(|w| room >= controls + space::S4 + w) {
+        return Fit::InRow;
+    }
+    if room >= controls {
+        return Fit::OneRow;
+    }
+    // the line's words pad themselves by `S8`; `S4` more puts them on the
+    // box's text edge
+    if line.is_some_and(|w| room >= space::S4 + w + metrics::PICKER_GAP + widths.start) {
+        return Fit::Paired;
+    }
+    Fit::Stacked {
+        pickers: room < widths.pickers,
+    }
 }
 
 /// The row under the box: the line that says where the session runs at
 /// its left when there is room, the model, effort and permission pickers,
 /// then Start, the one primary action, with its right edge on the box's
 /// right text edge. As the window narrows the line takes a row of its own
-/// under this one, then Start takes a second row, before anything is cut.
-/// Returns whether the line is in the row.
+/// under this one; then the line and Start share the row under the
+/// pickers; at the narrowest each takes a row of its own (each picker
+/// too when they do not fit side by side), Start at the right. Nothing
+/// is cut. Returns whether the line was drawn here.
+#[allow(clippy::too_many_lines)] // one declaration, top to bottom
 fn control_row(
     ui: &mut Ui,
     styles: &Styles,
@@ -276,18 +330,15 @@ fn control_row(
     out: &mut HomeOut,
 ) -> bool {
     let widths = *ui.state::<RowWidths>(Id::new("row-widths"));
-    // the composer's row: the triggers hang their own bleed, Start ends on
-    // the box's edge, the picker gap between them
-    let controls = widths.pickers + metrics::PICKER_GAP + widths.start;
     let room = ui.rect(Id::new("controls")).map(|r| r.w + 0.5);
     let known = widths.pickers > 0.0 && widths.start > 0.0;
-    let in_row = LINE_IN_ROW
-        && facts.show_line
-        && known
-        && room.is_some_and(|w| w >= controls + space::S4 + facts.line.width);
-    let wrap = known && room.is_some_and(|w| w < controls);
-    if (in_row, wrap) != widths.layout {
-        ui.state::<RowWidths>(Id::new("row-widths")).layout = (in_row, wrap);
+    let line = facts.show_line.then_some(facts.line.width);
+    let layout = match room {
+        Some(room) if known => fit(room, &widths, line),
+        _ => Fit::OneRow,
+    };
+    if layout != widths.layout {
+        ui.state::<RowWidths>(Id::new("row-widths")).layout = layout;
         ui.request_frame();
     }
     let label = match facts.prep {
@@ -301,12 +352,14 @@ fn control_row(
         .icon_after(Icon::ArrowUp)
         .enabled(facts.can_start);
     let mut measured = widths;
+    let in_row = layout == Fit::InRow;
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .gap(metrics::CONTROLS_GAP);
+    let mut change = None;
     ui.container(Id::new("controls"), &column, |ui| {
         let row = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
+            .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges {
                 // the line's words pad themselves by `S8`: `S4` more puts
                 // them on the box's text edge
@@ -318,39 +371,67 @@ fn control_row(
             .align(Align::Start, Align::Center);
         ui.container(Id::new("row"), &row, |ui| {
             if in_row {
-                out.change = mentions::line(ui, styles, facts.line, false, !facts.locked);
+                change = mentions::line(ui, styles, facts.line, false, !facts.locked);
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             }
-            let fit = Style::row()
-                .size(Sizing::FIT, Sizing::FIT)
-                .align(Align::Start, Align::Center);
+            let fit = if matches!(layout, Fit::Stacked { pickers: true }) {
+                Style::column().gap(metrics::CONTROLS_GAP)
+            } else {
+                Style::row().align(Align::Start, Align::Center)
+            };
             ui.container(Id::new("pickers"), &fit, |ui| {
                 out.pick = picker::show(ui, styles, open, focus, picks, marks);
+                // side by side or not, what they would take on one row
+                let shown = [Which::Model, Which::Effort, Which::Permission];
+                let sum: f32 = shown
+                    .iter()
+                    .filter_map(|&w| ui.rect(picker::trigger_id(w)))
+                    .map(|r| r.w)
+                    .sum();
+                measured.pickers = sum;
             });
-            measured.pickers = ui.rect(Id::new("pickers")).map_or(0.0, |r| r.w);
-            if !in_row {
-                ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            }
-            if !wrap {
-                ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
-                out.start = button(ui, styles, Some(marks), Id::new("start"), spec);
-                if let Some(r) = ui.rect(Id::new("start")) {
-                    measured.start = r.w;
+            if matches!(layout, Fit::InRow | Fit::OneRow) {
+                if !in_row {
+                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                 }
+                ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
+                out.start = start(ui, styles, marks, spec, &mut measured);
             }
         });
-        if wrap {
-            let second = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
-                .align(Align::End, Align::Center);
-            ui.container(Id::new("second"), &second, |ui| {
-                out.start = button(ui, styles, Some(marks), Id::new("start"), spec);
-                if let Some(r) = ui.rect(Id::new("start")) {
-                    measured.start = r.w;
+        match layout {
+            Fit::InRow | Fit::OneRow => {}
+            Fit::Paired => {
+                let second = Style::row()
+                    .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
+                    .padding(Edges {
+                        left: space::S4,
+                        right: 0.0,
+                        top: 0.0,
+                        bottom: 0.0,
+                    })
+                    .align(Align::Start, Align::Center);
+                ui.container(Id::new("second"), &second, |ui| {
+                    change = mentions::line(ui, styles, facts.line, false, !facts.locked);
+                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                    out.start = start(ui, styles, marks, spec, &mut measured);
+                });
+            }
+            Fit::Stacked { .. } => {
+                if facts.show_line {
+                    change = mentions::line(ui, styles, facts.line, true, !facts.locked);
                 }
-            });
+                let last = Style::row()
+                    .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
+                    .align(Align::End, Align::Center);
+                ui.container(Id::new("second"), &last, |ui| {
+                    out.start = start(ui, styles, marks, spec, &mut measured);
+                });
+            }
         }
     });
+    if change.is_some() {
+        out.change = change;
+    }
     let kept = ui.state::<RowWidths>(Id::new("row-widths"));
     let moved = (kept.pickers, kept.start) != (measured.pickers, measured.start);
     (kept.pickers, kept.start) = (measured.pickers, measured.start);
@@ -359,7 +440,7 @@ fn control_row(
         // choose: another frame decides with them
         ui.request_frame();
     }
-    in_row
+    in_row || (layout != Fit::OneRow && facts.show_line)
 }
 
 /// Under the box while a session is being made: where, in the second

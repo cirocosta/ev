@@ -1,0 +1,135 @@
+//! Home's control row in a narrow window (pose `204-home-controls-narrow`):
+//! the row wraps before anything is cut or pushed past the box's edge.
+//! With room for the pickers and Start, the line goes under them; with
+//! less, the line and Start share the row under the pickers; at the
+//! narrowest each takes a row of its own, each picker too, and Start
+//! sits at the right.
+
+use crate::common;
+
+use common::Rig;
+use ev_draw::geom::Rect;
+use ev_ui::Role;
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.51
+}
+
+fn rect(rig: &Rig, label: &str) -> Rect {
+    let geometry = rig.script.handler().geometry();
+    geometry
+        .iter()
+        .find(|n| n.label() == label)
+        .map_or_else(|| panic!("no {label:?}"), |n| n.rect())
+}
+
+/// Home's box: the widest text field right of the sidebar.
+fn message_box(rig: &Rig) -> Rect {
+    let geometry = rig.script.handler().geometry();
+    geometry
+        .iter()
+        .filter(|n| n.role() == Role::TextField && n.rect().x > 300.0)
+        .map(|n| n.rect())
+        .max_by(|a, b| a.w.total_cmp(&b.w))
+        .expect("Home's box")
+}
+
+fn home(width: f32) -> Rig {
+    let mut rig = Rig::new(common::calm(), 1);
+    rig.ready();
+    rig.resize(width, Rig::window_size().1);
+    rig.cmd('n', ev_host::code::N);
+    rig.nudge();
+    rig.nudge();
+    rig
+}
+
+const PICKERS: [&str; 3] = ["synthetic", "medium", "Permissions: ask"];
+
+/// The right edge of the box's fill: the field bleeds 12 past its text.
+fn edge(rig: &Rig) -> f32 {
+    let b = message_box(rig);
+    b.x + b.w + 12.0
+}
+
+/// Nothing under the box ends past its edge, and the line is whole.
+fn nothing_past_the_edge(rig: &Rig, width: f32) {
+    let edge = edge(rig);
+    for label in PICKERS.iter().chain(&["Start", "Change directory"]) {
+        let r = rect(rig, label);
+        assert!(
+            r.x + r.w <= edge + 0.5,
+            "{label} ends at {} past {edge} at {width}",
+            r.x + r.w
+        );
+    }
+    assert!(
+        near(rect(rig, "Start").x + rect(rig, "Start").w, edge),
+        "Start at the right"
+    );
+}
+
+#[test]
+fn with_less_room_the_line_and_start_share_the_row_under_the_pickers() {
+    let rig = home(820.0);
+    nothing_past_the_edge(&rig, 820.0);
+    let (picker, start, line) = (
+        rect(&rig, "synthetic"),
+        rect(&rig, "Start"),
+        rect(&rig, "Runs on alpha"),
+    );
+    for label in PICKERS {
+        assert!(
+            near(rect(&rig, label).y, picker.y),
+            "{label} on the pickers' row"
+        );
+    }
+    assert!(start.y >= picker.y + picker.h, "Start under the pickers");
+    let middle = |r: Rect| r.y + r.h / 2.0;
+    assert!(
+        near(middle(line), middle(start)),
+        "the line beside Start: {line:?} {start:?}"
+    );
+    assert!(
+        near(line.x, message_box(&rig).x),
+        "the line on the box's text edge"
+    );
+}
+
+#[test]
+fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
+    // the pickers still fit side by side: the line, then Start
+    let rig = home(760.0);
+    nothing_past_the_edge(&rig, 760.0);
+    let (picker, line, start) = (
+        rect(&rig, "synthetic"),
+        rect(&rig, "Runs on alpha"),
+        rect(&rig, "Start"),
+    );
+    for label in PICKERS {
+        assert!(
+            near(rect(&rig, label).y, picker.y),
+            "{label} on the pickers' row"
+        );
+    }
+    assert!(line.y >= picker.y + picker.h, "the line under the pickers");
+    assert!(start.y >= line.y + line.h, "Start under the line");
+    // they do not: each picker on a row of its own
+    let rig = home(640.0);
+    nothing_past_the_edge(&rig, 640.0);
+    let mut below = 0.0;
+    for label in PICKERS {
+        let r = rect(&rig, label);
+        assert!(r.y >= below, "{label} at {} is under the one before", r.y);
+        below = r.y + r.h;
+    }
+    let start = rect(&rig, "Start");
+    assert!(
+        rect(&rig, "Change machine").y >= below,
+        "the line under them"
+    );
+    assert!(
+        start.y >= rect(&rig, "Change machine").y + 24.0,
+        "Start last"
+    );
+}

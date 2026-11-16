@@ -347,9 +347,9 @@ fn a_narrow_window_puts_start_on_a_row_of_its_own_before_cutting_anything() {
         start.1 > permission.1 + permission.3,
         "Start wraps under the pickers: {start:?} {permission:?}"
     );
-    let line = rig.rect_of("Runs on alpha").expect("the line, whole");
+    let line = rig.rect_of("Runs on alpha").expect("the line");
     assert!(
-        line.1 > start.1 + start.3,
-        "the line takes a row of its own under them: {line:?} {start:?}"
+        line.1 > permission.1 + permission.3 && start.1 >= line.1 + line.3,
+        "the line takes a row of its own between them and Start: {line:?} {start:?}"
     );
 }
