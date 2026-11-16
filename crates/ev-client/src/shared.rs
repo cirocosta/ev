@@ -470,6 +470,20 @@ impl Transport {
         self.get_json(&crate::file::file_path(session, path)).await
     }
 
+    /// Each file the session changed, from before its first change to
+    /// now, as [`Client::changes`] reads it: the server computes the net
+    /// diffs when asked, so the answer is as new as the request.
+    pub async fn changes(&self, session: &str) -> Result<Vec<ev_protocol::FileChange>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Changes {
+            #[serde(default)]
+            files: Vec<ev_protocol::FileChange>,
+        }
+        let route = format!("/v1/sessions/{}/changes", crate::escape(session));
+        let changes: Changes = self.get_json(&route).await?;
+        Ok(changes.files)
+    }
+
     /// The versioned save of [`Client::save_file`], once: it is never
     /// sent again, because a lost answer may hide a save that happened.
     /// `file.version` is the token a read answered; a file that changed
@@ -589,5 +603,50 @@ mod tests {
         let words = error.to_string();
         assert!(words.contains("the request timed out"), "{words}");
         assert!(!words.contains("event stream"), "{words}");
+    }
+
+    /// The changes of a session are read from its route, and a body with
+    /// no list reads as no files.
+    #[tokio::test]
+    async fn changes_read_the_session_route() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for body in [
+                r#"{"files":[{"path":"/w/a.rs","edits":2,"added":3,"removed":1,"note":"It is gone now."}]}"#,
+                "{}",
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut head = vec![0; 4096];
+                let n = socket.read(&mut head).await.expect("read");
+                let line = String::from_utf8_lossy(&head[..n]);
+                asked.push(line.lines().next().unwrap_or("").to_owned());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.expect("write");
+            }
+            asked
+        });
+        let client = Client::new(Endpoint::Tcp(address.to_string()), "test");
+        let transport = client.transport().expect("transport");
+        let files = transport.changes("s1").await.expect("changes");
+        assert_eq!(files.len(), 1);
+        assert_eq!((files[0].path.as_str(), files[0].added), ("/w/a.rs", 3));
+        assert_eq!(files[0].note, "It is gone now.");
+        assert_eq!(
+            transport.changes("s1").await.expect("empty"),
+            Vec::<ev_protocol::FileChange>::new()
+        );
+        let asked = server.await.expect("server");
+        assert!(
+            asked[0].starts_with("GET /v1/sessions/s1/changes "),
+            "{asked:?}"
+        );
     }
 }
