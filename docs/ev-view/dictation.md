@@ -63,6 +63,9 @@ app; dictation stopped`, and text that is already typed stays.
 Only one dictation runs at a time. A new press is ignored while the
 previous one finishes.
 
+Turning the setting off cancels the current dictation and leaves text
+already typed in place. Turning it on again cannot resume that attempt.
+
 ## What you see and hear
 
 While the setting is on, a microphone icon sits in the menu bar. Its menu
