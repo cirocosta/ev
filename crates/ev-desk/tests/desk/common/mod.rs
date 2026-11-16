@@ -11,6 +11,7 @@ pub mod details_view;
 pub mod events;
 pub mod footer;
 pub mod held_catalog;
+pub mod ink;
 pub mod listed;
 pub mod plan;
 pub mod rest;
