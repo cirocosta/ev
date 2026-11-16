@@ -179,8 +179,12 @@ impl Source for Staged {
                 return Err(ev_live::RequestError::new("this world keeps no memory"));
             };
             match request {
-                ev_live::MemoryRequest::Session(_) | ev_live::MemoryRequest::Scope { .. } => {
-                    Ok(ev_live::MemoryAnswer::List(facts))
+                ev_live::MemoryRequest::Session(_) => Ok(ev_live::MemoryAnswer::List(facts)),
+                // a machine's or a project's facts: those of its level
+                ev_live::MemoryRequest::Scope { level, .. } => {
+                    let mut list = (*facts).clone();
+                    list.facts.retain(|f| f.level == level && !f.forgotten);
+                    Ok(ev_live::MemoryAnswer::List(Arc::new(list)))
                 }
                 ev_live::MemoryRequest::Proposals => {
                     Ok(ev_live::MemoryAnswer::Proposals(proposals))

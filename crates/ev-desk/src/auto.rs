@@ -633,6 +633,8 @@ enum Pose {
     Home(HomeScene),
     /// The Details view's Memory section, listed, in a scene.
     Memory(crate::chrome::memory::Scene),
+    /// The machine page of `alpha`, its memory listed.
+    Machine,
 }
 
 /// What a pose of Home shows.
@@ -743,7 +745,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 179] = [
+static SHOTS: [Shot; 181] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1271,6 +1273,8 @@ static SHOTS: [Shot; 179] = [
         false,
         Pose::Memory(MemoryScene::List),
     ),
+    shot("257-machine-light", MEMORY, false, Pose::Machine),
+    shot("258-machine-dark", MEMORY, true, Pose::Machine),
     sized(
         "195-home-empty-light",
         CALM,
@@ -1472,6 +1476,7 @@ impl Auto {
         // a page a pose left open would cover the feed the next pose waits
         // for
         desk.close_start();
+        desk.close_machine_page();
         if world.staged == Staging::Roster {
             // the record of what was seen began before the sessions did
             if let Ok(since) = chrono::DateTime::parse_from_rfc3339("2023-01-01T00:00:00Z") {
@@ -1792,6 +1797,7 @@ impl Auto {
                 }
             }
             Pose::Details | Pose::Memory(_) => desk.show_details(),
+            Pose::Machine => desk.open_machine_page("alpha"),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
                 desk.show_files(&["crates", "app"]);
@@ -2471,8 +2477,13 @@ impl Script for Auto {
                 {
                     self.late = Some(frames);
                 }
+                if let (Pose::Machine, Some(frames), None) = (shot.pose, posed, self.late)
+                    && desk.memory_listed()
+                {
+                    self.late = Some(frames);
+                }
                 let read = match shot.pose {
-                    Pose::SettingsKey(_) | Pose::Memory(_) => {
+                    Pose::SettingsKey(_) | Pose::Memory(_) | Pose::Machine => {
                         self.late.is_some_and(|at| posed >= Some(at + 8))
                     }
                     Pose::SettingsTab(..) => desk.settings_ready(),
