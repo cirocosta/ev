@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::common::{Rig, calm, rest::assert_rests, screen, wakes::Notifications};
+use crate::common::{Rig, calm, ink, rest::assert_rests, screen, wakes::Notifications};
 use ev_client::Endpoint;
 use ev_desk::{
     app::Setup,
@@ -252,6 +252,19 @@ fn consumed(rig: &mut Rig, notifications: &Notifications, generation: u64) {
 }
 
 fn window(address: SocketAddr, n: u64) -> (Rig, Notifications) {
+    window_when(address, n, |desk| {
+        !desk.sidebar().is_empty()
+            && desk
+                .feed()
+                .is_some_and(|f| f.snapshot().status == Status::Live)
+    })
+}
+
+fn window_when(
+    address: SocketAddr,
+    n: u64,
+    ready: impl Fn(&mut ev_desk::app::Desk) -> bool,
+) -> (Rig, Notifications) {
     let mut config = ClientConfig::new("ev-desk-cursor-test");
     config.local = Endpoint::Tcp(address.to_string());
     let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
@@ -265,12 +278,10 @@ fn window(address: SocketAddr, n: u64) -> (Rig, Notifications) {
     let notifications = Notifications::new();
     let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
     notifications.until(&mut rig, "old journal and catalogs prepared", |desk| {
-        !desk.sidebar().is_empty()
-            && desk.hub().projects().generation() == 1
+        desk.hub().projects().generation() == 1
             && !desk.hub().projects_asking()
-            && desk
-                .feed()
-                .is_some_and(|f| f.snapshot().seq == n && f.snapshot().status == Status::Live)
+            && desk.feed().is_some_and(|f| f.snapshot().seq == n)
+            && ready(desk)
             && prepared(desk)
     });
     rig.nudge();
@@ -562,6 +573,224 @@ fn an_undecodable_message_paints_its_error_and_later_rows_without_reconnecting()
     observed(&server, &mut activity, || server.open_streams() == 0);
     eprintln!(
         "owned fixture streams drained after unreadable event: {}",
+        server.open_streams()
+    );
+}
+
+fn next_record(reader: &mut BufReader<TcpStream>) -> Value {
+    loop {
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).expect("response line"), 0);
+        if line.starts_with('{') {
+            return serde_json::from_str(&line).expect("record");
+        }
+    }
+}
+
+#[test]
+fn a_live_gate_flushes_durable_records_and_cancels_or_releases_without_leaks() {
+    enum End {
+        DropRelease,
+        PeerClose,
+        Kill,
+        Live,
+    }
+    let server = FakeServer::start("alpha");
+    let mut activity = server.observe_activity();
+    let address = server.listen_loopback_read_only();
+    let lines = journals().0;
+    let n = lines.len() as u64;
+    server.set_journal(ID, lines);
+    for end in [End::DropRelease, End::PeerClose, End::Kill, End::Live] {
+        let held = server.hold_next_live(ID);
+        let mut reader = BufReader::new(request(
+            address,
+            "GET",
+            &format!("/v1/sessions/{ID}/events?after=0"),
+            "",
+        ));
+        wait(&server, held.entered).expect("replay flushed before live gate entered");
+        assert_eq!(server.open_streams(), 1);
+        for seq in 1..=n {
+            assert_eq!(next_record(&mut reader)["seq"], seq);
+        }
+        match end {
+            End::PeerClose => {
+                drop(reader);
+                observed(&server, &mut activity, || server.open_streams() == 0);
+                drop(held.release);
+            }
+            End::DropRelease => {
+                drop(held.release);
+                let mut tail = String::new();
+                reader.read_to_string(&mut tail).expect("handler ended");
+                assert!(
+                    tail.trim().is_empty(),
+                    "no live frame after dropped release: {tail}"
+                );
+                observed(&server, &mut activity, || server.open_streams() == 0);
+            }
+            End::Kill => {
+                server.drop_streams();
+                let mut tail = String::new();
+                reader.read_to_string(&mut tail).expect("handler ended");
+                assert!(tail.trim().is_empty(), "no live frame after kill: {tail}");
+                observed(&server, &mut activity, || server.open_streams() == 0);
+                drop(held.release);
+            }
+            End::Live => {
+                held.release.send(()).expect("release live frame");
+                assert_eq!(next_record(&mut reader)["type"], "live");
+                drop(reader);
+                observed(&server, &mut activity, || server.open_streams() == 0);
+            }
+        }
+    }
+}
+
+fn assert_chrome_painted(rig: &Rig, label: &str) {
+    let geometry = rig.script.handler().geometry();
+    let node = (0..geometry.len())
+        .filter_map(|at| geometry.node(at))
+        .find(|n| n.label() == label && n.rect().x >= 272.0 && n.rect().y >= 40.0)
+        .unwrap_or_else(|| panic!("missing chrome label: {label}"));
+    assert!(
+        !ink::glyphs_in(rig, node.rect()).is_empty(),
+        "missing ink for {label}"
+    );
+}
+
+fn closed_journal() -> Vec<String> {
+    let mut journal = Journal::new(json!({"id": ID, "title": "Interrupted closed replay"}));
+    journal.turn(1, (0, 1), MARKERS[0], MARKERS[1], json!({"status": "done"}));
+    journal.turn(2, (2, 3), MARKERS[2], MARKERS[3], json!({"status": "done"}));
+    journal.bare(4, "close");
+    admitted(&journal)
+}
+
+fn assert_closed_rows(rig: &mut Rig, rows: &[(ev_live::RowId, u32)]) {
+    assert!(
+        prepared(rig.desk()),
+        "closed history has no pending prepares"
+    );
+    let snapshot = rig.desk().feed().expect("feed").snapshot();
+    assert!(
+        snapshot.closed,
+        "transport recovery must not reopen the session"
+    );
+    assert_eq!(
+        snapshot
+            .rows
+            .iter()
+            .map(|r| (r.id, r.rev))
+            .collect::<Vec<_>>(),
+        rows
+    );
+    assert_eq!(
+        painted_markers(rig, &MARKERS),
+        MARKERS,
+        "{}",
+        screen::dump(rig)
+    );
+}
+
+fn open_turns(rig: &mut Rig) {
+    let heads = screen::rows_where(rig, |b| matches!(b, ev_live::RowBody::Turn(_)));
+    for (at, _) in heads {
+        if rig.desk().feed().expect("feed").fold_open(at) == Some(false) {
+            assert!(rig.desk().toggle_fold(at).is_some_and(|(_, open)| open));
+            rig.nudge();
+        }
+        assert_eq!(rig.desk().feed().expect("feed").fold_open(at), Some(true));
+    }
+}
+
+#[test]
+fn loss_before_a_closed_replays_live_frame_is_painted_and_recovery_keeps_it_closed() {
+    let server = FakeServer::start("alpha");
+    let mut activity = server.observe_activity();
+    let address = server.listen_loopback_read_only();
+    let lines = closed_journal();
+    let n = lines.len() as u64;
+    server.set_journal(ID, lines);
+    server.set_sessions(&[fake_server::session(
+        ID,
+        "Interrupted closed replay",
+        "closed",
+        "2026-10-18T10:00:04Z",
+    )]);
+    // this is an interrupted closed replay, before Live; a completed
+    // closed follow normally ends and does not poll the closed session.
+    let before_live = server.hold_next_live(ID);
+    let (mut rig, notifications) = window_when(address, n, |desk| {
+        // closed directory rows are intentionally hidden from the sidebar.
+        !desk.hub().directory().load().rows.is_empty()
+            && desk
+                .feed()
+                .is_some_and(|f| f.snapshot().closed && f.snapshot().status == Status::Replaying)
+    });
+    wait(&server, before_live.entered).expect("durable close flushed before live");
+    open_turns(&mut rig);
+    let slot = rig.desk().feed().expect("feed").slot().clone();
+    let rows: Vec<_> = slot.load().rows.iter().map(|r| (r.id, r.rev)).collect();
+    assert_closed_rows(&mut rig, &rows);
+    assert_chrome_painted(&rig, ev_desk::chrome::composer::CLOSED);
+    let before = slot.generation();
+    let recovery = server.hold_next_events(ID);
+    server.drop_streams();
+    let lost = published(&server, &slot, before, |s| {
+        matches!(s.status, Status::Lost(_))
+    });
+    consumed(&mut rig, &notifications, lost);
+    let why = match &slot.load().status {
+        Status::Lost(why) => Arc::clone(why),
+        other => panic!("expected the consumed transport loss: {other:?}"),
+    };
+    rig.desk().show_details();
+    rig.nudge();
+    assert_chrome_painted(&rig, "Reconnecting");
+    assert_chrome_painted(&rig, &why);
+    rig.desk().toggle_details();
+    rig.nudge();
+    assert_chrome_painted(&rig, ev_desk::chrome::composer::CLOSED);
+    assert_closed_rows(&mut rig, &rows);
+    assert_rests(&mut rig, "closed rows and actual transport loss consumed");
+    wait(&server, recovery.entered).expect("held recovery after durable close");
+    drop(before_live.release);
+    let path = format!("/v1/sessions/{ID}/events");
+    let requests: Vec<_> = server
+        .seen_where("GET", &path)
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(
+        requests,
+        [format!("{path}?after=0"), format!("{path}?after={n}")]
+    );
+    let before = slot.generation();
+    recovery.release.send(()).expect("release recovery Live");
+    let live = published(&server, &slot, before, |s| {
+        s.status == Status::Live && s.seq == n
+    });
+    consumed(&mut rig, &notifications, live);
+    assert_eq!(slot.load().reset_epoch, 0);
+    assert_closed_rows(&mut rig, &rows);
+    assert_chrome_painted(&rig, ev_desk::chrome::composer::CLOSED);
+    rig.desk().show_details();
+    rig.nudge();
+    assert_chrome_painted(&rig, "Archived");
+    rig.desk().toggle_details();
+    rig.nudge();
+    assert_rests(&mut rig, "interrupted closed replay recovered");
+    eprintln!(
+        "interrupted close before Live: {requests:?}; painted loss={why}; recovered Live seq{n}, closed=true, epoch0"
+    );
+    // this resumed response did not replay close, so it may stay open.
+    assert_eq!(server.open_streams(), 1);
+    drop(rig);
+    observed(&server, &mut activity, || server.open_streams() == 0);
+    eprintln!(
+        "owned fixture streams drained after closed recovery: {}",
         server.open_streams()
     );
 }

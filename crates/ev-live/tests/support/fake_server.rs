@@ -47,7 +47,7 @@ use tokio::sync::{oneshot, watch};
 trait Wire: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Wire for T {}
 
-/// a single response held before its replay is captured; dropping release ends it.
+/// a response phase held by the test; dropping release ends its handler.
 pub struct HeldResponse {
     pub entered: oneshot::Receiver<()>,
     pub release: oneshot::Sender<()>,
@@ -138,6 +138,7 @@ struct State {
     controllers: HashMap<String, String>,
     faults: VecDeque<Fault>,
     event_gates: HashMap<String, VecDeque<ResponseGate>>,
+    live_gates: HashMap<String, VecDeque<ResponseGate>>,
     blobs: HashMap<(String, String), Vec<u8>>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
@@ -210,6 +211,7 @@ impl FakeServer {
                 controllers: HashMap::new(),
                 faults: VecDeque::new(),
                 event_gates: HashMap::new(),
+                live_gates: HashMap::new(),
                 blobs: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
@@ -299,6 +301,26 @@ impl FakeServer {
             .state
             .lock()
             .event_gates
+            .entry(id.into())
+            .or_default()
+            .push_back(ResponseGate {
+                entered,
+                release: held,
+            });
+        HeldResponse {
+            entered: observed,
+            release,
+        }
+    }
+
+    /// hold the next successful response after replay flush, before its live frame.
+    pub fn hold_next_live(&self, id: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        self.shared
+            .state
+            .lock()
+            .live_gates
             .entry(id.into())
             .or_default()
             .push_back(ResponseGate {
@@ -1147,14 +1169,13 @@ fn activity(shared: &Shared) {
     }
 }
 
-/// take the one-shot before any replay snapshot; never hold state across the gate.
-async fn event_gate(shared: &Arc<Shared>, stream: &mut dyn Wire, id: &str, kill: u64) -> bool {
-    let gate = shared
-        .state
-        .lock()
-        .event_gates
-        .get_mut(id)
-        .and_then(VecDeque::pop_front);
+/// gate ownership leaves the state lock before any wait or stream access.
+async fn response_gate(
+    shared: &Arc<Shared>,
+    stream: &mut dyn Wire,
+    gate: Option<ResponseGate>,
+    kill: u64,
+) -> bool {
     let Some(mut gate) = gate else {
         return true;
     };
@@ -1232,7 +1253,13 @@ async fn events(
     };
     let _open = OpenStream::new(shared);
     let kill = shared.state.lock().kill;
-    if !event_gate(shared, stream, id, kill).await {
+    let gate = shared
+        .state
+        .lock()
+        .event_gates
+        .get_mut(id)
+        .and_then(VecDeque::pop_front);
+    if !response_gate(shared, stream, gate, kill).await {
         return Ok(());
     }
     stream
@@ -1268,6 +1295,20 @@ async fn events(
     if drop_after.is_some_and(|n| sent - after >= n) {
         chunk(stream, &buffer).await?;
         return Ok(());
+    }
+    let gate = shared
+        .state
+        .lock()
+        .live_gates
+        .get_mut(id)
+        .and_then(VecDeque::pop_front);
+    if gate.is_some() {
+        // only opted-in responses split replay from live. entered follows
+        // complete durable chunks, so the test can await their publication.
+        chunk(stream, &std::mem::take(&mut buffer)).await?;
+        if !response_gate(shared, stream, gate, kill).await {
+            return Ok(());
+        }
     }
     buffer.extend_from_slice(live_frame(&controller).as_bytes());
     buffer.push(b'\n');
