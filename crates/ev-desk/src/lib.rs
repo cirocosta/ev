@@ -89,6 +89,8 @@ pub mod tabs;
 pub mod term_lines;
 pub mod text;
 pub mod theme;
+pub mod timeline;
+mod timeline_ops;
 #[cfg(target_os = "macos")]
 pub mod window;
 pub mod wiring;

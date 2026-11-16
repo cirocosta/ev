@@ -16,6 +16,7 @@ use crate::changes::ChangesView;
 use crate::chrome::prompt;
 use crate::file_tabs::FileTab;
 use crate::term_tabs::TermTab;
+use crate::timeline::TimelineView;
 
 /// What a view is.
 pub enum Body {
@@ -31,6 +32,8 @@ pub enum Body {
     Prompt(Box<prompt::Page>),
     /// The files the owner's session and its subagents changed.
     Changes(Box<ChangesView>),
+    /// Where the owner's session's time went.
+    Timeline(Box<TimelineView>),
 }
 
 /// What identifies a Files view: a machine and a root directory. The
@@ -80,6 +83,7 @@ impl View {
             Body::Details => "Details",
             Body::Prompt(_) => "Prompt",
             Body::Changes(_) => "Changes",
+            Body::Timeline(_) => "Timeline",
         }
     }
 }
@@ -245,6 +249,34 @@ impl Views {
             .body
         {
             Body::Changes(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The serial of the Timeline view of `owner`.
+    pub fn find_timeline(&self, owner: &SessionKey) -> Option<u64> {
+        self.of(owner)
+            .find(|view| matches!(view.body, Body::Timeline(_)))
+            .map(|view| view.serial)
+    }
+
+    /// The Timeline view with `serial`.
+    pub fn timeline(&self, serial: u64) -> Option<&TimelineView> {
+        match &self.get(serial)?.body {
+            Body::Timeline(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The Timeline view with `serial`, to change.
+    pub fn timeline_mut(&mut self, serial: u64) -> Option<&mut TimelineView> {
+        match &mut self
+            .list
+            .iter_mut()
+            .find(|view| view.serial == serial)?
+            .body
+        {
+            Body::Timeline(view) => Some(view),
             _ => None,
         }
     }

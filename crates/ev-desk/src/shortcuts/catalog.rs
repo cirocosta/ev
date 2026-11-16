@@ -83,6 +83,10 @@ pub const CATALOG: &[Entry] = &[
     // not in the old viewer's table: its toolbar had the button the strip
     // lost, and the command takes its place with no default key
     unbound("app.compact", "Toggle Compact"),
+    // the old viewer opened its timeline from the title bar's button and
+    // `/timeline`; the button went with the title bar, and the command
+    // takes its place with no default key
+    unbound("app.timeline", "Toggle Timeline"),
     app("app.file_preview", "Toggle File Preview", "cmd-shift-v"),
     composer("composer.send", "Send Message", "enter"),
     composer("composer.queue", "Queue Message", "cmd-enter"),
@@ -223,7 +227,7 @@ mod tests {
                 assert!(keys.insert(chord), "{default} is bound twice");
             }
         }
-        assert_eq!(CATALOG.len(), 39);
+        assert_eq!(CATALOG.len(), 40);
     }
 
     #[test]

@@ -227,13 +227,18 @@ fn one_of<'a>(
                     middle: false,
                     counts: None,
                 },
-                Body::Files(_) | Body::Details | Body::Prompt(_) | Body::Changes(_) => One {
+                Body::Files(_)
+                | Body::Details
+                | Body::Prompt(_)
+                | Body::Changes(_)
+                | Body::Timeline(_) => One {
                     id: Id::new("view-tab").with(serial),
                     label: view.label(),
                     lead: Lead::Icon(match &view.body {
                         Body::Files(_) => Icon::Folder,
                         Body::Details => Icon::Info,
                         Body::Changes(_) => Icon::FilePen,
+                        Body::Timeline(_) => Icon::ChartGantt,
                         _ => Icon::MessageSquareText,
                     }),
                     selected,

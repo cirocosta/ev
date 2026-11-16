@@ -155,6 +155,8 @@ pub enum Mail {
     /// The repositories of a project's sessions, for the project page
     /// that asked with this ticket.
     ProjectRepos(u64, Arc<[ev_live::ProjectRepo]>),
+    /// Words a Timeline view's worker built as glyph chunks.
+    TimelineLabels(Arc<crate::timeline::labels::Built>),
 }
 
 /// Mail for the UI thread, from any thread.

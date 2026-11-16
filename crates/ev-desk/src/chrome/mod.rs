@@ -35,6 +35,7 @@ pub mod side;
 pub mod start;
 pub mod statusbar;
 pub mod tabmenu;
+pub mod timeline;
 pub mod titlebar;
 pub mod toolbar;
 pub mod viewmenu;

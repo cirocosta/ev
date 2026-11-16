@@ -155,6 +155,7 @@ mod terminal_queue;
 mod terminal_restore;
 mod terminal_rows;
 mod terminal_tab;
+mod timeline_view;
 mod trigger_rest;
 mod turns;
 mod uncertain_commands;

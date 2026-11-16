@@ -1,0 +1,590 @@
+//! The Timeline view's state: where a session's time went, as spans in
+//! rows (a [`TimelineWatch`] of the data plane derives and lays them
+//! out), the slice of the axis on screen, the zoom history, and the
+//! picked span.
+//!
+//! The window is a slice of the axis (`ev_live::timeline::Axis`), in its
+//! units: busy time at one unit a millisecond, idle gaps folded. Unzoomed,
+//! it is the whole axis, which grows with a running turn. A drag, a
+//! double-click, Zoom, the wheel with Cmd or a pinch push or change a
+//! zoomed window; Back pops one, Reset all.
+//!
+//! What the frame draws is laid out in `paint`: the spans of the rows in
+//! view between the window's ends, found by a binary search per row, so a
+//! frame costs what is on screen. Labels are glyph chunks built off the UI
+//! thread (`labels`) and kept by their text.
+
+use std::sync::Arc;
+
+use ev_live::timeline::{Kind, Span};
+use ev_live::{Hub, SessionKey, TimelineSnap, TimelineWatch, Tree};
+use ev_ui::{Context, FrameRequest, Id};
+
+use crate::theme::{Styles, height, space};
+use crate::wiring::Inbox;
+
+pub(crate) mod labels;
+pub(crate) mod paint;
+
+pub(crate) use labels::Labels;
+
+/// The height of a span.
+pub const ROW: f32 = height::INLINE;
+/// From the top of one row to the top of the next.
+pub const PITCH: f32 = ROW + space::S4;
+/// Where the chart, the axis and the header start and end: the chrome
+/// inset.
+pub const EDGE: f32 = space::S16;
+/// The narrowest window, in axis units (milliseconds of work).
+pub const MIN_WINDOW: f64 = 50.0;
+/// How far a drag goes before it is a slice, not a click, in points.
+pub const DRAG: f32 = 3.0;
+
+/// What the view shows.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Operations over time.
+    Chart,
+    /// Aggregate call time; parallel work adds.
+    Graph,
+}
+
+/// A span by its place in a snapshot: its row (both lanes, operations
+/// first) and its index in the row.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct At {
+    pub row: u32,
+    pub index: u32,
+}
+
+/// What finds the picked span again in a newer snapshot.
+#[derive(Clone, Debug, PartialEq)]
+struct Picked {
+    row: u32,
+    start: i64,
+    kind: Kind,
+}
+
+/// A drag across the chart: where it started and where it is, in axis
+/// units, and whether it went far enough to be a slice.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Brush {
+    pub anchor: f64,
+    pub current: f64,
+    pub moved: bool,
+}
+
+/// One open Timeline view.
+pub struct TimelineView {
+    /// The session whose time it shows.
+    pub session: SessionKey,
+    watch: TimelineWatch,
+    snap: Arc<TimelineSnap>,
+    seen: u64,
+    watched: bool,
+    pub mode: Mode,
+    /// Subagent calls open into their sessions' work.
+    pub details: bool,
+    /// Zoomed windows, the newest last; empty: the whole axis.
+    zoom: Vec<(f64, f64)>,
+    /// How far the rows are scrolled, in points.
+    pub scroll: f32,
+    pub selected: Option<At>,
+    picked: Option<Picked>,
+    pub brush: Option<Brush>,
+    pub(crate) labels: Labels,
+    /// The keyboard goes to the chart at the next frame.
+    pub(crate) grab: bool,
+    /// The scoped ids of the chart, the axis and the range text, for the
+    /// paint to find their rectangles.
+    pub(crate) chart: Option<Id>,
+    pub(crate) axis_row: Option<Id>,
+    pub(crate) range_text: Option<Id>,
+    /// The clock of the frame, in milliseconds since the epoch.
+    pub(crate) now: i64,
+    /// The chart's height at the last frame, to clamp the scroll.
+    pub(crate) chart_height: f32,
+    /// The detail strip's words for the picked span, made when it changes.
+    detail: (Option<At>, u64, String, String),
+    /// Scratch for words made each frame (ticks, breaks, the range).
+    pub(crate) words: String,
+    /// A screenshot's arrangement, made once the spans arrive.
+    pub(crate) posing: Option<crate::auto::TimelinePose>,
+}
+
+impl TimelineView {
+    /// A view of `session`'s timeline: the watch starts at once.
+    pub fn new(
+        hub: &Hub,
+        cx: &Context,
+        styles: &Styles,
+        session: &SessionKey,
+        inbox: Arc<Inbox>,
+    ) -> Self {
+        let watch = hub.watch_timeline(session);
+        let (snap, seen) = watch.slot().load_with_generation();
+        Self {
+            session: session.clone(),
+            watch,
+            snap,
+            seen,
+            watched: false,
+            mode: Mode::Chart,
+            details: false,
+            zoom: Vec::new(),
+            scroll: 0.0,
+            selected: None,
+            picked: None,
+            brush: None,
+            labels: Labels::new(cx, styles, session.clone(), inbox),
+            grab: true,
+            chart: None,
+            axis_row: None,
+            range_text: None,
+            now: 0,
+            chart_height: 0.0,
+            detail: (None, 0, String::new(), String::new()),
+            words: String::with_capacity(64),
+            posing: None,
+        }
+    }
+
+    /// The layout on screen.
+    pub fn snapshot(&self) -> &Arc<TimelineSnap> {
+        &self.snap
+    }
+
+    /// Whether the watch's slot wakes the window: only while the view is
+    /// on screen.
+    pub(crate) fn set_watched(&mut self, on: bool) {
+        if self.watched != on {
+            self.watched = on;
+            self.watch.slot().watch(on);
+        }
+    }
+
+    /// Whether the slot holds a newer layout than the one shown.
+    pub fn stale(&self) -> bool {
+        self.watch.slot().generation() != self.seen
+    }
+
+    /// Takes the newest layout, keeping the picked span when it is still
+    /// there.
+    pub(crate) fn sync(&mut self, cx: &mut impl FrameRequest) {
+        if !self.stale() {
+            return;
+        }
+        let (snap, seen) = self.watch.slot().load_with_generation();
+        self.snap = snap;
+        self.seen = seen;
+        self.selected = self.picked.as_ref().and_then(|p| find(&self.snap, p));
+        if self.selected.is_none() {
+            self.picked = None;
+        }
+        if self.snap.ready && self.snap.spans > 0 {
+            self.arrange();
+        }
+        cx.request_frame();
+    }
+
+    /// Makes a screenshot's arrangement: a shell command picked, a slice
+    /// of the first turn zoomed into.
+    fn arrange(&mut self) {
+        use crate::auto::TimelinePose;
+        let Some(pose) = self.posing else { return };
+        let nested = || self.snap.rows.iter().any(|r| r.iter().any(|s| s.nested));
+        if pose == TimelinePose::Details && !(self.snap.details && nested()) {
+            return;
+        }
+        self.posing = None;
+        let shell = (0..self.snap.row_count()).find_map(|r| {
+            let row = self.snap.row(r)?;
+            let i = row.iter().position(|s| s.kind == Kind::Shell)?;
+            Some(At {
+                row: u32::try_from(r).ok()?,
+                index: u32::try_from(i).ok()?,
+            })
+        });
+        match pose {
+            TimelinePose::Whole | TimelinePose::Details => self.pick(shell),
+            TimelinePose::Zoomed => {
+                let full = self.full();
+                self.zoom_to(full * 0.0, full * 0.32);
+                self.pick(shell);
+            }
+            TimelinePose::Plain => {}
+        }
+    }
+
+    /// Opens subagent calls into their sessions' work, or closes them.
+    pub(crate) fn set_details(&mut self, on: bool) {
+        if self.details != on {
+            self.details = on;
+            self.watch.set_details(on);
+            self.selected = None;
+            self.picked = None;
+        }
+    }
+
+    /// The span at `at`.
+    pub fn span(&self, at: At) -> Option<&Span> {
+        self.snap.row(at.row as usize)?.get(at.index as usize)
+    }
+
+    /// The picked span.
+    pub fn picked(&self) -> Option<&Span> {
+        self.span(self.selected?)
+    }
+
+    /// Picks the span at `at`, or none.
+    pub(crate) fn pick(&mut self, at: Option<At>) {
+        self.selected = at;
+        self.picked = at.and_then(|at| {
+            self.span(at).map(|s| Picked {
+                row: at.row,
+                start: s.start,
+                kind: s.kind,
+            })
+        });
+    }
+
+    /// How long the axis is as of `now`: an open span grows it.
+    pub fn full(&self) -> f64 {
+        let snap = &self.snap;
+        let mut hint = 0;
+        snap.axis
+            .at(snap.end_at(self.now), &mut hint)
+            .max(MIN_WINDOW)
+    }
+
+    /// The slice of the axis on screen.
+    pub fn window(&self) -> (f64, f64) {
+        self.zoom.last().copied().unwrap_or((0.0, self.full()))
+    }
+
+    /// Whether a slice is zoomed into.
+    pub fn zoomed(&self) -> bool {
+        !self.zoom.is_empty()
+    }
+
+    /// How many zooms Back can undo.
+    pub fn depth(&self) -> usize {
+        self.zoom.len()
+    }
+
+    /// Shows the slice `from..to` of the axis, as a new step of the
+    /// history; a slice narrower than [`MIN_WINDOW`] widens about its
+    /// middle, and one that covers everything is no zoom at all.
+    pub(crate) fn zoom_to(&mut self, from: f64, to: f64) {
+        let window = self.clamped(from.min(to), from.max(to));
+        if Some(window) != self.zoom.last().copied() && !self.covers_all(window) {
+            self.zoom.push(window);
+        }
+    }
+
+    fn covers_all(&self, (from, to): (f64, f64)) -> bool {
+        from <= 0.0 && to >= self.full()
+    }
+
+    fn clamped(&self, from: f64, to: f64) -> (f64, f64) {
+        let full = self.full();
+        let width = (to - from).clamp(MIN_WINDOW.min(full), full);
+        let middle = f64::midpoint(from, to);
+        let start = (middle - width / 2.0).clamp(0.0, (full - width).max(0.0));
+        (start, start + width)
+    }
+
+    /// Zooms to the span at `at`, with a little room on each side.
+    pub(crate) fn zoom_span(&mut self, at: At) {
+        let Some(span) = self.span(at) else { return };
+        let (start, end) = (span.start, span.end_at(self.now));
+        let axis = &self.snap.axis;
+        let mut hint = 0;
+        let (from, to) = (axis.at(start, &mut hint), axis.at(end, &mut hint));
+        let room = ((to - from) / 50.0).max(1.0);
+        self.zoom_to(from - room, to + room);
+    }
+
+    /// One zoom back.
+    pub(crate) fn back(&mut self) {
+        self.zoom.pop();
+        self.brush = None;
+    }
+
+    /// Every zoom back: the whole axis.
+    pub(crate) fn reset(&mut self) {
+        self.zoom.clear();
+        self.brush = None;
+    }
+
+    /// Moves a zoomed window by `fraction` of its width, within the axis.
+    pub(crate) fn pan(&mut self, fraction: f64) {
+        let full = self.full();
+        let Some(window) = self.zoom.last_mut() else {
+            return;
+        };
+        let width = window.1 - window.0;
+        let start = (window.0 + fraction * width).clamp(0.0, (full - width).max(0.0));
+        *window = (start, start + width);
+    }
+
+    /// Zooms by `factor` (above 1, in) about the point `at` of the window
+    /// (0 its left end, 1 its right): the time under the pointer stays.
+    pub(crate) fn zoom_about(&mut self, factor: f64, at: f64) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let (from, to) = self.window();
+        let full = self.full();
+        let width = ((to - from) / factor).clamp(MIN_WINDOW.min(full), full);
+        let anchor = from + at.clamp(0.0, 1.0) * (to - from);
+        let start = (anchor - at * width).clamp(0.0, (full - width).max(0.0));
+        let window = (start, start + width);
+        if self.covers_all(window) {
+            self.zoom.clear();
+        } else if let Some(top) = self.zoom.last_mut() {
+            *top = window;
+        } else {
+            self.zoom.push(window);
+        }
+    }
+
+    /// How many rows the chart draws: the operations, then a heading and
+    /// the Processes lane's rows when it has any.
+    pub fn lines(&self) -> usize {
+        let snap = &self.snap;
+        snap.rows.len()
+            + if snap.processes.is_empty() {
+                0
+            } else {
+                1 + snap.processes.len()
+            }
+    }
+
+    /// The snapshot's row a drawn line shows: `None` for the Processes
+    /// heading or past the end.
+    pub fn row_of_line(&self, line: usize) -> Option<usize> {
+        let ops = self.snap.rows.len();
+        match line {
+            l if l < ops => Some(l),
+            l if l == ops => None,
+            l => (l - 1 < self.snap.row_count()).then_some(l - 1),
+        }
+    }
+
+    /// The line a snapshot's row is drawn on.
+    pub fn line_of_row(&self, row: usize) -> usize {
+        if row < self.snap.rows.len() {
+            row
+        } else {
+            row + 1
+        }
+    }
+
+    /// The span under the point `(x, y)` of the chart (`width` wide): the
+    /// one covering that time in that row, else the nearest within a few
+    /// points.
+    pub fn hit(&self, x: f32, y: f32, width: f32) -> Option<At> {
+        let line = ((y + self.scroll) / PITCH).floor();
+        if line < 0.0 || (y + self.scroll) - line * PITCH > ROW {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked >= 0
+        let row = self.row_of_line(line as usize)?;
+        let spans = self.snap.row(row)?;
+        let (from, to) = self.window();
+        let scale = f64::from(width.max(1.0)) / (to - from);
+        let axis = &self.snap.axis;
+        let slack = f64::from(DRAG) / scale;
+        let at = from + f64::from(x) / scale;
+        let (lo, hi) = (axis.time_at(at - slack), axis.time_at(at + slack));
+        let now = self.now;
+        let first = spans.partition_point(|s| s.end_at(now) < lo);
+        let mut best: Option<(f64, usize)> = None;
+        let mut hint = 0;
+        for (i, span) in spans.range(first..spans.len()).enumerate() {
+            if span.start > hi {
+                break;
+            }
+            let (a, b) = (
+                axis.at(span.start, &mut hint),
+                axis.at(span.end_at(now), &mut hint),
+            );
+            let distance = if at < a {
+                a - at
+            } else if at > b {
+                at - b
+            } else {
+                0.0
+            };
+            if best.is_none_or(|(d, _)| distance < d) {
+                best = Some((distance, first + i));
+            }
+        }
+        let (_, index) = best?;
+        Some(At {
+            row: u32::try_from(row).ok()?,
+            index: u32::try_from(index).ok()?,
+        })
+    }
+
+    /// The span after (`by` 1) or before (`by` -1) the picked one in its
+    /// row; with none picked, the first span of the first row.
+    pub fn step(&self, by: isize) -> Option<At> {
+        let Some(at) = self.selected else {
+            return self.first_span();
+        };
+        let row = self.snap.row(at.row as usize)?;
+        let index = at.index.checked_add_signed(i32::try_from(by).ok()?)?;
+        ((index as usize) < row.len()).then_some(At { row: at.row, index })
+    }
+
+    /// The span in the row above (`by` -1) or below (1) the picked one
+    /// nearest to its middle.
+    pub fn climb(&self, by: isize) -> Option<At> {
+        let Some(at) = self.selected else {
+            return self.first_span();
+        };
+        let span = self.span(at)?;
+        let middle = span.start + (span.end_at(self.now) - span.start) / 2;
+        let mut row = isize::try_from(at.row).ok()?;
+        loop {
+            row += by;
+            let r = usize::try_from(row).ok()?;
+            let spans = self.snap.row(r)?;
+            if spans.is_empty() {
+                continue;
+            }
+            let index = nearest(spans, middle, self.now);
+            return Some(At {
+                row: u32::try_from(r).ok()?,
+                index: u32::try_from(index).ok()?,
+            });
+        }
+    }
+
+    fn first_span(&self) -> Option<At> {
+        (0..self.snap.row_count())
+            .find(|&r| self.snap.row(r).is_some_and(|row| !row.is_empty()))
+            .map(|r| At {
+                row: u32::try_from(r).unwrap_or(0),
+                index: 0,
+            })
+    }
+
+    /// Scrolls the rows by `dy` points, within them.
+    pub(crate) fn scroll_by(&mut self, dy: f32) {
+        self.scroll = (self.scroll + dy).clamp(0.0, self.max_scroll());
+    }
+
+    fn max_scroll(&self) -> f32 {
+        #[allow(clippy::cast_precision_loss)] // a row count
+        let content = self.lines() as f32 * PITCH;
+        (content - self.chart_height).max(0.0)
+    }
+
+    /// Scrolls the least that shows the picked span's row.
+    pub(crate) fn reveal(&mut self) {
+        let Some(at) = self.selected else { return };
+        #[allow(clippy::cast_precision_loss)] // a row count
+        let top = self.line_of_row(at.row as usize) as f32 * PITCH;
+        if top < self.scroll {
+            self.scroll = top;
+        } else if top + ROW > self.scroll + self.chart_height {
+            self.scroll = (top + ROW - self.chart_height).max(0.0);
+        }
+    }
+
+    /// The detail strip's words for the picked span: its label, and its
+    /// duration and start. Made again only when the pick or the snapshot
+    /// changes, or every second while the span runs.
+    pub fn detail(&mut self) -> Option<(&str, &str)> {
+        let at = self.selected?;
+        let span = self.span(at)?.clone();
+        let end = span.end_at(self.now);
+        let key = self.seen ^ u64::try_from(end / 1000).unwrap_or(0).rotate_left(32);
+        if self.detail.0 != Some(at) || self.detail.1 != key {
+            let (_, _, label, meta) = &mut self.detail;
+            label.clear();
+            label.push_str(&span.label);
+            meta.clear();
+            write_duration(meta, end - span.start);
+            meta.push_str(if span.open { " so far" } else { "" });
+            meta.push_str(" \u{b7} started at ");
+            write_clock(meta, span.start - self.snap.start);
+            self.detail.0 = Some(at);
+            self.detail.1 = key;
+        }
+        Some((&self.detail.2, &self.detail.3))
+    }
+}
+
+/// The index of the span of `spans` nearest to `time`.
+fn nearest(spans: &Tree<Span>, time: i64, now: i64) -> usize {
+    let i = spans.partition_point(|s| s.end_at(now) < time);
+    i.min(spans.len().saturating_sub(1))
+}
+
+fn find(snap: &TimelineSnap, picked: &Picked) -> Option<At> {
+    let row = snap.row(picked.row as usize)?;
+    let index = row.partition_point(|s| s.start < picked.start);
+    let span = row.get(index)?;
+    (span.start == picked.start && span.kind == picked.kind).then_some(At {
+        row: picked.row,
+        index: u32::try_from(index).ok()?,
+    })
+}
+
+/// `ms` as a clock from the session's start: `0:42`, `12:40`, `1:02:03`.
+pub fn write_clock(out: &mut String, ms: i64) {
+    use std::fmt::Write as _;
+    let seconds = ms.max(0) / 1000;
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let _ = if h > 0 {
+        write!(out, "{h}:{m:02}:{s:02}")
+    } else {
+        write!(out, "{m}:{s:02}")
+    };
+}
+
+/// `ms` as a duration: `340ms`, `4.2s`, `1m 12s`, `2h 5m`.
+pub fn write_duration(out: &mut String, ms: i64) {
+    use std::fmt::Write as _;
+    let ms = ms.max(0);
+    let _ = match ms {
+        ..1000 => write!(out, "{ms}ms"),
+        1000..10_000 => write!(out, "{}.{}s", ms / 1000, ms % 1000 / 100),
+        10_000..60_000 => write!(out, "{}s", ms / 1000),
+        60_000..3_600_000 => write!(out, "{}m {}s", ms / 60_000, ms % 60_000 / 1000),
+        _ => write!(out, "{}h {}m", ms / 3_600_000, ms % 3_600_000 / 60_000),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clock(ms: i64) -> String {
+        let mut out = String::new();
+        write_clock(&mut out, ms);
+        out
+    }
+
+    fn duration(ms: i64) -> String {
+        let mut out = String::new();
+        write_duration(&mut out, ms);
+        out
+    }
+
+    #[test]
+    fn clocks_and_durations_read_as_people_write_them() {
+        assert_eq!(clock(0), "0:00");
+        assert_eq!(clock(42_900), "0:42");
+        assert_eq!(clock(760_000), "12:40");
+        assert_eq!(clock(3_723_000), "1:02:03");
+        assert_eq!(duration(340), "340ms");
+        assert_eq!(duration(4_250), "4.2s");
+        assert_eq!(duration(72_000), "1m 12s");
+        assert_eq!(duration(7_500_000), "2h 5m");
+    }
+}

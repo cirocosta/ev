@@ -123,7 +123,11 @@ impl Desk {
         match kind {
             Body::File(_) => return self.show_file(serial),
             Body::Terminal(_) => return self.show_terminal(serial),
-            Body::Files(_) | Body::Details | Body::Prompt(_) | Body::Changes(_) => {}
+            Body::Files(_)
+            | Body::Details
+            | Body::Prompt(_)
+            | Body::Changes(_)
+            | Body::Timeline(_) => {}
         }
         self.settings_open = false;
         self.drop_start();
@@ -218,7 +222,7 @@ impl Desk {
             .filter(|view| {
                 matches!(
                     view.body,
-                    Body::Details | Body::Prompt(_) | Body::Changes(_)
+                    Body::Details | Body::Prompt(_) | Body::Changes(_) | Body::Timeline(_)
                 )
             })
             .map(|view| view.serial)
@@ -238,6 +242,7 @@ impl Desk {
             Some(Body::Details) => self.details_page(ui, serial),
             Some(Body::Prompt(_)) => self.prompt_page(ui, serial),
             Some(Body::Changes(_)) => self.changes_page(ui, serial),
+            Some(Body::Timeline(_)) => self.timeline_page(ui, serial),
             _ => {}
         }
     }
@@ -248,7 +253,11 @@ impl Desk {
             if self.views.shown != Some(view.serial)
                 && matches!(
                     view.body,
-                    Body::Files(_) | Body::Details | Body::Prompt(_) | Body::Changes(_)
+                    Body::Files(_)
+                        | Body::Details
+                        | Body::Prompt(_)
+                        | Body::Changes(_)
+                        | Body::Timeline(_)
                 )
             {
                 ui.retain_scope(Id::new("view").with(view.serial));
@@ -382,6 +391,11 @@ impl Desk {
                 enabled,
             },
             Item {
+                label: "Timeline",
+                key: key("app.timeline"),
+                enabled,
+            },
+            Item {
                 label: "Terminal",
                 key: key("app.terminal"),
                 enabled,
@@ -411,6 +425,7 @@ impl Desk {
             0 => self.open_files_view(),
             1 => self.open_details_view(),
             2 => self.open_changes_view(),
+            3 => self.open_timeline_view(),
             _ => self.open_terminal(),
         }
     }
@@ -449,7 +464,15 @@ impl Desk {
                     let body = self.new_changes(&session);
                     self.push_view(&session, body)
                 }
-                "details" | "changes" => continue,
+                // a Timeline tab likewise, unzoomed
+                "timeline" if self.tabs.find(&session).is_some() => {
+                    if self.views.find_timeline(&session).is_some() {
+                        continue;
+                    }
+                    let body = self.new_timeline(&session);
+                    self.push_view(&session, body)
+                }
+                "details" | "changes" | "timeline" => continue,
                 _ => {
                     self.unknown_views.push(record);
                     continue;
@@ -478,6 +501,7 @@ impl Desk {
                     Body::Files(files) => (&files.session, "files", files.root.to_string()),
                     Body::Details => (&view.owner, "details", String::new()),
                     Body::Changes(_) => (&view.owner, "changes", String::new()),
+                    Body::Timeline(_) => (&view.owner, "timeline", String::new()),
                     _ => return None,
                 };
                 Some(OpenView {
