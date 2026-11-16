@@ -35,6 +35,7 @@ use ev_ui::{Guides, Ui};
 mod expanded_preview;
 mod mcp;
 mod missing;
+mod recovery;
 mod waits;
 
 use crate::app::{Desk, Setup};
@@ -443,6 +444,12 @@ const FEED_MCP: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::McpApprovals),
     ..MESSAGES
 };
+const RECOVERY: World = World {
+    sessions: 3,
+    follows: 1,
+    replay: 24,
+    ..CALM
+};
 const MISSING: World = World {
     staged: Staging::Missing,
     ..MESSAGES
@@ -671,6 +678,8 @@ pub enum TimelinePose {
 enum Pose {
     /// synthetic Missing reason in the Details view.
     MissingDetails,
+    /// synthetic provider recovery or unknown-origin refusal.
+    Recovery(bool),
     /// The Timeline view, as [`TimelinePose`] says.
     Timeline(TimelinePose),
     /// The Changes view, as [`ChangesPose`] says.
@@ -964,7 +973,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 271] = [
+static SHOTS: [Shot; 275] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1987,6 +1996,34 @@ static SHOTS: [Shot; 271] = [
         NARROW,
     ),
     sized(
+        "387-recovery-ready-light",
+        RECOVERY,
+        false,
+        Pose::Recovery(false),
+        WIDE,
+    ),
+    sized(
+        "388-recovery-ready-dark",
+        RECOVERY,
+        true,
+        Pose::Recovery(false),
+        WIDE,
+    ),
+    sized(
+        "389-recovery-unknown-light",
+        RECOVERY,
+        false,
+        Pose::Recovery(true),
+        NARROW,
+    ),
+    sized(
+        "390-recovery-unknown-dark",
+        RECOVERY,
+        true,
+        Pose::Recovery(true),
+        NARROW,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2228,6 +2265,9 @@ impl Auto {
     /// The feed and the sidebar have their rows prepared, and the active
     /// session is caught up with its source.
     fn ready(desk: &mut Desk, pose: Option<Pose>) -> bool {
+        if matches!(pose, Some(Pose::Recovery(_))) {
+            return recovery::world_ready(desk);
+        }
         if matches!(pose, Some(Pose::MissingDetails)) {
             return missing::world_ready(desk);
         }
@@ -2471,6 +2511,7 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::MissingDetails => missing::pose(desk),
+            Pose::Recovery(refused) => recovery::pose(desk, refused),
             Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
             Pose::FeedMcp => mcp::pose(desk),
             Pose::FeedApprovals => waits::pose(desk, false),
@@ -3338,6 +3379,14 @@ impl Script for Auto {
                     waits::align(desk);
                     self.late = Some(frames);
                 }
+                if posed.is_some()
+                    && matches!(shot.pose, Pose::Recovery(false))
+                    && self.late.is_none()
+                    && recovery::provider_ready(desk, "beta")
+                {
+                    recovery::finish(desk);
+                    self.late = posed;
+                }
                 let read = match shot.pose {
                     Pose::SettingsKey(_)
                     | Pose::Memory(_)
@@ -3353,6 +3402,9 @@ impl Script for Auto {
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::ExpandedPreview => expanded_preview::ready(desk),
                     Pose::MissingDetails => missing::ready(desk),
+                    Pose::Recovery(refused) => {
+                        (refused || self.late.is_some()) && recovery::ready(desk, refused)
+                    }
                     Pose::Timeline(_) => desk.timeline_drawn(),
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     Pose::FeedMcp => {
@@ -3374,6 +3426,14 @@ impl Script for Auto {
                     && read
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
+                    if let Pose::Recovery(refused) = shot.pose
+                        && let Err(error) = recovery::check(desk, ui, refused)
+                    {
+                        self.failures.push(format!("{}: {error}", shot.name));
+                        self.late = None;
+                        self.stage = Stage::ShotWorld(n + 1);
+                        return;
+                    }
                     if matches!(shot.pose, Pose::MissingDetails)
                         && let Err(error) = missing::check(desk, ui)
                     {
@@ -3422,6 +3482,7 @@ impl Script for Auto {
                                 | Pose::FeedQuestions
                                 | Pose::FeedMcp
                                 | Pose::MissingDetails
+                                | Pose::Recovery(_)
                         ))
                 {
                     self.failures.push(format!("{} never settled", shot.name));
