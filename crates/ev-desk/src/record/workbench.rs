@@ -21,8 +21,11 @@
 //!   must not overwrite it without [`set_aside`].
 //! - A tab is untagged, as the old viewer wrote it: a session is
 //!   `["machine","id"]`; `{"owner":KEY,"id":"..."}` is a terminal;
-//!   `{"owner":KEY}` is a file; `{"changes":KEY}` is a changes tab. A shape
-//!   this version does not know is kept as [`Tab::Other`].
+//!   `{"owner":KEY}` is a legacy file marker; `{"changes":KEY}` is a changes
+//!   tab. Canonical files use `{"file":{machine,root,path}}`, and secondary
+//!   views use `{"view":{kind,...}}`. These have no top-level `owner`, so
+//!   older ev-desk versions preserve them as opaque tabs. A shape this version
+//!   does not know is kept as [`Tab::Other`].
 //! - `surfaces` is the old viewer's per-session state, which keys folds
 //!   and the scroll position by index into its own rows. Indices mean
 //!   nothing to this viewer, so it never reads them; it keeps the value
@@ -82,7 +85,8 @@ pub enum Tab {
         /// The shell's id.
         id: String,
     },
-    /// A file of a session's workspace.
+    /// The legacy marker for a session's workspace file. Its owner was a
+    /// session key, not a file path; canonical files use `FileReference`.
     File {
         /// The session whose workspace holds it.
         owner: SessionKey,
@@ -92,8 +96,56 @@ pub enum Tab {
         /// The session.
         changes: SessionKey,
     },
+    /// A canonical file, independent of the session that requested it.
+    FileReference {
+        file: FileReference,
+        #[serde(flatten)]
+        extra: BTreeMap<String, Value>,
+    },
+    /// A secondary view's stable identity, never its runtime serial.
+    ViewReference {
+        view: ViewReference,
+        #[serde(flatten)]
+        extra: BTreeMap<String, Value>,
+    },
     /// A tab of a kind this version does not know, kept as it was.
     Other(Value),
+}
+
+/// The current file-tab identity. Paths have empty and `.` segments removed;
+/// `..` segments remain because the server may follow symlinks. An absolute
+/// path has an empty root so opening it from two workspaces shares one editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileReference {
+    pub machine: String,
+    pub root: String,
+    pub path: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Restorable secondary views. Unknown kinds remain opaque in [`Tab::Other`].
+/// Prompt is transient and has no persisted reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ViewReference {
+    Details {
+        session: SessionKey,
+        #[serde(flatten)]
+        extra: BTreeMap<String, Value>,
+    },
+    Timeline {
+        session: SessionKey,
+        #[serde(flatten)]
+        extra: BTreeMap<String, Value>,
+    },
+    /// The answering session stays in `state.views` metadata, not identity.
+    Files {
+        machine: String,
+        root: String,
+        #[serde(flatten)]
+        extra: BTreeMap<String, Value>,
+    },
 }
 
 /// One column of tabs.
