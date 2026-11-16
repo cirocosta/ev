@@ -60,6 +60,7 @@ mod plan_ops;
 pub mod preview;
 mod project_ops;
 pub mod record;
+pub mod ref_card;
 mod row_ops;
 pub mod sessions;
 pub mod settings;

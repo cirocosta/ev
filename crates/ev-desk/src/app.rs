@@ -370,6 +370,8 @@ pub struct Desk {
     pub(crate) changes_consumed: u64,
     /// How many answers of file previews were taken (a test's barrier).
     pub(crate) md_previews_consumed: u64,
+    /// The card of the shell reference under the pointer, as last made.
+    pub(crate) ref_card: Option<crate::ref_card::RefCard>,
     /// What the previews' derivations wait on, for a test.
     #[cfg(feature = "probe")]
     pub(crate) md_gate: crate::md_preview::Gate,
@@ -634,6 +636,7 @@ impl Desk {
             pending_jump: None,
             changes_consumed: 0,
             md_previews_consumed: 0,
+            ref_card: None,
             #[cfg(feature = "probe")]
             md_gate: crate::md_preview::Gate::default(),
             notice: None,
