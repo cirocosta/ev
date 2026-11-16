@@ -278,6 +278,10 @@ pub struct Button<'a> {
     /// The icon's side: [`icon::ROW`], or [`icon::SMALL`] for a glyph that
     /// must not outweigh its label (the plus of "+ New").
     pub icon_size: f32,
+    /// Laid out, named and reachable, but not drawn: the actions of a
+    /// list row that show only while the row is under the pointer or
+    /// holds the keyboard, so a long list does not repeat them.
+    pub concealed: bool,
 }
 
 impl<'a> Button<'a> {
@@ -296,6 +300,7 @@ impl<'a> Button<'a> {
             chevron: false,
             truncate: false,
             icon_size: icon::ROW,
+            concealed: false,
         }
     }
 
@@ -331,6 +336,12 @@ impl<'a> Button<'a> {
             chevron: true,
             ..self
         }
+    }
+
+    /// The same, drawn or not (see [`Button::concealed`]).
+    #[must_use]
+    pub fn concealed(self, concealed: bool) -> Self {
+        Self { concealed, ..self }
     }
 
     /// The same, its label cut to the room it gets.
@@ -462,7 +473,10 @@ pub fn button_styled(
     } else {
         state
     };
-    let look = look(spec.kind, state);
+    let mut look = look(spec.kind, state);
+    if spec.concealed {
+        look.fill = None;
+    }
     let name = spec.name.unwrap_or(spec.label);
     let mut style = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
@@ -485,7 +499,14 @@ pub fn button_styled(
         style = style.fill(paint(fill));
     }
     let text = TextStyle {
-        paint: Paint::indexed(look.ink),
+        paint: if spec.concealed {
+            Paint::Indexed {
+                index: PaletteIndex(look.ink),
+                alpha: 0,
+            }
+        } else {
+            Paint::indexed(look.ink)
+        },
         line_height: Type::UI.line,
         ..label_style(spec.kind, labels)
     };
@@ -493,6 +514,11 @@ pub fn button_styled(
     let mut body = |ui: &mut Ui| {
         let mut mark = |ui: &mut Ui| {
             if let (Some(i), Some(marks)) = (spec.icon, marks.as_deref_mut()) {
+                // a concealed button keeps the icon's room, not its mark
+                if spec.concealed {
+                    ui.container(Id::new("icon"), &glyph, |_| {});
+                    return;
+                }
                 marks.push(Mark {
                     id: ui.scoped(Id::new("icon")),
                     icon: i,
@@ -513,7 +539,7 @@ pub fn button_styled(
         if spec.icon_after {
             mark(ui);
         }
-        if let (true, Some(marks)) = (spec.chevron, marks.as_deref_mut()) {
+        if let (true, false, Some(marks)) = (spec.chevron, spec.concealed, marks.as_deref_mut()) {
             marks.push(Mark {
                 id: ui.scoped(Id::new("chevron")),
                 icon: Icon::ChevronDown,
