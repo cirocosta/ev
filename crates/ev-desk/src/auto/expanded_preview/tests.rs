@@ -1,13 +1,14 @@
 //! The exact showcase worlds on a 640x800 scripted window at scale two.
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
-use ev_draw::image::ImageStore;
+use ev_draw::image::{ImageKey, ImageStore, Pixels};
 use ev_draw::render::NullRenderer;
 use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
 use ev_host::{Appearance, Event, Script, Waker, WindowId, WindowOptions};
@@ -180,20 +181,71 @@ impl Harness {
     fn wait(&mut self, what: &str, mut done: impl FnMut(&mut Desk) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            for _ in 0..400 {
-                self.script.wake_pending();
-                self.pool.run_pending(usize::MAX);
-                if !self.script.frame(self.window) {
-                    break;
-                }
-            }
+            self.pump();
             if done(self.desk()) {
                 return;
             }
             self.received
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|error| panic!("waiting for {what}: {error}"));
+                .unwrap_or_else(|error| {
+                    panic!("waiting for {what}: {error}; {}", self.diagnostic())
+                });
         }
+    }
+
+    fn pump(&mut self) {
+        for _ in 0..400 {
+            self.script.wake_pending();
+            self.pool.run_pending(usize::MAX);
+            if !self.script.frame(self.window) {
+                let state = self.readiness.load(Ordering::Acquire);
+                if state & ENABLED != 0
+                    && state & READY == 0
+                    && self.readiness.fetch_and(!OBSERVE, Ordering::AcqRel) & OBSERVE != 0
+                {
+                    // App may decline a raw completion after its own state settled.
+                    // spend that actual wake once; a concurrent wake stays observed.
+                    self.script.send(self.window, Event::Visibility(true));
+                    continue;
+                }
+                return;
+            }
+        }
+        assert!(
+            !self.script.window(self.window).unwrap().frame_requested(),
+            "expanded fixture exceeded 400 requested frames; {}",
+            self.diagnostic(),
+        );
+    }
+
+    fn diagnostic(&mut self) -> String {
+        let state = self.readiness.load(Ordering::Acquire);
+        let queued = self.pool.queued();
+        let requested = self.script.window(self.window).unwrap().frame_requested();
+        let desk = self.desk();
+        let images = desk.pictures.store().stats();
+        let preview = desk.shown_preview().map(|p| {
+            let current = p
+                .document()
+                .ids
+                .first()
+                .and_then(|row| p.expansion_key(*row));
+            (
+                p.shown(),
+                p.asking(),
+                p.drawn(),
+                p.expanded.as_ref().map(|v| {
+                    (
+                        v.drawn,
+                        v.waiting(),
+                        current.is_some_and(|key| v.pose_ready(key, p.document())),
+                    )
+                }),
+            )
+        });
+        format!(
+            "requested={requested} readiness={state} queued={queued} images={images:?} preview(shown,asking,drawn,modal)={preview:?}"
+        )
     }
 
     fn open(&mut self) {
@@ -230,6 +282,86 @@ impl Harness {
         let readiness = Arc::clone(&self.readiness);
         self.wait(what, |_| readiness.load(Ordering::Acquire) & READY != 0);
     }
+}
+
+struct Release(Option<Sender<()>>);
+
+impl Release {
+    fn open(&mut self) {
+        if let Some(send) = self.0.take() {
+            let _ = send.send(());
+        }
+    }
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.open();
+    }
+}
+
+#[test]
+fn a_real_completion_declined_by_the_app_funds_one_readiness_observation() {
+    let mut harness = Harness::new("353-preview-expanded-light");
+    harness.open();
+    harness.readiness.store(0, Ordering::Release);
+    harness.pump();
+    while harness.received.try_recv().is_ok() {}
+    assert!(
+        !harness
+            .script
+            .window(harness.window)
+            .unwrap()
+            .frame_requested()
+    );
+
+    // a known-size completion need not change any application-owned row.
+    let store = harness.desk().pictures.store().clone();
+    let key = ImageKey::of(b"expanded-pose-observation-control");
+    let (entered, entering) = channel();
+    let (send, receive) = channel();
+    let receive = Mutex::new(receive);
+    let mut release = Release(Some(send));
+    store.register(key, Some((1, 1)), move |_| {
+        entered.send(()).unwrap();
+        receive
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        Pixels::from_premultiplied(1, 1, vec![255; 4])
+    });
+    store.demand(key);
+    entering.recv_timeout(Duration::from_secs(10)).unwrap();
+    harness.readiness.store(ENABLED, Ordering::Release);
+    release.open();
+    assert!(store.wait_idle(Duration::from_secs(10)));
+    assert!(store.resolve(key).is_some(), "the actual image completed");
+    assert!(
+        harness.script.wake_pending(),
+        "the real completion reached the host"
+    );
+    assert!(
+        !harness
+            .script
+            .window(harness.window)
+            .unwrap()
+            .frame_requested()
+    );
+    assert_ne!(harness.readiness.load(Ordering::Acquire) & OBSERVE, 0);
+    let before = harness.script.frames_delivered(harness.window);
+    harness.pump();
+    assert_ne!(harness.readiness.load(Ordering::Acquire) & READY, 0);
+    assert_eq!(harness.script.frames_delivered(harness.window), before + 1);
+    assert!(
+        !harness
+            .script
+            .window(harness.window)
+            .unwrap()
+            .frame_requested()
+    );
+    harness.pump();
+    assert_eq!(harness.script.frames_delivered(harness.window), before + 1);
 }
 
 #[test]
