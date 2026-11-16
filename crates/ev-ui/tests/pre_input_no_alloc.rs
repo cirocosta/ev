@@ -64,3 +64,33 @@ fn warm_scoped_frames_with_latched_input_allocate_nothing() {
         assert!(rig.app().events.is_empty());
     }
 }
+
+#[test]
+fn a_suppressed_focused_field_retains_its_host_publication_without_allocating() {
+    let mut state = ev_ui::TextFieldState::new();
+    state.set_secret(true);
+    let field = Id::new("field");
+    let mut rig = Rig::new(
+        move |ui| {
+            ui.without_input(|ui| {
+                ui.text_field(field, &mut state, "", &common::field::single_style());
+            });
+            ui.focus(field);
+        },
+        Box::new(|_, _, _| {}),
+    );
+    for round in 0..12 {
+        let before = thread_counts().0;
+        rig.send(Event::Visibility(true));
+        rig.settle();
+        let count = thread_counts().0 - before;
+        if round >= 3 {
+            assert_eq!(count, 0, "focused scoped frame {round}");
+        }
+        let window = rig.script.window(rig.window).expect("window");
+        assert!(window.text_input().is_some());
+        assert_eq!(window.composition_ends(), 0);
+        assert!(rig.script.host().secure_input().active());
+        assert!(!rig.wants_frame());
+    }
+}

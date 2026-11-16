@@ -276,6 +276,7 @@ pub struct TextFieldState {
     clock: Time,
     focused: bool,
     drag: Option<Drag>,
+    press_epoch: u64,
     /// When the last frame scrolled for a drag past the edge.
     edge_at: Option<Time>,
     composition: Option<ime::Origin>,
@@ -538,6 +539,11 @@ impl Ui<'_> {
         placeholder: &str,
         style: &TextFieldStyle,
     ) -> TextFieldResponse {
+        if state.press_epoch != self.core.press_epoch {
+            state.press_epoch = self.core.press_epoch;
+            state.drag = None;
+            state.edge_at = None;
+        }
         let full = self.core.scoped(id);
         let viewport = Id::within(full, VIEWPORT);
         let now = self.core.input.time;
@@ -623,6 +629,12 @@ impl Ui<'_> {
             }
         }
         self.core.events = events;
+        // an older queued Down can arrive after an owned release canceled the
+        // toolkit press. keep its caret update, but do not restart its drag.
+        if self.core.inter.pressed != Some(full) {
+            state.drag = None;
+            state.edge_at = None;
+        }
 
         let cx = Cx {
             shaper: self.shaper,
@@ -678,7 +690,8 @@ impl Ui<'_> {
         let changed = state.revision != revision;
         let active = focused && !self.core.input_suppressed;
         self.overlay(state, style, viewport, wrap_to, active, height);
-        if active {
+        // response suppression does not hand the actual input-method owner away.
+        if focused {
             self.core.secret_focus |= state.secret;
             if style.wants_tabs {
                 self.core.inter.tabs_in = Some(full);

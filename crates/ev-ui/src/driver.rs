@@ -83,9 +83,13 @@ pub trait App {
     /// observes pointer, scroll, key and text input before toolkit routing,
     /// clipboard reads or queuing; also notifies of `Focus(false)`.
     /// `target` names the presented node at the event's position, or the
-    /// focused node for keys/text. Call `EventCx::handled` to own input;
-    /// it then changes no interaction state and is not delivered again.
-    /// No frame is requested unless this callback explicitly asks for one.
+    /// focused node for keys/text. Call `EventCx::handled` to own input:
+    /// it is not routed or delivered again and cancels existing toolkit
+    /// presses and field drags, preserving actual and requested focus.
+    /// A field observes cancellation on its next declaration, even if hidden
+    /// now. Visible press cancellation requests a frame; otherwise only the
+    /// callback can request one. A handled event that requests a visible frame
+    /// retains its timestamp for input-to-present latency.
     /// focus loss is notification only: press cancellation and ordinary
     /// `App::event` delivery still run even if this callback handles it.
     fn pre_input(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
@@ -233,7 +237,7 @@ pub struct Cause {
     /// What asked: `input`, `wake`, `build` (`Ui::request_frame`), `paint`
     /// (`PaintCx::request_frame`), `hover` (the layout moved a node under
     /// the pointer), `timer`, `event`, `command`, `resize`, `focus`,
-    /// `visible`, `start`, or `host` for a frame nobody asked for.
+    /// `visible`, `start`, `pre_input`, or `host` for a frame nobody asked for.
     pub kind: &'static str,
     /// The call that asked, for `build`, `paint` and `timer`.
     pub at: Option<&'static Location<'static>>,
@@ -778,10 +782,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
             Event::Key(_) | Event::Text(..) => self.core.inter.focus,
             _ => None,
         };
+        let mut requested = false;
         let handled = self.with_cx(host, (window, "pre_input"), false, |app, cx| {
             app.pre_input(cx, target, event);
+            requested = cx.request || cx.request_at.is_some_and(|(at, _)| at <= cx.now());
         });
-        if handled {
+        if handled && !matches!(event, Event::Focus(false)) {
+            let canceled = self.core.cancel_press();
+            if canceled {
+                self.want(host, Cause::of("input"));
+            }
+            if requested || canceled {
+                self.note_input(event);
+            }
             // ownership hides actions, not the latest physical input sample.
             let input = &mut self.core.input;
             match event {
@@ -1126,7 +1139,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             }
             Event::Focus(focused) => {
                 // losing key focus cancels a press: no click can follow
-                if !focused && self.core.inter.cancel_press() {
+                if !focused && self.core.cancel_press() {
                     self.want(host, Cause::of("focus"));
                 }
                 // the application hears of a loss too: what it holds for

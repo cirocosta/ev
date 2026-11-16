@@ -74,6 +74,7 @@ pub(crate) struct Core {
     pub inter: Interaction,
     pub input: Input,
     pub input_suppressed: bool,
+    pub press_epoch: u64,
     pub theme: Theme,
     open: Vec<Open>,
     unit_stack: Vec<u32>,
@@ -139,6 +140,7 @@ impl Core {
             inter: Interaction::new(),
             input: Input::default(),
             input_suppressed: false,
+            press_epoch: 0,
             theme,
             open: Vec::new(),
             unit_stack: Vec::new(),
@@ -611,6 +613,13 @@ impl Core {
         } else {
             self.inter.response(id, rect)
         }
+    }
+
+    // fields can be absent when ownership changes; let each invalidate its own
+    // drag on its next declaration, even if the global press already ended.
+    pub fn cancel_press(&mut self) -> bool {
+        self.press_epoch = self.press_epoch.wrapping_add(1);
+        self.inter.cancel_press()
     }
 
     /// The retained scroll offset of a scroll container.

@@ -41,24 +41,27 @@ pub struct Ui<'f> {
 }
 
 impl Ui<'_> {
-    /// builds an underlay without input responses or queued input. Input
-    /// owned here remains consumed after the scope; lifecycle events keep
-    /// their normal delivery. Actual and requested focus are preserved.
+    /// builds an underlay without input responses or queued input. The outer
+    /// scope cancels presses and field drags, including fields declared later.
+    /// Owned pointer, scroll, key and text events are permanently removed, so
+    /// later declarations cannot act on them. Lifecycle delivery, actual focus
+    /// and requested focus are preserved; nested scopes share that ownership.
     pub fn without_input(&mut self, build: impl FnOnce(&mut Ui)) {
-        let events = std::mem::take(&mut self.core.events);
+        let mut events = std::mem::take(&mut self.core.events);
         let mut keys = std::mem::take(&mut self.core.input.keys);
         let suppressed = std::mem::replace(&mut self.core.input_suppressed, true);
-        for event in &events {
-            if matches!(
+        if !suppressed {
+            self.core.cancel_press();
+        }
+        events.retain(|event| {
+            !matches!(
                 event.event,
                 ev_host::Event::Pointer(_)
                     | ev_host::Event::Scroll(_)
                     | ev_host::Event::Key(_)
                     | ev_host::Event::Text(..)
-            ) {
-                event.consume();
-            }
-        }
+            )
+        });
         build(self);
         self.core.input_suppressed = suppressed;
         self.core.events = events;
