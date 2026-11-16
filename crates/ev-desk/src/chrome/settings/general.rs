@@ -13,10 +13,10 @@ use crate::settings::general::{General, MOST_WORKERS, WorkerRow};
 use crate::theme::{Styles, Type, bleed, height, page, radius, role, space};
 
 /// The words under the two preferences about what the dictation asks for.
-pub const DICTATION_NOTE: &str = "Dictation asks for Accessibility and Microphone access. It sees every keystroke\u{2019}s keycode and modifiers, never the text. Off by default.";
-/// What this viewer says about sound and dictation: the choice is kept,
-/// the feature is not built.
-pub const NOT_BUILT: &str = "This viewer does not play sounds or take dictation yet. The choices are saved in the settings file and apply when it does.";
+pub const DICTATION_NOTE: &str = "Dictation asks for Accessibility and Microphone access. It sees every keystroke\u{2019}s keycode and modifiers, never the text. Audio is sent to OpenAI using your Codex login. Off by default.";
+/// Notification sounds are saved for the pending sound implementation.
+pub const NOT_BUILT: &str =
+    "This viewer does not play notification sounds yet. The choice is saved in the settings file.";
 /// The labels of a worker's fields.
 const LABELS: [&str; 4] = [
     "Name (target ssh:NAME)",

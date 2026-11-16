@@ -7,8 +7,8 @@
 //! machine; Shortcuts is `view-shortcuts.json`.
 //!
 //! Nothing here touches the disk on the UI thread. The page asks for a
-//! read when it first shows ([`State::begin_load`]), a thread reads the
-//! file and the answer comes back as mail ([`Answer`]) tied to the ticket
+//! read at startup or when it first shows ([`State::begin_load`]). A thread
+//! reads the file and the answer comes back as mail ([`Answer`]) tied to the ticket
 //! of the ask, so an answer of an older ask is dropped. A missing file is
 //! the defaults; a malformed one is an error on the page, and the page
 //! never writes the defaults over it.
@@ -17,6 +17,8 @@ pub mod general;
 pub mod providers;
 pub mod shortcuts;
 pub mod store;
+#[cfg(test)]
+mod tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -172,41 +174,46 @@ impl State {
         Some((self.ticket, path))
     }
 
-    /// Applies the answer of a read. A stale one is dropped.
-    pub fn loaded(&mut self, ticket: u64, result: Result<Snapshot, String>) {
+    /// Applies a current read, returning its persisted dictation policy.
+    /// Stale or failed reads have no runtime effect.
+    pub fn loaded(&mut self, ticket: u64, result: Result<Snapshot, String>) -> Option<bool> {
         self.consumed += 1;
         if ticket != self.ticket {
-            return;
+            return None;
         }
         self.busy = false;
-        self.finish(result, false);
+        self.finish(result, false)
     }
 
     /// Applies the answer of a write. A stale one is dropped. A write
-    /// that failed keeps the edit on screen and says why.
-    pub fn saved(&mut self, ticket: u64, result: Result<Snapshot, String>) {
+    /// that failed keeps the edit on screen and says why. Returns the
+    /// persisted dictation policy only for a current successful write.
+    pub fn saved(&mut self, ticket: u64, result: Result<Snapshot, String>) -> Option<bool> {
         self.consumed += 1;
         if ticket != self.ticket {
-            return;
+            return None;
         }
         self.busy = false;
-        self.finish(result, true);
+        self.finish(result, true)
     }
 
-    fn finish(&mut self, result: Result<Snapshot, String>, saving: bool) {
+    fn finish(&mut self, result: Result<Snapshot, String>, saving: bool) -> Option<bool> {
         match result {
             Ok(snapshot) => {
+                let enabled = snapshot.form.dictation_on;
                 self.general.reset(&snapshot.form);
                 self.snapshot = Some(snapshot);
                 self.status.clear();
                 self.general.conflict = false;
                 self.general.reload_confirm = false;
+                Some(enabled)
             }
             Err(error) => {
                 // what was on screen stays: a failed read changes nothing,
                 // and a failed write leaves the edit to try again
                 self.general.conflict = saving && error.contains("changed on disk");
                 self.status = error;
+                None
             }
         }
     }

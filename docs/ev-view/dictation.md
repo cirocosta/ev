@@ -6,8 +6,8 @@ setting is on, you hold left Option and Space, speak, and release. ev
 sends the audio to a transcription service and types the words as they
 arrive.
 
-To turn it on, open Settings in the viewer, choose **General**, click
-**Dictation: Off** so that it reads **Dictation: On**, and click **Save**.
+To turn it on, open Settings in the viewer, choose **General**, turn on
+the **System-wide dictation** switch, and click **Save changes**.
 Then put the caret in any text field, hold left Option + Space, say a
 sentence, and release Space.
 
@@ -224,8 +224,9 @@ ev dictate --stdio --input note.wav
   role policy and engine choice shared by the viewer and the CLI.
 - [dictate.rs](../../crates/ev-cli/src/dictate.rs): the `ev dictate`
   command.
-- [dictate.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/dictate.rs): how the viewer hosts
-  the crate and applies the setting.
+- [dictation.rs](../../crates/ev-desk/src/dictation.rs) and
+  [settings_ops.rs](../../crates/ev-desk/src/settings_ops.rs): how the viewer
+  owns the service and applies successful persisted settings.
 
 Run `ev-view dictation-preview` to see the capsule with synthetic data: it
 uses no microphone, credentials, hotkey, or keystrokes.

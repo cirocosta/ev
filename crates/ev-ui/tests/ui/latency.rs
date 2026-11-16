@@ -67,6 +67,7 @@ fn script() -> Script<Driver<TestApp, Tracking>> {
         wake_result: false,
         builds: 0,
         on_start: None,
+        after_build: None,
         on_command: None,
         starts: Vec::new(),
     };

@@ -588,9 +588,31 @@ impl Desk {
         false
     }
 
+    /// A resident viewer keeps its service and instance when the window hides.
+    pub(crate) fn close_window(&mut self, cx: &mut ev_ui::EventCx) {
+        if self.quit_blocked() {
+            cx.handled();
+            cx.request_frame();
+        } else if self
+            .dictation
+            .as_ref()
+            .is_some_and(crate::dictation::Host::resident)
+        {
+            cx.handled();
+            if let Some(window) = cx.native_window() {
+                window.hide();
+            }
+        } else {
+            self.shutdown();
+        }
+    }
+
     /// Writes the records and releases the instance: before the process
     /// ends.
     pub fn shutdown(&mut self) {
+        if let Some(dictation) = &mut self.dictation {
+            dictation.stop();
+        }
         self.dismiss_expansion(false);
         self.expansion.accepted_close();
         // the cursor lines of the open files, as they are now

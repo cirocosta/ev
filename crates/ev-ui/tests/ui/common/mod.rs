@@ -36,12 +36,19 @@ pub struct TestApp {
     pub wake_result: bool,
     pub builds: u32,
     pub on_start: Option<StartFn>,
+    pub after_build: Option<StartFn>,
     pub on_command: Option<CommandFn>,
     /// `builds` as `App::start` saw it, per call.
     pub starts: Vec<u32>,
 }
 
 impl App for TestApp {
+    fn after_build(&mut self, cx: &mut EventCx) {
+        if let Some(hook) = &mut self.after_build {
+            hook(cx);
+        }
+    }
+
     fn build(&mut self, ui: &mut Ui) {
         self.builds += 1;
         (self.build)(ui);
@@ -138,6 +145,7 @@ pub fn driver_shaped(
         wake_result: false,
         builds: 0,
         on_start: None,
+        after_build: None,
         on_command: None,
         starts: Vec::new(),
     };
