@@ -23,8 +23,10 @@ draft, editor, selection, scroll, undo and live requests.
   Numbered tab shortcuts address the focused pane; next/previous tab traverses
   the arrangement. Existing custom shortcut bindings keep working.
 - Merge and swap change placement only. They do not close an editor, stop a
-  terminal, release a follow or clear an unsent answer. Actual tab close keeps
-  the current dirty-editor and live-terminal guards.
+  terminal, release a follow or clear an unsent answer. Merge appends into the
+  next pane, or the previous pane when the source is last, and keeps the source
+  selection focused. Actual tab close keeps the current dirty-editor and
+  live-terminal guards.
 - The command-target pane remains selected while the sidebar or popup has actual
   keyboard focus. Pane navigation restores its remembered live content node,
   falling back to its composer, editor/grid, or pane content root as appropriate.
