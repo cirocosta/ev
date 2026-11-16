@@ -24,6 +24,8 @@ use crate::theme::{Styles, height, space};
 use crate::wiring::Inbox;
 
 pub(crate) mod labels;
+#[cfg(test)]
+mod nearest_tests;
 mod overview;
 pub(crate) mod paint;
 
@@ -728,10 +730,27 @@ impl TimelineView {
     }
 }
 
-/// The index of the span of `spans` nearest to `time`.
+/// The nearest interval, including its endpoints; equal distances choose
+/// the earlier span. Rows have ordered, non-overlapping intervals.
 fn nearest(spans: &Tree<Span>, time: i64, now: i64) -> usize {
-    let i = spans.partition_point(|s| s.end_at(now) < time);
-    i.min(spans.len().saturating_sub(1))
+    let next = spans.partition_point(|s| s.end_at(now) < time);
+    let Some(previous) = next.checked_sub(1) else {
+        return 0;
+    };
+    let Some(after) = spans.get(next) else {
+        return previous;
+    };
+    if after.start <= time {
+        return next;
+    }
+    let before = spans
+        .get(previous)
+        .expect("the partition has a predecessor");
+    if time.abs_diff(before.end_at(now)) <= after.start.abs_diff(time) {
+        previous
+    } else {
+        next
+    }
 }
 
 fn find(snap: &TimelineSnap, picked: &Picked) -> Option<At> {
