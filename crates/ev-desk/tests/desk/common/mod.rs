@@ -70,6 +70,7 @@ pub struct Rig {
     pub pool: Arc<Pool>,
     /// The image store the window and its renderer share.
     pub images: ev_draw::image::ImageStore,
+    pub atlas: Atlas,
     links: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -110,13 +111,21 @@ impl Rig {
     }
 
     pub fn with_setup_wakes(
-        mut setup: Setup,
+        setup: Setup,
         firehose: Arc<Firehose>,
         notifications: Option<&wakes::Notifications>,
     ) -> Rig {
+        Self::with_setup_wakes_atlas(setup, firehose, notifications, Atlas::default())
+    }
+
+    pub fn with_setup_wakes_atlas(
+        mut setup: Setup,
+        firehose: Arc<Firehose>,
+        notifications: Option<&wakes::Notifications>,
+        atlas: Atlas,
+    ) -> Rig {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
-        let atlas = Atlas::default();
         // a store of this window alone: tests of one binary run together
         let images = setup
             .images
@@ -181,6 +190,7 @@ impl Rig {
             firehose,
             pool,
             images,
+            atlas,
             links,
         };
         rig.pump();

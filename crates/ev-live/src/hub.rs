@@ -531,6 +531,18 @@ impl Hub {
         self.inner.tasks.spawn_on(task, &self.inner.handle);
     }
 
+    /// runs an owned service under the existing runtime and task tracker.
+    /// the factory runs immediately and must return without blocking. Its
+    /// future must not retain this Hub or its Inner. root cancellation is
+    /// supplied, but plain hub teardown does not guarantee a completed join.
+    pub fn spawn_owned<F, Fut>(&self, make: F)
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.spawn_task(make(self.inner.cancel.child_token()));
+    }
+
     /// The archived sessions the library lists, filtered by the search
     /// [`Hub::set_archives`] set: see [`ArchiveSnap`](crate::ArchiveSnap).
     /// Empty while the library is closed.

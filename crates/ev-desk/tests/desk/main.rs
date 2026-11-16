@@ -206,6 +206,7 @@ mod timeline_axis;
 mod timeline_hidden;
 mod timeline_index_lifetime;
 mod timeline_interaction;
+mod timeline_labels;
 mod timeline_nearest;
 mod timeline_overview;
 mod timeline_range;

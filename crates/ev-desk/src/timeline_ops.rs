@@ -4,10 +4,9 @@
 //! crate::timeline); the page in [`chrome::timeline`](crate::chrome::timeline).
 //!
 //! A Timeline view belongs to its session: one per session, closed with
-//! its conversation. A hidden view's watch keeps running but wakes
-//! nothing, and the view paints and asks for nothing. While the view on
-//! screen shows a running turn, it asks for a frame four times a second,
-//! and for nothing else while idle.
+//! its conversation. Hidden views release their runtime and glyph demand.
+//! A shown running chart admits its next clock only after its current
+//! glyph set painted ready, then asks for a frame four times a second.
 
 use std::sync::Arc;
 
@@ -17,7 +16,6 @@ use ev_ui::{Id, PaintCx, Ui};
 use crate::app::Desk;
 use crate::chrome::timeline;
 use crate::timeline::TimelineView;
-use crate::timeline::labels::Built;
 use crate::views::Body;
 
 /// How often a running turn's open spans are drawn again: four frames a
@@ -25,6 +23,31 @@ use crate::views::Body;
 pub const TICK_NANOS: u64 = 250_000_000;
 
 impl Desk {
+    #[cfg(feature = "probe")]
+    pub fn labels_mail_pumps(&self) -> crate::timeline::labels::probe::Pumps {
+        self.labels_mail_pumps
+    }
+
+    /// A bounded fixture of already-dead owners and observable ordered mail.
+    #[cfg(feature = "probe")]
+    pub fn pose_labels_mail(&self, before: Option<&str>, hints: usize, after: Option<&str>) {
+        assert!(hints <= 129, "bounded Labels pump fixture");
+        if let Some(text) = before {
+            self.inbox
+                .push(crate::wiring::Mail::Copy(Ok(text.into())), &self.cx.waker);
+        }
+        for _ in 0..hints {
+            self.inbox.push(
+                crate::wiring::Mail::TimelineLabels(crate::timeline::labels::Hint::dead()),
+                &self.cx.waker,
+            );
+        }
+        if let Some(text) = after {
+            self.inbox
+                .push(crate::wiring::Mail::Copy(Ok(text.into())), &self.cx.waker);
+        }
+    }
+
     /// A new Timeline view of `session`: its watch starts at once.
     pub(crate) fn new_timeline(&self, session: &SessionKey) -> Body {
         Body::Timeline(Box::new(TimelineView::new(
@@ -86,21 +109,36 @@ impl Desk {
         let Some(view) = self.views.timeline_mut(serial) else {
             return;
         };
-        view.now = now;
         view.sync(ui);
+        view.sync_label_visibility();
+        view.labels.set_scale(ui.input().scale.0);
+        let (from, to) = view.window();
+        let basis = crate::timeline::labels::ChartBasis {
+            generation: view.snapshot().generation,
+            from: from.to_bits(),
+            to: to.to_bits(),
+            scroll: view.scroll.to_bits(),
+            width: fallback.to_bits(),
+            height: ui.input().size.h.to_bits(),
+        };
+        view.now =
+            view.labels
+                .prepare_clock(basis, now, view.snapshot().running && view.snapshot().ready);
+        let (from, to) = view.window();
+        view.labels.set_basis(crate::timeline::labels::ChartBasis {
+            from: from.to_bits(),
+            to: to.to_bits(),
+            ..basis
+        });
         let grab = grab || std::mem::take(&mut view.grab);
         let owner = view.session.clone();
-        if view.snapshot().running {
-            ui.request_frame_at(ev_host::Time::from_nanos(
-                ui.now().as_nanos().saturating_add(TICK_NANOS),
-            ));
-        }
         let mut out = timeline::Out::default();
         let marks = &mut self.marks;
         ui.scope(Id::new("view").with(serial), |ui| {
             let width = ui.rect(Id::new("timeline-page")).map_or(fallback, |r| r.w);
             out = timeline::show(ui, &styles, marks, view, width, grab);
         });
+        view.sync_label_visibility();
         if let Some((from, area)) = out.marks {
             self.mark_clips.push((from, usize::MAX, area));
         }
@@ -138,15 +176,6 @@ impl Desk {
         true
     }
 
-    /// Takes the labels a Timeline view's worker built.
-    pub(crate) fn timeline_labels(&mut self, built: Arc<Built>) {
-        let serial = self.views.find_timeline(&built.session);
-        if let Some(view) = serial.and_then(|s| self.views.timeline_mut(s)) {
-            view.labels.adopt(built);
-        }
-        self.again = true;
-    }
-
     /// The Timeline view on screen, for a test or a pose to change.
     pub fn shown_timeline_mut(&mut self) -> Option<&mut TimelineView> {
         let serial = self.views.shown?;
@@ -170,6 +199,8 @@ impl Desk {
     /// label it asked for: a screenshot waits for it.
     pub fn timeline_drawn(&mut self) -> bool {
         self.shown_timeline_mut().is_some_and(|view| {
+            #[cfg(feature = "probe")]
+            assert!(!view.labels.failed(), "the current glyph batch failed");
             #[cfg(target_os = "macos")]
             if view.posing.is_some() && view.snapshot().spans > 0 {
                 return false;

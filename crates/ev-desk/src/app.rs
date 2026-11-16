@@ -352,6 +352,10 @@ pub struct Desk {
     pub(crate) seen_at: Option<(SessionKey, i64)>,
     /// A click changed state after the tree was declared: one more frame.
     pub(crate) again: bool,
+    /// Shared by every ordered mail drain in this frame.
+    pub(crate) labels_mail_remaining: u8,
+    #[cfg(feature = "probe")]
+    pub(crate) labels_mail_pumps: crate::timeline::labels::probe::Pumps,
     /// The check of `App::wake` that last asked for a frame, for the
     /// trace line.
     pub(crate) woke: &'static str,
@@ -648,6 +652,9 @@ impl Desk {
             window_active: true,
             seen_at: None,
             again: false,
+            labels_mail_remaining: 32,
+            #[cfg(feature = "probe")]
+            labels_mail_pumps: crate::timeline::labels::probe::Pumps::default(),
             woke: "",
             opener: Box::new(open_url),
             focus_feed: false,
@@ -1606,6 +1613,11 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 
 impl App for Desk {
     fn build(&mut self, ui: &mut Ui) {
+        self.labels_mail_remaining = 32;
+        #[cfg(feature = "probe")]
+        {
+            self.labels_mail_pumps.last_frame = 0;
+        }
         let sample = self.measuring.then(|| self.meter.sample(ui)).flatten();
         if let Some(mut script) = self.script.take() {
             script.frame(self, ui, sample.as_ref());
@@ -1646,7 +1658,46 @@ impl App for Desk {
     fn wake(&mut self) -> bool {
         self.wiring.take_wake();
         let expanded = self.observe_expansion();
-        if self.inbox.waiting() {
+        #[cfg(feature = "probe")]
+        {
+            self.labels_mail_pumps.last_wake = 0;
+        }
+        let mut labels = false;
+        let mut ordinary = false;
+        let mut bounded = true;
+        for _ in 0..32 {
+            match self.inbox.pop_front_label() {
+                crate::wiring::LabelFront::Hint(hint) => {
+                    labels |= hint.dispatch();
+                    #[cfg(feature = "probe")]
+                    {
+                        self.labels_mail_pumps.wake += 1;
+                        self.labels_mail_pumps.last_wake += 1;
+                        self.labels_mail_pumps.peak_wake = self
+                            .labels_mail_pumps
+                            .peak_wake
+                            .max(self.labels_mail_pumps.last_wake);
+                    }
+                }
+                crate::wiring::LabelFront::Ordinary => {
+                    ordinary = true;
+                    bounded = false;
+                    break;
+                }
+                crate::wiring::LabelFront::Empty => {
+                    bounded = false;
+                    break;
+                }
+            }
+        }
+        if bounded {
+            match self.inbox.front_is_label() {
+                Some(true) => self.cx.waker.wake(),
+                Some(false) => ordinary = true,
+                None => {}
+            }
+        }
+        if labels || ordinary {
             self.woke = "mail";
             return true;
         }

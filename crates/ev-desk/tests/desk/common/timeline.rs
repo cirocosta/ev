@@ -18,7 +18,7 @@ use super::{Rig, calm};
 #[derive(Default)]
 struct Journal {
     events: Vec<Event>,
-    followers: Vec<mpsc::UnboundedSender<Vec<Event>>>,
+    followers: Vec<mpsc::UnboundedSender<Vec<Signal>>>,
 }
 
 #[derive(Default)]
@@ -28,6 +28,16 @@ fn parse(text: &str) -> Vec<Event> {
     text.lines()
         .map(|line| serde_json::from_str(line).expect("event"))
         .collect()
+}
+
+fn live() -> Signal {
+    Signal::Event(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "seq":0,"time":"2026-10-18T12:00:00+02:00","type":"live",
+            "live":{"status":{"activity":""},"controller":"","text":""}
+        }))
+        .expect("live"),
+    ))
 }
 
 impl Source for Journals {
@@ -54,12 +64,7 @@ impl Source for Journals {
                     .into_iter()
                     .map(|event| Signal::Event(Box::new(event))),
             );
-            let live = serde_json::from_value(serde_json::json!({
-                "seq":0,"time":"2026-10-18T12:00:00+02:00","type":"live",
-                "live":{"status":{"activity":""},"controller":"","text":""}
-            }))
-            .expect("live");
-            signals.push(Signal::Event(Box::new(live)));
+            signals.push(live());
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return,
@@ -69,10 +74,7 @@ impl Source for Journals {
                     () = cancel.cancelled() => return,
                     events = received.recv() => match events { Some(events) => events, None => return }
                 };
-                signals = events
-                    .into_iter()
-                    .map(|event| Signal::Event(Box::new(event)))
-                    .collect();
+                signals = events;
             }
         })
     }
@@ -138,6 +140,30 @@ impl TimelineRig {
     }
 
     fn build(journal: &str, children: &[(&str, &str)], restore: bool) -> Self {
+        Self::configured(
+            journal,
+            children,
+            restore,
+            Arc::new(|| 1_800_000_000_000),
+            ev_draw::atlas::Atlas::default(),
+        )
+    }
+
+    pub fn with_clock(journal: &str, clock: ev_desk::app::Clock) -> Self {
+        Self::configured(journal, &[], false, clock, ev_draw::atlas::Atlas::default())
+    }
+
+    pub fn with_atlas(journal: &str, atlas: ev_draw::atlas::Atlas) -> Self {
+        Self::configured(journal, &[], false, Arc::new(|| 1_800_000_000_000), atlas)
+    }
+
+    fn configured(
+        journal: &str,
+        children: &[(&str, &str)],
+        restore: bool,
+        clock: ev_desk::app::Clock,
+        atlas: ev_draw::atlas::Atlas,
+    ) -> Self {
         let journals = Arc::new(Journals::default());
         {
             let mut all = journals.0.lock().expect("journals");
@@ -165,14 +191,14 @@ impl TimelineRig {
                 extra: std::collections::BTreeMap::new(),
             }];
         }
-        setup.clock = Arc::new(|| 1_800_000_000_000);
+        setup.clock = clock;
         let firehose = Arc::new(Firehose::new(Params {
             sessions: 0,
             ..calm()
         }));
         firehose.pause_live();
         let notifications = Notifications::new();
-        let rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
+        let rig = Rig::with_setup_wakes_atlas(setup, firehose, Some(&notifications), atlas);
         let mut fixture = Self {
             rig,
             notifications,
@@ -207,9 +233,30 @@ impl TimelineRig {
         let mut all = self.journals.0.lock().expect("journals");
         let journal = all.get_mut("fixture").expect("root journal");
         journal.events.extend(events.iter().cloned());
+        let signals: Vec<_> = events
+            .into_iter()
+            .map(|event| Signal::Event(Box::new(event)))
+            .collect();
         journal
             .followers
-            .retain(|sent| sent.send(events.clone()).is_ok());
+            .retain(|sent| sent.send(signals.clone()).is_ok());
+    }
+
+    pub fn reset(&self, text: &str) {
+        let events = parse(text);
+        let mut all = self.journals.0.lock().expect("journals");
+        let journal = all.get_mut("fixture").expect("root journal");
+        journal.events.clone_from(&events);
+        let mut signals = vec![Signal::Reset];
+        signals.extend(
+            events
+                .into_iter()
+                .map(|event| Signal::Event(Box::new(event))),
+        );
+        signals.push(live());
+        journal
+            .followers
+            .retain(|sent| sent.send(signals.clone()).is_ok());
     }
 
     pub fn retired(&mut self, what: &str, mut done: impl FnMut(&mut Desk) -> bool) {

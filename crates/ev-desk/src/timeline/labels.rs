@@ -1,17 +1,14 @@
-//! The Timeline's words as glyph chunks: span labels, tick labels, break
-//! captions and the header's range. A chunk is built once for a text and
-//! a style, off the UI thread, by a worker the view starts with its first
-//! ask, and kept by the text: a pan moves a chunk by its slot and builds
-//! nothing, and a frame over words already built allocates nothing.
+//! The Timeline's span, axis and range glyph chunks. One runtime owner
+//! keeps one cancellable blocking job and the latest complete visible set.
+//! A weak coalesced hint carries no glyph payload through the Inbox.
 //!
-//! A text not built yet is asked for and drawn from the frame its answer
-//! arrives (the window's mail). Answers carry the epoch they were asked
-//! at; clearing the cache (a scale change, the cap, an atlas that started
-//! over) starts a new epoch, and an older answer is dropped. The cache
-//! holds at most [`CAP`] texts and starts over past it.
+//! Admission precedes cache eviction, with at most [`CAP`] current keys.
+//! Cache hits and pending entries reuse their Arc keys. Available glyphs
+//! cannot advance the clock until the exact current set actually painted.
+//! Hide closes posting immediately; its receipt follows the actual join.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_draw::arena::Arena;
 use ev_draw::atlas::Atlas;
@@ -20,14 +17,24 @@ use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Scale, Size};
 use ev_draw::text::{Lines, Shaper, TextStyle, shape};
 use ev_host::Waker;
-use ev_live::SessionKey;
+use ev_live::Hub;
 use rustc_hash::FxHashMap;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::text::run;
 use crate::theme::{Styles, role};
-use crate::wiring::{Inbox, Mail};
+use crate::wiring::Inbox;
 
-/// The most texts the cache keeps before it starts over.
+mod owner;
+#[cfg(feature = "probe")]
+pub(crate) mod probe;
+mod protocol;
+pub use owner::Hint;
+use owner::{Answer, Intent, Shared, Words};
+use protocol::{Admission, Exclusions, Identity, Readiness, Stable};
+
+/// the most texts admitted for one paint and retained in the cache.
 pub const CAP: usize = 4096;
 
 /// How a text is drawn.
@@ -67,39 +74,7 @@ pub struct Label {
     pub size: Size,
 }
 
-/// The texts the worker built, for the view of `session`, at `epoch`.
-pub struct Built {
-    pub session: SessionKey,
-    pub epoch: u64,
-    pub labels: Vec<(Box<str>, Label)>,
-}
-
-impl std::fmt::Debug for Built {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Built")
-            .field("session", &self.session)
-            .field("epoch", &self.epoch)
-            .field("labels", &self.labels.len())
-            .finish()
-    }
-}
-
-/// Two answers are the same when they carry the same texts for the same
-/// view and epoch.
-impl PartialEq for Built {
-    fn eq(&self, other: &Self) -> bool {
-        self.session == other.session
-            && self.epoch == other.epoch
-            && self.labels.len() == other.labels.len()
-            && self
-                .labels
-                .iter()
-                .zip(&other.labels)
-                .all(|(a, b)| a.0 == b.0)
-    }
-}
-
-/// What the worker needs.
+/// only draw resources and the posting endpoint, never a Hub or view owner.
 struct Kit {
     shaper: Arc<dyn Shaper>,
     atlas: Atlas,
@@ -107,72 +82,124 @@ struct Kit {
     looks: [TextStyle; 3],
     inbox: Arc<Inbox>,
     waker: Waker,
-    session: SessionKey,
 }
 
-/// What the view asks of its worker.
-struct Job {
-    epoch: u64,
-    scale: f32,
-    keys: Vec<Box<str>>,
+/// scalar Chart state; comparing it never reads session history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChartBasis {
+    pub generation: u64,
+    pub from: u64,
+    pub to: u64,
+    pub scroll: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
-/// The cache of a view's words and the line to its worker.
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(0);
+
+/// the adopted cache, complete current key set and owned service controller.
 pub struct Labels {
-    map: FxHashMap<Box<str>, Option<Label>>,
-    /// The key being looked up: the look's tag, then the text.
+    map: FxHashMap<Arc<str>, Option<Label>>,
     key: String,
-    asked: Vec<Box<str>>,
-    jobs: Option<Sender<Job>>,
-    kit: Option<Kit>,
+    admission: Admission,
+    readiness: Readiness,
+    shared: Arc<Shared>,
+    asked: watch::Sender<Intent>,
     atlas: Atlas,
+    atlas_epoch: u64,
     scale: f32,
-    epoch: u64,
-    /// How many texts were asked for and how many arrived: a test's
-    /// barrier and a pose's wait.
+    owner: u64,
+    ownership: u64,
+    cache_epoch: u64,
+    active: bool,
+    basis: Option<ChartBasis>,
+    presentation: u64,
+    now: i64,
+    sent: Option<Identity>,
+    ticket: u64,
+    exclusions: Exclusions,
+    flushed: bool,
+    failed: bool,
     pub(crate) counts: (u64, u64),
 }
 
+impl Drop for Labels {
+    fn drop(&mut self) {
+        self.shared.admit(false, None);
+        self.shared.cancel.cancel();
+        self.shared.tasks.close();
+    }
+}
+
 impl Labels {
-    pub fn new(
-        cx: &ev_ui::Context,
-        styles: &Styles,
-        session: SessionKey,
-        inbox: Arc<Inbox>,
-    ) -> Self {
+    pub fn new(hub: &Hub, cx: &ev_ui::Context, styles: &Styles, inbox: Arc<Inbox>) -> Self {
         let tone = |style: TextStyle, slot: u8| TextStyle {
             paint: Paint::indexed(slot),
             ..style
         };
+        let kit = Kit {
+            shaper: Arc::clone(&cx.shaper),
+            atlas: cx.atlas.clone(),
+            arena: cx.arena.clone(),
+            looks: [
+                tone(styles.caption, role::TEXT_2),
+                tone(styles.caption, role::TEXT_3),
+                tone(styles.label, role::TEXT_2),
+            ],
+            inbox,
+            waker: cx.waker.clone(),
+        };
+        let shared = Shared::new();
+        let worker = Arc::clone(&shared);
+        let tasks = shared.tasks.clone();
+        let (asked, received) = watch::channel(Intent::inactive(0));
+        // the factory creates the whole-future witness synchronously, before
+        // Drop can close/wait for the private tracker. it retains no Hub.
+        hub.spawn_owned(move |root| {
+            worker.root(root.clone());
+            tasks.track_future(owner::run(kit, worker, received, root))
+        });
         Self {
             map: FxHashMap::default(),
             key: String::with_capacity(128),
-            asked: Vec::new(),
-            jobs: None,
-            kit: Some(Kit {
-                shaper: Arc::clone(&cx.shaper),
-                atlas: cx.atlas.clone(),
-                arena: cx.arena.clone(),
-                looks: [
-                    tone(styles.caption, role::TEXT_2),
-                    tone(styles.caption, role::TEXT_3),
-                    tone(styles.label, role::TEXT_2),
-                ],
-                inbox,
-                waker: cx.waker.clone(),
-                session,
-            }),
+            admission: Admission::new(CAP),
+            readiness: Readiness::default(),
+            shared,
+            asked,
             atlas: cx.atlas.clone(),
+            atlas_epoch: cx.atlas.epoch(),
             scale: cx.scale,
-            epoch: 0,
+            owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
+            ownership: 0,
+            cache_epoch: 0,
+            active: false,
+            basis: None,
+            presentation: 0,
+            now: 0,
+            sent: None,
+            ticket: 0,
+            exclusions: Exclusions::default(),
+            flushed: false,
+            failed: false,
             counts: (0, 0),
         }
     }
 
-    /// Draws at device scale `scale` from now on: what was built for
-    /// another is dropped.
+    pub fn set_active(&mut self, active: bool) {
+        if self.active != active {
+            self.active = active;
+            self.ownership += 1;
+            self.readiness.invalidate();
+            self.flushed = false;
+            self.sent = None;
+            self.shared.admit(active, None);
+            self.asked
+                .send_replace(Intent::waiting(self.ownership, active));
+        }
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
-        if (scale - self.scale).abs() > f32::EPSILON {
+        if scale.to_bits() != self.scale.to_bits() {
             self.scale = scale;
             self.clear();
         }
@@ -180,122 +207,336 @@ impl Labels {
 
     fn clear(&mut self) {
         self.map.clear();
-        self.asked.clear();
-        self.epoch += 1;
+        self.cache_epoch += 1;
+        self.sent = None;
+        self.flushed = false;
+        self.failed = false;
+        self.readiness.invalidate();
+        self.shared.admit(self.active, None);
+        self.asked
+            .send_replace(Intent::waiting(self.ownership, self.active));
     }
 
-    /// The built `text` in `look`, or none yet: a text not asked for is
-    /// asked for, and sent with the others at [`Labels::flush`].
+    fn refresh_atlas(&mut self) {
+        let actual = self.atlas.epoch();
+        if self.atlas_epoch != actual {
+            self.atlas_epoch = actual;
+            self.clear();
+        }
+    }
+
+    fn stable(&self) -> Stable {
+        Stable {
+            owner: self.owner,
+            ownership: self.ownership,
+            cache: self.cache_epoch,
+            scale: self.scale.to_bits(),
+            atlas: self.atlas_epoch,
+            presentation: self.presentation,
+            as_of: self.now,
+        }
+    }
+
+    /// declaration observes time; only an earlier completed ready paint
+    /// grants permission to admit it. A Ready mail receipt cannot grant it.
+    pub fn prepare_clock(&mut self, basis: ChartBasis, observed: i64, running: bool) -> i64 {
+        self.refresh_atlas();
+        self.drain();
+        self.set_basis(basis);
+        if self.now == 0 || (running && observed > self.now && self.settled()) {
+            #[cfg(feature = "probe")]
+            if self.now != 0 {
+                self.shared.probe.update(|work| work.clock_admissions += 1);
+            }
+            self.now = observed;
+            self.readiness.unpainted();
+        }
+        self.now
+    }
+
+    pub fn set_basis(&mut self, basis: ChartBasis) {
+        if self.basis != Some(basis) {
+            self.basis = Some(basis);
+            self.presentation += 1;
+            self.readiness.unpainted();
+        }
+    }
+
+    fn drain(&mut self) {
+        let Some(answer) = self.shared.take() else {
+            return;
+        };
+        match answer {
+            Answer::Built(identity, labels) => {
+                debug_assert_eq!(Some(identity), self.sent);
+                for (key, label) in labels {
+                    if let Some(slot) = self.map.get_mut(&key) {
+                        *slot = Some(label);
+                        self.counts.1 += 1;
+                    }
+                }
+                if self.usable() {
+                    self.readiness
+                        .ready(self.stable(), identity.ticket, self.exclusions);
+                }
+            }
+            Answer::AtlasChanged(_) => self.refresh_atlas(),
+            Answer::Failed(_) => {
+                self.failed = true;
+                #[cfg(feature = "probe")]
+                self.shared.probe.update(|work| work.failed = true);
+            }
+        }
+    }
+
+    pub fn begin_paint(&mut self) {
+        self.refresh_atlas();
+        self.admission.begin();
+        self.readiness.begin(self.stable());
+        #[cfg(feature = "probe")]
+        self.shared.probe.update(|work| work.range.clear());
+    }
+
+    pub fn paint_position(&mut self, from: f64, to: f64, scroll: f32) {
+        if let Some(basis) = self.basis {
+            self.set_basis(ChartBasis {
+                from: from.to_bits(),
+                to: to.to_bits(),
+                scroll: scroll.to_bits(),
+                ..basis
+            });
+        }
+    }
+
+    pub fn abort_paint(&mut self) {
+        self.readiness.unpainted();
+    }
+
+    /// record hits and pending entries alike, reusing their existing Arc key.
     pub fn get(&mut self, look: Look, text: &str) -> Option<&Label> {
         self.key.clear();
         self.key.push(look.tag());
         self.key.push_str(text);
-        let stale = match self.map.get(self.key.as_str()) {
-            Some(Some(label)) => label.chunk.is_stale(&self.atlas),
-            Some(None) => return None,
-            None => true,
-        };
-        if stale {
-            if self.map.len() >= CAP {
-                self.clear();
-            }
-            let key: Box<str> = self.key.as_str().into();
-            self.map.insert(key.clone(), None);
-            self.asked.push(key);
-            self.counts.0 += 1;
-            return None;
-        }
-        self.map.get(self.key.as_str()).and_then(Option::as_ref)
+        let entry = self.map.get_key_value(self.key.as_str());
+        let usable = entry
+            .and_then(|(_, label)| label.as_ref())
+            .is_some_and(|label| !label.chunk.is_stale(&self.atlas));
+        self.admission
+            .record(look, &self.key, entry.map(|(key, _)| key), usable);
+        usable
+            .then(|| self.map.get(self.key.as_str()).and_then(Option::as_ref))
+            .flatten()
     }
 
-    /// Whether every text asked for has arrived.
+    fn usable(&self) -> bool {
+        self.atlas.epoch() == self.atlas_epoch
+            && self.admission.keys().iter().all(|key| {
+                self.map
+                    .get(key)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|label| !label.chunk.is_stale(&self.atlas))
+            })
+    }
+
     pub fn settled(&self) -> bool {
-        self.asked.is_empty() && self.map.values().all(Option::is_some)
+        self.active
+            && self.flushed
+            && !self.failed
+            && self.atlas.epoch() == self.atlas_epoch
+            && self
+                .readiness
+                .settled(self.stable(), self.ticket, self.exclusions)
     }
 
-    /// Sends what this frame asked for to the worker, starting it first.
+    /// finalize complete admission before cache insertion or eviction. The
+    /// finally admitted keys, rather than historical None entries, own readiness.
     pub fn flush(&mut self) {
-        if self.asked.is_empty() {
-            return;
-        }
-        if self.jobs.is_none()
-            && let Some(kit) = self.kit.take()
-        {
-            let (tx, rx) = channel();
-            let spawned = std::thread::Builder::new()
-                .name("timeline-labels".into())
-                .spawn(move || work(&kit, &rx));
-            if spawned.is_ok() {
-                self.jobs = Some(tx);
+        self.refresh_atlas();
+        let flushed = self.admission.finish();
+        self.ticket = flushed.ticket;
+        self.exclusions = flushed.exclusions;
+        let identity = self.stable().glyphs(self.ticket);
+        if self.active && (flushed.changed || self.sent != Some(identity)) {
+            self.map
+                .retain(|key, label| label.is_some() || self.admission.contains(key));
+            let additions = self
+                .admission
+                .keys()
+                .iter()
+                .filter(|key| !self.map.contains_key(*key))
+                .count();
+            if self.map.len() + additions > CAP {
+                self.map.retain(|key, _| self.admission.contains(key));
             }
+            for key in self.admission.keys() {
+                let slot = self.map.entry(Arc::clone(key)).or_default();
+                if slot
+                    .as_ref()
+                    .is_some_and(|label| label.chunk.is_stale(&self.atlas))
+                {
+                    *slot = None;
+                }
+            }
+            let words = (!self.usable()).then(|| {
+                let missing: Arc<[Arc<str>]> = self
+                    .admission
+                    .keys()
+                    .iter()
+                    .filter(|key| self.map.get(*key).is_some_and(Option::is_none))
+                    .cloned()
+                    .collect();
+                self.counts.0 += missing.len() as u64;
+                Words {
+                    keys: self.admission.shared_keys(),
+                    missing,
+                }
+            });
+            self.shared.admit(true, Some(identity));
+            self.sent = Some(identity);
+            self.failed = false;
+            self.asked.send_replace(Intent {
+                epoch: self.ownership,
+                active: true,
+                identity: Some(identity),
+                words,
+            });
         }
-        let Some(jobs) = &self.jobs else { return };
-        let job = Job {
-            epoch: self.epoch,
-            scale: self.scale,
-            keys: std::mem::take(&mut self.asked),
-        };
-        // a worker that is gone answers nothing: the texts stay asked
-        let _ = jobs.send(job);
+        self.flushed = true;
+        if flushed.usable && self.usable() {
+            self.readiness
+                .ready(self.stable(), self.ticket, self.exclusions);
+        }
+        self.readiness.finish(self.stable(), flushed);
+        #[cfg(feature = "probe")]
+        self.shared.probe.update(|work| {
+            work.admitted = self.admission.keys().len();
+            work.excluded_keys = flushed.exclusions.tracked_keys;
+            work.overflow_occurrences = flushed.exclusions.overflow_occurrences;
+            work.painted_ticket = self.settled().then_some(self.ticket);
+            work.painted_as_of = self.now;
+            work.painted_window = work
+                .painted_ticket
+                .and(self.basis.map(|basis| (basis.from, basis.to, basis.scroll)));
+            work.range.ticket = self.ticket;
+            work.failed = self.failed;
+        });
     }
 
-    /// Takes what the worker built; an answer of an older epoch is
-    /// dropped.
-    pub fn adopt(&mut self, built: Arc<Built>) {
-        if built.epoch != self.epoch {
-            return;
-        }
-        // the mail is the answer's only holder
-        let Ok(built) = Arc::try_unwrap(built) else {
-            return;
-        };
-        for (key, label) in built.labels {
-            self.counts.1 += 1;
-            if let Some(slot) = self.map.get_mut(&key) {
-                *slot = Some(label);
-            }
-        }
+    #[cfg(feature = "probe")]
+    pub fn range_painted(&self, words: &str) {
+        self.shared
+            .probe
+            .update(|work| work.range.record(words, self.now));
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn clock_deadline(&self) {
+        self.shared.probe.update(|work| work.clock_deadlines += 1);
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn probe(&self) -> probe::LabelsProbe {
+        probe::LabelsProbe(Arc::clone(&self.shared))
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn ownership(&self) -> u64 {
+        self.ownership
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn set_witness(&self) -> (u64, std::sync::Weak<[Arc<str>]>) {
+        (self.ticket, self.admission.witness())
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 }
 
-/// The worker: builds each text it is asked for until the view goes.
-fn work(kit: &Kit, jobs: &Receiver<Job>) {
+#[cfg(test)]
+mod cache_tests;
+
+fn build(
+    kit: &Kit,
+    intent: &Intent,
+    stop: &CancellationToken,
+    root: &CancellationToken,
+    #[cfg(feature = "probe")] service: &Shared,
+) -> Option<Answer> {
+    let identity = intent.identity.expect("active glyph request");
+    let words = intent.words.as_ref().expect("a missing-key job");
+    debug_assert!(words.keys.len() <= CAP && words.missing.len() <= words.keys.len());
     let mut builder = ChunkBuilder::new();
-    while let Ok(job) = jobs.recv() {
-        let mut labels = Vec::with_capacity(job.keys.len());
-        for key in job.keys {
-            let mut chars = key.chars();
-            let Some(look) = chars.next().and_then(Look::of) else {
-                continue;
-            };
-            let text = chars.as_str();
-            let style = kit.looks[match look {
-                Look::Span => 0,
-                Look::Faint => 1,
-                Look::Range => 2,
-            }];
-            let shaped = Arc::new(shape(&*kit.shaper, text, &[run(text, style)]));
-            let mut lines = Lines::default();
-            shaped.wrap(None, &mut lines);
-            let size = lines.size;
-            builder.text(
-                Point::default(),
-                &shaped,
-                &Arc::new(lines),
-                &*kit.shaper,
-                &kit.atlas,
-                Scale(job.scale),
-            );
-            let chunk = builder.finish(size, &kit.arena);
-            labels.push((key, Label { chunk, size }));
-        }
-        kit.inbox.push(
-            Mail::TimelineLabels(Arc::new(Built {
-                session: kit.session.clone(),
-                epoch: job.epoch,
-                labels,
-            })),
-            &kit.waker,
-        );
+    let mut labels = Vec::with_capacity(words.missing.len());
+    if kit.atlas.epoch() != identity.atlas {
+        return Some(Answer::AtlasChanged(identity));
     }
+    for key in &*words.missing {
+        if stop.is_cancelled() || root.is_cancelled() {
+            break;
+        }
+        let mut chars = key.chars();
+        let Some(look) = chars.next().and_then(Look::of) else {
+            continue;
+        };
+        #[cfg(feature = "probe")]
+        {
+            service
+                .probe
+                .section(probe::Phase::BeforeShape, Some(look), stop, root);
+            service
+                .probe
+                .section(probe::Phase::Native, Some(look), stop, root);
+        }
+        if stop.is_cancelled() || root.is_cancelled() {
+            break;
+        }
+        let text = chars.as_str();
+        let style = kit.looks[match look {
+            Look::Span => 0,
+            Look::Faint => 1,
+            Look::Range => 2,
+        }];
+        let shaped = Arc::new(shape(&*kit.shaper, text, &[run(text, style)]));
+        let mut lines = Lines::default();
+        shaped.wrap(None, &mut lines);
+        let size = lines.size;
+        if stop.is_cancelled() || root.is_cancelled() {
+            break;
+        }
+        builder.text(
+            Point::default(),
+            &shaped,
+            &Arc::new(lines),
+            &*kit.shaper,
+            &kit.atlas,
+            Scale(f32::from_bits(identity.scale)),
+        );
+        let chunk = builder.finish(size, &kit.arena);
+        labels.push((Arc::clone(key), Label { chunk, size }));
+    }
+    #[cfg(feature = "probe")]
+    service.probe.section(probe::Phase::Built, None, stop, root);
+    if stop.is_cancelled() || root.is_cancelled() {
+        #[cfg(feature = "probe")]
+        service.probe.section(probe::Phase::Drop, None, stop, root);
+        drop(labels);
+        return None;
+    }
+    let same_atlas = kit.atlas.epoch() == identity.atlas
+        && labels.iter().all(|(_, label)| {
+            label
+                .chunk
+                .atlas_epoch()
+                .is_none_or(|epoch| epoch == identity.atlas)
+        });
+    if !same_atlas {
+        drop(labels);
+        return Some(Answer::AtlasChanged(identity));
+    }
+    #[cfg(feature = "probe")]
+    service.probe.section(probe::Phase::Post, None, stop, root);
+    Some(Answer::Built(identity, labels))
 }

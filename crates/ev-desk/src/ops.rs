@@ -641,7 +641,8 @@ impl Desk {
     }
 
     pub(crate) fn handle_mail(&mut self, ui: &mut Ui) {
-        while let Some(mail) = self.inbox.pop() {
+        while self.labels_mail_remaining > 0 {
+            let Some(mail) = self.inbox.pop() else { break };
             match mail {
                 Mail::Request(Request::Activate) => self.bring_forward(),
                 Mail::Request(Request::Settings) => {
@@ -677,7 +678,19 @@ impl Desk {
                 Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
                 Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
-                Mail::TimelineLabels(built) => self.timeline_labels(built),
+                Mail::TimelineLabels(hint) => {
+                    self.labels_mail_remaining -= 1;
+                    let _ = hint.dispatch();
+                    #[cfg(feature = "probe")]
+                    {
+                        self.labels_mail_pumps.frame += 1;
+                        self.labels_mail_pumps.last_frame += 1;
+                        self.labels_mail_pumps.peak_frame = self
+                            .labels_mail_pumps
+                            .peak_frame
+                            .max(self.labels_mail_pumps.last_frame);
+                    }
+                }
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;
@@ -726,6 +739,9 @@ impl Desk {
                     }
                 }
             }
+        }
+        if self.labels_mail_remaining == 0 && self.inbox.waiting() {
+            self.cx.waker.wake();
         }
         self.arm_pending(ui);
     }

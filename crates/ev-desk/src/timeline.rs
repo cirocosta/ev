@@ -30,6 +30,10 @@ mod overview;
 pub(crate) mod paint;
 
 pub(crate) use labels::Labels;
+#[cfg(feature = "probe")]
+pub use labels::probe::{
+    Gate as LabelsGate, LabelsProbe, Phase as LabelsPhase, Work as LabelsWork,
+};
 
 /// The height of a span.
 pub const ROW: f32 = height::INLINE;
@@ -192,7 +196,7 @@ impl TimelineView {
             picked: None,
             brush: None,
             drag_basis: None,
-            labels: Labels::new(cx, styles, session.clone(), inbox),
+            labels: Labels::new(hub, cx, styles, inbox),
             grab: true,
             chart: None,
             axis_row: None,
@@ -252,10 +256,39 @@ impl TimelineView {
             self.watched = on;
             self.watch.slot().watch(on);
             self.watch.set_active(on);
+            self.sync_label_visibility();
             if !on {
                 self.clear_brush();
             }
         }
+    }
+
+    pub(crate) fn sync_label_visibility(&mut self) {
+        // only Chart currently consumes glyph chunks; the unbuilt mode
+        // must not retain its previous Chart job's posting permission.
+        self.labels
+            .set_active(self.watched && self.mode == Mode::Chart);
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn labels_probe(&self) -> LabelsProbe {
+        self.labels.probe()
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn labels_ownership(&self) -> u64 {
+        self.labels.ownership()
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn render_time(&self) -> i64 {
+        self.now
+    }
+
+    /// a weak lifetime witness for the current bounded visible-key descriptor.
+    #[cfg(feature = "probe")]
+    pub fn labels_set_witness(&self) -> (u64, std::sync::Weak<[Arc<str>]>) {
+        self.labels.set_witness()
     }
 
     /// Whether the slot holds a newer layout than the one shown.

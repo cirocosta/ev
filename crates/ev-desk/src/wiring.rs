@@ -162,8 +162,8 @@ pub enum Mail {
     /// The document a file tab's preview asked for: the tab's serial and
     /// the answer, with the preview and the revision it is for.
     MdPreview(u64, Box<crate::md_preview::Answer>),
-    /// Words a Timeline view's worker built as glyph chunks.
-    TimelineLabels(Arc<crate::timeline::labels::Built>),
+    /// A weak hint that a Timeline glyph owner's current answer is available.
+    TimelineLabels(crate::timeline::labels::Hint),
 }
 
 /// Mail for the UI thread, from any thread.
@@ -181,7 +181,41 @@ struct InboxQueue {
     closed: bool,
 }
 
+/// Only the Labels wake pump can consume a hint ahead of the mail frame.
+pub(crate) enum LabelFront {
+    Hint(crate::timeline::labels::Hint),
+    Ordinary,
+    Empty,
+}
+
 impl Inbox {
+    /// Inspect only the front. Ordinary mail stays in its original position.
+    pub(crate) fn pop_front_label(&self) -> LabelFront {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        match queue.mail.front() {
+            Some(Mail::TimelineLabels(_)) => {
+                let Some(Mail::TimelineLabels(hint)) = queue.mail.pop_front() else {
+                    unreachable!("front inspected under the same lock")
+                };
+                if queue.mail.is_empty() {
+                    self.any.store(false, Ordering::Release);
+                }
+                LabelFront::Hint(hint)
+            }
+            Some(_) => LabelFront::Ordinary,
+            None => LabelFront::Empty,
+        }
+    }
+
+    /// A Labels continuation never scans or skips the ordered tail.
+    pub(crate) fn front_is_label(&self) -> Option<bool> {
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue
+            .mail
+            .front()
+            .map(|mail| matches!(mail, Mail::TimelineLabels(_)))
+    }
+
     /// Queues mail and wakes the UI thread.
     pub fn push(&self, mail: Mail, waker: &Waker) {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);

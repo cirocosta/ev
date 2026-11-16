@@ -375,16 +375,17 @@ report-only target. At the shell-identity checkpoint, the fixed
 samples establish neither frame cadence nor cancellation or retirement
 bounds; no budget was raised. The new numeric runtime has not been timed.
 
-A new integration test is a new module of the combined binary:
-`crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
-`desk/main.rs`, in alphabetical order. Only a test that needs its own
-process is a separate target.
+Chart glyphs have one owned blocking job and the latest complete admitted key
+set. Hide closes posting before cancellation; a close receipt follows the join.
+Running time and screenshot readiness require a completed paint of the exact
+current glyph set. Stale hints are consumed before requesting a frame, with
+32-hint limits per wake and per frame. This lifecycle has not been timed.
 
-The window tests are one integration binary, `crates/ev-desk/tests/desk/`,
-with one module per topic (`chrome`, `composer`, `file_save`, and so on).
-A test binary links the whole application, so a binary per file cost
-gigabytes of disk; add a test as a new module file and one `mod` line in
-`desk/main.rs`, in alphabetical order. Run one module or one test:
+The window tests share `crates/ev-desk/tests/desk/main.rs`, with modules
+under `desk/`. Add a topic as `desk/<name>.rs` and one alphabetical
+`mod <name>;` line in `main.rs`. Each binary links the whole application,
+so a binary per topic costs gigabytes. Only tests that need their own
+process use a separate target. Run one module or test:
 
 ```sh
 cargo test -p ev-desk --all-features --test desk composer::

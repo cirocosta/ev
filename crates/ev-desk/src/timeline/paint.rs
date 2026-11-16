@@ -71,11 +71,29 @@ pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
     ev_live::timeline::Axis::reset_lookup_comparisons();
     view.labels.set_scale(cx.scale().0);
     let Some(chart) = view.chart.and_then(|id| cx.rect(id)) else {
+        let size = cx.frame().size();
+        let visible_header = view
+            .range_text
+            .and_then(|id| cx.rect(id))
+            .map(|rect| rect.intersect(Rect::new(0.0, 0.0, size.w, size.h)))
+            .is_some_and(|rect| rect.w > 0.0 && rect.h > 0.0);
+        if view.snapshot().ready && view.snapshot().spans == 0 && !view.stale() && visible_header {
+            // the fresh empty Chart declares a header but needs no owned
+            // glyphs. completing its empty set also cancels old demand.
+            let (from, to) = view.window();
+            view.labels.paint_position(from, to, view.scroll);
+            view.labels.begin_paint();
+            view.labels.flush();
+        } else {
+            view.labels.abort_paint();
+        }
         return;
     };
     view.chart_height = chart.h;
     view.scroll_by(0.0);
     let (from, to) = view.window();
+    view.labels.paint_position(from, to, view.scroll);
+    view.labels.begin_paint();
     let map = Map {
         rect: chart,
         from,
@@ -88,6 +106,15 @@ pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
     brush(view, cx, &map, clip);
     range(view, cx);
     view.labels.flush();
+    if view.snapshot().running && view.snapshot().ready && view.labels.settled() {
+        #[cfg(feature = "probe")]
+        view.labels.clock_deadline();
+        cx.request_frame_at(ev_host::Time::from_nanos(
+            cx.now()
+                .as_nanos()
+                .saturating_add(crate::timeline_ops::TICK_NANOS),
+        ));
+    }
 }
 
 /// The spans of the rows in view.
@@ -416,6 +443,8 @@ fn range(view: &mut TimelineView, cx: &mut PaintCx) {
         let at = Point::new(rect.x, rect.y + (rect.h - label.size.h) / 2.0);
         let slot = cx.frame().slot(Slot::new(at, rect, 1.0));
         cx.frame().draw(&label.chunk, slot);
+        #[cfg(feature = "probe")]
+        view.labels.range_painted(&words);
     }
     view.words = words;
 }
