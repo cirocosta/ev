@@ -1693,6 +1693,20 @@ static SHOTS: [Shot; 241] = [
         NARROW,
     ),
     sized(
+        "351-preview-refused-narrow-light",
+        DETAILED,
+        false,
+        Pose::MdPreview(PreviewPose::Refused),
+        NARROW,
+    ),
+    sized(
+        "352-preview-source-fallback-narrow-dark",
+        DETAILED,
+        true,
+        Pose::MdPreview(PreviewPose::SourceFallback),
+        NARROW,
+    ),
+    sized(
         "305-home-picker-failed-light",
         CALM,
         false,
@@ -1774,20 +1788,6 @@ static SHOTS: [Shot; 241] = [
         CALM,
         false,
         Pose::Home(HomeScene::Empty),
-        NARROW,
-    ),
-    sized(
-        "351-preview-refused-narrow-light",
-        DETAILED,
-        false,
-        Pose::MdPreview(PreviewPose::Refused),
-        NARROW,
-    ),
-    sized(
-        "352-preview-source-fallback-narrow-dark",
-        DETAILED,
-        true,
-        Pose::MdPreview(PreviewPose::SourceFallback),
         NARROW,
     ),
 ];
