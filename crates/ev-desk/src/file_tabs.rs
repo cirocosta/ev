@@ -494,8 +494,13 @@ impl Desk {
                 if *tab.host.phase() == Phase::Ready {
                     if tab.previewing {
                         if let Some(preview) = tab.preview.as_mut() {
-                            preview_out =
-                                crate::md_preview_ops::page(ui, &styles, marks, preview, focus);
+                            preview_out = crate::md_preview_ops::page(
+                                ui,
+                                &styles,
+                                (marks, float),
+                                preview,
+                                focus,
+                            );
                         }
                         return;
                     }
@@ -543,7 +548,7 @@ impl Desk {
         if let Some(on) = toggle {
             self.set_file_preview(serial, Some(on));
         }
-        self.file_preview_out(serial, preview_out);
+        self.file_preview_out(serial, &preview_out);
     }
 
     /// Keeps the state of the file tabs that are not on screen.

@@ -29,10 +29,13 @@ use crate::wiring::Mail;
 const PAN_STEP: f32 = 240.0;
 
 /// What the reader did in the preview's page this frame.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct PageOut {
     /// Edit was pressed on a refusal.
     pub edit: bool,
+    /// A link that responds was clicked: a web or mail link, or a heading
+    /// of the document.
+    pub link: Option<Arc<str>>,
 }
 
 /// The header row of a Markdown file tab: "Edit | Preview" at its right.
@@ -70,7 +73,7 @@ pub(crate) fn head(ui: &mut Ui, styles: &Styles, previewing: bool) -> Option<boo
 pub(crate) fn page(
     ui: &mut Ui,
     styles: &Styles,
-    marks: &mut Vec<Mark>,
+    (marks, float): (&mut Vec<Mark>, &mut crate::icons::FloatMarks),
     preview: &mut MdPreview,
     focus: bool,
 ) -> PageOut {
@@ -107,16 +110,42 @@ pub(crate) fn page(
         });
         return out;
     }
+    preview.frame_search(ui);
     ui.spacer(Sizing::GROW, Sizing::Fixed(TOP));
     if focus {
         ui.focus(Id::new("md-preview"));
     }
-    let response = preview.view.declare(ui);
+    let area = ui.rect(Id::new("md-preview-area"));
+    let mut response = None;
+    ui.container(Id::new("md-preview-area"), &Style::column().grow(), |ui| {
+        response = Some(preview.view.declare(ui));
+    });
+    // Cmd-F's bar floats over the preview's top, as over the feed
+    if let (Some(area), Some(search)) = (area, preview.search()) {
+        let bar = crate::chrome::search::bar(ui, styles, search, float, area);
+        if bar.changed {
+            preview.search_changed();
+        }
+        if bar.previous || bar.next {
+            preview.search_step(bar.next, ui);
+        }
+        if bar.close {
+            preview.leave_search(ui);
+            ui.focus(Id::new("md-preview"));
+        }
+        if bar != crate::chrome::search::Outcome::default() {
+            ui.request_frame();
+        }
+    }
+    let Some(response) = response else {
+        return out;
+    };
     if let Some(click) = response.click
         && let Some(hit) = click.hit.hit.and_then(Hit::decode)
     {
         let index = click.hit.index;
         match hit {
+            Hit::Link(span) => out.link = preview.link_at(index, span as usize),
             Hit::Source => preview.toggle_source(index),
             Hit::Pan(right) => preview.pan(index, if right { PAN_STEP } else { -PAN_STEP }),
             _ => {}
@@ -228,9 +257,25 @@ impl Desk {
     }
 
     /// Carries out what the reader did in a preview's page.
-    pub(crate) fn file_preview_out(&mut self, serial: u64, out: PageOut) {
+    pub(crate) fn file_preview_out(&mut self, serial: u64, out: &PageOut) {
         if out.edit {
             self.set_file_preview(serial, Some(false));
+        }
+        // only the links a preview leaves live reach here: a heading of
+        // the document, or a web or mail destination for the system
+        if let Some(link) = &out.link {
+            if link.starts_with('#') {
+                if let Some(preview) = self
+                    .views
+                    .file_mut(serial)
+                    .and_then(|tab| tab.preview.as_deref_mut())
+                {
+                    preview.go_to_anchor(link);
+                }
+            } else if ev_live::row::document::responds(link) {
+                (self.opener)(link);
+            }
+            self.again = true;
         }
     }
 
@@ -261,6 +306,26 @@ impl Desk {
     /// that asserts what an answer did not change.
     pub fn md_previews_consumed(&self) -> u64 {
         self.md_previews_consumed
+    }
+
+    /// Cmd-F with a preview on screen: its rows' search, in the feed's
+    /// bar. Returns whether a preview took it.
+    pub(crate) fn start_preview_search(&mut self) -> bool {
+        if self.covered() {
+            return false;
+        }
+        let waker = self.cx.waker.clone();
+        let Some(preview) = self.shown_preview_mut() else {
+            return false;
+        };
+        preview.start_search(&waker);
+        self.again = true;
+        true
+    }
+
+    /// Whether the preview on screen has a finished scan to take.
+    pub(crate) fn preview_search_ready(&self) -> bool {
+        !self.covered() && self.shown_preview().is_some_and(MdPreview::search_ready)
     }
 
     /// Whether the preview on screen has rows in view that wait for the

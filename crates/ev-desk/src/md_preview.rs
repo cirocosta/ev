@@ -33,6 +33,7 @@ use ev_ui::{Context, FrameRequest, Id, SurfaceView};
 
 use crate::feed::FeedPrepare;
 use crate::feed::model::{FeedList, FeedRow, Folds};
+use crate::feed::search::{Back, Look, QUERY_LIMIT, Search};
 use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, Type, role, space};
@@ -388,6 +389,8 @@ pub struct MdPreview {
     want_line: Option<u32>,
     /// The key its rows' pictures are noted under.
     pub(crate) key: SessionKey,
+    /// Cmd-F's search over its rows, while the find bar shows.
+    search: Option<Search>,
     /// The window's gate, which a derivation waits on.
     #[cfg(feature = "probe")]
     pub(crate) gate: Gate,
@@ -428,6 +431,7 @@ impl MdPreview {
             failed: None,
             want_line: Some(line),
             key,
+            search: None,
             #[cfg(feature = "probe")]
             gate: Gate::default(),
         }
@@ -590,6 +594,37 @@ impl MdPreview {
         }
     }
 
+    /// The destination of the link at span `span` of the piece at
+    /// `index`, when it has one (the derivation left only the links that
+    /// respond).
+    pub fn link_at(&self, index: usize, span: usize) -> Option<Arc<str>> {
+        let row = self.list.feed().rows().get(self.list.feed_index(index)?)?;
+        let ev_live::RowBody::Text(block) = &*row.body else {
+            return None;
+        };
+        block.spans.get(span)?.link.clone()
+    }
+
+    /// Scrolls the heading a link's fragment names (`#install`) to the
+    /// top; `#` alone is the top of the document. A fragment no heading
+    /// has does nothing. Returns whether it scrolled.
+    pub fn go_to_anchor(&mut self, link: &str) -> bool {
+        let doc = Arc::clone(self.document());
+        let Some(at) = doc.anchor(link) else {
+            return false;
+        };
+        let surface = self.view.surface_mut();
+        if at == 0 {
+            surface.scroll_to_top();
+        } else {
+            surface.scroll_to(Anchor::Row {
+                id: doc.ids[at],
+                offset: 0.0,
+            });
+        }
+        true
+    }
+
     /// Switches the diagram of the piece at `index` between its drawing
     /// and its source.
     pub(crate) fn toggle_source(&mut self, index: usize) {
@@ -674,15 +709,23 @@ impl MdPreview {
     /// prepared again.
     fn refresh(&mut self, feed: FeedList, indices: &[usize]) {
         self.list = PreviewList::new(Arc::clone(self.list.document()), feed);
-        let mut changes: Vec<Change> = indices
-            .iter()
-            .map(|&at| Change {
-                old: at..at + 1,
-                new: at..at + 1,
-            })
-            .collect();
-        changes.sort_by_key(|c| c.old.start);
-        changes.dedup();
+        let mut sorted = indices.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        // runs of neighbours make one change each
+        let mut changes: Vec<Change> = Vec::new();
+        for at in sorted {
+            match changes.last_mut() {
+                Some(last) if last.old.end == at => {
+                    last.old.end = at + 1;
+                    last.new.end = at + 1;
+                }
+                _ => changes.push(Change {
+                    old: at..at + 1,
+                    new: at..at + 1,
+                }),
+            }
+        }
         self.view
             .surface_mut()
             .set_rows(self.list.clone(), &changes);
@@ -700,6 +743,131 @@ impl MdPreview {
             Some(_) if self.document().is_empty() => Some(EMPTY),
             Some(_) => None,
         }
+    }
+
+    /// Begins a search of the rows (Cmd-F), or selects the query of the
+    /// one that shows. The find bar is the feed's, over the preview.
+    pub fn start_search(&mut self, waker: &ev_host::Waker) {
+        if let Some(search) = &mut self.search {
+            search.refocus();
+            return;
+        }
+        let anchor = self.view.surface().anchor();
+        // the bar closes back to the preview itself, not through `Back`
+        self.search = Some(Search::new(waker.clone(), anchor, Back::Composer));
+        self.view
+            .surface_mut()
+            .set_reveal_inset(crate::chrome::search::REVEAL_INSET);
+    }
+
+    /// The search, while the find bar shows.
+    pub fn search(&mut self) -> Option<&mut Search> {
+        self.search.as_mut()
+    }
+
+    /// Whether a finished scan waits for the next frame.
+    pub fn search_ready(&self) -> bool {
+        self.search.as_ref().is_some_and(Search::ready)
+    }
+
+    /// The query changed: scan the rows for it (cut at 4 KiB).
+    pub(crate) fn search_changed(&mut self) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        if search.field.text().len() > QUERY_LIMIT {
+            let text = search.field.text();
+            let mut end = QUERY_LIMIT;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let cut = text[..end].to_owned();
+            search.field.set_text(&cut);
+        }
+        let query = search.field.text().to_owned();
+        search.start(self.list.feed().rows().clone(), &query);
+        self.show_look();
+    }
+
+    /// Takes a finished scan's matches, and goes to the first one from
+    /// the reader's place; scans again when the text moved under them.
+    pub(crate) fn frame_search(&mut self, cx: &mut impl FrameRequest) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        if search.poll().is_some() {
+            let jump = search.take_jump();
+            self.show_look();
+            cx.request_frame();
+            let top = self.view.layout().map_or(0, |l| l.rows_in_view.start);
+            if jump
+                && let Some(search) = &mut self.search
+                && let Some(first) = search.set().first_from(top).or(Some(0))
+                && let Some(found) = search.go_to(first).cloned()
+            {
+                self.show_look();
+                SurfaceView::reveal(&mut self.view, cx, found.row);
+            }
+        }
+        if let Some(search) = &mut self.search
+            && search.is_stale()
+            && !search.scanning()
+        {
+            let query = search.query().to_owned();
+            search.start(self.list.feed().rows().clone(), &query);
+        }
+    }
+
+    /// Moves to the next or the previous match and shows it.
+    pub(crate) fn search_step(&mut self, forward: bool, cx: &mut impl FrameRequest) {
+        let Some(found) = self.search.as_mut().and_then(|s| s.step(forward).cloned()) else {
+            return;
+        };
+        self.show_look();
+        SurfaceView::reveal(&mut self.view, cx, found.row);
+        cx.request_frame();
+    }
+
+    /// Closes the search: the matches stop painting; with no current
+    /// match the view goes back to where it was.
+    pub(crate) fn leave_search(&mut self, cx: &mut impl FrameRequest) {
+        let Some(search) = self.search.take() else {
+            return;
+        };
+        self.view.surface_mut().set_reveal_inset(0.0);
+        let back = search.current().is_none().then(|| search.saved());
+        let feed = self.list.feed().with_look(None);
+        let near = self.near();
+        self.refresh(feed, &near);
+        if let Some(saved) = back {
+            self.view.scroll_to(cx, saved);
+        }
+    }
+
+    /// The matches as the rows paint them, and the rows near the view
+    /// prepared again with them.
+    fn show_look(&mut self) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let look = Look {
+            set: Arc::clone(search.set()),
+            current: search.current(),
+        };
+        let feed = self.list.feed().with_look(Some(look));
+        let near = self.near();
+        self.refresh(feed, &near);
+    }
+
+    /// The pieces within 400 of the view: what a new set of matches
+    /// prepares again (the rest read it when they are prepared).
+    fn near(&self) -> Vec<usize> {
+        const WINDOW: usize = 400;
+        let len = self.list.len();
+        let view = self.view.layout().map_or(0..0, |l| l.rows_in_view.clone());
+        let from = view.start.saturating_sub(WINDOW);
+        let to = (view.end + WINDOW).min(len);
+        (from..to).collect()
     }
 
     /// Scrolls by `dy` points, for a test or a perf case.

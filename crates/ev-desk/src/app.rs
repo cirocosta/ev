@@ -1626,6 +1626,7 @@ impl App for Desk {
         note(self.file_wants_frame(), "file");
         note(self.views.terms_want_frame(), "terminal");
         note(self.changes_want_frame(), "changes");
+        note(self.preview_search_ready(), "preview-search");
         note(self.draft_wants_frame(), "draft");
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
