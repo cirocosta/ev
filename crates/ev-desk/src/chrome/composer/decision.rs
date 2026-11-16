@@ -103,6 +103,7 @@ pub(crate) struct Note {
     controller: Option<String>,
     status: Option<&'static str>,
     text: String,
+    shared: Option<Arc<str>>,
 }
 
 impl Note {
@@ -110,7 +111,7 @@ impl Note {
         &mut self,
         controller: Option<&str>,
         status: Option<&'static str>,
-    ) -> Option<&str> {
+    ) -> Option<Arc<str>> {
         if self.controller.as_deref() != controller || self.status != status {
             if self.controller.as_deref() != controller {
                 self.controller = controller.map(str::to_owned);
@@ -130,8 +131,9 @@ impl Note {
                 }
                 self.text.push_str(status);
             }
+            self.shared = (!self.text.is_empty()).then(|| Arc::from(self.text.as_str()));
         }
-        (!self.text.is_empty()).then_some(self.text.as_str())
+        self.shared.clone()
     }
 }
 
@@ -292,6 +294,12 @@ impl Composer {
             }
         }
         self.deciding = Some(pending);
+    }
+
+    pub(crate) fn decision_row(&self) -> Option<RowId> {
+        self.deciding
+            .as_ref()
+            .and_then(|p| p.target.as_ref().map(|t| t.row))
     }
 
     pub(crate) fn decision_note(&self) -> Option<&'static str> {

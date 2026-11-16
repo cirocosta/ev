@@ -27,7 +27,6 @@ use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::theme::{MONO_LINE, slots};
 
-const PAD: f32 = crate::theme::space::S12;
 /// The height of an approval's line, settled or waiting: one label line.
 const LINE: f32 = LABEL;
 /// The space between the lines of a card.
@@ -49,7 +48,7 @@ const BUTTONS_APART: f32 = 8.0;
 const BUTTON_PAD: f32 = crate::theme::space::S12;
 
 pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
-    if a.decision != Decision::Pending {
+    if a.decision != Decision::Pending || !row.can_answer() {
         return LINE;
     }
     let (text, hidden) = asked(a, row.open());
@@ -59,23 +58,54 @@ pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
     } else {
         0.0
     };
-    LINE + STEP + lines * MONO_LINE + link + BUTTONS_GAP + BUTTON
+    let note = row.note().map_or(0.0, |note| {
+        let inline = format!("Approve Deny {}", note.replace('\n', " "));
+        if lines_guess(&inline, width - INDENT - 4.0 * BUTTON_PAD, 7.2) > 1.0 {
+            STEP + lines_guess(note, width - INDENT, 7.2) * LABEL
+        } else {
+            0.0
+        }
+    });
+    LINE + STEP + lines * MONO_LINE + link + BUTTONS_GAP + BUTTON + note
 }
 
 pub fn estimate_question(q: &QuestionRow, width: f32) -> f32 {
-    let w = width - 2.0 * PAD;
-    match q.state {
-        QuestionState::Pending | QuestionState::Withdrawn => LINE,
-        QuestionState::Answered => {
-            LINE + q
-                .queries
-                .iter()
-                .map(|query| {
-                    crate::theme::space::S8 + lines_guess(&query.question, w, 7.0) * 20.0 + 22.0
-                })
-                .sum::<f32>()
-        }
+    estimate_question_content(q, width, true, true)
+}
+
+pub(crate) fn estimate_question_row(row: &FeedRow, q: &QuestionRow, width: f32) -> f32 {
+    estimate_question_content(q, width, row.open(), row.can_answer())
+}
+
+fn estimate_question_content(q: &QuestionRow, width: f32, open: bool, allowed: bool) -> f32 {
+    let w = width - INDENT;
+    let state = question_state(q, allowed);
+    let extra =
+        if !state.is_empty() && lines_guess(&format!("{} {state}", asked_count(q)), w, 7.0) > 1.0 {
+            STEP + lines_guess(&state, w, 7.0) * LABEL
+        } else {
+            0.0
+        };
+    if q.state == QuestionState::Pending || !open {
+        return LINE + extra;
     }
+    LINE + extra
+        + q.queries
+            .iter()
+            .map(|query| {
+                crate::theme::space::S8
+                    + lines_guess(query.question.trim(), w, 7.0) * 20.0
+                    + lines_guess(
+                        if query.answer.is_empty() {
+                            "No answer"
+                        } else {
+                            &query.answer
+                        },
+                        w,
+                        7.0,
+                    ) * 20.0
+            })
+            .sum::<f32>()
 }
 
 pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool) -> f32 {
@@ -120,15 +150,20 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     let (x, w) = (c.left, c.w);
     let first = x + INDENT;
     let top = (LINE - LABEL) / 2.0;
-    if a.decision != Decision::Pending {
+    if a.decision != Decision::Pending || !c.row.can_answer() {
         let (word, color) = match a.decision {
+            Decision::Pending => ("Requested approval", ev_ui::slot::ACCENT),
             // ADDED is the diff's faint background tint, not an ink
             Decision::Approved => ("Approved", slots::RUNNING),
             _ if a.reason.trim().is_empty() => ("Denied", slots::FAILED),
-            _ => ("", slots::FAINT),
+            Decision::Denied => ("", slots::FAINT),
         };
-        let reason = a.reason.trim();
-        let said = if word.is_empty() { reason } else { word };
+        let reason = crate::slash_ops::capitalized(a.reason.trim());
+        let said = if word.is_empty() {
+            reason.as_str()
+        } else {
+            word
+        };
         let said = c.fit(said, tint(st.small, color), w * 0.4);
         let mut at = first;
         at += c.label(&said, tint(st.small, color), at, top) + 6.0;
@@ -194,7 +229,12 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
             line_height: LABEL,
             ..crate::chrome::controls::label_style(kind, (st.row_title, st.row_title_new))
         };
-        let Look { fill, ink } = look(kind, State::Rest);
+        let state = if c.row.answering() {
+            State::Disabled
+        } else {
+            State::Rest
+        };
+        let Look { fill, ink } = look(kind, state);
         let fill = fill.map_or(ev_ui::slot::HOVER, |(slot, _)| slot);
         let width = c.width(name, button) + 2.0 * BUTTON_PAD;
         let rect = Rect::new(at, y, width, BUTTON);
@@ -205,14 +245,29 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
             at + BUTTON_PAD,
             y + (BUTTON - LABEL) / 2.0,
         );
-        c.hit(rect, Hit::Decide(approve));
+        if !c.row.answering() {
+            c.hit(rect, Hit::Decide(approve));
+        }
         at += width + BUTTONS_APART;
     }
-    // what answering asks of the reader, and that it is on its way
+    // keep the wide actions row; a note that will not fit wraps beneath it.
     if let Some(note) = c.row.note() {
-        for line in note.lines() {
-            at += 4.0;
-            at += c.label(line, st.faint, at, y + (BUTTON - LABEL) / 2.0) + 8.0;
+        let needed: f32 = note
+            .lines()
+            .map(|line| c.width(line, st.faint) + crate::theme::space::S4 + crate::theme::space::S8)
+            .sum();
+        if at + needed <= x + w {
+            for line in note.lines() {
+                at += crate::theme::space::S4;
+                at += c.label(line, st.faint, at, y + (BUTTON - LABEL) / 2.0)
+                    + crate::theme::space::S8;
+            }
+        } else {
+            let mut bottom = y + BUTTON + STEP;
+            for line in note.lines() {
+                bottom += c.put(line, st.faint, Point::new(first, bottom), Some(w - INDENT));
+            }
+            return bottom;
         }
     }
     y + BUTTON
@@ -221,72 +276,98 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
 fn answer_line(c: &mut Canvas, query: &QueryRow, x: f32, mut y: f32, w: f32) -> f32 {
     let st = c.st;
     y += crate::theme::space::S8;
-    y += c.put(&query.question, st.body, Point::new(x, y), Some(w));
-    if query.answer.is_empty() {
-        c.label("(no answer)", st.faint, x, y);
-        y += LABEL;
+    y += c.put(query.question.trim(), st.muted, Point::new(x, y), Some(w));
+    let (answer, style) = if query.answer.is_empty() {
+        ("No answer", st.faint)
     } else {
-        y += c.put(
-            &format!("\u{2192} {}", query.answer),
-            tint(st.body, slots::RUNNING),
-            Point::new(x, y),
-            Some(w),
+        (query.answer.as_ref(), st.body)
+    };
+    y + c.put(answer, style, Point::new(x, y), Some(w))
+}
+
+fn asked_count(q: &QuestionRow) -> String {
+    match q.queries.len() {
+        1 => "Asked 1 question".into(),
+        n => format!("Asked {n} questions"),
+    }
+}
+
+fn withdrawn(q: &QuestionRow) -> String {
+    let reason = q.reason.trim();
+    crate::slash_ops::capitalized(if reason.is_empty() {
+        "not answered"
+    } else {
+        reason
+    })
+}
+
+fn question_state(q: &QuestionRow, allowed: bool) -> String {
+    match q.state {
+        QuestionState::Pending if allowed => "Answer in composer".into(),
+        QuestionState::Pending => "Waiting for an answer".into(),
+        QuestionState::Withdrawn => withdrawn(q),
+        QuestionState::Answered => String::new(),
+    }
+}
+
+/// a question's header remains complete when its status needs another line.
+fn question_header(c: &mut Canvas, q: &QuestionRow, state: &str, pending: bool) -> f32 {
+    let st = c.st;
+    let (x, w) = (c.left, c.w);
+    if pending {
+        c.label("?", st.faint, x, 0.0);
+    } else {
+        c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
+    }
+    let first = x + INDENT;
+    let used = c.label(&asked_count(q), st.faint, first, 0.0);
+    if state.is_empty() {
+        return LINE;
+    }
+    let style = if pending {
+        tint(st.small, slots::LINK)
+    } else {
+        st.faint
+    };
+    let at = first + used + crate::theme::space::S8;
+    if at + c.width(state, style) <= x + w {
+        c.label(state, style, at, 0.0);
+        LINE
+    } else {
+        let y = LINE + STEP;
+        y + c.put(state, style, Point::new(first, y), Some(w - INDENT))
+    }
+}
+
+/// pending root questions offer the composer; completed ones disclose answers.
+pub fn question(c: &mut Canvas, q: &QuestionRow) -> f32 {
+    let (x, w) = (c.left, c.w);
+    let pending = q.state == QuestionState::Pending;
+    let state = question_state(q, c.row.can_answer());
+    let head = question_header(c, q, &state, pending);
+    if pending {
+        if c.row.can_answer() {
+            c.hit(Rect::new(x, 0.0, w, head), Hit::Composer);
+        }
+        return head;
+    }
+    c.hit(Rect::new(x, 0.0, w, head), Hit::Fold);
+    if !c.row.open() {
+        return head;
+    }
+    let mut y = head;
+    for query in &q.queries {
+        y = answer_line(c, query, x + INDENT, y, w - INDENT);
+    }
+    // the old answer panel hangs from the disclosure's gutter rule.
+    if y > head + STEP {
+        c.quad(
+            Rect::new(x + INDENT / 2.0, head + STEP, 1.0, y - head - STEP),
+            slot::BORDER,
+            0.0,
         );
     }
     y
-}
-
-/// A question.
-pub fn question(c: &mut Canvas, q: &QuestionRow) -> f32 {
-    let st = c.st;
-    let (x, w) = (c.left, c.w);
-    match q.state {
-        QuestionState::Withdrawn => {
-            c.label("Question withdrawn", tint(st.title, slot::TEXT_DIM), x, 0.0);
-            let reason = q.reason.trim();
-            if !reason.is_empty() {
-                let room = w - 160.0;
-                let shown = c.fit(reason, st.faint, room);
-                c.label(&shown, st.faint, x + 150.0, 0.0);
-            }
-            LINE
-        }
-        QuestionState::Answered => {
-            let text = match q.queries.len() {
-                1 => "Asked 1 question".to_owned(),
-                n => format!("Asked {n} questions"),
-            };
-            c.label(&text, tint(st.title, slot::TEXT_DIM), x, 0.0);
-            let mut y = LINE;
-            for query in &q.queries {
-                y = answer_line(c, query, x + LEVEL, y, w - LEVEL);
-            }
-            y
-        }
-        QuestionState::Pending => {
-            // one clickable line, as in the old viewer: how many it
-            // asked, and that the answer is written in the composer
-            let top = (LINE - LABEL) / 2.0;
-            let first = x + INDENT;
-            c.label("?", tint(st.small, slots::FAINT), x, top);
-            let asked = match q.queries.len() {
-                1 => "Asked 1 question".to_owned(),
-                n => format!("Asked {n} questions"),
-            };
-            let used = c.label(&asked, tint(st.small, slots::FAINT), first, top);
-            let state = c.label(
-                "Answer in composer",
-                tint(st.small, slots::LINK),
-                first + used + 8.0,
-                top,
-            );
-            c.hit(
-                Rect::new(x, -2.0, used + state + INDENT + 16.0, LINE + 4.0),
-                Hit::Composer,
-            );
-            LINE
-        }
-    }
 }
 
 /// The turn's plan: a header and a step per line.

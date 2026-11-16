@@ -1,9 +1,9 @@
 v [turn] Turn 1  done  18:00:02  "add a settings page"
     [user p] add a settings page
-    [question] answered  call c1  Which framework? [*React, Vue] -> React  Which settings? [*Theme, Account, *Notifications] -> Theme, Notifications, keep it small
+  > [question] answered  call c1  Which framework? [*React, Vue] -> React  Which settings? [*Theme, Account, *Notifications] -> Theme, Notifications, keep it small
     [ans p] Adding a React settings page.
     [end] done  Worked for 7.0s  10 in / 5 out
 v [turn] Turn 2  interrupted  18:00:11  "and a profile page"
     [user p] and a profile page
-    [question] withdrawn  call c2  Which framework? [React, Vue]  (withdrawn)
+  > [question] withdrawn  call c2  Which framework? [React, Vue]  (withdrawn)
     [end] interrupted  Worked for 6.0s  0 in / 0 out

@@ -30,7 +30,12 @@ use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::clip::{Clip, ClipKind, Clips};
+
+mod waits;
+#[cfg(test)]
+mod waits_tests;
 use super::search::{Found, Look};
+pub(crate) use waits::{Action, Waits};
 
 /// Lines of an output chunk that can be followed by another: the
 /// preview's size (`ev_live::row::detail::PREVIEW_LINES`).
@@ -193,6 +198,8 @@ pub struct FeedRow {
     /// What answering the pending approval asks of the reader and that it
     /// is on its way, one fact a line.
     note: Option<Arc<str>>,
+    action: Action,
+    wait_revision: u32,
     /// How many times the row's pictures asked for it to paint again.
     bump: u32,
     /// The row shows its source instead of its drawing (a diagram).
@@ -277,7 +284,23 @@ impl FeedRow {
     #[must_use]
     pub fn with_note(mut self, note: &str) -> Self {
         self.note = Some(note.into());
+        let mut hasher = rustc_hash::FxHasher::default();
+        std::hash::Hash::hash(note, &mut hasher);
+        #[allow(clippy::cast_possible_truncation)] // a revision fingerprint
+        {
+            self.wait_revision = std::hash::Hasher::finish(&hasher) as u32;
+        }
         self
+    }
+
+    /// whether this exact root wait offers its action to the reader.
+    pub fn can_answer(&self) -> bool {
+        self.action != Action::ReadOnly
+    }
+
+    /// its request was sent, but the exact journal target still waits.
+    pub fn answering(&self) -> bool {
+        self.action == Action::Busy
     }
 
     /// The search matches in the row's text, if it has any.
@@ -316,6 +339,8 @@ impl FeedRow {
             clip: None,
             found: None,
             note: None,
+            action: Action::Ready,
+            wait_revision: 0,
             bump: 0,
             source: false,
             inline: false,
@@ -489,16 +514,7 @@ impl Row for FeedRow {
             Some(line) => rev.wrapping_mul(0x9E37_79B1) ^ line,
             None => rev,
         };
-        let rev = match &self.note {
-            Some(note) => {
-                let mut hasher = rustc_hash::FxHasher::default();
-                std::hash::Hash::hash(&**note, &mut hasher);
-                #[allow(clippy::cast_possible_truncation)] // a hash
-                let print = std::hash::Hasher::finish(&hasher) as u32;
-                rev.wrapping_mul(0x2545_F491) ^ print
-            }
-            None => rev,
-        };
+        let rev = rev.wrapping_mul(0x2545_F491) ^ self.wait_revision ^ ((self.action as u32) << 11);
         let rev = rev.wrapping_mul(0x1656_67B1)
             ^ self.bump.wrapping_mul(0x9E37_79B9)
             ^ (u32::from(self.source) << 7)
@@ -568,8 +584,8 @@ pub struct FeedList {
     inline: Arc<FxHashSet<u64>>,
     /// How far each wide diagram is scrolled sideways, by row id.
     pans: Arc<FxHashMap<u64, f32>>,
-    /// What answering the approval that waits asks of the reader.
-    note: Option<Arc<str>>,
+    /// only exact root targets offer actions; note text is presentation.
+    waits: Arc<Waits>,
     /// How many times a row fetch read the rows' storage, shared by the
     /// clones of a list: what a test asserts to show that fetching a row
     /// costs no more in a long transcript than in a short one.
@@ -591,7 +607,7 @@ impl FeedList {
             sources: Arc::default(),
             inline: Arc::default(),
             pans: Arc::default(),
-            note: None,
+            waits: Arc::default(),
             #[cfg(feature = "probe")]
             reads: Arc::default(),
         }
@@ -629,11 +645,7 @@ impl FeedList {
             && Arc::ptr_eq(&self.pans, &other.pans)
             && self.compact == other.compact
             && self.history_folded == other.history_folded
-            && match (&self.note, &other.note) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            }
+            && Arc::ptr_eq(&self.waits, &other.waits)
             && match (&self.look, &other.look) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(&a.set, &b.set) && a.current == b.current,
@@ -645,15 +657,29 @@ impl FeedList {
     /// waits.
     #[must_use]
     pub fn with_note(&self, note: Option<Arc<str>>) -> Self {
-        Self {
-            note,
-            ..self.clone()
-        }
+        let mut waits = (*self.waits).clone();
+        waits.note = note;
+        self.with_waits(waits).unwrap_or_else(|| self.clone())
     }
 
-    /// The note the approval that waits shows.
+    /// the note associated with the current root approval.
     pub fn note(&self) -> Option<&Arc<str>> {
-        self.note.as_ref()
+        self.waits.note.as_ref()
+    }
+
+    pub(crate) fn waits(&self) -> &Waits {
+        &self.waits
+    }
+
+    pub(crate) fn with_waits(&self, mut waits: Waits) -> Option<Self> {
+        if self.waits.same(&waits) {
+            return None;
+        }
+        waits.revision = self.waits.revision.wrapping_add(1);
+        Some(Self {
+            waits: Arc::new(waits),
+            ..self.clone()
+        })
     }
 
     /// The same rows with the pictures of rows `ids` asked to paint
@@ -812,13 +838,23 @@ impl FeedList {
         // a pending approval folds a long effect to a few lines, and a
         // click on the row shows all of it
         let mut note = None;
+        let allowed = match &*row.body {
+            RowBody::Approval(_) => self.waits.approval == Some(row.id),
+            RowBody::Question(_) => self.waits.question == Some(row.id),
+            _ => false,
+        };
+        let busy = allowed && self.waits.busy == Some(row.id);
         if let RowBody::Approval(a) = &*row.body
             && a.decision == ev_live::row::model::Decision::Pending
         {
-            if super::paint::ask::hidden_lines(a) > 0 {
-                default = Fold::Closed;
+            if allowed {
+                if super::paint::ask::hidden_lines(a) > 0 {
+                    default = Fold::Closed;
+                }
+                note.clone_from(&self.waits.note);
+            } else {
+                default = Fold::None;
             }
-            note.clone_from(&self.note);
         }
         // a row of a cut message is open when the message is
         let open = match &clip {
@@ -837,6 +873,14 @@ impl FeedList {
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
             note,
+            action: if !allowed {
+                Action::ReadOnly
+            } else if busy {
+                Action::Busy
+            } else {
+                Action::Ready
+            },
+            wait_revision: if allowed { self.waits.revision } else { 0 },
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
             inline: self.inline.contains(&row.id.0),

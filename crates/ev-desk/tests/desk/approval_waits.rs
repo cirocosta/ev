@@ -74,7 +74,19 @@ fn closed_replaced_and_same_row_changed_payload_reject_the_saved_displayed_targe
 fn an_inline_child_approval_cannot_decide_the_active_parent_or_child() {
     let mut h = Harness::new(false, true);
     let child = h.open_child();
-    let click = h.saved_click(child, true);
+    // even a forged Decide hit on the now read-only child's current
+    // chunk must not route a command to either session.
+    let shown = crate::common::screen::painted(&mut h.rig, child);
+    let click = ev_ui::Click {
+        hit: ev_ui::surface::SurfaceHit {
+            index: shown.index,
+            id: child,
+            present: true,
+            hit: Some(ev_desk::feed::hit::Hit::Decide(true).id()),
+            local: ev_draw::geom::Point::new(1.0, 1.0),
+        },
+        double: false,
+    };
     h.rig.desk().feed_click(&click);
     h.absence_in_both_sessions();
 }

@@ -677,7 +677,7 @@ impl FeedPrepare {
             RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,
             RowBody::TestCase(case) => detail::estimate_case(case, w),
             RowBody::Approval(a) => ask::estimate_approval(row, a, w),
-            RowBody::Question(q) => ask::estimate_question(q, w),
+            RowBody::Question(q) => ask::estimate_question_row(row, q, w),
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown),
             RowBody::Memory(m) => note::estimate_memory(m, w, shown),
             RowBody::Note(n) => note::estimate_note(n, w),

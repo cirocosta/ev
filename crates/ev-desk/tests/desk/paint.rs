@@ -1000,16 +1000,35 @@ fn approvals_and_questions_show_the_request_and_then_the_outcome() {
             || painted.has_text("Denied")
             || painted.has_text("Requested approval")
     );
-    let answered = find(
-        |r| matches!(r.body(), RowBody::Question(q) if q.state == ev_live::row::model::QuestionState::Answered),
-    );
+    let (list, at) = fixtures()
+        .into_iter()
+        .find_map(|(_, list)| {
+            let at = (0..list.len()).find(|&at| {
+                matches!(list.get(at).expect("row").body(),
+            RowBody::Question(q) if q.state == ev_live::row::model::QuestionState::Answered)
+            })?;
+            Some((list, at))
+        })
+        .expect("answered fixture");
+    let answered = list.get(at).expect("answered row");
     let painted = bench.paint(&answered, 780.0, 1.0);
     assert!(painted.has_text("Asked"), "{:?}", painted.texts());
-    assert!(
-        painted.has_text("\u{2192}"),
-        "the answer: {:?}",
-        painted.texts()
-    );
+    assert!(!answered.open() && answered.foldable());
+    let expanded = opened(&list, &answered)
+        .get(at)
+        .expect("explicitly opened answer");
+    let painted = bench.paint(&expanded, 780.0, 1.0);
+    let RowBody::Question(q) = expanded.body() else {
+        unreachable!()
+    };
+    for query in &q.queries {
+        assert!(painted.has_text(&query.question));
+        assert!(painted.has_text(if query.answer.is_empty() {
+            "No answer"
+        } else {
+            &query.answer
+        }));
+    }
 }
 
 #[test]

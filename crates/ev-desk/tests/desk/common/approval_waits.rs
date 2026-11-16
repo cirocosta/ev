@@ -313,6 +313,20 @@ impl Harness {
         seq
     }
 
+    pub fn trailing_notes(&mut self, count: usize) -> u64 {
+        let (seq, sent) = self.updates.get_mut(ID).expect("parent publisher");
+        let events = (0..count)
+            .map(|n| {
+                *seq += 1;
+                let event = json!({"seq":*seq, "time":"2026-10-18T10:00:02Z", "type":"voice",
+                "voice":{"action":if n % 2 == 0 { "start" } else { "stop" }, "by":"reader"}});
+                Signal::Event(Box::new(serde_json::from_value(event).expect("note event")))
+            })
+            .collect();
+        sent.send(Batch::now(events)).expect("follow waits");
+        *seq
+    }
+
     pub fn consumed(&mut self, id: RequestId) {
         self.notifications.until(
             &mut self.rig,
@@ -351,7 +365,17 @@ impl Harness {
             .0;
         self.reveal(row);
         let hit = ev_desk::feed::hit::Hit::Decide(approved);
-        let (x, y) = screen::hit_point(&mut self.rig, row, hit).expect("prepared decision hit");
+        let (x, y) = screen::hit_point(&mut self.rig, row, hit).unwrap_or_else(|| {
+            assert!(self.rig.desk().feed().expect("feed").composer.is_deciding());
+            let shown = screen::row(&mut self.rig, row).expect("disabled approval");
+            let name = if approved { "Approve" } else { "Deny" };
+            let label = shown
+                .texts
+                .iter()
+                .find(|text| text.text == name)
+                .expect("disabled button label");
+            (label.x + 1.0, label.y + 1.0)
+        });
         self.rig.click(x, y);
     }
 
@@ -405,16 +429,19 @@ impl Harness {
     }
 
     pub fn question(&mut self) -> u64 {
+        self.question_with(&json!([{"question":"Which?"}]))
+    }
+
+    pub fn question_with(&mut self, questions: &Value) -> u64 {
         self.publish(
             "message",
             json!({"role":"assistant", "tool_calls":[
-                {"id":"ask", "name":"ask", "arguments":{"questions":[{"question":"Which?"}]}}
+                {"id":"ask", "name":"ask", "arguments":{"questions": questions}}
             ]}),
         );
         let seq = self.publish(
             "question",
-            json!({"id":"q", "call_id":"ask",
-            "questions":[{"question":"Which?"}]}),
+            json!({"id":"q", "call_id":"ask", "questions":questions}),
         );
         self.journal_consumed(seq);
         self.notifications
@@ -436,6 +463,61 @@ impl Harness {
             .0
     }
 
+    pub fn child_question(&mut self) -> u64 {
+        let (seq, sent) = self.updates.get_mut(&child_id()).expect("child publisher");
+        let mut signals = Vec::new();
+        for (kind, body) in [
+            (
+                "message",
+                json!({"role":"assistant", "tool_calls":[
+                    {"id":"ask", "name":"ask", "arguments":{"questions":[{"question":"Child question?"}]}}
+                ]}),
+            ),
+            (
+                "question",
+                json!({"id":"q", "call_id":"ask", "questions":[{"question":"Child question?"}]}),
+            ),
+        ] {
+            *seq += 1;
+            let mut event = json!({"seq":*seq, "time":"2026-10-18T10:00:02Z", "type":kind});
+            event[kind] = body;
+            signals.push(Signal::Event(Box::new(
+                serde_json::from_value(event).expect("child event"),
+            )));
+        }
+        sent.send(Batch::now(signals)).expect("child follows");
+        self.notifications
+            .until(&mut self.rig, "inline question prepared", |desk| {
+                desk.feed().is_some_and(|f| {
+                    f.snapshot()
+                        .rows
+                        .iter()
+                        .filter(|r| matches!(&*r.body, ev_live::RowBody::Question(_)))
+                        .count()
+                        == 2
+                        && f.view()
+                            .layout()
+                            .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+                })
+            });
+        let root = self
+            .rig
+            .desk()
+            .feed()
+            .expect("feed")
+            .snapshot()
+            .question_row
+            .expect("root question")
+            .0;
+        screen::rows_where(&mut self.rig, |b| {
+            matches!(b, ev_live::RowBody::Question(_))
+        })
+        .into_iter()
+        .map(|(_, id)| id)
+        .find(|id| *id != root)
+        .expect("child question")
+    }
+
     pub fn replace(&mut self) -> u64 {
         self.publish("decision", json!({"approval":"a","approved":false}));
         self.publish(
@@ -447,14 +529,12 @@ impl Harness {
     /// derive a consistent snapshot whose semantic payload changes under the
     /// same row id/epoch. publish through the real Slot without a UI frame.
     pub fn replace_payload(&mut self) {
+        let effect = "unseen changed effect for make test";
         let slot = self.slot();
         let before = slot.load();
         let key = SessionKey::new("alpha", ID);
         let mut folder = ev_live::Folder::for_session(&key, "".into());
-        folder.apply(signals(
-            initial(ID, false, "unseen changed effect for make test"),
-            false,
-        ));
+        folder.apply(signals(initial(ID, false, effect), false));
         let mut next = folder.snapshot(Duration::ZERO);
         assert_eq!(next.approval_row, before.approval_row);
         assert_ne!(next.approval, before.approval);

@@ -363,7 +363,11 @@ pub fn build(
             out.push(piece(
                 0,
                 0,
-                Fold::None,
+                if state == QuestionState::Pending {
+                    Fold::None
+                } else {
+                    Fold::Closed
+                },
                 RowBody::Question(QuestionRow {
                     state,
                     call_id: question.call_id.as_str().into(),

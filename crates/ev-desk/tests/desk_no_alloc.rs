@@ -1144,6 +1144,11 @@ fn narrow_footer(running: bool) -> Rig {
 }
 
 states! {
+    a_closed_answered_question_allocates_nothing => common::feed_wait_states::question(false, false);
+    an_expanded_answered_question_allocates_nothing => common::feed_wait_states::question(false, true);
+    a_closed_withdrawn_question_allocates_nothing => common::feed_wait_states::question(true, false);
+    an_expanded_withdrawn_question_allocates_nothing => common::feed_wait_states::question(true, true);
+    a_readonly_pending_question_allocates_nothing => common::feed_wait_states::readonly_question();
     an_accepted_approval_awaiting_journal_allocates_nothing => common::approval_waits::journal_wait(false);
     an_uncertain_approval_awaiting_journal_allocates_nothing => common::approval_waits::journal_wait(true);
     missing_key_prompt_with_footer_allocates_nothing => narrow_credentials(false);

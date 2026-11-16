@@ -587,7 +587,15 @@ impl Desk {
             tab.data.composer.other_controller(),
             tab.data.composer.decision_note(),
         );
-        tab.data.set_approval_note(note);
+        let shown = tab.data.snapshot();
+        let waits = crate::feed::model::Waits {
+            approval: shown.approval_row.filter(|_| !shown.closed),
+            question: shown.question_row.filter(|_| !shown.closed),
+            busy: tab.data.composer.decision_row(),
+            note,
+            ..crate::feed::model::Waits::default()
+        };
+        tab.data.set_waits(waits);
         let planning = snap.facts.planning.as_ref().is_some_and(|p| p.enabled);
         let stand = snap
             .facts

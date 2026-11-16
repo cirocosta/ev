@@ -35,7 +35,7 @@ use ev_ui::surface::{Anchor, Change, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::model::{FeedList, Folds, convert, one};
+use super::model::{FeedList, Folds, Waits, convert, one};
 use super::paint::FeedPrepare;
 use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
@@ -732,22 +732,39 @@ impl FeedTab {
     /// fact a line (or none): the row of the approval paints again when
     /// it changes.
     pub fn set_approval_note(&mut self, note: Option<&str>) {
-        if self.list.note().map(|n| &**n) == note {
-            return;
-        }
-        self.list = self.list.with_note(note.map(Into::into));
-        let rows = self.list.rows();
-        let waiting = (0..rows.len()).rev().take(400).find(|&at| {
-            rows.get(at).is_some_and(|row| {
-                matches!(&*row.body, ev_live::RowBody::Approval(a)
-                    if a.decision == ev_live::row::model::Decision::Pending)
-            })
+        let note = if self.list.note().map(|n| &**n) == note {
+            self.list.note().cloned()
+        } else {
+            note.map(Into::into)
+        };
+        self.set_waits(Waits {
+            approval: self.snap.approval_row,
+            question: self.snap.question_row,
+            busy: self.list.waits().busy,
+            note,
+            ..Waits::default()
         });
-        if let Some(at) = waiting {
-            self.view
-                .surface_mut()
-                .set_rows(self.list.clone(), &[super::model::one(at)]);
-        }
+    }
+
+    pub(crate) fn set_waits(&mut self, waits: Waits) {
+        let old = self.list.waits().targets();
+        let next = waits.targets();
+        let Some(list) = self.list.with_waits(waits) else {
+            return;
+        };
+        let mut indices: Vec<_> = old
+            .into_iter()
+            .chain(next)
+            .flatten()
+            .filter_map(|id| self.view.surface().row_index(id.0))
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let changes: Vec<_> = indices.into_iter().map(one).collect();
+        self.list = list;
+        self.view
+            .surface_mut()
+            .set_rows(self.list.clone(), &changes);
     }
 
     /// The row's place in a cut message, if it is in one.
