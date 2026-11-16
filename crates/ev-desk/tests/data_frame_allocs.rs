@@ -173,3 +173,95 @@ fn a_frame_that_takes_in_a_turn_allocates_within_its_bound() {
          EV_ALLOC_SITES=1 lists where"
     );
 }
+
+/// A turn that runs: its prompt is in, its answer streams.
+fn running() -> String {
+    [
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#,
+        r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i1","text":"write","mode":"queue"}}"#,
+        r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"write","input":"i1"}}"#,
+    ]
+    .join("\n")
+}
+
+/// Appends a streamed chunk at `offset`, then draws frames until the
+/// window shows it and asks for no more. Returns the allocations of those
+/// frames and the chunk's length.
+fn take_chunk(rig: &mut Rig, bus: &common::Bus, offset: usize, n: usize) -> (u64, usize) {
+    let delta = format!("word {n} of the streamed answer, ");
+    let frame = serde_json::json!({"seq": 0, "time": "2026-10-18T10:00:05Z", "type": "text",
+        "text": {"turn": "t", "offset": offset, "delta": delta}});
+    bus.append(&frame.to_string());
+    let want = offset + delta.len();
+    let streamed = |rig: &mut Rig| {
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .snapshot()
+            .rows
+            .iter()
+            .filter_map(|r| match &*r.body {
+                ev_live::RowBody::Text(t) => Some(t.text.len()),
+                _ => None,
+            })
+            .sum::<usize>()
+            // the prompt's text is a row too
+            .saturating_sub("write".len())
+    };
+    let window = rig.window;
+    let started = Instant::now();
+    let mut total = 0;
+    let mut seen = false;
+    loop {
+        rig.script.wake_pending();
+        rig.pool.run_pending(usize::MAX);
+        let mut drew = false;
+        total += allocations(|| drew = rig.script.frame(window));
+        seen |= streamed(rig) + 2 >= want;
+        if seen && !drew {
+            return (total, delta.len());
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the chunk never arrived"
+        );
+        if !drew {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Streaming is the latency-critical path: a frame that takes in one more
+/// chunk of the answer pays for that chunk's text, within the bound of a
+/// taken-in turn, and for nothing that was already there.
+#[test]
+fn the_frames_that_take_in_a_streamed_chunk_allocate_within_the_bound() {
+    let (rig, bus) = Rig::with_bus_at(&running(), NOW_MS);
+    let mut rig = rig;
+    rig.firehose.pause_live();
+    rig.pump();
+    let mut offset = 0;
+    for n in 0..5 {
+        offset += take_chunk(&mut rig, &bus, offset, n).1;
+    }
+    TRACES.with(|all| all.borrow_mut().clear());
+    let mut counts = Vec::new();
+    for n in 5..5 + TURNS {
+        let (made, len) = take_chunk(&mut rig, &bus, offset, n);
+        offset += len;
+        counts.push(made);
+    }
+    eprintln!("allocations per streamed chunk: {counts:?}");
+    if std::env::var_os("EV_ALLOC_SITES").is_some() {
+        list_sites(TURNS);
+    }
+    let mut sorted = counts.clone();
+    sorted.sort_unstable();
+    let median = sorted[sorted.len() / 2];
+    assert!(
+        median <= BOUND,
+        "a streamed chunk allocated {median} times at the median, over {BOUND}: {counts:?}; \
+         EV_ALLOC_SITES=1 lists where"
+    );
+}

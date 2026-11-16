@@ -99,6 +99,9 @@ pub enum FeedWorld {
     /// The rows around turns: the workspace line, end lines with time,
     /// tokens, cost and an error, a missing key, and notes.
     Turns,
+    /// Answers: one cut short by a stop, one of Markdown blocks, and a
+    /// running turn whose answer streams.
+    Answers,
 }
 
 /// The id of every staged feed's session.
@@ -108,16 +111,22 @@ pub const ID: &str = "0123456789abcdef0123456789abcdef";
 pub fn journal(world: FeedWorld) -> Journal {
     match world {
         FeedWorld::Turns => turns(),
+        FeedWorld::Answers => answers(),
     }
 }
 
 /// The staged source of `world`, and its session.
 pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
     let text = journal(world).text();
-    let title = match world {
-        FeedWorld::Turns => "Turns and notes",
+    let (title, status) = match world {
+        FeedWorld::Turns => ("Turns and notes", SessionStatus::Idle),
+        FeedWorld::Answers => ("Answers", SessionStatus::Running),
     };
-    crate::staged::single(crate::staged::read(&text), title, SessionStatus::Idle)
+    let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
+    match world {
+        FeedWorld::Answers => (staged.streaming(STREAMING), key),
+        FeedWorld::Turns => (staged, key),
+    }
 }
 
 fn turns() -> Journal {
@@ -176,5 +185,55 @@ fn turns() -> Journal {
         json!({"summary": "The user checked the rollback path.", "start": 2}),
     );
     // no close: a session closed when opened shows every turn folded
+    j
+}
+
+/// What the running turn of [`FeedWorld::Answers`] has streamed so far.
+const STREAMING: &str = "The previous image is still tagged `deploy:prev`, so the rollback \
+    can pull it by digest. I am checking the runbook next";
+
+fn answers() -> Journal {
+    let mut j = Journal::new(json!({"title": "Answers"}));
+    j.push(
+        0,
+        "input",
+        json!({"id": "i1", "text": "Summarize the deploy log.", "mode": "queue"}),
+    );
+    j.push(0, "turn.start", json!({"id": "t1"}));
+    j.push(
+        0,
+        "message",
+        json!({"role": "user", "text": "Summarize the deploy log.", "input": "i1"}),
+    );
+    j.push(
+        4,
+        "message",
+        json!({"role": "assistant", "text": "The log starts with three pulls of the", "interrupted": true}),
+    );
+    j.push(5, "turn.end", json!({"id": "t1", "status": "interrupted"}));
+    let answer = "## Rollback\n\n\
+        The script **pins** the digest with `docker pull` before it swaps.\n\n\
+        - it pulls the previous image\n- it swaps the service\n\n\
+        > The swap is atomic: the old task stops after the new one is healthy.\n\n\
+        | Step | Time |\n|---|---|\n| pull | 3s |\n| swap | 1s |\n\n\
+        ```sh\nrollback.sh --to previous\n```\n\n---\n\nNothing else changes.";
+    j.turn(
+        2,
+        (60, 75),
+        "How does the rollback work?",
+        answer,
+        json!({"status": "done", "usage": {"input_tokens": 3200, "output_tokens": 210}}),
+    );
+    j.push(
+        120,
+        "input",
+        json!({"id": "i3", "text": "Is the previous image still there?", "mode": "queue"}),
+    );
+    j.push(120, "turn.start", json!({"id": "t3"}));
+    j.push(
+        120,
+        "message",
+        json!({"role": "user", "text": "Is the previous image still there?", "input": "i3"}),
+    );
     j
 }

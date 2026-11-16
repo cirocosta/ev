@@ -34,6 +34,9 @@ pub struct Staged {
     memory: Option<(Arc<ev_live::MemoryList>, Arc<[ev_live::Proposal]>)>,
     /// What the servers answer to a session's changes.
     changes: Changed,
+    /// The text the model streams in every session's running turn, as
+    /// the live frame carries it.
+    streaming: String,
 }
 
 /// What a staged server answers when asked for a session's changes.
@@ -76,7 +79,15 @@ impl Staged {
             notices: None,
             memory: None,
             changes: Changed::Files(HashMap::new()),
+            streaming: String::new(),
         }
+    }
+
+    /// The same source whose sessions' running turns stream `text`.
+    #[must_use]
+    pub fn streaming(mut self, text: &str) -> Self {
+        text.clone_into(&mut self.streaming);
+        self
     }
 
     /// The same source whose memory store lists `facts` and `proposals`
@@ -126,6 +137,7 @@ impl Source for Staged {
     ) -> BoxFuture<'static, ()> {
         let events = self.journals.get(&*session.id).cloned();
         let controller = self.controller.clone();
+        let streaming = self.streaming.clone();
         Box::pin(async move {
             let Some(events) = events else {
                 let _ = out.send(ev_live::Batch::now(vec![Signal::Missing])).await;
@@ -136,7 +148,7 @@ impl Source for Staged {
             signals.extend(events.into_iter().map(|e| Signal::Event(Box::new(e))));
             let live = serde_json::from_value(json!({
                 "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
-                "live": {"status": {"activity": ""}, "controller": controller, "text": ""}}))
+                "live": {"status": {"activity": ""}, "controller": controller, "text": streaming}}))
             .expect("a live frame");
             signals.push(Signal::Event(Box::new(live)));
             let _ = out.send(ev_live::Batch::now(signals)).await;

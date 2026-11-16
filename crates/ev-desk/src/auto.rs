@@ -369,6 +369,11 @@ const FEED_TURNS: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::Turns),
     ..MESSAGES
 };
+/// Answers: interrupted, Markdown, and one that streams.
+const FEED_ANSWERS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Answers),
+    ..MESSAGES
+};
 /// An answer with tables.
 const TABLED: World = World {
     staged: Staging::Tabled,
@@ -805,7 +810,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 209] = [
+static SHOTS: [Shot; 211] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1480,6 +1485,8 @@ static SHOTS: [Shot; 209] = [
     ),
     shot("325-feed-turns-light", FEED_TURNS, false, Pose::Top),
     shot("326-feed-turns-dark", FEED_TURNS, true, Pose::Top),
+    shot("327-feed-answers-light", FEED_ANSWERS, false, Pose::Top),
+    shot("328-feed-streaming-dark", FEED_ANSWERS, true, Pose::Plain),
     sized(
         "305-home-picker-failed-light",
         CALM,
