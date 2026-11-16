@@ -268,6 +268,8 @@ pub struct Search {
     /// generation, before it publishes: a test parks a scan there.
     #[cfg(test)]
     hook: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    #[cfg(test)]
+    finished_hook: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
 impl Search {
@@ -295,6 +297,8 @@ impl Search {
             count: String::new(),
             #[cfg(test)]
             hook: None,
+            #[cfg(test)]
+            finished_hook: None,
         }
     }
 
@@ -348,6 +352,8 @@ impl Search {
         );
         #[cfg(test)]
         let hook = self.hook.clone();
+        #[cfg(test)]
+        let finished_hook = self.finished_hook.clone();
         let spawned = std::thread::Builder::new()
             .name("feed-search".into())
             .spawn(move || {
@@ -373,6 +379,10 @@ impl Search {
                 }
                 #[cfg(test)]
                 shared.finished.fetch_add(1, Ordering::SeqCst);
+                #[cfg(test)]
+                if let Some(finished) = finished_hook {
+                    finished(generation);
+                }
             });
         if spawned.is_err() {
             self.scanning = false;
@@ -548,6 +558,16 @@ impl Search {
     /// The snapshot changed: the matches may be out of date.
     pub fn mark_stale(&mut self) {
         self.stale = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_scan_hooks(
+        &mut self,
+        before_publish: Arc<dyn Fn(u64) + Send + Sync>,
+        finished: Arc<dyn Fn(u64) + Send + Sync>,
+    ) {
+        self.hook = Some(before_publish);
+        self.finished_hook = Some(finished);
     }
 }
 

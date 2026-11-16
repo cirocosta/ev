@@ -22,15 +22,15 @@ const SOURCE: &str = "---\ntitle: Keys\n---\n\n```mermaid\nflowchart LR\nA-->B\n
 
 type MapEnd = (Weak<DiagramKeys>, mpsc::Receiver<ThreadId>);
 
-struct Fixture {
-    preview: MdPreview,
+pub(super) struct Fixture {
+    pub(super) preview: MdPreview,
     hub: Hub,
     retirement: Retirement,
-    geometry: Geometry,
+    pub(super) geometry: Geometry,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 14);
         let atlas = Atlas::default();
@@ -77,7 +77,7 @@ impl Fixture {
         }
     }
 
-    fn answer(&mut self, text: &str, revision: u64) -> Answer {
+    pub(super) fn answer(&mut self, text: &str, revision: u64) -> Answer {
         let snapshot = ev_edit::buffer::Snapshot::from_text(text);
         let (sent, received) = mpsc::channel();
         self.preview.sync(
@@ -92,7 +92,7 @@ impl Fixture {
         received.recv_timeout(WAIT).expect("worker answer")
     }
 
-    fn install(&mut self, answer: Answer, revision: u64) {
+    pub(super) fn install(&mut self, answer: Answer, revision: u64) {
         self.preview.answer(answer, &self.hub, &self.retirement);
         let candidate = self
             .preview

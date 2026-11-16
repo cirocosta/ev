@@ -250,8 +250,11 @@ impl MdPreview {
             .as_ref()
             .err()
             .map(|reason| ev_edit::preview::markdown_unavailable(reason).into());
-        if let Some(search) = &mut self.search {
-            search.mark_stale();
+        if let Some(search) = &mut self.search
+            && !search.query().is_empty()
+        {
+            let query = search.query().to_owned();
+            search.start(self.list.feed().rows().clone(), &query);
         }
         retirement.built(hub, built);
         let base = match answer.result {
@@ -352,3 +355,5 @@ impl MdPreview {
 
 #[cfg(test)]
 mod keys_tests;
+#[cfg(test)]
+mod search_tests;
