@@ -533,6 +533,56 @@ pub fn button_styled(
     }
 }
 
+/// Declares a Ghost button that is only an icon: [`height::CONTROL`]
+/// square, an icon of [`icon::ROW`] in the second ink, no fill at rest and
+/// the Ghost fills under the pointer. `name` is what a screen reader says.
+/// Returns whether it was clicked.
+pub fn ghost_icon(
+    ui: &mut Ui,
+    marks: &mut Vec<Mark>,
+    id: Id,
+    name: &str,
+    icon: Icon,
+    on: bool,
+) -> bool {
+    let node = ui.scoped(id);
+    let state = if ui.pressed() == Some(node) && ui.hovered() == Some(node) {
+        State::Pressed
+    } else if ui.hovered() == Some(node) {
+        State::Hover
+    } else {
+        State::Rest
+    };
+    // what it opens is open: the pressed fill, as a menu button shows it
+    let state = if on && state != State::Pressed {
+        State::Pressed
+    } else {
+        state
+    };
+    let look = look(Kind::Ghost, state);
+    let mut style = Style::row()
+        .size(
+            Sizing::Fixed(height::CONTROL),
+            Sizing::Fixed(height::CONTROL),
+        )
+        .radius(radius::CONTROL)
+        .align(Align::Center, Align::Center);
+    if let Some(fill) = look.fill {
+        style = style.fill(paint(fill));
+    }
+    let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
+    ui.control(id, Role::Button, name, &style, |ui, _| {
+        marks.push(Mark {
+            id: ui.scoped(Id::new("icon")),
+            icon,
+            size: icon::ROW,
+            slot: role::TEXT_2,
+        });
+        ui.container(Id::new("icon"), &glyph, |_| {});
+    })
+    .clicked()
+}
+
 /// A menu button's chevron: the second ink, the faint one when the
 /// button does nothing.
 fn chevron_ink(state: State) -> u8 {
