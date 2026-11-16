@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use common::events::{
@@ -124,6 +124,53 @@ fn the_response_carries_last_frames_rectangle() {
     let r = last(&log, B);
     let rect = r.rect.expect("rect");
     assert_eq!((rect.x, rect.y, rect.w, rect.h), (100.0, 0.0, 100.0, 40.0));
+}
+
+#[test]
+fn early_responses_share_scopes_rectangles_and_input_suppression() {
+    let log: Log = Rc::default();
+    let suppressed = Rc::new(Cell::new(false));
+    let (sink, underlay) = (log.clone(), suppressed.clone());
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        sink.borrow_mut().clear();
+        let declare = |ui: &mut Ui| {
+            ui.container(Id::new("row"), &Style::row(), |ui| {
+                for _ in 0..2 {
+                    sink.borrow_mut().push(ui.response(A));
+                }
+                let declared =
+                    ui.clickable(A, Role::Button, "button", &size(100.0, 40.0), |_, _| {});
+                sink.borrow_mut().push(declared);
+            });
+        };
+        if underlay.get() {
+            ui.without_input(declare);
+        } else {
+            declare(ui);
+        }
+    });
+    rig.send(pointer_down(50.0, 20.0));
+    rig.send(pointer_up(50.0, 20.0));
+    rig.settle();
+    for r in log.borrow().iter() {
+        assert_eq!(r.id, Id::within(Id::new("row"), A));
+        assert!(r.clicked && r.hovered && r.focused, "{r:?}");
+        let rect = r.rect.expect("last presented rectangle");
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (0.0, 0.0, 100.0, 40.0));
+    }
+    suppressed.set(true);
+    rig.send(pointer_down(50.0, 20.0));
+    rig.send(pointer_up(50.0, 20.0));
+    rig.settle();
+    for r in log.borrow().iter() {
+        assert!(
+            !r.clicked && !r.hovered && !r.focused && !r.pressed,
+            "{r:?}"
+        );
+        assert_eq!(r.clicks, 0);
+        assert!(r.drag().is_none());
+        assert!(r.rect.is_some());
+    }
 }
 
 #[test]

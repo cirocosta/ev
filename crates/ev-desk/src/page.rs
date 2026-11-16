@@ -120,6 +120,7 @@ impl Desk {
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
             ui.container(Id::new("body"), &body, |ui| {
+                self.resize_sidebar(ui);
                 if self.sidebar_open {
                     self.sidebar_column(ui);
                 }
@@ -284,29 +285,37 @@ impl Desk {
             .size(Sizing::Fixed(size::GRIP), Sizing::Fixed(height))
             .cursor(Cursor::ResizeHorizontal);
         ui.floating(Id::new("grip-float"), at, &grip, |ui| {
-            let response = ui.clickable(
+            ui.clickable(
                 Id::new("grip"),
                 Role::None,
                 "Resize Sidebar",
                 &Style::row().size(Sizing::GROW, Sizing::GROW),
                 |_, _| {},
             );
-            if let Some(drag) = response.drag() {
-                let (from, wanted) = self
-                    .sidebar_drag
-                    .unwrap_or((self.sidebar_width, self.sidebar_width));
-                let wanted = wanted + drag.delta.x;
-                self.drag_sidebar_to(wanted, from);
-                self.sidebar_drag = (!drag.ended).then_some((from, wanted));
-                if drag.ended {
-                    self.remember_layout();
-                }
-            }
         });
         if let Some(index) = clicked {
             self.click_row(index);
         }
         self.declare_row_menu(ui, secondary);
+    }
+
+    /// apply drags before declaring the geometry that depends on them.
+    fn resize_sidebar(&mut self, ui: &mut Ui) {
+        if self.sidebar_open {
+            ui.scope(Id::new("grip-float"), |ui| {
+                if let Some(drag) = ui.response(Id::new("grip")).drag() {
+                    let (from, wanted) = self
+                        .sidebar_drag
+                        .unwrap_or((self.sidebar_width, self.sidebar_width));
+                    let wanted = wanted + drag.delta.x;
+                    self.drag_sidebar_to(wanted, from);
+                    self.sidebar_drag = (!drag.ended).then_some((from, wanted));
+                    if drag.ended {
+                        self.remember_layout();
+                    }
+                }
+            });
+        }
     }
 
     fn main_column(&mut self, ui: &mut Ui) {

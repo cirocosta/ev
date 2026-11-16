@@ -497,6 +497,15 @@ impl Ui<'_> {
         self.core.scoped(id)
     }
 
+    /// read this frame's input before declaring a node, using its last
+    /// presented rectangle. Creates no node and respects [`Ui::without_input`].
+    /// Repeated reads return the same response; apply a drag only once per
+    /// frame. Declare the node afterward to keep it interactive.
+    pub fn response(&self, id: Id) -> Response {
+        let full = self.core.scoped(id);
+        self.core.response_for(full, self.core.prev.rect_of(full))
+    }
+
     /// The rectangle of a node in the frame on screen (the last frame).
     pub fn rect(&self, id: Id) -> Option<Rect> {
         self.core.prev.rect_of(self.core.scoped(id))

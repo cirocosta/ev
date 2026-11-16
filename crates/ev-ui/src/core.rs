@@ -675,6 +675,11 @@ impl Core {
     pub fn response(&self, at: usize) -> Response {
         let id = self.table.id(at);
         let rect = self.prev.find_hint(id, at).map(|j| self.prev.rect(j));
+        self.response_for(id, rect)
+    }
+
+    /// read interaction state with the same suppression for early and declared nodes.
+    pub fn response_for(&self, id: Id, rect: Option<Rect>) -> Response {
         if self.input_suppressed {
             Response {
                 id,
