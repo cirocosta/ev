@@ -45,8 +45,8 @@ use ev_draw::color::Paint;
 use ev_draw::geom::Rect;
 use ev_draw::text::{FontId, Shaper, StyleRun, TextStyle};
 use ev_host::{
-    Button, Cursor, Event, KeyEvent, KeyState, PointerKind, ScrollPhase, ScrollUnit, TextEvent,
-    TextInput, Time, Waker,
+    Button, Cursor, Event, Key, KeyEvent, KeyState, PointerKind, ScrollPhase, ScrollUnit,
+    TextEvent, TextInput, Time, Waker,
 };
 use ev_ui::{
     Align, Context, Edges, Id, Input, Response, Role, Sizing, Style, TextFieldState,
@@ -762,7 +762,7 @@ impl Editor {
         let rect = self.node_rect.or(self.laid);
 
         self.sync();
-        self.input(ui, focused);
+        let find_after = self.input(ui, focused);
         self.sync();
         // a reveal shows the cursor below the bar that floats over the top
         self.view.top_inset = if self.doc.find().bar_open() {
@@ -783,10 +783,11 @@ impl Editor {
         for e in self.doc.take_events() {
             self.doc_event(e);
         }
-        let response = self.declare(ui, focused, metrics);
+        let response = self.declare(ui, focused, metrics, find_after);
+        self.focused = ui.focused() == Some(self.full);
         EditorResponse {
             response,
-            focused,
+            focused: self.focused,
             changed: self.changed_now,
         }
     }
@@ -817,12 +818,13 @@ impl Editor {
         self.laid = None;
     }
 
-    fn input(&mut self, ui: &Ui, focused: bool) {
+    fn input(&mut self, ui: &Ui, focused: bool) -> Option<usize> {
         let cx = Cx {
             clipboard: ui.clipboard_get(),
             now: self.clock,
         };
-        for e in ui.events() {
+        let mut find_after = None;
+        for (at, e) in ui.events().enumerate() {
             if matches!(e.event, Event::Pointer(_)) {
                 self.reconcile_capture(e.press_epoch(), e.press_owner());
             }
@@ -833,6 +835,10 @@ impl Editor {
                 continue;
             }
             let mine = e.target == Some(self.full);
+            if find_after.is_some() && mine && matches!(e.event, Event::Key(_) | Event::Text(..)) {
+                continue;
+            }
+            let wants_find_focus = self.want_find_focus;
             if self.handle(
                 &e.event,
                 mine,
@@ -842,6 +848,34 @@ impl Editor {
                 Some(e.press_epoch()),
             ) {
                 e.consume();
+                if !wants_find_focus && self.want_find_focus && ui.focus_requests_allowed() {
+                    let next = || ui.events().skip(at + 1);
+                    let focus_moved = next().any(|event| match &event.event {
+                        Event::Key(key) => {
+                            event.target != Some(self.full)
+                                || (key.key == Key::Tab
+                                    && key.state == KeyState::Down
+                                    && event.consumed())
+                        }
+                        Event::Text(..) => event.target != Some(self.full),
+                        Event::Pointer(pointer) => {
+                            pointer.kind == PointerKind::Down
+                                && matches!(pointer.button, Some(Button::Left) | None)
+                        }
+                        Event::Focus(false) => true,
+                        _ => false,
+                    });
+                    if focus_moved {
+                        self.want_find_focus = false;
+                    } else if !self.doc.composing()
+                        && !next().any(|event| {
+                            matches!(event.event, Event::Text(ref text, _) if !matches!(text, TextEvent::Commit(_)))
+                        })
+                    {
+                        // Composition ranges still refer to the old editor.
+                        find_after = Some(at);
+                    }
+                }
             }
         }
         // preserve earlier moves, then stop capture before layout/edge scrolling.
@@ -849,6 +883,7 @@ impl Editor {
         while let Some(event) = self.injected.pop_front() {
             self.handle(&event, true, true, &cx, ui.input(), None);
         }
+        find_after
     }
 
     fn reconcile_capture(&mut self, epoch: u64, owner: Option<Id>) {
@@ -1241,7 +1276,13 @@ impl Editor {
     }
 
     #[allow(clippy::too_many_lines)] // one declaration, top to bottom
-    fn declare(&mut self, ui: &mut Ui, focused: bool, metrics: Metrics) -> Response {
+    fn declare(
+        &mut self,
+        ui: &mut Ui,
+        focused: bool,
+        metrics: Metrics,
+        find_after: Option<usize>,
+    ) -> Response {
         let (surface, border, caption) = {
             let t = ui.theme();
             (t.surface, t.border, t.caption)
@@ -1274,7 +1315,7 @@ impl Editor {
                 self.inform_input_method(ui, metrics);
             }
             if self.doc.find().bar_open() {
-                self.declare_bar(ui);
+                self.declare_bar(ui, find_after);
             }
             self.declare_notice(ui, caption, border, surface);
             let bar = Style {
@@ -1312,7 +1353,7 @@ impl Editor {
 
     /// The find bar: a float at the top right of the text area, 8 inside
     /// its top and right edges, in the host's popup look.
-    fn declare_bar(&mut self, ui: &mut Ui) {
+    fn declare_bar(&mut self, ui: &mut Ui, find_after: Option<usize>) {
         let look = self.look(ui);
         let area = self.node_rect.or(self.laid);
         let width = area.map_or(look.width, |a| {
@@ -1348,7 +1389,11 @@ impl Editor {
             ui.container(Id::new("query"), &room, |ui| {
                 if self.want_find_focus {
                     self.want_find_focus = false;
-                    ui.focus(FIND);
+                    if let Some(at) = find_after {
+                        ui.focus_after(FIND, at);
+                    } else {
+                        ui.focus(FIND);
+                    }
                 }
                 let r = ui.text_field(FIND, &mut self.find_field, "Find", &look.field);
                 if r.changed {
@@ -1361,7 +1406,7 @@ impl Editor {
                 }
                 if r.escaped {
                     // Esc in the bar returns to the document, the bar stays
-                    ui.focus(self.id);
+                    ui.focus_node(self.full);
                 }
             });
             ui.label(Id::new("count"), &count, &look.count, false);
@@ -1379,7 +1424,7 @@ impl Editor {
                         1 => self.doc.find_step(false),
                         _ => {
                             self.doc.close_find_bar();
-                            ui.focus(self.id);
+                            ui.focus_node(self.full);
                         }
                     }
                 }

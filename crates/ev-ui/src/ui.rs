@@ -25,7 +25,7 @@
 
 use ev_draw::text::{Shaper, TextStyle};
 use ev_host::TextInput;
-use ev_host::{Cursor, Time, WindowId};
+use ev_host::{Cursor, Event, Time, WindowId};
 
 use crate::core::{Core, Spec};
 use crate::id::Id;
@@ -634,6 +634,42 @@ impl Ui<'_> {
         if !self.core.focus_requests_suppressed {
             self.core.inter.pending_focus = Some((self.core.scoped(id), 1));
         }
+    }
+
+    /// Focuses the field about to be declared and forwards keys and plain
+    /// text commits after a consumed event's index in [`Ui::events`].
+    /// The caller checks that the batch has no subsequent focus change.
+    pub fn focus_after(&mut self, id: Id, trigger: usize) {
+        if self.core.focus_requests_suppressed || self.core.input_suppressed {
+            return;
+        }
+        let Some(from) = self
+            .core
+            .events
+            .get(trigger)
+            .filter(|event| event.consumed() && matches!(event.event, Event::Key(_)))
+            .and_then(|event| event.target)
+        else {
+            return;
+        };
+        if self.core.inter.focus != Some(from) {
+            return;
+        }
+        let to = self.core.scoped(id);
+        for event in &mut self.core.events[trigger + 1..] {
+            if event.target == Some(from)
+                && !event.consumed()
+                && matches!(
+                    event.event,
+                    Event::Key(_) | Event::Text(ev_host::TextEvent::Commit(_), _)
+                )
+            {
+                event.target = Some(to);
+            }
+        }
+        self.core.inter.focus = Some(to);
+        self.core.inter.pending_focus = Some((to, 1));
+        self.request_frame();
     }
 
     /// Moves keyboard focus back to `node`, an id that [`Ui::focused`]
