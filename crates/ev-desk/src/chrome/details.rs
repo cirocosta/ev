@@ -136,6 +136,15 @@ pub struct Details {
 }
 
 impl Details {
+    /// Stages the actual editor for an appearance capture.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pose_title_edit(&mut self, draft: &str, error: Option<&str>) {
+        self.edit.start(Field::Title, draft);
+        if let Some(edit) = &mut self.edit.open {
+            edit.error = error.map(str::to_owned);
+        }
+    }
+
     /// What the tab's layout depends on besides the snapshot.
     fn shape(&self) -> (Option<Field>, usize, u64) {
         (
