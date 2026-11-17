@@ -31,8 +31,8 @@ mod window_test {
     use ev_gauge::alloc::{Counting, thread_counts};
     use ev_host::mac::{metal_layer, run};
     use ev_host::{
-        Appearance, Command, Event, FrameKind, FrameTime, Handler, Host, Rect, TextInput, Waker,
-        WindowId, WindowOptions,
+        Appearance, Command, Event, FrameKind, FrameTime, Handler, Host, KeyState, Modifiers, Rect,
+        TextEvent, TextInput, Time, Waker, WindowId, WindowOptions,
     };
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSScreen};
@@ -116,6 +116,28 @@ mod window_test {
         Probing,
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum InputKind {
+        Key,
+        Commit,
+        CommitReplacing,
+        Compose,
+        CancelCompose,
+    }
+
+    #[derive(Clone, Copy)]
+    struct InputSample {
+        after_frame: u64,
+        event_time: Time,
+        arrival_time: Time,
+        allocations: u64,
+        kind: InputKind,
+        code: Option<u16>,
+        state: Option<KeyState>,
+        modifiers: Modifiers,
+        text_bytes: usize,
+    }
+
     struct Test {
         window: Option<WindowId>,
         phase: Phase,
@@ -131,6 +153,10 @@ mod window_test {
         /// the wide trap is armed as a callback returns and read when the
         /// next one starts.
         alloc_sites: Vec<String>,
+        /// scalar diagnostics only: recording input must not allocate in a gap.
+        input_samples: [Option<InputSample>; 128],
+        input_samples_used: usize,
+        input_samples_overflow: usize,
         /// Frames the handler still asks for after each frame.
         animate: u32,
         step: usize,
@@ -143,6 +169,50 @@ mod window_test {
     }
 
     impl Test {
+        fn sample_input(&mut self, host: &dyn Host, event: &Event) {
+            if self.phase != Phase::Running {
+                return;
+            }
+            let (kind, event_time, code, state, modifiers, text_bytes) = match event {
+                Event::Key(key) => (
+                    InputKind::Key,
+                    key.time,
+                    Some(key.code),
+                    Some(key.state),
+                    key.modifiers,
+                    key.text.as_ref().map_or(0, String::len),
+                ),
+                Event::Text(text, time) => {
+                    let (kind, bytes) = match text {
+                        TextEvent::Commit(text) => (InputKind::Commit, text.len()),
+                        TextEvent::CommitReplacing { text, .. } => {
+                            (InputKind::CommitReplacing, text.len())
+                        }
+                        TextEvent::Compose { text, .. } => (InputKind::Compose, text.len()),
+                        TextEvent::CancelCompose => (InputKind::CancelCompose, 0),
+                    };
+                    (kind, *time, None, None, Modifiers::NONE, bytes)
+                }
+                _ => return,
+            };
+            if let Some(slot) = self.input_samples.get_mut(self.input_samples_used) {
+                *slot = Some(InputSample {
+                    after_frame: self.frames,
+                    event_time,
+                    arrival_time: host.now(),
+                    allocations: thread_counts().0,
+                    kind,
+                    code,
+                    state,
+                    modifiers,
+                    text_bytes,
+                });
+                self.input_samples_used += 1;
+            } else {
+                self.input_samples_overflow += 1;
+            }
+        }
+
         fn request(&self, host: &mut dyn Host) {
             if let Some(window) = self.window.and_then(|id| host.window(id)) {
                 window.request_frame();
@@ -687,22 +757,6 @@ mod window_test {
         }
     }
 
-    /// The frames of a trapped backtrace that name code, not the allocator.
-    fn gap_site(trace: &str) -> String {
-        let lines: Vec<&str> = trace.lines().map(str::trim).collect();
-        let mut out = Vec::new();
-        for pair in lines.windows(2) {
-            if pair[1].starts_with("at ")
-                && !pair[1].contains("/rustc/")
-                && !pair[0].contains("ev_gauge")
-            {
-                out.push(format!("{} {}", pair[0], pair[1]));
-            }
-        }
-        out.truncate(16);
-        out.join("\n")
-    }
-
     impl Handler for Test {
         fn start(&mut self, host: &mut dyn Host) {
             let id = host.open_window(WindowOptions {
@@ -719,6 +773,7 @@ mod window_test {
         }
 
         fn event(&mut self, host: &mut dyn Host, _window: WindowId, event: Event) {
+            self.sample_input(host, &event);
             if let Event::Frame(_) = event {
                 self.frames += 1;
                 if self.phase == Phase::Running {
@@ -743,6 +798,11 @@ mod window_test {
                         let missed = now - end != traces.len() as u64;
                         if !ours.is_empty() || missed {
                             self.alloc_gaps += 1;
+                            self.alloc_sites.push(format!(
+                                "gap {} -> {}: allocation counts {end}..{now}",
+                                self.frames - 1,
+                                self.frames
+                            ));
                             if missed {
                                 self.alloc_sites.push(format!(
                                     "{} allocations, {} traced",
@@ -750,7 +810,7 @@ mod window_test {
                                     traces.len()
                                 ));
                             }
-                            self.alloc_sites.extend(ours.iter().map(|t| gap_site(t)));
+                            self.alloc_sites.extend(ours.into_iter().cloned());
                         }
                     }
                     if self.frames >= RUN_TARGET {
@@ -858,6 +918,25 @@ mod window_test {
             match token {
                 // the frames flowed on request; none is pending now.
                 1 => {
+                    // measurement has ended; formatting cannot enter a sampled gap.
+                    eprintln!(
+                        "running input samples: {}, overflow: {}",
+                        self.input_samples_used, self.input_samples_overflow
+                    );
+                    for sample in self.input_samples.iter().flatten() {
+                        eprintln!(
+                            "input after_frame={} event_time={:?} arrival_time={:?} allocations={} kind={:?} code={:?} state={:?} modifiers={:?} text_bytes={}",
+                            sample.after_frame,
+                            sample.event_time,
+                            sample.arrival_time,
+                            sample.allocations,
+                            sample.kind,
+                            sample.code,
+                            sample.state,
+                            sample.modifiers,
+                            sample.text_bytes
+                        );
+                    }
                     let (gaps, measured) = (self.alloc_gaps, self.alloc_measured);
                     check(measured >= 8, || format!("only {measured} frames measured"));
                     // a per-frame allocation would show in every gap
@@ -929,6 +1008,9 @@ mod window_test {
             alloc_gaps: 0,
             alloc_measured: 0,
             alloc_sites: Vec::new(),
+            input_samples: [None; 128],
+            input_samples_used: 0,
+            input_samples_overflow: 0,
             animate: 0,
             step: 0,
             sweep: 0,
