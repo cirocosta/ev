@@ -32,3 +32,48 @@ pub fn all_in(rig: &Rig, bounds: Rect, slot: u8) -> bool {
     let paints = glyphs_in(rig, bounds);
     !paints.is_empty() && paints.iter().all(|p| *p == Paint::indexed(slot))
 }
+
+/// Glyph paints after the fixture's opaque backing surface. Unlike a plain
+/// bounds search, this discards text hidden underneath a floating panel.
+/// Callers resolve `surface` to an opaque color; these fixtures use no opacity.
+pub fn glyphs_on_surface(rig: &Rig, bounds: Rect, surface: Paint) -> Vec<Paint> {
+    let covers = |r: Rect| {
+        r.x <= bounds.x
+            && r.y <= bounds.y
+            && r.x + r.w >= bounds.x + bounds.w
+            && r.y + r.h >= bounds.y + bounds.h
+    };
+    let mut backing = false;
+    let mut paints = Vec::new();
+    for (instance, slot) in rig.script.handler().presenter().0.resolved() {
+        let local = instance.rect();
+        let rect = Rect::new(
+            local.x + slot.offset[0],
+            local.y + slot.offset[1],
+            local.w,
+            local.h,
+        );
+        let clip = Rect::new(slot.clip[0], slot.clip[1], slot.clip[2], slot.clip[3]);
+        if instance.glyph_slot().is_none()
+            && instance.fill_paint() == surface
+            && covers(rect)
+            && (clip.w <= 0.0 || clip.h <= 0.0 || covers(clip))
+        {
+            assert_eq!(slot.opacity, 1.0, "fixture backing opacity");
+            backing = true;
+            paints.clear();
+        }
+        if backing
+            && instance.glyph_slot().is_some()
+            && rect.x >= bounds.x - 1.0
+            && rect.y >= bounds.y - 1.0
+            && rect.x + rect.w <= bounds.x + bounds.w + 1.0
+            && rect.y + rect.h <= bounds.y + bounds.h + 1.0
+        {
+            assert_eq!(slot.opacity, 1.0, "fixture text opacity");
+            paints.push(instance.fill_paint());
+        }
+    }
+    assert!(backing, "fixture surface must back the text at {bounds:?}");
+    paints
+}

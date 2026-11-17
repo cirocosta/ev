@@ -11,8 +11,8 @@
 //!
 //! The surface is [`Popup::MENU`]'s panel; the field is a control tall
 //! with the field's resting and focused edges; the count is in the label
-//! role's faint ink; Previous, Next and Close are icon buttons; 8 between
-//! the parts and 8 from the column's top and right edges.
+//! role's readable secondary ink; Previous, Next and Close are icon
+//! buttons; 8 between the parts and 8 from the column's top and right edges.
 //!
 //! Keys in the field: Enter goes to the next match, Shift-Enter to the
 //! previous one, Esc closes the search (see `feed::search`).
@@ -77,8 +77,8 @@ fn field_style(ui: &Ui, styles: &Styles, popup: &Popup) -> TextFieldStyle {
 
 /// The file editor's find bar in the same look (`ev-edit` cannot name
 /// the desk's tokens): the popup panel, the field, the count in the
-/// label role's faint ink, and icon buttons whose icons the desk paints
-/// ([`editor_icons`]).
+/// label role's readable secondary ink, and icon buttons painted by the
+/// desk ([`editor_icons`]).
 pub fn editor_look(ui: &Ui, styles: &Styles) -> ev_edit::editor::FindLook {
     let popup = Popup::MENU;
     let button = IconButton::CONTROL;
@@ -89,7 +89,7 @@ pub fn editor_look(ui: &Ui, styles: &Styles) -> ev_edit::editor::FindLook {
         gap: space::S8,
         field: field_style(ui, styles, &popup),
         count: TextStyle {
-            paint: Paint::indexed(role::TEXT_3),
+            paint: Paint::indexed(role::TEXT_2),
             ..styles.label
         },
         button: button.size.0,
@@ -149,7 +149,7 @@ pub fn bar(
     };
     let field = field_style(ui, styles, &popup);
     let count = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
+        paint: Paint::indexed(role::TEXT_2),
         ..styles.label
     };
     let any = !search.set().is_empty();
