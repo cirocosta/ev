@@ -165,6 +165,7 @@ impl Desk {
             let now = ui.focused();
             if now != self.focused.at {
                 self.focused.before = self.focused.at;
+                self.follow_focus(ui.geometry(), now);
             }
             self.focused.at = now;
             self.focused.composer = self

@@ -1396,7 +1396,10 @@ pub fn show(
     if let Some(question) = view.question.filter(|_| !composer.form.message_mode) {
         ui.container(Id::new("composer"), &outer, |ui| {
             // the keyboard goes to the panel's options, not the message box
-            composer.focus = false;
+            if composer.focus && ui.focus_requests_allowed() {
+                composer.focus = false;
+                composer.form.refocus();
+            }
             ui.container(Id::new("column"), &answer::column(), |ui| {
                 let panel = answer::View {
                     question,
@@ -1486,7 +1489,8 @@ pub fn show(
                 &mut composer.thumbs,
                 marks,
             );
-            if std::mem::take(&mut composer.focus) {
+            if composer.focus && ui.focus_requests_allowed() {
+                composer.focus = false;
                 ui.focus(Id::new("field"));
             }
             let placeholder = if view.running {

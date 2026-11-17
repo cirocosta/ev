@@ -5,7 +5,7 @@ use ev_live::SessionKey;
 use crate::app::Desk;
 use crate::panes::{Arrangement, Pane, PaneId, Resource};
 use crate::views::Body;
-use ev_ui::{EventCx, Id};
+use ev_ui::{EventCx, Geometry, Id};
 
 pub(crate) fn pane_scope(pane: PaneId) -> Id {
     Id::new("pane").with(pane.serial())
@@ -280,7 +280,10 @@ impl Desk {
     }
 
     pub(crate) fn presented_pane(&self, cx: &EventCx, target: Option<Id>) -> Option<PaneId> {
-        let geometry = cx.geometry();
+        self.pane_in(cx.geometry(), target)
+    }
+
+    fn pane_in(&self, geometry: Geometry<'_>, target: Option<Id>) -> Option<PaneId> {
         let mut node = geometry.get(target?)?;
         loop {
             if let Some(pane) = self
@@ -304,7 +307,9 @@ impl Desk {
         if self.covered() || self.expansion.blocked() {
             return;
         }
-        let pointer = matches!(event, ev_host::Event::Pointer(pointer) if pointer.kind == ev_host::PointerKind::Down);
+        let pointer = matches!(event, ev_host::Event::Pointer(pointer)
+            if pointer.kind == ev_host::PointerKind::Down
+                && pointer.button.is_none_or(|button| button == ev_host::Button::Left));
         let keyboard = matches!(event, ev_host::Event::Key(_) | ev_host::Event::Text(..));
         if !(pointer || keyboard) {
             return;
@@ -345,11 +350,17 @@ impl Desk {
             self.panes.focus(pane);
             self.tabs_changed();
             cx.request_frame();
+        } else if keyboard && target != self.focused.at && self.follow_focus(cx.geometry(), target)
+        {
+            cx.request_frame();
         }
     }
 
     pub(crate) fn presented_resource(&self, cx: &EventCx, target: Option<Id>) -> Option<Resource> {
-        let geometry = cx.geometry();
+        self.resource_in(cx.geometry(), target)
+    }
+
+    fn resource_in(&self, geometry: Geometry<'_>, target: Option<Id>) -> Option<Resource> {
         let mut node = geometry.get(target?)?;
         loop {
             let resource = self
@@ -361,6 +372,24 @@ impl Desk {
             }
             node = geometry.node(node.parent()?)?;
         }
+    }
+
+    /// Follows an actual focus transition; explicit navigation requests stay separate.
+    pub(crate) fn follow_focus(&mut self, geometry: Geometry<'_>, target: Option<Id>) -> bool {
+        let Some(pane) = self.pane_in(geometry, target) else {
+            return false;
+        };
+        if let Some(resource) = self.resource_in(geometry, target)
+            && self.panes.placement(resource) != Some(pane)
+        {
+            return false;
+        }
+        if self.panes.command() == pane || self.covered() || self.expansion.blocked() {
+            return false;
+        }
+        self.panes.focus(pane);
+        self.tabs_changed();
+        true
     }
 
     fn restore_selected_focus(&mut self) {

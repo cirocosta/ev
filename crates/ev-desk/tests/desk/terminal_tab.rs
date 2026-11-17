@@ -750,3 +750,56 @@ fn split_panes_move_and_merge_the_live_terminal_without_starting_a_shell() {
     assert_eq!(source.stats().starts, 1);
     assert_eq!(rig.desk().panes().panes().len(), 1);
 }
+
+#[test]
+fn pane_repairs_secondary_grid_click_keeps_the_composer_command_owner() {
+    use ev_desk::keys::{Action, PaneAction};
+    use ev_host::{Button, Event, Pointer, PointerKind};
+    let (mut rig, _source) = rig();
+    let first = rig.desk().active_key().cloned().unwrap();
+    let second = (0..3)
+        .map(|at| common::key_of(&rig, at))
+        .find(|key| *key != first)
+        .unwrap();
+    rig.desk().open_session(&second);
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let serial = rig.desk().terms().shown.unwrap();
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    rig.desk().open_session(&first);
+    rig.nudge();
+    rig.type_text("still first");
+    let grid = rig
+        .desk()
+        .terms()
+        .iter()
+        .find(|tab| tab.serial == serial)
+        .unwrap()
+        .view()
+        .rect()
+        .unwrap();
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (grid.x + 20.0, grid.y + 20.0)).with_button(Button::Right),
+        ));
+        rig.pump();
+    }
+    assert_eq!(rig.desk().active_key(), Some(&first));
+    rig.type_text(" typing");
+    rig.cmd('f', code::F);
+    let desk = rig.desk();
+    assert!(desk.feed().unwrap().searching());
+    assert_eq!(
+        desk.feed().unwrap().composer.field.text(),
+        "still first typing"
+    );
+    assert!(
+        !desk
+            .tabs()
+            .get(desk.tabs().find(&second).unwrap())
+            .unwrap()
+            .data
+            .searching()
+    );
+}
