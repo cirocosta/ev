@@ -199,9 +199,9 @@ impl Changes {
     }
 }
 
-fn lines(text: &str) -> Vec<&str> {
+fn lines(text: &str) -> impl Iterator<Item = &str> {
     // keep the terminators: changing only the final newline is a change
-    text.split_inclusive('\n').collect()
+    text.split_inclusive('\n')
 }
 
 /// One marker per line of `draft` (at least one), or `None` when the diff
@@ -210,12 +210,12 @@ pub fn markers(head: &str, draft: &str) -> Option<Vec<Marker>> {
     if head.len() > MAX_BYTES || draft.len() > MAX_BYTES {
         return None;
     }
-    let old = lines(head);
-    let new = lines(draft);
-    let mut result = vec![Marker::default(); new.len().max(1)];
     if head == draft {
-        return Some(result);
+        return Some(vec![Marker::default(); lines(draft).count().max(1)]);
     }
+    let old: Vec<_> = lines(head).collect();
+    let new: Vec<_> = lines(draft).collect();
+    let mut result = vec![Marker::default(); new.len().max(1)];
     let mut budget = CELL_BUDGET;
     diff(&old, &new, 0, &mut result, &mut budget)?;
     Some(result)

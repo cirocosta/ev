@@ -273,8 +273,8 @@ impl Snapshot {
             let end = (at + step).min(len);
             // overlap by the query so a match across the cut is not missed
             let hi = (end + query.len()).min(len);
-            let text = self.slice(floor(self, at)..ceil(self, hi));
             let base = floor(self, at);
+            let text = self.slice(base..ceil(self, hi));
             let mut next = end;
             for (i, _) in text.match_indices(query) {
                 let found = base + i;
