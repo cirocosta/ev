@@ -114,21 +114,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.epoch = self.atlas_epoch();
         self.absorb();
         self.set_external_offset(area.offset);
-        let mut scroll = self.settle();
+        let scroll = self.settle();
         if area.visible {
-            self.pick_view(scroll);
-            let mut started = None;
-            for _ in 0..super::layout::MAX_ROUNDS {
-                if !self.inline_round(budget, &mut started) {
-                    break;
-                }
-                scroll = self.settle();
-                self.pick_view(scroll);
-            }
-            if (scroll - self.prev_scroll).abs() > f64::EPSILON {
-                self.moving_down = scroll > self.prev_scroll;
-                self.prev_scroll = scroll;
-            }
+            self.prepare_visible(scroll, budget);
         } else {
             self.view.cursor = None;
             self.view.end = 0;

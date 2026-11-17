@@ -28,7 +28,7 @@ use super::{Prepare, PrepareCx, Row, RowList, ShownRow, SurfaceHit, SurfaceLayou
 
 /// Inline rounds per layout: each round can change heights, which can
 /// bring other rows into view.
-pub(super) const MAX_ROUNDS: usize = 4;
+const MAX_ROUNDS: usize = 4;
 
 /// The paint of a placeholder: a faint palette color, applied over the
 /// background.
@@ -43,19 +43,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// missing rows in view inline while `budget` lasts, and schedules the
     /// pool for the rows around the view.
     pub fn layout(&mut self, viewport: Rect, scale: Scale, budget: Duration) -> SurfaceLayout {
-        self.external.invalidate_work();
-        if viewport != self.viewport || scale != self.scale {
-            self.viewport = viewport;
-            self.scale = scale;
-            self.touch();
-        }
-        let epoch = self.atlas_epoch();
-        if epoch != self.epoch {
-            // chunks of the old epoch draw no glyphs: look at every row again
-            self.epoch = epoch;
-            self.touch();
-        }
-        self.absorb();
+        self.sync_layout_inputs(viewport, scale);
         #[cfg(feature = "perf")]
         {
             self.schedule_time = Duration::ZERO;
@@ -67,20 +55,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.sweep_step();
             return self.last.clone();
         }
-        let mut started = None;
-        let mut scroll = self.settle();
-        self.pick_view(scroll);
-        for _ in 0..MAX_ROUNDS {
-            if !self.inline_round(budget, &mut started) {
-                break;
-            }
-            scroll = self.settle();
-            self.pick_view(scroll);
-        }
-        if (scroll - self.prev_scroll).abs() > f64::EPSILON {
-            self.moving_down = scroll > self.prev_scroll;
-            self.prev_scroll = scroll;
-        }
+        let scroll = self.settle();
+        let scroll = self.prepare_visible(scroll, budget);
         let (visible, placeholders, unready) = self.survey();
         self.present();
         #[cfg(feature = "perf")]
@@ -142,19 +118,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// should be those the surface will be laid out with: a chunk is for
     /// one width and scale.
     pub fn warm(&mut self, size: Size, scale: Scale) {
-        self.external.invalidate_work();
         let viewport = Rect::new(self.viewport.x, self.viewport.y, size.w, size.h);
-        if viewport != self.viewport || scale != self.scale {
-            self.viewport = viewport;
-            self.scale = scale;
-            self.touch();
-        }
-        let epoch = self.atlas_epoch();
-        if epoch != self.epoch {
-            self.epoch = epoch;
-            self.touch();
-        }
-        self.absorb();
+        self.sync_layout_inputs(viewport, scale);
         if !self.warm_dirty {
             return;
         }
@@ -162,6 +127,40 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.pick_view(scroll);
         self.schedule(WARM_PRIO);
         self.warm_dirty = false;
+    }
+
+    fn sync_layout_inputs(&mut self, viewport: Rect, scale: Scale) {
+        self.external.invalidate_work();
+        if viewport != self.viewport || scale != self.scale {
+            self.viewport = viewport;
+            self.scale = scale;
+            self.touch();
+        }
+        let epoch = self.atlas_epoch();
+        if epoch != self.epoch {
+            // chunks of the old epoch draw no glyphs: look at every row again
+            self.epoch = epoch;
+            self.touch();
+        }
+        self.absorb();
+    }
+
+    /// Picks and prepares visible rows. A height change can reveal more rows.
+    pub(super) fn prepare_visible(&mut self, mut scroll: f64, budget: Duration) -> f64 {
+        let mut started = None;
+        self.pick_view(scroll);
+        for _ in 0..MAX_ROUNDS {
+            if !self.inline_round(budget, &mut started) {
+                break;
+            }
+            scroll = self.settle();
+            self.pick_view(scroll);
+        }
+        if (scroll - self.prev_scroll).abs() > f64::EPSILON {
+            self.moving_down = scroll > self.prev_scroll;
+            self.prev_scroll = scroll;
+        }
+        scroll
     }
 
     /// Installs the results the pool finished. A result is good only for
