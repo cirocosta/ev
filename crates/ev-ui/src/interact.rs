@@ -57,6 +57,8 @@ struct DragState {
     reported: Point,
     /// The pointer went past the threshold.
     started: bool,
+    /// This press belongs to an opt-in immediate handle.
+    immediate: bool,
     ended: bool,
     payload: Option<u64>,
 }
@@ -204,7 +206,7 @@ impl Interaction {
                 input.pointer = Some(at);
                 if let (Some(_), Some(d)) = (self.pressed, &mut self.drag) {
                     d.current = at;
-                    d.started |= distance(d.start, at) > threshold;
+                    d.started |= distance(d.start, at) > if d.immediate { 0.0 } else { threshold };
                 }
                 self.retarget(table, at);
             }
@@ -260,20 +262,24 @@ impl Interaction {
         self.press_clicks = clicks;
         self.hover = self.pressed;
         self.dropped = None;
+        let immediate = target.is_some_and(|i| table.has(i, flag::DRAG_HANDLE));
         self.drag = self.pressed.map(|id| DragState {
             id,
             start: at,
             current: at,
             reported: at,
             started: false,
+            immediate,
             ended: false,
             payload: None,
         });
-        self.focus_visible = false;
-        // a press on something that cannot take focus lets go of focus
-        self.focus = target
-            .filter(|&i| table.has(i, flag::FOCUS))
-            .map(|i| table.id(i));
+        if !immediate {
+            self.focus_visible = false;
+            // a press on something that cannot take focus lets go of focus
+            self.focus = target
+                .filter(|&i| table.has(i, flag::FOCUS))
+                .map(|i| table.id(i));
+        }
     }
 
     fn release(&mut self, table: &Table, at: Point, threshold: f32) {
@@ -282,7 +288,7 @@ impl Interaction {
         };
         let started = self.drag.as_mut().is_some_and(|d| {
             d.current = at;
-            d.started |= distance(d.start, at) > threshold;
+            d.started |= distance(d.start, at) > if d.immediate { 0.0 } else { threshold };
             d.ended = true;
             d.started
         });

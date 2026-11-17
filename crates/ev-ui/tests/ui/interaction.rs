@@ -784,3 +784,78 @@ fn overlapping_floats_take_clicks_in_the_order_they_paint() {
     rig.settle();
     assert!(last(&log, B).clicked);
 }
+
+#[test]
+fn an_immediate_handle_keeps_composition_and_delivers_subthreshold_motion() {
+    use common::events::{compose, text_commit};
+    use common::field;
+    use ev_ui::TextFieldState;
+    for moved in [false, true] {
+        let state = Rc::new(RefCell::new(TextFieldState::default()));
+        let field_state = state.clone();
+        let response = Rc::new(RefCell::new(None::<Response>));
+        let seen = response.clone();
+        let mut first = true;
+        let mut rig = Rig::new(300.0, 200.0, 1.0, move |ui| {
+            if std::mem::take(&mut first) {
+                ui.focus(field::FIELD);
+            }
+            ui.text_field(
+                field::FIELD,
+                &mut field_state.borrow_mut(),
+                "",
+                &field::style(),
+            );
+            *seen.borrow_mut() = Some(ui.drag_handle(A, &size(100.0, 20.0)));
+        });
+        rig.send(compose("ka", (1, 2), None));
+        rig.settle();
+        let composition = state.borrow().composition();
+        let selection = state.borrow().selection();
+        assert!(composition.is_some());
+        let rect = rig.rect(A).unwrap();
+        let (x, y) = (rect.x + 10.0, rect.y + 10.0);
+        rig.send(pointer_down(x, y));
+        if moved {
+            rig.send(pointer_move(x + 1.0, y));
+            rig.settle();
+            let drag = response
+                .borrow()
+                .unwrap()
+                .drag
+                .expect("first pixel starts the handle");
+            assert!(!drag.ended);
+        }
+        rig.send(pointer_up(x + 1.0, y));
+        rig.settle();
+        let r = response.borrow().unwrap();
+        let drag = r.drag.expect("release reports even the first pixel");
+        assert!(drag.ended && !r.clicked);
+        assert_eq!(
+            (drag.current.x - drag.start.x, drag.current.y - drag.start.y),
+            (1.0, 0.0)
+        );
+        assert_eq!(state.borrow().composition(), composition);
+        assert_eq!(state.borrow().selection(), selection);
+        rig.send(text_commit("字"));
+        rig.settle();
+        assert_eq!(state.borrow().text(), "字");
+        assert_eq!(
+            rig.script
+                .window(rig.window)
+                .unwrap()
+                .text_input()
+                .unwrap()
+                .text,
+            "字"
+        );
+        for clicks in [1, 2] {
+            rig.send(pointer_down_n(x, y, clicks));
+            rig.send(pointer_up_n(x, y, clicks));
+            rig.settle();
+            let r = response.borrow().unwrap();
+            assert!(r.clicked && r.drag.is_none());
+            assert_eq!(r.double_clicked, clicks == 2);
+        }
+    }
+}

@@ -50,6 +50,8 @@ pub(crate) mod flag {
     pub const NO_RING: u16 = 1 << 9;
     /// An opt-in logical page; its children are positioned in f64.
     pub const FLOW: u16 = 1 << 10;
+    /// Keeps keyboard focus and starts a drag on the first nonzero motion.
+    pub const DRAG_HANDLE: u16 = 1 << 11;
 }
 
 /// What layout walks: a subtree's end, its flags and its style.
