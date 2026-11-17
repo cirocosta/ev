@@ -444,10 +444,21 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
     rig.click_label("Message mode");
     rig.cmd('l', code::L);
     rig.type_text("a half-written message");
-    assert!(
-        rig.center_of("Question waiting \u{b7} Resume answering")
-            .is_some()
-    );
+    for appearance in [ev_host::Appearance::Light, ev_host::Appearance::Dark] {
+        rig.script.set_appearance(appearance);
+        rig.pump();
+        let (left, top, width, height) = rig
+            .rect_of("Question waiting \u{b7} Resume answering")
+            .expect("the waiting question offers a way back");
+        assert!(
+            common::ink::all_in(
+                &rig,
+                ev_draw::geom::Rect::new(left, top, width, height),
+                ev_desk::theme::slots::QUESTION,
+            ),
+            "the action that answers a reader wait uses attention ink"
+        );
+    }
     rig.click_label("Question waiting \u{b7} Resume answering");
     assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
     assert!(rig.center_of("Message draft preserved").is_some());
