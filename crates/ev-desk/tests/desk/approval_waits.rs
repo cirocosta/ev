@@ -388,3 +388,79 @@ fn split_panes_update_a_background_question_without_taking_the_keyboard() {
     );
     assert_eq!(h.rig.desk().panes().panes().len(), 2);
 }
+
+#[test]
+fn pane_repairs_navigate_into_a_background_question_and_answer_its_live_input() {
+    use ev_desk::keys::{Action, PaneAction};
+    use ev_desk::staged_feed::ID;
+    use ev_host::{Key, Modifiers, code};
+    use ev_live::SessionKey;
+    for options in [true, false] {
+        let mut h = Harness::new(false, true);
+        let parent = SessionKey::new("alpha", ID);
+        let child = SessionKey::new("alpha", &ev_protocol::child_id(ID, "spawn"));
+        let field = h.rig.desk().feed().unwrap().composer.field_id.unwrap();
+        let rect = h.rig.script.handler().geometry().rect(field).unwrap();
+        h.rig.click(rect.x + 20.0, rect.y + rect.h / 2.0);
+        h.rig.type_text("parent draft");
+        h.rig.desk().open_session(&child);
+        h.rig.desk().run(Action::Pane(PaneAction::Beside));
+        h.rig.nudge();
+        h.rig.ready();
+        h.rig.type_text("child draft");
+        let queries = if options {
+            json!([{"question":"Which?", "options":[{"title":"First"},{"title":"Second"}]}])
+        } else {
+            json!([{"question":"Which?"}])
+        };
+        h.publish(
+            "message",
+            json!({"role":"assistant", "tool_calls":[
+                {"id":"ask", "name":"ask", "arguments":{"questions":queries}}
+            ]}),
+        );
+        let seq = h.publish(
+            "question",
+            json!({"id":"q", "call_id":"ask", "questions":queries}),
+        );
+        h.notifications
+            .until(&mut h.rig, "background question is shown", |desk| {
+                desk.tabs()
+                    .get(desk.tabs().find(&parent).unwrap())
+                    .unwrap()
+                    .data
+                    .snapshot()
+                    .seq
+                    >= seq
+            });
+        assert!(h.rig.script.handler().geometry().rect(field).is_none());
+        h.rig.key(
+            Key::char('['),
+            Modifiers::ALT | Modifiers::META,
+            code::LEFT_BRACKET,
+        );
+        assert_eq!(h.rig.desk().active_key(), Some(&parent));
+        if options {
+            h.rig.key(Key::char('a'), Modifiers::NONE, code::A);
+            assert_eq!(h.rig.desk().feed().unwrap().composer.form.picked(0), [0]);
+        } else {
+            h.rig.type_text("answer for parent");
+            assert_eq!(
+                h.rig.desk().feed().unwrap().composer.form.field.text(),
+                "answer for parent"
+            );
+        }
+        let desk = h.rig.desk();
+        assert_eq!(
+            desk.tabs()
+                .get(desk.tabs().find(&child).unwrap())
+                .unwrap()
+                .data
+                .composer
+                .field
+                .text(),
+            "child draft"
+        );
+        assert_eq!(desk.feed().unwrap().composer.field.text(), "parent draft");
+    }
+}

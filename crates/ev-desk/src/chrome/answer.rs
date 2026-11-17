@@ -285,6 +285,14 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
             ..ui.theme().body
         };
+        if query.options.is_empty()
+            && form.focus_options
+            && !form.hold
+            && ui.focus_requests_allowed()
+        {
+            form.focus_options = false;
+            ui.focus(Id::new("answer"));
+        }
         let field = ui.text_field(
             Id::new("answer"),
             &mut form.field,
@@ -421,7 +429,7 @@ fn option_row(
     });
     let title: &str = suggested.as_deref().unwrap_or_else(|| option.title.trim());
     let id = Id::new("option").with(index as u64);
-    if form.focus_options && !form.hold && index == 0 {
+    if form.focus_options && !form.hold && index == 0 && ui.focus_requests_allowed() {
         form.focus_options = false;
         ui.focus(id);
     }

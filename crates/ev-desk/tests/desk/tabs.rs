@@ -146,3 +146,79 @@ fn split_panes_keep_independent_drafts_and_the_first_click_places_the_caret() {
     assert_eq!(tab.data.composer.field.text(), expected);
     assert_eq!(desk.panes().panes().len(), 1, "the empty source is removed");
 }
+
+#[test]
+fn pane_repairs_tab_crossing_changes_the_command_owner_before_search() {
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let (a, b) = (key_of(&rig, 0), key_of(&rig, 1));
+    rig.desk().open_session(&a);
+    let origin = rig.desk().panes().command();
+    rig.desk().open_session_beside(origin, &b);
+    rig.nudge();
+    rig.ready();
+    rig.desk().open_session(&a);
+    rig.nudge();
+    let (a_field, b_field) = {
+        let desk = rig.desk();
+        let field = |key| {
+            desk.tabs()
+                .get(desk.tabs().find(key).unwrap())
+                .unwrap()
+                .data
+                .composer
+                .field_id
+                .unwrap()
+        };
+        (field(&a), field(&b))
+    };
+    let rect = rig.script.handler().geometry().rect(a_field).unwrap();
+    let target = rig.script.handler().geometry().rect(b_field).unwrap();
+    rig.click(rect.x + 20.0, rect.y + rect.h / 2.0);
+    let mut reached = false;
+    for _ in 0..100 {
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+        reached = rig
+            .script
+            .window(rig.window)
+            .unwrap()
+            .text_input()
+            .is_some_and(|input| {
+                input.rect.x >= target.x
+                    && input.rect.x < target.x + target.w
+                    && input.rect.y >= target.y
+                    && input.rect.y < target.y + target.h
+            });
+        if reached {
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the other visible composer");
+    assert_eq!(rig.desk().active_key(), Some(&b));
+    rig.type_text("only B");
+    rig.cmd('f', code::F);
+    rig.type_text("find in B");
+    let desk = rig.desk();
+    assert_eq!(
+        desk.feed().unwrap().search().unwrap().field.text(),
+        "find in B"
+    );
+    assert!(
+        !desk
+            .tabs()
+            .get(desk.tabs().find(&a).unwrap())
+            .unwrap()
+            .data
+            .searching()
+    );
+    assert_eq!(
+        desk.tabs()
+            .get(desk.tabs().find(&b).unwrap())
+            .unwrap()
+            .data
+            .composer
+            .field
+            .text(),
+        "only B"
+    );
+}

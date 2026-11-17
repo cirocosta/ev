@@ -42,6 +42,16 @@ pub struct Ui<'f> {
 }
 
 impl Ui<'_> {
+    /// Whether this declaration may issue programmatic focus requests.
+    pub fn focus_requests_allowed(&self) -> bool {
+        !self.core.focus_requests_suppressed
+    }
+
+    /// The last presented tree, including actual layout ancestry.
+    pub fn geometry(&self) -> crate::geometry::Geometry<'_> {
+        crate::geometry::Geometry::new(&self.core.prev)
+    }
+
     /// Declares a background pane without accepting programmatic focus
     /// requests. Actual focus, queued input and earlier requests are preserved.
     pub fn without_focus_requests(&mut self, children: impl FnOnce(&mut Ui)) {
