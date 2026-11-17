@@ -332,7 +332,7 @@ enum Saved {
 
 /// The editable text.
 pub struct Buffer {
-    rope: Rope,
+    text: Snapshot,
     revision: u64,
     log: VecDeque<Change>,
     eol: Eol,
@@ -367,9 +367,8 @@ impl Buffer {
     /// A buffer holding `text` whose added lines end in `eol`: for a text
     /// that is part of a file, whose ending is read from the whole.
     pub fn with_eol(text: &str, eol: Eol) -> Self {
-        let rope = Rope::from_str(text);
         Self {
-            rope,
+            text: Snapshot::from_text(text),
             revision: 0,
             log: VecDeque::new(),
             eol,
@@ -385,26 +384,24 @@ impl Buffer {
         }
     }
 
-    /// The text as it is now, shared with no one.
+    /// A copy-on-write snapshot of the current text.
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            rope: self.rope.clone(),
-        }
+        self.text.clone()
     }
 
     /// The length in bytes.
     pub fn len(&self) -> usize {
-        self.rope.len_bytes()
+        self.text.len()
     }
 
     /// Whether the text is empty.
     pub fn is_empty(&self) -> bool {
-        self.rope.len_bytes() == 0
+        self.text.is_empty()
     }
 
     /// The text, copied: what a save sends.
     pub fn contents(&self) -> String {
-        self.rope.to_string()
+        self.text.to_text()
     }
 
     /// The line ending the file uses.
@@ -435,34 +432,22 @@ impl Buffer {
 
     /// The number of lines; an empty text has one.
     pub fn line_count(&self) -> usize {
-        self.rope.len_lines()
+        self.text.line_count()
     }
 
     /// Where line `line` starts; the length for a line past the end.
     pub fn line_start(&self, line: usize) -> usize {
-        if line >= self.rope.len_lines() {
-            self.rope.len_bytes()
-        } else {
-            self.rope.line_to_byte(line)
-        }
+        self.text.line_start(line)
     }
 
     /// The line `offset` is on.
     pub fn line_of(&self, offset: usize) -> usize {
-        self.rope.byte_to_line(offset.min(self.rope.len_bytes()))
+        self.text.line_of(offset)
     }
 
     /// Where line `line` ends, before its terminator.
     pub fn line_end(&self, line: usize) -> usize {
-        let start = self.line_start(line);
-        let mut end = self.line_start(line + 1);
-        if end > start && self.rope.byte(end - 1) == b'\n' {
-            end -= 1;
-            if end > start && self.rope.byte(end - 1) == b'\r' {
-                end -= 1;
-            }
-        }
-        end
+        self.text.line_end(line)
     }
 
     /// The start of the line `offset` is on.
@@ -477,18 +462,12 @@ impl Buffer {
 
     /// The text of `range`, borrowed when it lies in one chunk.
     pub fn slice(&self, range: Range<usize>) -> Cow<'_, str> {
-        let end = range.end.min(self.rope.len_bytes());
-        let start = range.start.min(end);
-        let slice = self.rope.byte_slice(start..end);
-        match slice.as_str() {
-            Some(s) => Cow::Borrowed(s),
-            None => Cow::Owned(slice.to_string()),
-        }
+        self.text.slice(range)
     }
 
     /// The byte at `at`, if there is one.
     pub fn byte(&self, at: usize) -> Option<u8> {
-        (at < self.len()).then(|| self.rope.byte(at))
+        (at < self.len()).then(|| self.text.byte(at))
     }
 
     /// The character starting at `at`, if any.
@@ -505,7 +484,7 @@ impl Buffer {
             return None;
         }
         let mut start = at - 1;
-        while start > 0 && !is_char_start(self.rope.byte(start)) {
+        while start > 0 && !is_char_start(self.text.byte(start)) {
             start -= 1;
         }
         self.char_at(start).map(|c| (start, c))
@@ -523,8 +502,7 @@ impl Buffer {
     }
 
     fn chunk_at(&self, at: usize) -> Option<(&str, usize)> {
-        let (chunk, start, _, _) = self.rope.get_chunk_at_byte(at)?;
-        Some((chunk, start))
+        self.text.chunk_at(at)
     }
 
     // --- boundaries ---
@@ -547,7 +525,8 @@ impl Buffer {
         }
         // two ASCII bytes always part, except CR LF: the common case
         // without a cursor, which word motions over long words need
-        if let (Some(a), Some(b)) = (self.rope.get_byte(at), self.rope.get_byte(at + 1))
+        let rope = &self.text.rope;
+        if let (Some(a), Some(b)) = (rope.get_byte(at), rope.get_byte(at + 1))
             && a < 0x80
             && b < 0x80
             && a != b'\r'
@@ -566,8 +545,9 @@ impl Buffer {
             return 0;
         }
         let at = at.min(self.len());
+        let rope = &self.text.rope;
         if at >= 2
-            && let (Some(a), Some(b)) = (self.rope.get_byte(at - 2), self.rope.get_byte(at - 1))
+            && let (Some(a), Some(b)) = (rope.get_byte(at - 2), rope.get_byte(at - 1))
             && a < 0x80
             && b < 0x80
             && a != b'\r'
@@ -585,7 +565,8 @@ impl Buffer {
         let at = at.min(self.len());
         // a char boundary first: ropey's byte_slice panics inside one
         let mut at = at;
-        while at > 0 && self.rope.get_byte(at).is_some_and(|b| !is_char_start(b)) {
+        let rope = &self.text.rope;
+        while at > 0 && rope.get_byte(at).is_some_and(|b| !is_char_start(b)) {
             at -= 1;
         }
         if self.is_boundary(at) {
@@ -685,13 +666,14 @@ impl Buffer {
                 column: start_point.column + inserted.len(),
             },
         };
-        let from = self.rope.byte_to_char(start);
+        let rope = &mut self.text.rope;
+        let from = rope.byte_to_char(start);
         if removed_bytes != 0 {
-            let to = self.rope.byte_to_char(old_end);
-            self.rope.remove(from..to);
+            let to = rope.byte_to_char(old_end);
+            rope.remove(from..to);
         }
         if !inserted.is_empty() {
-            self.rope.insert(from, inserted);
+            rope.insert(from, inserted);
         }
         self.revision += 1;
         if self.log.len() == LOG {
@@ -770,11 +752,11 @@ impl Buffer {
         if r != i {
             return false;
         }
-        let mut text = self.rope.to_string();
+        let mut text = self.contents();
         for e in step.edits.iter().rev() {
             text.replace_range(e.at..e.at + e.inserted.len(), &e.removed);
         }
-        self.rope == text.as_str()
+        self.text.rope == text.as_str()
     }
 
     /// Undoes one step; returns the cursor to go to. An open step closes
