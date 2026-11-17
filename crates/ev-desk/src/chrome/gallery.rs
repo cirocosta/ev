@@ -19,6 +19,8 @@ pub enum Section {
 pub struct Gallery {
     section: Section,
     composers: super::composer::gallery::Atlas,
+    fields: [TextFieldState; 2],
+    focus_field: bool,
 }
 
 impl Gallery {
@@ -26,6 +28,8 @@ impl Gallery {
         Self {
             section,
             composers: super::composer::gallery::Atlas::new(),
+            fields: std::array::from_fn(|_| TextFieldState::default()),
+            focus_field: section == Section::Buttons,
         }
     }
 
@@ -96,6 +100,8 @@ impl Gallery {
                         Button::new(Kind::Ghost, "Reset"),
                     ) {
                         self.composers = super::composer::gallery::Atlas::new();
+                        self.fields = std::array::from_fn(|_| TextFieldState::default());
+                        self.focus_field = false;
                     }
                 });
             });
@@ -109,7 +115,9 @@ impl Gallery {
                 Id::new("specimens"),
                 &Style::column().grow(),
                 |ui| match self.section {
-                    Section::Buttons => buttons(ui, styles, marks),
+                    Section::Buttons => {
+                        buttons(ui, styles, marks, &mut self.fields, &mut self.focus_field);
+                    }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
                 },
             );
@@ -135,7 +143,13 @@ const STATES: [(State, &str); 4] = [
 ];
 
 /// Declares the page.
-pub fn buttons(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>) {
+fn buttons(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    fields: &mut [TextFieldState; 2],
+    focus_field: &mut bool,
+) {
     // a narrow window lays the four states out two by two
     let narrow = ui.input().size.w < 900.0;
     let per = if narrow { 2 } else { STATES.len() };
@@ -202,14 +216,18 @@ pub fn buttons(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>) {
             &styles.small,
             true,
         );
-        let fields = Style {
+        let field_row = Style {
             direction: if narrow { Direction::Column } else { Direction::Row },
             ..Style::row()
         }
         .size(Sizing::GROW, Sizing::FIT)
         .gap(space::S16);
-        ui.container(Id::new("fields"), &fields, |ui| {
-            for (at, name) in ["Resting field", "Focused field"].into_iter().enumerate() {
+        ui.container(Id::new("fields"), &field_row, |ui| {
+            for (at, (name, state)) in ["First field", "Second field"]
+                .into_iter()
+                .zip(fields.iter_mut())
+                .enumerate()
+            {
                 let t = ui.theme();
                 let mut style = TextFieldStyle::from_theme(t);
                 style.radius = radius::BLOCK;
@@ -220,13 +238,12 @@ pub fn buttons(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>) {
                     ..t.body
                 };
                 field_edge(&mut style);
-                let mut state = TextFieldState::default();
                 let column = Style::column().size(Sizing::Fixed(280.0), Sizing::FIT);
                 ui.container(Id::new("field-box").with(at as u64), &column, |ui| {
-                    if at == 1 {
+                    if at == 1 && std::mem::take(focus_field) {
                         ui.focus(Id::new("field").with(1));
                     }
-                    ui.text_field(Id::new("field").with(at as u64), &mut state, name, &style);
+                    ui.text_field(Id::new("field").with(at as u64), state, name, &style);
                 });
             }
         });

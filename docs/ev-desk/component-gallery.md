@@ -28,5 +28,8 @@ columns in a narrow window. Its navigation moves below the title at narrow
 widths. It uses no personal state or server.
 
 `showcase --gallery buttons` opens the existing button gallery directly.
+Its First and Second fields retain their drafts across redraws and section
+changes. Click or Tab between them to inspect normal focus and typing;
+Reset clears both. Forced button states remain labeled appearance samples.
 `--gallery` and `--auto` cannot be combined; the numbered button and feed
 poses remain available through ordinary `showcase --auto`.
