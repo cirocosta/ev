@@ -305,6 +305,22 @@ impl Ui<'_> {
         response
     }
 
+    /// A pointer handle that preserves keyboard focus and starts dragging on
+    /// the first nonzero motion, including motion reported only on release.
+    /// An unmoved press still clicks and can double click.
+    pub fn drag_handle(&mut self, id: Id, style: &Style) -> Response {
+        let at = self.core.open(&Self::spec(
+            id,
+            Role::None,
+            flag::HIT | flag::DRAG_HANDLE,
+            style,
+            "",
+        ));
+        let response = self.core.response(at);
+        self.core.close();
+        response
+    }
+
     /// A clipped container that scrolls along its main axis, for short
     /// content that is not virtual. The offset is retained by id; the
     /// wheel over it is consumed.
