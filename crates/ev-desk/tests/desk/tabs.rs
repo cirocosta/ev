@@ -707,3 +707,50 @@ fn overflow_and_dividers_keep_the_hidden_composer_and_reveal_keyboard_input() {
     assert!(island.in_float());
     assert_eq!(island.rect().w, 116.0);
 }
+
+#[test]
+fn widen_transfers_forty_rendered_points_between_flex_grown_panes() {
+    let mut rig = Rig::new_paused(calm(), 2);
+    rig.ready();
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    rig.resize(2400.0, 800.0);
+    rig.nudge();
+    let nodes: Vec<_> = rig
+        .desk()
+        .panes()
+        .panes()
+        .iter()
+        .map(|pane| {
+            ev_ui::Id::within(
+                ev_ui::Id::new("pane").with(pane.id().serial()),
+                ev_ui::Id::new("pane-root"),
+            )
+        })
+        .collect();
+    let widths = |rig: &Rig| -> Vec<f32> {
+        nodes
+            .iter()
+            .map(|id| rig.script.handler().geometry().rect(*id).unwrap().w)
+            .collect()
+    };
+    let before = widths(&rig);
+    assert_eq!(before.len(), 2);
+    rig.key(
+        Key::char('='),
+        Modifiers::META | Modifiers::ALT,
+        code::EQUAL,
+    );
+    let after = widths(&rig);
+    assert!(
+        (after[0] - before[0] + 40.0).abs() < 0.51,
+        "{before:?} -> {after:?}"
+    );
+    assert!(
+        (after[1] - before[1] - 40.0).abs() < 0.51,
+        "{before:?} -> {after:?}"
+    );
+}
