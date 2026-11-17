@@ -15,9 +15,8 @@
 //!   the display link, so bursts cannot exhaust transaction drawables or
 //!   block the window manager inside a resize callback. During a live resize
 //!   the link's ticks deliver nothing; resize frames drive the window.
-//! - An immediate frame that came less than half an interval before a tick,
-//!   with no request since, makes that tick skip: both would be for the
-//!   same refresh.
+//! - A recent immediate frame suppresses a tick only when both target the
+//!   same refresh and no new request has arrived since.
 //!
 //! With a link, nothing here allocates per frame: the frame is a `Copy`
 //! value, the link and the timer are made once. Without one, each requested
@@ -59,6 +58,17 @@ pub(super) fn refresh_after(now: Time, target: Time, interval: u64) -> Time {
     target + Duration::from_nanos(ahead)
 }
 
+fn suppress_after_immediate(
+    now: Time,
+    target: Time,
+    immediate: (Time, Time),
+    interval: u64,
+    fresh_request: bool,
+) -> bool {
+    let half = Duration::from_nanos(interval / 2);
+    !fresh_request && now.since(immediate.0) < half && target.since(immediate.1) < half
+}
+
 /// The state of one window's frame clock. See the module contract.
 pub(super) struct Clock {
     /// A frame was asked for and not yet started.
@@ -75,8 +85,8 @@ pub(super) struct Clock {
     fallback_pending: Cell<bool>,
     /// A request came after the last frame ended.
     fresh_request: Cell<bool>,
-    /// When the last immediate frame began, until a tick has seen it.
-    last_immediate: Cell<Option<Time>>,
+    /// Start and refresh target of the last immediate frame, until a tick sees it.
+    last_immediate: Cell<Option<(Time, Time)>>,
     /// The last tick's target and the refresh interval in nanoseconds.
     refresh: Cell<(Time, u64)>,
     lead: Cell<Option<Duration>>,
@@ -312,9 +322,9 @@ impl WindowShared {
     /// Whether the frame about to run is still wanted; if so the clock is
     /// in the frame. A resize frame is always wanted and answers any
     /// request made before it.
-    pub(super) fn begin_frame(&self, kind: FrameKind) -> bool {
+    pub(super) fn begin_frame(&self, frame: FrameTime) -> bool {
         let clock = &self.clock;
-        match kind {
+        match frame.kind {
             FrameKind::Resize => {
                 clock.deferred_resize.set(false);
                 clock.requested.set(false);
@@ -330,7 +340,7 @@ impl WindowShared {
         }
         clock
             .last_immediate
-            .set((kind == FrameKind::Immediate).then(now));
+            .set((frame.kind == FrameKind::Immediate).then_some((frame.now, frame.target)));
         clock.in_frame.set(true);
         true
     }
@@ -380,9 +390,8 @@ impl WindowShared {
             return;
         }
         // an immediate frame just went out for this refresh.
-        if let Some(at) = clock.last_immediate.take()
-            && !clock.fresh_request.get()
-            && now.since(at) < Duration::from_nanos(interval / 2)
+        if let Some(immediate) = clock.last_immediate.take()
+            && suppress_after_immediate(now, target, immediate, interval, clock.fresh_request.get())
         {
             return;
         }
@@ -422,6 +431,39 @@ impl WindowShared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recent_immediate_does_not_suppress_a_different_refresh_target() {
+        let immediate = (Time::from_nanos(9_000_000), Time::from_nanos(16_000_000));
+        assert!(!suppress_after_immediate(
+            Time::from_nanos(16_000_000),
+            Time::from_nanos(32_000_000),
+            immediate,
+            16_000_000,
+            false,
+        ));
+        assert!(suppress_after_immediate(
+            Time::from_nanos(12_000_000),
+            Time::from_nanos(16_000_000),
+            immediate,
+            16_000_000,
+            false,
+        ));
+        assert!(!suppress_after_immediate(
+            Time::from_nanos(12_000_000),
+            Time::from_nanos(16_000_000),
+            immediate,
+            16_000_000,
+            true,
+        ));
+        assert!(!suppress_after_immediate(
+            Time::from_nanos(17_000_000),
+            Time::from_nanos(16_000_000),
+            immediate,
+            16_000_000,
+            false,
+        ));
+    }
 
     #[test]
     fn an_estimate_the_queue_outwaited_moves_to_the_next_refresh() {
