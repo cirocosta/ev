@@ -20,16 +20,13 @@ use ev_client::{Error, Transport};
 use ev_protocol::command::{self, Command as Wire};
 use ev_protocol::{Answer, Decision, Input};
 
-use super::Inner;
+use super::{Inner, transport_of};
 use crate::directory::SessionKey;
 use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::request::{
     Command, GoalCommand, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
 };
 use crate::source::DocumentImageRequest;
-
-/// How long a request waits for discovery to name its machine.
-const KNOWN_WITHIN: Duration = Duration::from_secs(10);
 
 pub(super) async fn run(
     inner: Arc<Inner>,
@@ -229,7 +226,7 @@ pub(super) async fn blob(
     let mut known = inner.registry.client(&session.machine);
     if known.is_none() {
         // a machine the first discovery has not named yet
-        let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
+        inner.discover_for_request().await;
         known = inner.registry.client(&session.machine);
     }
     let client = known
@@ -357,19 +354,6 @@ fn provider_error(error: &Error, write: bool) -> ProviderError {
         code: error.code().unwrap_or_default().into(),
         message: message(error).into(),
     }
-}
-
-/// The transport of `machine`, waiting for discovery to name it when the
-/// first discovery has not yet.
-async fn transport_of(inner: &Inner, machine: &Arc<str>) -> Result<Transport, RequestError> {
-    if let Some(transport) = inner.registry.transport(machine) {
-        return Ok(transport);
-    }
-    let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
-    inner
-        .registry
-        .transport(machine)
-        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
 }
 
 /// Starts a session on `machine`. Asking again with the same id answers
@@ -698,7 +682,7 @@ pub(super) async fn bind_memory(
     machine: Arc<str>,
 ) -> Result<Arc<crate::MemoryConnection>, RequestError> {
     if inner.registry.routed(&machine).is_none() {
-        let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
+        inner.discover_for_request().await;
     }
     let route = inner
         .registry

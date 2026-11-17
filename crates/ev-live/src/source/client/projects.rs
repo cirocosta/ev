@@ -4,8 +4,7 @@ use std::sync::Arc;
 
 use ev_protocol::WorkProject;
 
-use super::Inner;
-use super::notify::transport_of;
+use super::{Inner, transport_of};
 use crate::request::RequestError;
 
 pub(super) async fn catalog(

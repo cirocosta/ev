@@ -158,6 +158,15 @@ impl ClientSource {
 }
 
 impl Inner {
+    /// Waits briefly for discovery when the registry does not have a route.
+    async fn discover_for_request(&self) {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            self.discover(Duration::from_secs(2)),
+        )
+        .await;
+    }
+
     fn wake_listings(&self) {
         self.refresh.send_modify(|n| *n += 1);
     }
@@ -165,6 +174,17 @@ impl Inner {
     fn listing_wake(&self) -> watch::Receiver<u64> {
         self.refresh.subscribe()
     }
+}
+
+async fn transport_of(inner: &Inner, machine: &str) -> Result<Transport, RequestError> {
+    if let Some(transport) = inner.registry.transport(machine) {
+        return Ok(transport);
+    }
+    inner.discover_for_request().await;
+    inner
+        .registry
+        .transport(machine)
+        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
 }
 
 impl Source for ClientSource {
