@@ -1492,13 +1492,13 @@ pub fn show(
         let column = Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT);
         ui.container(Id::new("column"), &column, |ui| {
             if view.question.is_some() {
-                // the question still waits: a way back to it
+                // amber answers the wait; the mode heading keeps its context hue
                 let aside = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)
                     .padding(Edges::xy(bleed::READING, 0.0));
                 ui.container(Id::new("aside"), &aside, |ui| {
                     let link = TextStyle {
-                        paint: Paint::indexed(slots::LINK),
+                        paint: Paint::indexed(slots::QUESTION),
                         ..styles.small
                     };
                     let r = ui.clickable(
