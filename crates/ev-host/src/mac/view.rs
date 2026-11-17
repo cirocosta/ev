@@ -42,6 +42,12 @@ define_class!(
     pub(super) struct EvView;
 
     impl EvView {
+        // ev explicitly starts window drags only from unclaimed titlebar space.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            guard(|| false)
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             guard(|| true)

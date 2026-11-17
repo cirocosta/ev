@@ -302,6 +302,9 @@ pub fn marked_replacement(env: &Env) {
 
 /// A mouse press carries its click count and the OS timestamp.
 pub fn pointer_time(env: &Env) {
+    check(!env.view.mouseDownCanMoveWindow(), || {
+        "content view permits implicit window dragging".into()
+    });
     let mark = log_len();
     let t = CACurrentMediaTime();
     let press = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
