@@ -53,6 +53,7 @@ pub mod ops;
 mod page;
 pub mod palette;
 mod palette_ops;
+mod pane_drag;
 mod pane_ops;
 pub mod panes;
 pub mod paths;

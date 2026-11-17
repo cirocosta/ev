@@ -406,7 +406,7 @@ impl Desk {
         true
     }
 
-    fn restore_selected_focus(&mut self) {
+    pub(crate) fn restore_selected_focus(&mut self) {
         if let Some(resource) = self.command_resource()
             && let Some((_, node)) = self.content_focus.iter().find(|(id, _)| *id == resource)
         {

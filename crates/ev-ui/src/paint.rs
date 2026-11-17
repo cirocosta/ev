@@ -536,6 +536,11 @@ pub struct PaintCx<'f> {
 }
 
 impl PaintCx<'_> {
+    /// The geometry being painted, after this frame's layout.
+    pub fn geometry(&self) -> crate::Geometry<'_> {
+        crate::Geometry::new(self.table)
+    }
+
     /// The rectangle of a node of this frame, by the id it was declared
     /// with at the top level (ids inside scopes are scoped; use
     /// [`Response::rect`](crate::Response) or `Ui::scoped` for those).

@@ -573,6 +573,11 @@ impl Ui<'_> {
     /// frame. Declare the node afterward to keep it interactive.
     pub fn response(&self, id: Id) -> Response {
         let full = self.core.scoped(id);
+        self.response_full(full)
+    }
+
+    /// Reads a response by the full id previously returned by a widget.
+    pub fn response_full(&self, full: Id) -> Response {
         self.core.response_for(full, self.core.prev.rect_of(full))
     }
 

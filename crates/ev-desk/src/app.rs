@@ -180,6 +180,7 @@ pub struct Desk {
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
     pub(crate) panes: crate::panes::Arrangement,
+    pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
     /// The terminal tabs, listed after the session tabs.
     /// Where the hub gets terminals, kept for a restarted data plane.
     pub(crate) terminal_source: Option<Arc<dyn ev_live::TerminalSource>>,
@@ -565,6 +566,7 @@ impl Desk {
             notices,
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
+            tab_drag: None,
             terminal_source: terminals,
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
@@ -1003,6 +1005,7 @@ impl Desk {
 
     fn build_underlay(&mut self, ui: &mut Ui) {
         self.handle_mail(ui);
+        self.apply_pane_drop(ui);
         self.sync(ui);
         self.declare(ui);
         // what the reader typed in this frame is recorded in this frame:
@@ -1669,6 +1672,7 @@ impl App for Desk {
         self.paint_surfaces(cx);
         self.paint_machine_charts(cx);
         self.check_settings_edge(cx);
+        self.paint_pane_drag(cx);
         #[cfg(feature = "probe")]
         self.trace_paint();
     }
@@ -1811,6 +1815,7 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        self.pane_drag_input(cx, target, event);
         self.pane_input(cx, target, event);
         self.expansion_input(cx, target, event);
     }
