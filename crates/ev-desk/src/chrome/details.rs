@@ -25,9 +25,9 @@ use ev_ui::{
     Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Truncate, Ui, slot,
 };
 
-use super::metrics::{LINE_12, LINE_13};
+use super::controls;
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, slots, space};
+use crate::theme::{Styles, bleed, radius, slots, space};
 
 /// The width of the reading column of the views: the feed's 720 points of
 /// text, and the 8 points of padding the sections' rows carry on each
@@ -577,12 +577,7 @@ pub(super) struct Look {
 
 impl Look {
     pub(super) fn new(styles: &Styles) -> Self {
-        // the old viewer leaves a line's height unset: 1.618 of the size
-        let line = |style: TextStyle, height: f32| TextStyle {
-            line_height: height,
-            ..style
-        };
-        let text = line(styles.row_title, LINE_13);
+        let text = styles.ui;
         Self {
             text,
             muted: ink(&text, slot::TEXT_DIM),
@@ -590,11 +585,14 @@ impl Look {
                 font: styles.turn_title.font,
                 ..text
             },
-            note: line(styles.faint, LINE_12),
-            small: line(styles.small, LINE_12),
-            head: line(styles.turn_title, LINE_12),
+            note: styles.faint,
+            small: styles.label,
+            head: TextStyle {
+                font: styles.turn_title.font,
+                ..styles.label
+            },
             faint13: ink(&text, slots::FAINT),
-            mono: ink(&line(styles.mono, LINE_12), slot::TEXT_DIM),
+            mono: styles.mono_dim,
             button: (styles.row_title, styles.row_title_new),
         }
     }
@@ -795,7 +793,7 @@ pub(super) fn origin(
                 Role::Button,
                 "Reset to auto",
                 &Style::row(),
-                |ui, _| ui.label(Id::new("l"), "Reset to auto", &look.note, false),
+                |ui, _| ui.label(Id::new("l"), "Reset to auto", &look.small, false),
             )
             .clicked();
         if reset {
@@ -817,24 +815,25 @@ pub(super) fn edit_box(
         return;
     };
     let theme = ui.theme();
-    let (raised, border, accent) = (theme.raised, theme.border, theme.accent);
+    let raised = theme.raised;
     let danger = Paint::indexed(slots::FAILED);
-    let line = if edit.error.is_some() { danger } else { border };
     let mut field = TextFieldStyle::from_theme(theme);
     field.text = look.text;
     field.placeholder = ink(&look.text, slot::TEXT_DIM);
     field.fill = Some(raised);
-    field.border = Some((1.0, line));
-    field.focus_border = Some((1.0, if edit.error.is_some() { danger } else { accent }));
-    field.padding = Edges::xy(6.0, 4.0);
-    field.radius = 6.0;
+    controls::field_edge(&mut field);
+    if edit.error.is_some() {
+        field.border = Some((controls::EDGE, danger));
+        field.focus_border = Some((controls::FOCUS_EDGE, danger));
+    }
+    field.padding = Edges::xy(bleed::CHROME - controls::EDGE, space::S4);
+    field.radius = radius::CONTROL;
     field.min_lines = 1;
     field.max_lines = 6;
     field.caret = Paint::indexed(slot::TEXT);
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .gap(4.0)
-        .padding(Edges::xy(2.0, 0.0));
+        .gap(space::S4);
     let mut done = None;
     ui.container(Id::new("editor"), &column, |ui| {
         if std::mem::take(&mut edit.focus) {
@@ -846,17 +845,17 @@ pub(super) fn edit_box(
         } else if response.escaped {
             done = Some(false);
         }
-        let pad = Style::row().padding(Edges::xy(6.0, 0.0));
+        let pad = Style::row().padding(Edges::xy(bleed::CHROME, 0.0));
         ui.container(Id::new("hint"), &pad, |ui| {
             let text = if edit.saving {
                 "Saving"
             } else {
                 "Enter to save \u{b7} Esc to cancel"
             };
-            ui.label(Id::new("h"), text, &look.note, false);
+            ui.label(Id::new("h"), text, &look.small, false);
         });
         if let Some(error) = &edit.error {
-            let pad = Style::row().padding(Edges::xy(6.0, 0.0));
+            let pad = Style::row().padding(Edges::xy(bleed::CHROME, 0.0));
             ui.container(Id::new("error"), &pad, |ui| {
                 let style = ink(&look.note, slots::FAILED);
                 ui.label(Id::new("e"), error, &style, true);
@@ -998,14 +997,14 @@ fn workspace(
 }
 
 /// The settings, permissions, start, usage and the label routine's use:
-/// 12-point faint notes.
+/// secondary labels; the start time remains supplementary metadata.
 fn notes(ui: &mut Ui, look: &Look, texts: &Texts, out: &mut Out) {
     let note = |ui: &mut Ui, id: Id, text: &str| {
         let pad = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges::xy(8.0, 0.0));
         ui.container(id, &pad, |ui| {
-            ui.label(Id::new("t"), text, &look.note, true);
+            ui.label(Id::new("t"), text, &look.small, true);
         });
     };
     if !texts.settings.is_empty() {
