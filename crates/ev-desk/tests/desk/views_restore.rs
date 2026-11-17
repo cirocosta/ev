@@ -174,3 +174,41 @@ fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close(
     assert!(rig.desk().views().is_empty());
     rig.desk().shutdown();
 }
+
+#[test]
+fn ambiguous_legacy_file_marker_does_not_select_a_file() {
+    use ev_desk::panes::Resource;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
+    rig.desk().open_file("/tmp/first.txt", 0);
+    rig.nudge();
+    rig.desk().open_file("/tmp/second.txt", 0);
+    rig.nudge();
+    rig.desk().shutdown();
+    drop(rig);
+    let path = dir.path().join("view-workbench/workbench.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let bench = &mut value["content"]["state"]["workbench"];
+    let owner = serde_json::json!(["alpha", "fixture"]);
+    let marker = serde_json::json!({"owner": owner});
+    bench["columns"][0]["tabs"] = serde_json::json!([owner, marker]);
+    bench["columns"][0]["active"] = marker.clone();
+    bench["focused"] = marker;
+    std::fs::write(&path, value.to_string()).unwrap();
+    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
+    assert_eq!(
+        rig.desk()
+            .views()
+            .iter()
+            .filter(|view| matches!(view.body, Body::File(_)))
+            .count(),
+        2
+    );
+    let panes = rig.desk().panes();
+    assert!(matches!(
+        panes.pane(panes.command()).unwrap().selected(),
+        Some(Resource::Session(_))
+    ));
+    rig.desk().shutdown();
+}
