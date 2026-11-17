@@ -7,6 +7,8 @@ use crate::panes::{Arrangement, Pane, PaneId, Resource};
 use crate::views::Body;
 use ev_ui::{EventCx, Geometry, Id};
 
+pub(crate) type Origin = (PaneId, Option<Resource>);
+
 pub(crate) fn pane_scope(pane: PaneId) -> Id {
     Id::new("pane").with(pane.serial())
 }
@@ -63,6 +65,18 @@ impl Desk {
         self.panes
             .pane(self.panes.command())
             .and_then(Pane::selected)
+    }
+
+    pub(crate) fn origin_live(&self, (pane, resource): Origin) -> bool {
+        self.panes
+            .pane(pane)
+            .is_some_and(|pane| pane.selected() == resource)
+    }
+
+    pub(crate) fn resource_origin(&self, resource: Resource) -> Option<Origin> {
+        let pane = self.panes.placement(resource)?;
+        self.origin_live((pane, Some(resource)))
+            .then_some((pane, Some(resource)))
     }
 
     pub(crate) fn resource_owner(&self, resource: Resource) -> Option<&SessionKey> {

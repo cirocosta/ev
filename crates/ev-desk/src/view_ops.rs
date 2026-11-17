@@ -313,7 +313,7 @@ impl Desk {
         if let Some((from, area)) = out.marks {
             self.mark_clips.push((from, usize::MAX, area));
         }
-        self.details_out(ui, &key, &mut out);
+        self.details_out(ui, serial, &key, &mut out);
     }
 
     fn prompt_page(&mut self, ui: &mut Ui, serial: u64) {

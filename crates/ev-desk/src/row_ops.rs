@@ -39,13 +39,14 @@ impl Desk {
         };
         self.again = true;
         match pick {
-            Pick::Open => self.open_session(&state.key),
+            Pick::Open => {
+                if let Some(origin) = state.origin {
+                    self.open_session_in(origin, &state.key);
+                }
+            }
             Pick::Beside => {
                 if let Some((origin, resource)) = state.origin
-                    && self
-                        .panes
-                        .pane(origin)
-                        .is_some_and(|pane| pane.selected() == resource)
+                    && self.origin_live((origin, resource))
                 {
                     self.open_session_beside(origin, &state.key);
                 }

@@ -91,8 +91,8 @@ pub enum Mail {
     /// A second launch asked for something.
     Request(Request),
     /// A search of the directory (made off the UI thread) found these
-    /// sessions for the ids a second launch named.
-    Found(Vec<SessionKey>),
+    /// sessions for the captured request tickets, preserving unmatched positions.
+    Found(Vec<(u64, SessionKey)>),
     /// The models and efforts a machine's server offers, for the pickers
     /// of the composers of its sessions.
     Models(String, Arc<ev_live::Models>),

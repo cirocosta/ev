@@ -47,7 +47,13 @@ const UNKNOWN: &str = "The result of the save is unknown. Your text is kept; \
 
 impl Desk {
     /// Applies what the tab reported for the session `key`.
-    pub(crate) fn details_out(&mut self, ui: &mut Ui, key: &SessionKey, out: &mut Out) {
+    pub(crate) fn details_out(
+        &mut self,
+        ui: &mut Ui,
+        serial: u64,
+        key: &SessionKey,
+        out: &mut Out,
+    ) {
         if let Some(text) = out.copy.take() {
             ui.clipboard_set(&text);
         }
@@ -86,8 +92,10 @@ impl Desk {
         if std::mem::take(&mut out.instructions) {
             self.open_instructions(key);
         }
-        if let Some(child) = out.child.take() {
-            self.open_child(&child.machine, &child.id);
+        if let Some(child) = out.child.take()
+            && let Some(origin) = self.resource_origin(crate::panes::Resource::View(serial))
+        {
+            self.open_child_in(origin, &child.machine, &child.id);
         }
         if let Some(send) = out.memory.take() {
             self.memory_send(&Owner::Session(key.clone()), send);

@@ -85,7 +85,10 @@ impl Desk {
                         child.machine.to_string()
                     };
                     let key = child.key.to_string();
-                    self.open_child(&machine, &key);
+                    let resource = crate::panes::Resource::Session(tab.serial);
+                    if let Some(origin) = self.resource_origin(resource) {
+                        self.open_child_in(origin, &machine, &key);
+                    }
                 }
             }
             Hit::Preview(item) => {
@@ -185,7 +188,13 @@ impl Desk {
             Some(LinkTarget::File { path, line, .. }) => {
                 self.open_file_as_at(tab_index, path, *line, true);
             }
-            Some(LinkTarget::Session { id }) => self.open_child(machine, id),
+            Some(LinkTarget::Session { id }) => {
+                if let Some(origin) = self.tabs.get(tab_index).and_then(|tab| {
+                    self.resource_origin(crate::panes::Resource::Session(tab.serial))
+                }) {
+                    self.open_child_in(origin, machine, id);
+                }
+            }
             Some(LinkTarget::Shell { row: Some(row), .. }) => {
                 if let Some(tab) = self.tabs.get_mut(tab_index) {
                     tab.data.show_row(row.0);
@@ -267,13 +276,25 @@ impl Desk {
     /// Opens a subagent's session in a tab: at once when a machine lists
     /// it, otherwise when one does (the call may name only a prefix).
     pub fn open_child(&mut self, machine: &str, id: &str) {
+        self.open_child_in((self.panes.command(), self.command_resource()), machine, id);
+    }
+
+    pub(crate) fn open_child_in(
+        &mut self,
+        origin: crate::pane_ops::Origin,
+        machine: &str,
+        id: &str,
+    ) {
+        if !self.origin_live(origin) {
+            return;
+        }
         // the link names a machine: only its entries count, and while that
         // machine has not listed the session the window waits for it
         let wants = [(id.to_owned(), false, Some(machine.to_owned()))];
         let found = find(self.sidebar.snapshot(), &wants);
-        match found.into_iter().next() {
-            Some(key) => self.open_session(&key),
-            None => self.want_on(Some(machine), id, false),
+        match found.into_iter().flatten().next() {
+            Some(key) => self.open_session_in(origin, &key),
+            None => self.want_on(Some(machine), id, false, Some(origin)),
         }
     }
 
