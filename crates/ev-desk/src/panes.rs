@@ -95,6 +95,48 @@ impl Default for Arrangement {
 }
 
 impl Arrangement {
+    /// Solves full column widths; the caller keeps the output buffer.
+    #[allow(clippy::cast_precision_loss)] // live pane counts fit exactly in f32
+    pub fn widths(&self, available: f32, out: &mut Vec<f32>) -> f32 {
+        out.clear();
+        if self.panes.len() == 1 {
+            out.push(available.max(0.0));
+            return available.max(0.0);
+        }
+        out.extend(self.panes.iter().map(Pane::width));
+        let count = out.len() as f32;
+        let minimum = MIN_WIDTH * count;
+        let preferred: f32 = out.iter().sum();
+        if available <= minimum {
+            out.fill(MIN_WIDTH);
+        } else if available < preferred {
+            let fraction = (available - minimum) / (preferred - minimum);
+            for width in out.iter_mut() {
+                *width = MIN_WIDTH + (*width - MIN_WIDTH) * fraction;
+            }
+        } else {
+            let mut extra = available - preferred;
+            loop {
+                let free = out.iter().filter(|width| **width < MAX_WIDTH).count();
+                if free == 0 || extra <= 0.0 {
+                    break;
+                }
+                let share = extra / free as f32;
+                let mut capped = false;
+                for width in out.iter_mut().filter(|width| **width < MAX_WIDTH) {
+                    let growth = share.min(MAX_WIDTH - *width);
+                    capped |= growth < share;
+                    *width += growth;
+                    extra -= growth;
+                }
+                if !capped {
+                    break;
+                }
+            }
+        }
+        out.iter().sum()
+    }
+
     pub fn panes(&self) -> &[Pane] {
         &self.panes
     }

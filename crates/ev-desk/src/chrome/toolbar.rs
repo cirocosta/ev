@@ -55,7 +55,7 @@ pub struct Facts<'a> {
 }
 
 /// The room the traffic lights take before the navigation controls.
-pub(super) const LIGHTS: f32 = 80.0;
+pub(crate) const LIGHTS: f32 = 80.0;
 
 /// Whether the navigation controls fit in the sidebar's own bar; narrower,
 /// they sit in a row of their own below it (old `inline_navigation`).

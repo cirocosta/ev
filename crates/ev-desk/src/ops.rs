@@ -362,26 +362,26 @@ impl Desk {
     /// background titles until they are known. Each slot has one watch.
     pub(crate) fn sync_watches(&mut self) {
         let covered = self.covered();
-        let (panes, views) = (&self.panes, &self.views);
+        let workbench = &self.workbench;
         for tab in self.tabs.iter_mut() {
             let feed = !covered
-                && panes
-                    .selected()
-                    .any(|resource| resource == crate::panes::Resource::Session(tab.serial));
-            let facts = !covered && crate::pane_ops::facts_visible(panes, views, &tab.key);
+                && workbench
+                    .visible
+                    .contains(&crate::panes::Resource::Session(tab.serial));
+            let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
             tab.data.set_watched(feed || facts || tab.data.untitled());
         }
         self.views.sync_term_watches(|serial| {
             !covered
-                && panes
-                    .selected()
-                    .any(|resource| resource == crate::panes::Resource::View(serial))
+                && workbench
+                    .visible
+                    .contains(&crate::panes::Resource::View(serial))
         });
         for view in &mut self.views.list {
             let visible = !covered
-                && panes
-                    .selected()
-                    .any(|resource| resource == crate::panes::Resource::View(view.serial));
+                && workbench
+                    .visible
+                    .contains(&crate::panes::Resource::View(view.serial));
             match &mut view.body {
                 crate::views::Body::Timeline(timeline) => timeline.set_watched(visible),
                 crate::views::Body::Changes(changes) => changes.set_watched(visible),

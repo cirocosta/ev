@@ -99,6 +99,9 @@ fn destination(
 }
 
 impl Desk {
+    pub(crate) fn dragging_pane(&self) -> Option<PaneId> {
+        self.tab_drag.as_ref().map(|drag| drag.source)
+    }
     fn can_drag_pane(&self) -> bool {
         !self.covered()
             && self.preview.is_none()
@@ -114,6 +117,7 @@ impl Desk {
         if matches!(event, Event::Key(key) if key.state == KeyState::Down && key.key == Key::Escape)
             && self.tab_drag.take().is_some()
         {
+            self.restore_selected_focus();
             cx.handled();
             cx.request_frame();
             return;
@@ -218,8 +222,8 @@ impl Desk {
                         }
                     }
                     self.tabs_changed();
-                    self.restore_selected_focus();
                 }
+                self.restore_selected_focus();
                 return;
             }
         } else if drag.active || !response.pressed() {

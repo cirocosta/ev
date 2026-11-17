@@ -116,11 +116,11 @@ impl Desk {
         if self.covered() {
             return false;
         }
-        let panes = &self.panes;
+        let workbench = &self.workbench;
         self.views.list.iter_mut().any(|view| {
-            panes
-                .selected()
-                .any(|resource| resource == crate::panes::Resource::View(view.serial))
+            workbench
+                .visible
+                .contains(&crate::panes::Resource::View(view.serial))
                 && match &mut view.body {
                     Body::Changes(changes) => {
                         changes

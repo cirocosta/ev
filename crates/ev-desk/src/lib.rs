@@ -80,6 +80,7 @@ mod term_ops;
 pub mod term_tabs;
 mod view_ops;
 pub mod views;
+mod workbench;
 /// The words of the pages that start a session.
 pub mod start_words {
     pub use crate::start::{BAD_PATH, LOST};

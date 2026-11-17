@@ -121,7 +121,6 @@ impl Desk {
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
             ui.container(Id::new("body"), &body, |ui| {
-                self.resize_sidebar(ui);
                 if self.sidebar_open {
                     self.sidebar_column(ui);
                 }
@@ -302,7 +301,7 @@ impl Desk {
     }
 
     /// apply drags before declaring the geometry that depends on them.
-    fn resize_sidebar(&mut self, ui: &mut Ui) {
+    pub(crate) fn resize_sidebar(&mut self, ui: &mut Ui) {
         if !self.sidebar_open {
             self.sidebar_drag = None;
             return;
@@ -329,6 +328,9 @@ impl Desk {
     }
 
     fn main_column(&mut self, ui: &mut Ui) {
+        for pane in self.panes.panes() {
+            ui.retain_absolute_scope(pane_scope(pane.id()));
+        }
         for tab in self.tabs.iter() {
             if !self.resource_visible(Resource::Session(tab.serial)) {
                 ui.retain_absolute_scope(resource_scope(Resource::Session(tab.serial)));
@@ -343,6 +345,10 @@ impl Desk {
         let machine = self.only_machine();
         let style = Style::column().grow().fill(ui.theme().background);
         ui.container(Id::new("main"), &style, |ui| {
+            if !self.covered() {
+                self.declare_workbench_chrome(ui);
+            }
+            self.leading_workbench_chrome(ui);
             self.sync_menus(ui);
             if self.covered() || self.command_resource().is_none() {
                 let pane = self.panes.command();
@@ -392,47 +398,14 @@ impl Desk {
                     return;
                 }
             } else {
-                ui.container(Id::new("panes"), &Style::row().grow(), |ui| {
-                    let count = self.panes.panes().len();
-                    for index in 0..count {
-                        let Some(pane) = self.panes.panes().get(index).map(crate::panes::Pane::id)
-                        else {
-                            break;
-                        };
-                        ui.absolute_scope(pane_scope(pane), |ui| {
-                            let width = self
-                                .panes
-                                .pane(pane)
-                                .map_or(crate::panes::DEFAULT_WIDTH, crate::panes::Pane::width);
-                            let mut style = Style::column().grow().width(Sizing::grow(width));
-                            if count > 1 {
-                                style = style.clip();
-                            }
-                            ui.control(Id::new("pane-root"), Role::None, "", &style, |ui, _| {
-                                self.pane_strip(ui, pane, index == 0);
-                                let Some(resource) =
-                                    self.panes.pane(pane).and_then(crate::panes::Pane::selected)
-                                else {
-                                    return;
-                                };
-                                if self.panes.command() == pane {
-                                    self.resource_page(ui, resource);
-                                } else {
-                                    ui.without_focus_requests(|ui| {
-                                        self.resource_page(ui, resource);
-                                    });
-                                }
-                            });
-                        });
-                    }
-                });
+                self.declare_panes(ui);
             }
             self.declare_view_menu(ui);
             self.tab_menu_frame(ui);
         });
     }
 
-    fn pane_strip(&mut self, ui: &mut Ui, id: PaneId, leading: bool) {
+    pub(crate) fn pane_strip(&mut self, ui: &mut Ui, id: PaneId, leading: bool) {
         let selected = self.panes.pane(id).and_then(crate::panes::Pane::selected);
         let edge = if self.covered() {
             self.page_scrolled()
@@ -457,7 +430,31 @@ impl Desk {
                 .is_some();
         let facts = tabs::Facts {
             sidebar_open: self.sidebar_open,
-            leading,
+            leading: if self.sidebar_open {
+                0.0
+            } else {
+                let x = self
+                    .panes
+                    .panes()
+                    .iter()
+                    .position(|pane| pane.id() == id)
+                    .map_or(0.0, |at| {
+                        self.workbench.widths.iter().take(at).sum::<f32>() - self.workbench.offset
+                    });
+                let island = crate::chrome::toolbar::LIGHTS
+                    + crate::theme::height::CONTROL
+                    + crate::theme::space::S8;
+                if leading && self.covered() {
+                    island
+                } else {
+                    (island - x).clamp(
+                        0.0,
+                        self.panes
+                            .pane(id)
+                            .map_or(island, crate::panes::Pane::width),
+                    )
+                }
+            },
             focused: self.panes.command() == id,
             covered: self.covered(),
             edge,
@@ -514,7 +511,7 @@ impl Desk {
         self.view_menu_out(picked);
     }
 
-    fn resource_page(&mut self, ui: &mut Ui, resource: Resource) {
+    pub(crate) fn resource_page(&mut self, ui: &mut Ui, resource: Resource) {
         ui.absolute_scope(resource_scope(resource), |ui| {
             ui.control(
                 Id::new("resource-root"),
@@ -807,6 +804,9 @@ impl Desk {
                 let Some(resource) = self.panes.panes()[at].selected() else {
                     continue;
                 };
+                if !self.resource_visible(resource) {
+                    continue;
+                }
                 match resource {
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
