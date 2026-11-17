@@ -4,9 +4,11 @@ use ev_draw::color::{Paint, Rgba};
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Direction, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
-use super::controls::{Button, Kind, State, button, button_as, field_edge};
+use super::controls::{
+    self, Button, IconButton, Kind, State, button, button_as, field_edge, icon_button, segmented,
+};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, radius, role, space};
+use crate::theme::{Styles, radius, role, slots, space};
 
 /// A component section available in the synthetic showcase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +21,9 @@ pub enum Section {
 pub struct Gallery {
     section: Section,
     composers: super::composer::gallery::Atlas,
-    fields: [TextFieldState; 2],
+    fields: [TextFieldState; 3],
+    icon_on: bool,
+    choice: usize,
     focus_field: bool,
 }
 
@@ -30,6 +34,8 @@ impl Gallery {
             composers: super::composer::gallery::Atlas::new(),
             fields: std::array::from_fn(|_| TextFieldState::default()),
             focus_field: section == Section::Buttons,
+            icon_on: false,
+            choice: 0,
         }
     }
 
@@ -71,7 +77,7 @@ impl Gallery {
                 ui.container(Id::new("controls"), &controls, |ui| {
                     for (at, section, label) in [
                         (0, Section::Composers, "Composers"),
-                        (1, Section::Buttons, "Buttons"),
+                        (1, Section::Buttons, "Controls"),
                     ] {
                         if button(
                             ui,
@@ -102,6 +108,8 @@ impl Gallery {
                         self.composers = super::composer::gallery::Atlas::new();
                         self.fields = std::array::from_fn(|_| TextFieldState::default());
                         self.focus_field = false;
+                        self.icon_on = false;
+                        self.choice = 0;
                     }
                 });
             });
@@ -116,7 +124,15 @@ impl Gallery {
                 &Style::column().grow(),
                 |ui| match self.section {
                     Section::Buttons => {
-                        buttons(ui, styles, marks, &mut self.fields, &mut self.focus_field);
+                        buttons(
+                            ui,
+                            styles,
+                            marks,
+                            &mut self.fields,
+                            &mut self.focus_field,
+                            &mut self.icon_on,
+                            &mut self.choice,
+                        );
                     }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
                 },
@@ -147,8 +163,10 @@ fn buttons(
     ui: &mut Ui,
     styles: &Styles,
     marks: &mut Vec<Mark>,
-    fields: &mut [TextFieldState; 2],
+    states: &mut [TextFieldState; 3],
     focus_field: &mut bool,
+    icon_on: &mut bool,
+    choice: &mut usize,
 ) {
     // a narrow window lays the four states out two by two
     let narrow = ui.input().size.w < 900.0;
@@ -158,7 +176,7 @@ fn buttons(
         .padding(Edges::all(if narrow { space::S16 } else { space::S32 }))
         .gap(space::S16);
     ui.container(Id::new("gallery"), &page, |ui| {
-        ui.label(Id::new("title"), "Buttons", &styles.title, false);
+        ui.label(Id::new("title"), "Controls", &styles.title, false);
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S24)
@@ -216,36 +234,173 @@ fn buttons(
             &styles.small,
             true,
         );
-        let field_row = Style {
-            direction: if narrow { Direction::Column } else { Direction::Row },
-            ..Style::row()
-        }
-        .size(Sizing::GROW, Sizing::FIT)
-        .gap(space::S16);
-        ui.container(Id::new("fields"), &field_row, |ui| {
-            for (at, (name, state)) in ["First field", "Second field"]
-                .into_iter()
-                .zip(fields.iter_mut())
-                .enumerate()
-            {
-                let t = ui.theme();
-                let mut style = TextFieldStyle::from_theme(t);
-                style.radius = radius::BLOCK;
-                style.padding = Edges::xy(space::S12, space::S12);
-                style.fill = Some(t.background);
-                style.placeholder = TextStyle {
-                    paint: Paint::indexed(role::TEXT_2),
-                    ..t.body
-                };
-                field_edge(&mut style);
-                let column = Style::column().size(Sizing::Fixed(280.0), Sizing::FIT);
-                ui.container(Id::new("field-box").with(at as u64), &column, |ui| {
-                    if at == 1 && std::mem::take(focus_field) {
-                        ui.focus(Id::new("field").with(1));
-                    }
-                    ui.text_field(Id::new("field").with(at as u64), state, name, &style);
-                });
+        fields(ui, styles, states, focus_field, narrow);
+        live_controls(ui, styles, marks, icon_on, choice, narrow);
+    });
+}
+
+/// The retained normal and validation fields share the production field edge.
+fn fields(
+    ui: &mut Ui,
+    styles: &Styles,
+    fields: &mut [TextFieldState; 3],
+    focus_field: &mut bool,
+    narrow: bool,
+) {
+    let field_row = Style {
+        direction: if narrow {
+            Direction::Column
+        } else {
+            Direction::Row
+        },
+        ..Style::row()
+    }
+    .size(Sizing::GROW, Sizing::FIT)
+    .gap(space::S16);
+    ui.container(Id::new("fields"), &field_row, |ui| {
+        for (at, (name, state)) in ["First field", "Second field", "Required field"]
+            .into_iter()
+            .zip(fields.iter_mut())
+            .enumerate()
+        {
+            let t = ui.theme();
+            let mut style = TextFieldStyle::from_theme(t);
+            style.radius = radius::BLOCK;
+            style.padding = Edges::xy(space::S12, space::S12);
+            style.fill = Some(t.background);
+            style.placeholder = TextStyle {
+                paint: Paint::indexed(role::TEXT_2),
+                ..t.body
+            };
+            field_edge(&mut style);
+            let invalid = at == 2 && state.text().trim().is_empty();
+            if invalid {
+                let danger = Paint::indexed(slots::FAILED);
+                style.border = Some((controls::EDGE, danger));
+                style.focus_border = Some((controls::FOCUS_EDGE, danger));
             }
+            let column = Style::column().size(Sizing::Fixed(280.0), Sizing::FIT);
+            ui.container(Id::new("field-box").with(at as u64), &column, |ui| {
+                if at == 1 && std::mem::take(focus_field) {
+                    ui.focus(Id::new("field").with(1));
+                }
+                let response = ui.text_field(Id::new("field").with(at as u64), state, name, &style);
+                if response.changed && at == 2 && invalid != state.text().trim().is_empty() {
+                    ui.request_frame();
+                }
+                if invalid {
+                    ui.label(
+                        Id::new("error"),
+                        "A label is required.",
+                        &TextStyle {
+                            paint: Paint::indexed(slots::FAILED),
+                            ..styles.label
+                        },
+                        true,
+                    );
+                }
+            });
+        }
+    });
+}
+
+fn live_controls(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    icon_on: &mut bool,
+    choice: &mut usize,
+    narrow: bool,
+) {
+    let examples = Style {
+        direction: if narrow {
+            Direction::Column
+        } else {
+            Direction::Row
+        },
+        ..Style::row()
+    }
+    .size(Sizing::GROW, Sizing::FIT)
+    .gap(space::S24);
+    ui.container(Id::new("interactive"), &examples, |ui| {
+        let stack = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S4);
+        ui.container(Id::new("choices"), &stack, |ui| {
+            ui.label(
+                Id::new("heading"),
+                "Live icon and segmented controls",
+                &styles.label,
+                false,
+            );
+            let row = Style::row()
+                .gap(space::S12)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("row"), &row, |ui| {
+                if icon_button(
+                    ui,
+                    marks,
+                    Id::new("toggle"),
+                    "Toggle local icon",
+                    Icon::Square,
+                    IconButton::CONTROL.on(*icon_on),
+                ) {
+                    *icon_on = !*icon_on;
+                    ui.request_frame();
+                }
+                if let Some(at) = segmented(
+                    ui,
+                    styles,
+                    Id::new("choice"),
+                    &["Read", "Edit", "Compare"],
+                    *choice,
+                ) {
+                    *choice = at;
+                    ui.request_frame();
+                }
+            });
+            ui.label(
+                Id::new("icon-status"),
+                if *icon_on {
+                    "Icon on locally"
+                } else {
+                    "Icon off locally"
+                },
+                &styles.label,
+                false,
+            );
+            ui.label(
+                Id::new("choice-status"),
+                ["Selected: Read", "Selected: Edit", "Selected: Compare"][*choice],
+                &styles.label,
+                false,
+            );
+        });
+        ui.container(Id::new("tokens"), &stack, |ui| {
+            ui.label(
+                Id::new("heading"),
+                "Forced appearance · selected + focused",
+                &styles.label,
+                true,
+            );
+            let backing = Style::column()
+                .size(Sizing::GROW, Sizing::FIT)
+                .padding(Edges::all(space::S8))
+                .fill(Paint::indexed(role::BG_SIDE));
+            ui.container(Id::new("side"), &backing, |ui| {
+                let selected = Style::column()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .padding(Edges::all(space::S8))
+                    .fill(Paint::indexed(role::FILL_3));
+                ui.container(Id::new("selected"), &selected, |ui| {
+                    ui.label(
+                        Id::new("secondary"),
+                        "Secondary text · TEXT_2 on FILL_3 over BG_SIDE",
+                        &styles.label,
+                        true,
+                    );
+                });
+            });
         });
     });
 }

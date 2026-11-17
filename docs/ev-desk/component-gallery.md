@@ -20,16 +20,27 @@ through the production confirmation. Its synthetic `example` and `codex`
 providers share `gpt-6.1-sol`; type `/model gpt-6.1-sol` to compare their
 qualified choices. Choices restores the initial model list and settings.
 
-Composers and Buttons switch sections; Light/Dark changes the whole
+Composers and Controls switch sections; Light/Dark changes the whole
 window's actual palette. Reset restores every composer specimen. Inputs,
 question choices and pending-input removal work locally. Submit, stop,
 editor and plan actions send no requests. The page scrolls and stacks its
 columns in a narrow window. Its navigation moves below the title at narrow
 widths. It uses no personal state or server.
 
-`showcase --gallery buttons` opens the existing button gallery directly.
+`showcase --gallery controls` opens the shared control gallery directly.
+`--gallery buttons` remains an alias, and the numbered auto poses keep their
+existing button references.
 Its First and Second fields retain their drafts across redraws and section
 changes. Click or Tab between them to inspect normal focus and typing;
-Reset clears both. Forced button states remain labeled appearance samples.
+Reset clears all three fields and restores the local icon toggle and segmented
+choice. The Required field validates locally: an empty value shows the actual
+error edge and message; typing a value clears the error. There is no disabled
+field specimen because the toolkit has no disabled text-field API.
+
+The icon button and Read/Edit/Compare segments use the shared live widgets.
+Their feedback stays local and survives section and palette changes. The
+selected-and-focused secondary-text reference uses TEXT_2 on FILL_3 over
+BG_SIDE and is explicitly a forced appearance, not a sidebar interaction.
+Forced button states remain labeled appearance samples.
 `--gallery` and `--auto` cannot be combined; the numbered button and feed
 poses remain available through ordinary `showcase --auto`.
