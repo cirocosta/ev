@@ -307,6 +307,7 @@ pub struct Editor {
     pub(crate) laid: Option<Rect>,
     changed_now: bool,
     edge_scroll: Option<f32>,
+    press_epoch: u64,
     pub(crate) blink_on: bool,
     want_find_focus: bool,
     want_focus: bool,
@@ -391,6 +392,7 @@ impl Editor {
             laid: None,
             changed_now: false,
             edge_scroll: None,
+            press_epoch: 0,
             blink_on: true,
             want_find_focus: false,
             want_focus: false,
@@ -834,6 +836,13 @@ impl Editor {
             now: self.clock,
         };
         for e in ui.events() {
+            if matches!(e.event, Event::Pointer(_)) {
+                if self.press_epoch != e.press_epoch() || e.press_owner() != Some(self.full) {
+                    self.drag = None;
+                    self.edge_scroll = None;
+                }
+                self.press_epoch = e.press_epoch();
+            }
             // the toolkit marks the primary press and release on the
             // editor's surface consumed (its response used them), but the
             // cursor and the selection are ours to move
@@ -845,6 +854,12 @@ impl Editor {
                 e.consume();
             }
         }
+        // preserve earlier moves, then stop capture before layout/edge scrolling.
+        if self.press_epoch != ui.press_epoch() || ui.pressed() != Some(self.full) {
+            self.drag = None;
+            self.edge_scroll = None;
+        }
+        self.press_epoch = ui.press_epoch();
         while let Some(event) = self.injected.pop_front() {
             self.handle(&event, true, true, &cx, ui.input());
         }

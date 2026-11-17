@@ -592,3 +592,53 @@ fn inherited_clip_grid_slots_keep_full_columns_and_selection() {
         assert_eq!(clip[2], 80.0);
     }
 }
+
+#[test]
+fn canceled_grid_capture_keeps_earlier_moves_and_valid_outside_releases() {
+    use common::events::{pointer_down, pointer_up};
+    let mut grid = Grid::new(Lines::texts(&["abcdefghijklmnopqrst"]));
+    let at = Grid::at(0, 0);
+    grid.send(pointer_down(at.0, at.1));
+    let move_to = |col| {
+        let p = Grid::at(col, 0);
+        pointer_with(PointerKind::Moved, p.0, p.1, 1, Modifiers::NONE)
+    };
+    grid.rig.send(move_to(4));
+    grid.rig.send(Event::Focus(false));
+    grid.rig.send(Event::Focus(true));
+    grid.rig.send(move_to(10));
+    grid.settle();
+    assert_eq!(
+        grid.view
+            .borrow_mut()
+            .selection_text(&*grid.lines.borrow())
+            .as_deref(),
+        Some("abcde"),
+        "only moves before cancellation belong to the old drag"
+    );
+    grid.send(move_to(12));
+    assert_eq!(
+        grid.view
+            .borrow_mut()
+            .selection_text(&*grid.lines.borrow())
+            .as_deref(),
+        Some("abcde")
+    );
+    grid.send(pointer_down(at.0, at.1));
+    grid.send(pointer_with(
+        PointerKind::Moved,
+        500.0,
+        at.1,
+        1,
+        Modifiers::NONE,
+    ));
+    grid.send(pointer_up(500.0, at.1));
+    assert_eq!(
+        grid.view
+            .borrow_mut()
+            .selection_text(&*grid.lines.borrow())
+            .as_deref(),
+        Some("abcdefghijklmnopqrst"),
+        "an owned release outside the viewport still completes selection"
+    );
+}

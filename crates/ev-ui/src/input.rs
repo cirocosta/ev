@@ -50,6 +50,18 @@ pub struct UiEvent {
 }
 
 impl UiEvent {
+    /// The primary press owner when this pointer event was routed, including
+    /// the owner just released by an Up event. Other events have no owner.
+    pub fn press_owner(&self) -> Option<Id> {
+        self.pointer_press
+    }
+
+    /// The cancellation epoch when this pointer event was routed. Process
+    /// queued pointer history before comparing with `Ui::press_epoch`.
+    pub fn press_epoch(&self) -> u64 {
+        self.pointer_epoch
+    }
+
     pub(crate) fn new(event: Event, target: Option<Id>, consumed: bool) -> Self {
         Self {
             event,
