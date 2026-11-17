@@ -72,11 +72,10 @@ pub fn estimate_svg(b: &TextBlock, width: f32) -> f32 {
     TOP + HEADER + drawn + PAD
 }
 
-/// The panel, its label and its switch. Returns the switch's rectangle
-/// when there is one.
-fn chrome(c: &mut Canvas, rect: Rect, label: &str, switch: Option<&str>) {
+/// The panel, its label and its switch.
+fn chrome(c: &mut Canvas, rect: Rect, label: &str, switch: Option<&str>, edge: u8) {
     let st = c.st;
-    c.framed(rect, slots::CODE_BG, slot::BORDER, 10.0);
+    c.framed(rect, slots::CODE_BG, edge, 10.0);
     c.label(
         label,
         tint(st.small, slots::FAINT),
@@ -137,7 +136,7 @@ fn source_view(
         at += 4.0;
         at += c.put(
             ev_live::row::document::SOURCE_NOTICE,
-            st.caption,
+            tint(st.caption, slot::TEXT_DIM),
             ev_draw::geom::Point::new(x + PAD, at),
             Some(w - 2.0 * PAD),
         );
@@ -146,7 +145,7 @@ fn source_view(
         at += 4.0;
         at += c.put(
             reason,
-            st.error,
+            st.small,
             ev_draw::geom::Point::new(x + PAD, at),
             Some(w - 2.0 * PAD),
         );
@@ -163,7 +162,13 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
     let row = c.row.row_id();
     if c.row.source() {
         let h = source_view(c, b, (x, top, w), None);
-        chrome(c, Rect::new(x, top, w, h), "mermaid", Some("Diagram"));
+        chrome(
+            c,
+            Rect::new(x, top, w, h),
+            "mermaid",
+            Some("Diagram"),
+            slot::BORDER,
+        );
         return TOP + h;
     }
     let (layout_key, layout) = c.pictures.layout(&b.text);
@@ -172,12 +177,18 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             // the size is not known yet: a guess, and a paint again when
             // the layout lands
             c.pictures.note(layout_key, c.session, row);
-            chrome(c, Rect::new(x, top, w, GUESS), "mermaid", None);
+            chrome(
+                c,
+                Rect::new(x, top, w, GUESS),
+                "mermaid",
+                None,
+                slot::BORDER,
+            );
             TOP + GUESS
         }
         Layout::Failed(reason) => {
             let h = source_view(c, b, (x, top, w), Some(&format!("mermaid: {reason}")));
-            chrome(c, Rect::new(x, top, w, h), "mermaid", None);
+            chrome(c, Rect::new(x, top, w, h), "mermaid", None, slots::FAILED);
             TOP + h
         }
         Layout::Ready(diagram) => {
@@ -193,7 +204,7 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             };
             let height = HEADER + dh * fit + PAD;
             let panel = Rect::new(x, top, w, height);
-            chrome(c, panel, "mermaid", Some("Source"));
+            chrome(c, panel, "mermaid", Some("Source"), slot::BORDER);
             if wide {
                 arrows(c, panel, (pan > 0.5, pan < shown - inner - 0.5));
             }
@@ -302,12 +313,18 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
     let inner = w - 2.0 * PAD;
     if c.row.source() {
         let h = source_view(c, b, (x, top, w), None);
-        chrome(c, Rect::new(x, top, w, h), "svg", Some("Diagram"));
+        chrome(
+            c,
+            Rect::new(x, top, w, h),
+            "svg",
+            Some("Diagram"),
+            slot::BORDER,
+        );
         return TOP + h;
     }
     let Some(logical) = svg::size_hint(&b.text) else {
         let h = source_view(c, b, (x, top, w), Some("svg: The SVG has no size"));
-        chrome(c, Rect::new(x, top, w, h), "svg", None);
+        chrome(c, Rect::new(x, top, w, h), "svg", None, slots::FAILED);
         return TOP + h;
     };
     let display = svg::display_size(logical, inner);
@@ -327,13 +344,19 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
     let placed = place_image_with(c.cx.builder, rect, key, c.pictures.store(), &style);
     if let Placed::Failed(reason) = placed {
         let h = source_view(c, b, (x, top, w), Some(&format!("svg: {reason}")));
-        chrome(c, Rect::new(x, top, w, h), "svg", None);
+        chrome(c, Rect::new(x, top, w, h), "svg", None, slots::FAILED);
         return TOP + h;
     }
     if matches!(placed, Placed::Pending { .. }) {
         c.pictures.note(key, c.session, row);
     }
     let height = HEADER + display.1 + PAD;
-    chrome(c, Rect::new(x, top, w, height), "svg", Some("Source"));
+    chrome(
+        c,
+        Rect::new(x, top, w, height),
+        "svg",
+        Some("Source"),
+        slot::BORDER,
+    );
     TOP + height
 }

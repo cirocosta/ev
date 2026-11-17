@@ -78,6 +78,18 @@ impl Painted {
         self.texts().iter().any(|t| t.contains(needle))
     }
 
+    fn ink_of(&self, words: &str) -> Option<ev_draw::color::Paint> {
+        let text = self.chunk.texts().iter().find(|t| {
+            t.shaped
+                .glyphs()
+                .iter()
+                .filter_map(|g| char::from_u32(g.glyph))
+                .eq(words.chars())
+        })?;
+        let glyph = text.shaped.glyphs().first()?;
+        Some(text.shaped.style(glyph.run).paint)
+    }
+
     /// The distinct hit ids over the chunk, found by probing a grid.
     fn hits(&self) -> BTreeSet<u64> {
         let size = self.chunk.size();
@@ -1038,7 +1050,14 @@ fn plans_tests_children_memories_notes_and_the_setup_line_paint() {
     let bench = Bench::new();
     let plan = find(|r| matches!(r.body(), RowBody::Plan(_)));
     let closed = bench.paint(&plan, 780.0, 1.0);
-    assert!(closed.has_text("/"), "{:?}", closed.texts());
+    let RowBody::Plan(plan) = plan.body() else {
+        unreachable!()
+    };
+    let progress = format!("{}/{}", plan.done, plan.steps.len());
+    assert_eq!(
+        closed.ink_of(&progress),
+        Some(ev_draw::color::Paint::indexed(ev_ui::slot::TEXT_DIM))
+    );
     let tests = find(|r| matches!(r.body(), RowBody::Tests(_)));
     assert!(bench.paint(&tests, 780.0, 1.0).has_text("Ran"));
     let case = find(
@@ -1505,7 +1524,17 @@ fn a_process_surface_says_where_the_process_stands_in_the_products_five_wordings
             ev_desk::feed::model::Next::Other,
         );
         let painted = bench.paint(&row, 900.0, 1.0);
-        assert!(painted.has_text(words), "{words}: {:?}", painted.texts());
+        let expected = if matches!(status, ProcessStatus::Failed(_)) {
+            ev_desk::theme::slots::FAILED
+        } else {
+            ev_ui::slot::TEXT_DIM
+        };
+        assert_eq!(
+            painted.ink_of(words),
+            Some(ev_draw::color::Paint::indexed(expected)),
+            "{words}: {:?}",
+            painted.texts()
+        );
     }
     // a failed surface does not say its exit twice
     let failed = FeedRow::standalone(
@@ -1599,8 +1628,9 @@ fn the_command_the_output_and_the_omitted_note_of_a_surface_paint_as_blocks() {
         ev_desk::feed::model::Next::Other,
     );
     let painted = bench.paint(&omitted, 900.0, 1.0);
-    assert!(
-        painted.has_text("Earlier output omitted"),
+    assert_eq!(
+        painted.ink_of("Earlier output omitted"),
+        Some(ev_draw::color::Paint::indexed(ev_ui::slot::TEXT_DIM)),
         "{:?}",
         painted.texts()
     );
@@ -1753,6 +1783,9 @@ fn thumbnails_wrap_to_the_next_line_when_the_column_is_full() {
 
 #[test]
 fn an_image_that_cannot_load_says_so_in_its_place_once_the_store_has_failed_it() {
+    use ev_desk::theme::{role, slots};
+    use ev_draw::color::Paint;
+
     let mut bench = Bench::new();
     let held = image_fetch::Hold::new(&mut bench);
     let row = attachments_row(vec![attachment("gone.png", "image/png", 100, (640, 480))]);
@@ -1766,8 +1799,26 @@ fn an_image_that_cannot_load_says_so_in_its_place_once_the_store_has_failed_it()
         failed.chunk.images().is_empty(),
         "nothing is drawn in its place"
     );
-    assert!(failed.has_text("Image failed"), "{:?}", failed.texts());
-    assert!(failed.has_text("no blobs"), "{:?}", failed.texts());
+    assert_eq!(
+        failed.ink_of("Image failed"),
+        Some(Paint::indexed(role::TEXT))
+    );
+    let reason = failed
+        .texts()
+        .into_iter()
+        .find(|text| text.starts_with("no blobs"))
+        .expect("visible failure reason");
+    assert_eq!(
+        failed.ink_of(&reason),
+        Some(Paint::indexed(role::TEXT_2)),
+        "{:?}",
+        failed.texts()
+    );
+    assert!(failed.back.iter().any(|i| {
+        i.fill_paint() == Paint::indexed(slots::CODE_BG)
+            && i.border_paint() == Paint::indexed(slots::FAILED)
+            && i.border_width() > 0.0
+    }));
     assert!(!failed.can_hit(Hit::Preview(0)));
 }
 
@@ -1850,6 +1901,9 @@ fn the_source_switch_shows_the_fence_text_and_diagram_brings_the_drawing_back() 
 
 #[test]
 fn a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it() {
+    use ev_desk::theme::{role, slots};
+    use ev_draw::color::Paint;
+
     let bench = Bench::new();
     let row = only(&markdown(BROKEN, Role::Answer));
     let painted = settled(&bench, &row, 780.0);
@@ -1864,6 +1918,12 @@ fn a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it() {
         .find(|t| t.starts_with("mermaid: "))
         .unwrap_or_else(|| panic!("the reason: {:?}", painted.texts()));
     assert!(reason.to_lowercase().contains("pie"), "{reason}");
+    assert_eq!(painted.ink_of(&reason), Some(Paint::indexed(role::TEXT_2)));
+    assert!(painted.back.iter().any(|i| {
+        i.fill_paint() == Paint::indexed(slots::CODE_BG)
+            && i.border_paint() == Paint::indexed(slots::FAILED)
+            && i.border_width() > 0.0
+    }));
     assert_eq!(painted.chunk.images().len(), 0);
 }
 

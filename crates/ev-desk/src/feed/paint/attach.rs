@@ -144,15 +144,11 @@ fn thumbnail(c: &mut Canvas, item: &AttachmentRef, rect: Rect, index: usize) {
         Placed::Failed(reason) => {
             c.framed(rect, slots::CODE_BG, slots::FAILED, 8.0);
             let room = rect.w - 16.0;
-            let says = c.fit("Image failed", st.small, room);
-            c.label(
-                &says,
-                tint(st.small, slots::FAILED),
-                rect.x + 8.0,
-                rect.y + 8.0,
-            );
-            let why = c.fit(&reason, st.faint, room);
-            c.label(&why, st.faint, rect.x + 8.0, rect.y + 28.0);
+            let heading = tint(st.small, slot::TEXT);
+            let says = c.fit("Image failed", heading, room);
+            c.label(&says, heading, rect.x + 8.0, rect.y + 8.0);
+            let why = c.fit(&reason, st.small, room);
+            c.label(&why, st.small, rect.x + 8.0, rect.y + 28.0);
             // the store reports the key if it is asked for again
             c.pictures.note(key, c.session, c.row.row_id());
         }

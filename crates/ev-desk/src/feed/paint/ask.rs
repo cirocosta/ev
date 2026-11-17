@@ -390,7 +390,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     };
     at += c.label(title, tint(st.title, slot::TEXT_DIM), at, top) + 10.0;
     let done = format!("{}/{}", plan.done, plan.steps.len());
-    c.label(&done, st.faint, at, top);
+    c.label(&done, st.small, at, top);
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, LINE + 4.0), Hit::Fold);
     }
@@ -402,7 +402,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
         y += STEP;
         y += c.put(
             &plan.goal,
-            st.faint,
+            st.small,
             Point::new(x + LEVEL, y),
             Some(w - LEVEL),
         );

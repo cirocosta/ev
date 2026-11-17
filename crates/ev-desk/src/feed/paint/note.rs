@@ -129,7 +129,7 @@ pub fn memory(c: &mut Canvas, m: &MemoryRow) -> f32 {
         ) + 4.0;
     }
     if m.more > 0 {
-        c.label(&format!("+{} more", m.more), st.faint, x + LEVEL, y);
+        c.label(&format!("+{} more", m.more), st.small, x + LEVEL, y);
         y += LABEL;
     }
     y
@@ -176,7 +176,7 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     }
     at += c.label(&t.label, tint(st.row_title, slot::TEXT_DIM), at, 0.0) + 8.0;
     if t.truncated {
-        c.label("(capture limit reached)", st.faint, at, 0.0);
+        c.label("(capture limit reached)", st.small, at, 0.0);
     }
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);

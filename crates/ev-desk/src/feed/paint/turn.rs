@@ -118,9 +118,7 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
         top = rect.y + rect.h + ACTION_GAP;
     }
-    // the old viewer sets the whole end line in faint ink.
-    let label_style = st.faint;
-    let mut at = x + c.label(&end.label, label_style, x, top) + 12.0;
+    let mut at = x + c.label(&end.label, st.small, x, top) + 12.0;
     let mut meta = String::new();
     if end.missing_key.is_some() || end.input_tokens > 0 || end.output_tokens > 0 {
         let _ = write!(
@@ -136,13 +134,12 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         }
         meta.push_str(&fmt::cost(cost));
     }
-    at += c.label(&meta, st.faint, at, top) + 12.0;
+    at += c.label(&meta, st.small, at, top) + 12.0;
     // the error ends the line, one line cut to the room left
     // (`144c5067:crates/ev-view/src/cards.rs:285`)
     if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty()) {
-        let style = tint(label_style, slots::FAILED);
-        let shown = c.fit(error, style, (right - at).max(0.0));
-        c.label(&shown, style, at, top);
+        let shown = c.fit(error, st.error, (right - at).max(0.0));
+        c.label(&shown, st.error, at, top);
     }
     top + END_LINE
 }

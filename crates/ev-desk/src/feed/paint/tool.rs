@@ -70,7 +70,7 @@ pub fn right_side(
     let st = c.st;
     let mut edge = right;
     if !status.is_empty() {
-        edge -= c.label_right(status, tint(st.faint, tone), edge, y) + GAP;
+        edge -= c.label_right(status, tint(st.small, tone), edge, y) + GAP;
     }
     if !timing.is_empty() {
         edge -= c.label_right(timing, st.faint, edge, y) + 8.0;
@@ -127,14 +127,18 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
             if matches!(process, ProcessStatus::Failed(_)) {
                 slots::FAILED
             } else {
-                slots::FAINT
+                slot::TEXT_DIM
             },
         ),
         (None, Some(reason)) => (
-            c.fit(reason, st.faint, (right - at) * 0.4).into_owned(),
-            if failed { slots::FAILED } else { slots::FAINT },
+            c.fit(reason, st.small, (right - at) * 0.4).into_owned(),
+            if failed {
+                slots::FAILED
+            } else {
+                slot::TEXT_DIM
+            },
         ),
-        (None, None) => (String::new(), slots::FAINT),
+        (None, None) => (String::new(), slot::TEXT_DIM),
     };
     // the verb in muted ink (the failure color when it failed), then the
     // hint, one space after it: a path in monospace, the rest in sans
@@ -162,7 +166,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         Some(at) => {
             let mut width = 0.0;
             if !status.is_empty() {
-                width += c.width(&status, st.faint) + GAP;
+                width += c.width(&status, st.small) + GAP;
             }
             if !timing.is_empty() {
                 width += c.width(&timing, st.faint) + 8.0;
@@ -247,7 +251,7 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     } else {
         format!("{} \u{b7} {}", child.status, child.machine)
     };
-    let status_w = c.width(&status, st.faint);
+    let status_w = c.width(&status, st.small);
     let room = (pill.x - at - status_w - 24.0).max(40.0);
     let ui = tint(st.row_title, slot::TEXT_DIM);
     let task = c.fit(&child.task, ui, room);
@@ -256,7 +260,7 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     if used > 0.0 {
         at += used + 12.0;
     }
-    c.label(&status, st.faint, at, y);
+    c.label(&status, st.small, at, y);
     top + LINE + bottom
 }
 

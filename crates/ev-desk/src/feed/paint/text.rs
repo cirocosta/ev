@@ -534,11 +534,15 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         bottom = c.snap(bottom);
     }
     if b.interrupted {
-        c.label(
-            "\u{25A0} Interrupted",
-            tint(st.small, slots::FAINT),
-            x,
-            bottom + 2.0,
+        let runs = [
+            run("\u{25A0} ", lined(st.faint, LABEL)),
+            run("Interrupted", lined(st.small, LABEL)),
+        ];
+        c.put_runs(
+            ("\u{25A0} Interrupted", &runs),
+            Point::new(x, bottom + 2.0),
+            None,
+            None,
         );
         bottom += LABEL + 4.0;
     }
