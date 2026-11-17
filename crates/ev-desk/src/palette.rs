@@ -703,40 +703,6 @@ impl Palette {
         }
     }
 
-    /// Takes new candidates without silently substituting another Enter
-    /// target: `files` says which kind `items` are.
-    pub fn replace_items(&mut self, items: Vec<Item>, files: bool) {
-        debug_assert!(
-            items
-                .iter()
-                .all(|item| (item.scope() == Scope::Files) == files)
-        );
-        let (sessions, others, new_files) = group(items);
-        if files {
-            self.catalog.file_paths = new_files.len();
-            self.catalog.files = new_files;
-        } else {
-            self.catalog.sessions = sessions;
-            self.catalog.others = others;
-        }
-        self.catalog.corpus = None;
-        if !files && self.effective_scope == Scope::Files {
-            return;
-        }
-        self.request(false);
-    }
-
-    /// The workspace's files came in, or did not.
-    pub fn set_files(&mut self, files: Result<Vec<Item>, String>) {
-        match files {
-            Ok(items) => {
-                self.files = Files::Ready;
-                self.replace_items(items, true);
-            }
-            Err(error) => self.files = Files::Failed(error),
-        }
-    }
-
     /// The workspace's files came in as paths: the worker makes their
     /// items. A listing with no new path changes nothing.
     pub fn set_file_paths(&mut self, files: Result<Vec<String>, String>) {

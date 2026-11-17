@@ -150,13 +150,18 @@ fn empty_defaults_mix_categories_but_explicit_search_finds_hidden_sessions() {
 
 #[test]
 fn refresh_preserves_identity_and_removal_disarms_enter() {
-    let mut palette = Palette::new(vec![session(1, "one"), session(2, "two")], Scope::All);
+    let refresh = |palette: &mut Palette, generation, sessions: &[(usize, &str)]| {
+        let rows = sessions.iter().map(|&(i, name)| summary(i, name)).collect();
+        palette.sync_sessions(&directory(&rows, generation));
+    };
+    let mut palette = Palette::new(Vec::new(), Scope::All);
+    refresh(&mut palette, 1, &[(1, "one"), (2, "two")]);
     palette.move_by(1);
     let before = palette.selected_target();
-    palette.replace_items(vec![session(2, "renamed"), session(1, "one")], false);
+    refresh(&mut palette, 2, &[(2, "renamed"), (1, "one")]);
     assert_eq!(palette.selected_target(), before);
     assert_eq!(palette.selected(), Some(0));
-    palette.replace_items(vec![session(1, "one")], false);
+    refresh(&mut palette, 3, &[(1, "one")]);
     assert_eq!(palette.selected(), None);
     assert!(palette.disarmed());
     assert_eq!(
@@ -164,7 +169,7 @@ fn refresh_preserves_identity_and_removal_disarms_enter() {
         None,
         "Enter does nothing until another row"
     );
-    palette.replace_items(vec![session(1, "one"), session(3, "three")], false);
+    refresh(&mut palette, 4, &[(1, "one"), (3, "three")]);
     assert_eq!(palette.selected(), None);
     palette.move_by(1);
     assert_eq!(palette.selected(), Some(0));
@@ -176,12 +181,12 @@ fn refresh_preserves_identity_and_removal_disarms_enter() {
 fn first_file_arrival_selects_a_match_but_never_rearms_a_removed_target() {
     let mut palette = Palette::new(Vec::new(), Scope::Files);
     palette.filter("main");
-    palette.set_files(Ok(vec![Item::file("src/main.rs".into())]));
+    palette.set_file_paths(Ok(vec!["src/main.rs".into()]));
     assert_eq!(labels(&palette), ["main.rs"]);
     assert_eq!(palette.selected(), Some(0));
-    palette.set_files(Ok(Vec::new()));
+    palette.set_file_paths(Ok(Vec::new()));
     assert!(palette.disarmed());
-    palette.set_files(Ok(vec![Item::file("test/main.rs".into())]));
+    palette.set_file_paths(Ok(vec!["test/main.rs".into()]));
     assert_eq!(palette.selected(), None);
 }
 
@@ -199,7 +204,7 @@ fn files_request_is_lazy_once_per_palette_and_unavailable_without_session() {
     assert!(palette.wants_files());
     assert_eq!(palette.files, Files::Loading);
     assert!(!palette.wants_files(), "asked once");
-    palette.set_files(Err("offline".into()));
+    palette.set_file_paths(Err("offline".into()));
     assert_eq!(palette.note(), "offline");
     assert!(!palette.wants_files());
     assert_eq!(palette.files, Files::Failed("offline".into()));
