@@ -213,7 +213,7 @@ impl Desk {
         if let Some(palette) = &mut self.palette {
             match root {
                 Some(Ok(())) => palette.set_file_paths(Ok(files)),
-                Some(Err(why)) => palette.set_files(Err(why.to_owned())),
+                Some(Err(why)) => palette.set_file_paths(Err(why.to_owned())),
                 None => {}
             }
         }
