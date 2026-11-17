@@ -10,9 +10,11 @@ use std::sync::Arc;
 
 use common::{Rig, calm};
 use ev_desk::showcase;
+use ev_draw::geom::Rect;
 use ev_host::{Key, Modifiers, code};
 use ev_live::terminal::Status;
 use ev_live::{SyntheticTerminals, TerminalError};
+use ev_ui::Role;
 
 fn rig() -> (Rig, Arc<SyntheticTerminals>) {
     let (mut setup, firehose) = showcase::setup(calm(), 1);
@@ -133,18 +135,45 @@ fn new_terminal_starts_another_shell_and_each_keeps_its_own_screen() {
 }
 
 #[test]
-fn the_grids_size_reaches_the_shell() {
+fn the_inset_grids_size_reaches_the_shell_after_each_resize() {
     let (mut rig, _source) = rig();
     open_terminal(&mut rig);
     live(&mut rig);
-    rig.settle("the shell has the size of the grid", |desk| {
-        let Some(tab) = desk.terms().shown_tab() else {
-            return false;
-        };
-        let (cols, rows) = tab.view().size_cells();
+    for (width, height) in [(1200.0, 800.0), (640.0, 613.0)] {
+        rig.resize(width, height);
+        rig.settle("the shell has the size of the grid", |desk| {
+            desk.terms().shown_tab().is_some_and(|tab| {
+                let size = tab.snapshot().size;
+                size.cell_height > 0 && (size.cols, size.rows) == tab.view().size_cells()
+            })
+        });
+        let tab = rig.desk().terms().shown_tab().expect("shown terminal");
+        let rect = tab.view().rect().expect("painted grid");
+        let metrics = tab.view().metrics().expect("cell metrics");
         let size = tab.snapshot().size;
-        cols > 80 && (size.cols, size.rows) == (cols, rows)
-    });
+        let geometry = rig.script.handler().geometry();
+        let grid = geometry
+            .iter()
+            .find(|node| node.role() == Role::TextField && node.rect() == rect)
+            .expect("grid input node");
+        let viewport = geometry
+            .node(grid.parent().expect("grid parent"))
+            .expect("viewport")
+            .rect();
+        assert_eq!(
+            rect,
+            Rect::new(
+                viewport.x + 12.0,
+                viewport.y + 8.0,
+                viewport.w - 12.0,
+                viewport.h - 8.0,
+            ),
+            "grid inset at width {width}; metrics {metrics:?}"
+        );
+        assert!((f32::from(size.cols) - (rect.w / metrics.cell_w).floor()).abs() < f32::EPSILON);
+        assert!((f32::from(size.rows) - (rect.h / metrics.line_h).floor()).abs() < f32::EPSILON);
+        assert_eq!(size.cell_height, 40, "20-point pitch at 2x");
+    }
 }
 
 #[test]
