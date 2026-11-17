@@ -720,3 +720,35 @@ fn canceled_editor_capture_keeps_earlier_moves_and_valid_outside_releases() {
     rig.pointer(PointerKind::Moved, start + 12.0 * 7.8, 10.0, 1);
     assert_eq!(rig.editor().document().selection_ranges(), selected);
 }
+
+#[test]
+fn scripted_pointer_capture_survives_separate_feed_frames() {
+    use ev_host::{Button, Event, Pointer, PointerKind, Time};
+    let mut rig = Rig::new("a.txt", "abcdefghijklmnopqrst\n", 400.0, 300.0);
+    let start = 10.0 + 3.0 * 7.8 + 12.0 + 10.0 + 1.0;
+    let pointer = |kind, col: f32| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (start + col * 7.8, 10.0),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::from_nanos(1),
+        })
+    };
+    rig.editor_mut().feed(pointer(PointerKind::Down, 0.0));
+    rig.nudge();
+    rig.editor_mut().feed(pointer(PointerKind::Moved, 6.0));
+    rig.nudge();
+    assert_eq!(rig.editor().document().selection_ranges(), vec![0..6]);
+    rig.editor_mut().feed(pointer(PointerKind::Up, 8.0));
+    rig.nudge();
+    assert_eq!(rig.editor().document().selection_ranges(), vec![0..8]);
+    rig.editor_mut().feed(pointer(PointerKind::Moved, 12.0));
+    rig.nudge();
+    assert_eq!(
+        rig.editor().document().selection_ranges(),
+        vec![0..8],
+        "release ends scripted capture"
+    );
+}

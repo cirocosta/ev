@@ -252,6 +252,8 @@ pub struct EditorStats {
 #[derive(Copy, Clone, Debug)]
 struct Drag {
     anchor: usize,
+    // scripted input has no toolkit press owner to reconcile.
+    press_epoch: Option<u64>,
     /// The unit a double or triple click selected, which the drag extends
     /// by.
     unit: Option<(usize, usize)>,
@@ -307,7 +309,6 @@ pub struct Editor {
     pub(crate) laid: Option<Rect>,
     changed_now: bool,
     edge_scroll: Option<f32>,
-    press_epoch: u64,
     pub(crate) blink_on: bool,
     want_find_focus: bool,
     want_focus: bool,
@@ -392,7 +393,6 @@ impl Editor {
             laid: None,
             changed_now: false,
             edge_scroll: None,
-            press_epoch: 0,
             blink_on: true,
             want_find_focus: false,
             want_focus: false,
@@ -837,11 +837,7 @@ impl Editor {
         };
         for e in ui.events() {
             if matches!(e.event, Event::Pointer(_)) {
-                if self.press_epoch != e.press_epoch() || e.press_owner() != Some(self.full) {
-                    self.drag = None;
-                    self.edge_scroll = None;
-                }
-                self.press_epoch = e.press_epoch();
+                self.reconcile_capture(e.press_epoch(), e.press_owner());
             }
             // the toolkit marks the primary press and release on the
             // editor's surface consumed (its response used them), but the
@@ -850,30 +846,51 @@ impl Editor {
                 continue;
             }
             let mine = e.target == Some(self.full);
-            if self.handle(&e.event, mine, focused, &cx, ui.input()) {
+            if self.handle(
+                &e.event,
+                mine,
+                focused,
+                &cx,
+                ui.input(),
+                Some(e.press_epoch()),
+            ) {
                 e.consume();
             }
         }
         // preserve earlier moves, then stop capture before layout/edge scrolling.
-        if self.press_epoch != ui.press_epoch() || ui.pressed() != Some(self.full) {
+        self.reconcile_capture(ui.press_epoch(), ui.pressed());
+        while let Some(event) = self.injected.pop_front() {
+            self.handle(&event, true, true, &cx, ui.input(), None);
+        }
+    }
+
+    fn reconcile_capture(&mut self, epoch: u64, owner: Option<Id>) {
+        if self.drag.is_some_and(|drag| {
+            drag.press_epoch
+                .is_some_and(|pressed| pressed != epoch || owner != Some(self.full))
+        }) {
             self.drag = None;
             self.edge_scroll = None;
-        }
-        self.press_epoch = ui.press_epoch();
-        while let Some(event) = self.injected.pop_front() {
-            self.handle(&event, true, true, &cx, ui.input());
         }
     }
 
     /// One event. Returns whether the editor used it.
-    fn handle(&mut self, event: &Event, mine: bool, focused: bool, cx: &Cx, input: &Input) -> bool {
+    fn handle(
+        &mut self,
+        event: &Event,
+        mine: bool,
+        focused: bool,
+        cx: &Cx,
+        input: &Input,
+        press_epoch: Option<u64>,
+    ) -> bool {
         match event {
             Event::Key(k) if k.state == KeyState::Down && focused && mine => self.key(k, cx),
             Event::Text(t, time) if focused && mine => {
                 self.text_input(t, *time, cx);
                 true
             }
-            Event::Pointer(p) => self.pointer(p, mine, input),
+            Event::Pointer(p) => self.pointer(p, mine, input, press_epoch),
             Event::Scroll(s) if mine => {
                 self.scroll(s);
                 true
@@ -962,7 +979,13 @@ impl Editor {
         }
     }
 
-    fn pointer(&mut self, p: &ev_host::Pointer, mine: bool, input: &Input) -> bool {
+    fn pointer(
+        &mut self,
+        p: &ev_host::Pointer,
+        mine: bool,
+        input: &Input,
+        press_epoch: Option<u64>,
+    ) -> bool {
         let at = ev_draw::geom::Point::new(p.position.0, p.position.1);
         let left = matches!(p.button, Some(Button::Left) | None);
         match p.kind {
@@ -978,6 +1001,7 @@ impl Editor {
                         let w = self.doc.word_range(offset);
                         self.doc.select(w.start, w.end);
                         self.drag = Some(Drag {
+                            press_epoch,
                             anchor: w.start,
                             unit: Some((w.start, w.end)),
                         });
@@ -987,6 +1011,7 @@ impl Editor {
                         let (a, b) = (buf.line_start(l), buf.line_start(l + 1));
                         self.doc.select(a, b);
                         self.drag = Some(Drag {
+                            press_epoch,
                             anchor: a,
                             unit: Some((a, b)),
                         });
@@ -994,7 +1019,11 @@ impl Editor {
                     _ if p.modifiers.shift() => {
                         let anchor = self.doc.sel_anchor().unwrap_or(self.doc.cursor());
                         self.doc.select(anchor, offset);
-                        self.drag = Some(Drag { anchor, unit: None });
+                        self.drag = Some(Drag {
+                            anchor,
+                            unit: None,
+                            press_epoch,
+                        });
                     }
                     _ => {
                         self.doc.place_cursor(offset);
@@ -1002,6 +1031,7 @@ impl Editor {
                         // moves the cursor off a line's end, and a release
                         // there would select the last character
                         self.drag = Some(Drag {
+                            press_epoch,
                             anchor: offset,
                             unit: None,
                         });
@@ -1013,6 +1043,7 @@ impl Editor {
             }
             PointerKind::Moved | PointerKind::Up if self.drag.is_some() => {
                 let drag = self.drag.unwrap_or(Drag {
+                    press_epoch,
                     anchor: 0,
                     unit: None,
                 });
