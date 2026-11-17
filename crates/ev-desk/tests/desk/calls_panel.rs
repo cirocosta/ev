@@ -9,8 +9,10 @@ use std::sync::Arc;
 use common::details_view::{self, node, wait_for};
 use common::{Fixture, Rig};
 use ev_desk::app::Setup;
+use ev_desk::theme::{icon, space};
 use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary};
 use ev_protocol::child_id;
+use ev_ui::Role;
 use serde_json::{Value, json};
 
 /// A source that follows the fixture's journals and lists `directory`.
@@ -246,6 +248,19 @@ fn a_tool_lists_its_calls_with_their_hints_and_a_click_shows_the_call_in_the_fee
     for hint in ["./a.rs", "./b.rs", "./c.rs", "./d.rs"] {
         wait_for(&mut rig, hint);
     }
+    let tool = ev_live::row::tool_label("read_file");
+    let geometry = rig.script.handler().geometry();
+    let x = |label, role| {
+        geometry
+            .iter()
+            .find(|n| n.label() == label && n.role() == role)
+            .unwrap_or_else(|| panic!("no {label} with role {role:?}"))
+            .rect()
+            .x
+    };
+    let title_x = x(tool.as_ref(), Role::Label);
+    assert!((title_x - x(tool.as_ref(), Role::Button) - icon::SMALL - space::S8).abs() < 0.01);
+    assert!((x("./a.rs", Role::Label) - title_x).abs() < 0.01);
     click(&mut rig, "./a.rs");
     rig.settle("the feed shows the call", |desk| {
         desk.feed()

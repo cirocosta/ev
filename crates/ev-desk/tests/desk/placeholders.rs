@@ -3,7 +3,7 @@
 use crate::common;
 
 use common::{Rig, calm, ink, journal};
-use ev_desk::theme::role;
+use ev_desk::theme::{Type, height, icon, role, space};
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::geom::Rect;
 use ev_host::{Appearance, code};
@@ -199,6 +199,8 @@ fn details_edit_instructions_have_readable_contrast() {
     assert_readable_in_both_themes(&mut rig, "Set a goal", role::BG);
 }
 
+const LONG_STEP: &str = "Check that delivery reaches the review queue, then record the result for the next person who works on this session.";
+
 fn sections_with_completed_work() -> Rig {
     use serde_json::json;
     let mut lines = vec![
@@ -223,7 +225,7 @@ fn sections_with_completed_work() -> Rig {
         json!({"role": "tool", "tool_call_id": "p", "text": "ok", "facts": {
         "plan": {"title": "Delivery", "goal": "Keep completed work readable", "steps": [
             {"text": "Completed setup", "status": "done"},
-            {"text": "Check delivery", "status": "pending"}]}}}),
+            {"text": LONG_STEP, "status": "pending"}]}}}),
     );
     for (id, path) in [
         ("a", "/w/client/main.rs"),
@@ -267,6 +269,45 @@ fn completed_plan_and_progress_have_readable_contrast() {
         "Keep completed work readable",
     ] {
         assert_readable_in_both_themes(&mut rig, label, role::BG);
+    }
+    rig.resize(640.0, 1200.0);
+    let line = Type::UI.line;
+    let geometry = rig.script.handler().geometry();
+    for label in ["Completed setup", LONG_STEP] {
+        let text = geometry
+            .iter()
+            .find(|n| n.label() == label)
+            .expect("step text");
+        let row = geometry
+            .node(text.parent().expect("step parent"))
+            .expect("step row");
+        let column = geometry
+            .iter()
+            .find(|n| n.parent() == Some(row.index()) && n.id() != text.id())
+            .expect("marker column");
+        let mark = geometry
+            .iter()
+            .find(|n| n.parent() == Some(column.index()))
+            .expect("step icon slot")
+            .rect();
+        let rect = text.rect();
+        assert!((mark.w - icon::ROW).abs() < 0.01, "{mark:?}");
+        assert!(
+            (rect.x - (mark.x + mark.w) - space::S8).abs() < 0.01,
+            "{label}"
+        );
+        assert!(
+            (mark.y + mark.h / 2.0 - (rect.y + line / 2.0)).abs() < 0.01,
+            "{label}"
+        );
+        if label == LONG_STEP {
+            assert!(
+                rect.h > line && rect.intersect(text.clip()) == rect,
+                "{rect:?}"
+            );
+        } else {
+            assert!((row.rect().h - height::SMALL).abs() < 0.01, "{label}");
+        }
     }
 }
 
