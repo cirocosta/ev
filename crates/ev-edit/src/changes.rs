@@ -443,32 +443,19 @@ mod tests {
     }
 
     #[test]
-    fn a_final_newline_of_the_head_is_not_a_change() {
+    fn the_worker_marks_edits_without_counting_the_heads_final_newline() {
         let mut c = Changes::default();
         c.set_head(Some("a\nb\n"));
         // the editor's buffer holds the file without its final newline
-        let b = Buffer::new("a\nb");
+        let b = Buffer::new("A\nb");
         c.request(b.snapshot(), b.revision());
         let t = std::time::Instant::now();
         while c.poll().is_none() {
             assert!(t.elapsed() < std::time::Duration::from_secs(5));
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        assert_eq!(c.markers.len(), 2);
+        assert_eq!(c.marker(0).kind, Kind::Modified);
         assert_eq!(c.marker(1).kind, Kind::Unchanged);
-    }
-
-    #[test]
-    fn the_worker_answers() {
-        let mut c = Changes::default();
-        c.set_head(Some("a\nb\n"));
-        let b = Buffer::new("a\nB\n");
-        c.request(b.snapshot(), b.revision());
-        let t = std::time::Instant::now();
-        while c.poll().is_none() {
-            assert!(t.elapsed() < std::time::Duration::from_secs(5));
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert_eq!(c.marker(1).kind, Kind::Modified);
-        assert_eq!(c.marker(0).kind, Kind::Unchanged);
     }
 }
