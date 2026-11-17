@@ -2,14 +2,15 @@
 //! `pickers`, `model_menu` and `effort_menu` (`ev-view/src/composer.rs`)
 //! and its `pick_model`, `change` and `picked` (`session/composing.rs`).
 //!
-//! A pick is **staged**: it sends nothing. The footer shows the staged
-//! value at once, and the next send issues `Command::Configure` with only
+//! A pick is **staged**: it sends nothing. Home shows the staged
+//! value at once on Home; session slash choices confirm above the input.
+//! The next send issues `Command::Configure` with only
 //! the parts that differ from the session's settings, then the
 //! `Submit`. An accepted send clears the pick; a failed one keeps it.
 //!
-//! The lists come from `Hub::models`. The snapshot carries the session's
-//! model and effort but not its provider, so the provider the session
-//! runs on is taken to be the first one whose models list its model.
+//! The lists come from `Hub::models`. Sessions keep their authoritative
+//! provider with model and effort; Home may infer a provider for defaults
+//! that name only a model.
 //!
 //! Home uses the same pickers before a session exists, with more: a
 //! third picker for the permission mode (the composer has none: a

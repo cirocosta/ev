@@ -734,7 +734,9 @@ impl Desk {
         tab.data
             .composer
             .set_controller(&snap.controller.client, snap.controller.ours);
-        tab.data.composer.set_settings(&snap.model, &snap.effort);
+        tab.data
+            .composer
+            .set_settings(&snap.facts.provider, &snap.model, &snap.effort);
         // what answering the approval on the feed's row asks of the reader
         let note = ui.state::<composer::decision::Note>(Id::new("approval-note"));
         let note = note.text(

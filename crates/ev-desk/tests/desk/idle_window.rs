@@ -228,13 +228,17 @@ fn an_open_menu_panel_or_picker_rests() {
     escape(&mut rig);
     escape(&mut rig);
 
-    rig.click_label("Default effort");
+    rig.cmd('l', code::L);
+    rig.type_text("/effort ");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
     });
     pointer_away(&mut rig);
-    assert!(rig.center_of("high").is_some(), "the effort picker is open");
-    assert_rests(&mut rig, "the effort picker open");
+    assert!(
+        rig.center_of("high").is_some(),
+        "the effort choices are open"
+    );
+    assert_rests(&mut rig, "the effort choices open");
     escape(&mut rig);
 }
 

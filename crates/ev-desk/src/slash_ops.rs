@@ -15,7 +15,6 @@ use ev_live::{Command as Cmd, GoalCommand, SessionKey};
 
 use crate::app::Desk;
 use crate::chrome::composer;
-use crate::chrome::picker;
 use crate::keys::Action;
 use crate::slash::Command;
 
@@ -88,6 +87,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         Command::Fork => "The fork composer",
         Command::Rename => "Renaming a session",
         Command::Compact => "Compacting a conversation",
+        Command::Draw => "Drawing a canvas",
         Command::Stop
         | Command::Model
         | Command::Effort
@@ -156,8 +156,10 @@ impl Desk {
                 None => command.name().to_owned(),
             };
             composer.set_box(&again);
-            let hint =
-                send_key.map_or_else(|| "Click Send".to_owned(), |k| format!("Press {k} again"));
+            let hint = send_key.map_or_else(
+                || "Press Enter again".to_owned(),
+                |k| format!("Press {k} again"),
+            );
             composer.say(format!(
                 "{} has control. {hint} to take control and {}.",
                 capitalized(composer::who(&client)),
@@ -203,17 +205,6 @@ impl Desk {
                     }
                     Some(_) => composer.say(USAGE),
                 },
-                (Command::Model, Some(model)) => {
-                    let (provider, ..) = composer.picked();
-                    composer.apply_pick(picker::Out {
-                        model: Some((provider, model)),
-                        ..picker::Out::default()
-                    });
-                }
-                (Command::Effort, Some(effort)) => composer.apply_pick(picker::Out {
-                    effort: Some(effort),
-                    ..picker::Out::default()
-                }),
                 (Command::Search, _) => then = Then::Run(Action::Search),
                 (Command::Files, _) => then = Then::ShowFiles,
                 (Command::Archive, _) => then = Then::Archive(key.clone()),

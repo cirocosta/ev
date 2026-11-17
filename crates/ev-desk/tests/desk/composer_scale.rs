@@ -46,43 +46,18 @@ fn idle() -> String {
 }
 
 #[test]
-fn the_box_bleeds_12_past_the_feeds_column_and_the_controls_hang_on_it() {
+fn the_input_bleeds_12_past_the_feeds_column_without_a_footer() {
     let (rig, _bus) = Rig::with_bus(&idle());
     let (left, width) = column(&rig);
-    let field = node(&rig, Role::TextField, "Send a message");
+    let field = node(&rig, Role::TextField, "Send a message, or / for commands");
     assert!(
         near(field.x, left - BLEED) && near(field.x + field.w, left + width + BLEED),
         "the box {field:?} on the column {left} + {width}"
     );
-    let placeholder = node(&rig, Role::Label, "Send a message");
+    let placeholder = node(&rig, Role::Label, "Send a message, or / for commands");
     assert!(near(placeholder.x, left), "{placeholder:?}");
-    // the control row: 8 below the box, every control 28 tall
-    // Send with nothing to send is drawn disabled: a group, not a button
-    let send = node(&rig, Role::None, "Send");
-    let pencil = node(&rig, Role::Button, "Draw a canvas");
-    assert!(near(send.x + send.w, field.x + field.w), "{send:?}");
-    for r in [send, pencil] {
-        assert!(near(r.h, 28.0), "{r:?}");
-        assert!(
-            near(r.y - (field.y + field.h), 8.0),
-            "{r:?} under {field:?}"
-        );
-    }
-    assert!(near(pencil.w, 28.0), "{pencil:?}");
-    // the first picker: its box on the box's edge, its label on the text
-    // edge
-    let geometry = rig.script.handler().geometry();
-    let picker = geometry
-        .iter()
-        .filter(|n| n.role() == Role::Button)
-        .map(|n| n.rect())
-        .filter(|r| near(r.y, send.y) && r.x < left + width / 2.0)
-        .min_by(|a, b| a.x.total_cmp(&b.x))
-        .expect("a picker");
-    assert!(
-        near(picker.x, field.x) && near(picker.h, 28.0),
-        "{picker:?}"
-    );
+    assert!(rig.center_of("Send").is_none());
+    assert!(rig.center_of("Draw a canvas").is_none());
 }
 
 #[test]
@@ -92,7 +67,7 @@ fn the_first_slash_chip_starts_on_the_text_edge_4_above_the_box() {
     rig.type_text("/");
     rig.pump();
     let (left, _) = column(&rig);
-    let field = node(&rig, Role::TextField, "Send a message");
+    let field = node(&rig, Role::TextField, "Send a message, or / for commands");
     let geometry = rig.script.handler().geometry();
     let first = geometry
         .iter()

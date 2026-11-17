@@ -220,21 +220,6 @@ fn a_click_paints_no_ring_and_tab_paints_one_a_point_outside() {
 }
 
 #[test]
-fn a_send_button_without_text_is_the_disabled_fill() {
-    let mut rig = Rig::new(calm(), 1);
-    rig.ready();
-    let key = rig.desk().sidebar().key_at(0).expect("a session");
-    rig.desk().open_session(&key);
-    rig.ready();
-    let at = node(&rig, "Send");
-    assert!(near(at.h, 28.0), "{at:?}");
-    assert_eq!(
-        fill_at(&rig, at).map(|f| f.0),
-        Some(solid(role::FILL_1, 255))
-    );
-}
-
-#[test]
 fn the_focused_editor_has_no_frame() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
     rig.desk().show_files(&[]);
@@ -280,10 +265,13 @@ fn the_composer_edge_steps_from_line_strong_to_text_2_when_it_has_focus() {
     rig.ready();
     let resting = Paint::indexed(role::LINE_STRONG);
     let focused = Paint::indexed(role::TEXT_2);
-    let label = ["Send a message", "Steer the running turn"]
-        .into_iter()
-        .find(|l| rig.rect_of(l).is_some())
-        .expect("the composer's field");
+    let label = [
+        "Send a message, or / for commands",
+        "Steer the running turn, or / for commands",
+    ]
+    .into_iter()
+    .find(|l| rig.rect_of(l).is_some())
+    .expect("the composer's field");
     let at = node(&rig, label);
     // a session opens with the keyboard in its box: the focused edge, no ring
     assert!(edges(&rig, focused).iter().any(|w| near(*w, 1.5)), "focus");

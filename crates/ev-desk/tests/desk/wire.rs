@@ -48,8 +48,14 @@ fn enter_steers_and_cmd_enter_queues_on_the_wire_during_a_running_turn() {
     rig.settle("the running turn is shown", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().running)
     });
-    assert!(rig.center_of("Stop").is_some(), "a turn runs: Stop shows");
-    assert!(rig.center_of("Steer the running turn").is_some());
+    assert!(
+        rig.center_of("Stop").is_none(),
+        "the running composer remains input-only"
+    );
+    assert!(
+        rig.center_of("Steer the running turn, or / for commands")
+            .is_some()
+    );
 
     rig.cmd('l', code::L);
     rig.type_text("change course");

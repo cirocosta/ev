@@ -7,8 +7,7 @@
 //!
 //! Reserved keys cannot be assigned: the fixed keys (tab navigation, Back
 //! and Forward, search, save, Ctrl-W), the text editing keys, and, for
-//! application commands, the keys that keep their meaning in every text
-//! box (Enter, Cmd-Enter, Shift-Enter, Esc).
+//! all commands, the fixed message keys (Enter, Cmd-Enter, Shift-Enter, Esc).
 
 use super::chord::Chord;
 
@@ -88,10 +87,6 @@ pub const CATALOG: &[Entry] = &[
     // takes its place with no default key
     unbound("app.timeline", "Toggle Timeline"),
     app("app.file_preview", "Toggle File Preview", "cmd-shift-v"),
-    composer("composer.send", "Send Message", "enter"),
-    composer("composer.queue", "Queue Message", "cmd-enter"),
-    composer("composer.newline", "Insert Newline", "shift-enter"),
-    composer("composer.interrupt", "Stop Turn", "escape"),
     composer("composer.edit", "Edit Message in Editor", "ctrl-g"),
     app("app.sidebar", "Toggle Sidebar", "cmd-b"),
     app("app.new_session", "New Session", "cmd-n"),
@@ -133,7 +128,13 @@ pub const CATALOG: &[Entry] = &[
 
 /// IDs the old viewer wrote and no longer has; a file that holds one still
 /// loads, and the entry is dropped.
-pub const RETIRED: &[&str] = &["app.expand_children"];
+pub const RETIRED: &[&str] = &[
+    "app.expand_children",
+    "composer.send",
+    "composer.queue",
+    "composer.newline",
+    "composer.interrupt",
+];
 
 /// The command with this ID.
 pub fn find(id: &str) -> Option<&'static Entry> {
@@ -195,18 +196,17 @@ const EDITING: &[&str] = &[
     "tab",
 ];
 
-/// Keys that keep their default meaning in every text box outside the
-/// message box; the message box's own commands may take them.
+/// Fixed message keys cannot be assigned to application or editor commands.
 const TEXT_BOX: &[&str] = &["enter", "cmd-enter", "shift-enter", "escape"];
 
 /// Whether `chord` is reserved for something that cannot be changed,
 /// as far as a command of `scope` is concerned.
-pub fn reserved(chord: &Chord, scope: Scope) -> bool {
+pub fn reserved(chord: &Chord, _scope: Scope) -> bool {
     let hit = |list: &[&str]| {
         list.iter()
             .any(|text| Chord::parse(text).is_ok_and(|reserved| reserved == *chord))
     };
-    hit(FIXED) || hit(EDITING) || (scope != Scope::Composer && hit(TEXT_BOX))
+    hit(FIXED) || hit(EDITING) || hit(TEXT_BOX)
 }
 
 #[cfg(test)]
@@ -227,7 +227,7 @@ mod tests {
                 assert!(keys.insert(chord), "{default} is bound twice");
             }
         }
-        assert_eq!(CATALOG.len(), 40);
+        assert_eq!(CATALOG.len(), 36);
     }
 
     #[test]
@@ -256,11 +256,11 @@ mod tests {
             assert!(reserved(&chord(text), Scope::Application), "{text}");
             assert!(reserved(&chord(text), Scope::Composer), "{text}");
         }
-        // enter and friends: reserved for application commands only.
+        // the basic composer keys are fixed for every configurable command.
         for text in ["enter", "cmd-enter", "shift-enter", "escape"] {
             assert!(reserved(&chord(text), Scope::Application), "{text}");
             assert!(reserved(&chord(text), Scope::OutsideTerminal), "{text}");
-            assert!(!reserved(&chord(text), Scope::Composer), "{text}");
+            assert!(reserved(&chord(text), Scope::Composer), "{text}");
         }
         assert!(!reserved(&chord("cmd-shift-p"), Scope::Application));
     }

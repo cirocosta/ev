@@ -42,7 +42,7 @@
 //! - `That shortcut is reserved for text editing, file editing, or tab navigation.`
 //! - `Quit conflicts with Open Settings.` (the later command first)
 //!
-//! The retired ID `app.expand_children` is dropped on load. Writing is
+//! Retired IDs, including the four fixed basic-message keys, are dropped on load. Writing is
 //! the recorder's job (`crate::record::Recorder`); [`Keymap::encode`]
 //! makes the bytes.
 

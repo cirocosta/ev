@@ -7,14 +7,14 @@ same field also runs slash commands, takes image attachments, answers the
 model's questions, and collects review comments.
 
 The smallest example: click the field (its placeholder reads **Send a
-message**), type `explain this repository`, and press Enter. The model
+message, or / for commands**), type `explain this repository`, and press Enter. The model
 starts a turn, which runs from the input it receives to its final reply,
 and the answer streams into the feed.
 
 ## Keys
 
-These are the default keys of the message field. You can rebind them; see
-[Commands](commands.md).
+Enter, Cmd-Enter, Shift-Enter and Esc have fixed meanings in the message
+field. Ctrl-G can be rebound; see [Commands](commands.md).
 
 | Key | Action |
 | --- | --- |
@@ -46,7 +46,7 @@ flowchart TD
 - No turn runs: Enter and Cmd-Enter both start a turn with your message.
 - A turn runs: Enter steers it. The model receives your message at its
   next step, and tool calls that have not started are skipped. The empty
-  field reads **Steer the running turn**.
+  field reads **Steer the running turn, or / for commands**.
 - A turn runs: Cmd-Enter queues the message. It runs as its own turn
   after the current one ends.
 
@@ -61,8 +61,9 @@ Input that has not run yet shows as a row above the field:
 A recorded row has a remove control (tooltip **Remove pending input**)
 that discards the input before it runs.
 
-To stop the turn, click **Stop** in the composer or press Esc. A model or
-effort that you pick applies from the message you send next.
+The normal composer is one input, without a permanent control row. To
+stop the turn, press Esc or use `/stop`. A model or effort selected through
+`/model` or `/effort` applies from the next message.
 
 If a send fails, the viewer puts the text and images back in the field
 and shows `Could not send: <error>. Your message is back in the box.`
@@ -77,22 +78,21 @@ session accepts no input.
 One client at a time controls a session and may send input; the others
 observe. A client is this viewer, another viewer, a terminal client, or
 the parent of a child session. When another client has control, the
-footer reads, for example, **Control retained by a terminal**, and the
-send button reads **Take control and send**.
+input shows, for example, **Control retained by a terminal** above the
+field.
 
 Press Enter once and the viewer asks you to confirm; press Enter again to
-take control and send. The button takes control on the first click. The
-same confirmation applies to `/stop`, `/goal`, `/plan`, and starting
-voice. **Stop**, approvals, and question answers take control on the
-first action and say so beside the control.
+take control and send. The same confirmation applies to `/stop`, `/goal`, `/plan`, and starting
+voice. Esc, approvals, and question answers take control on the first
+action.
 
 ## Slash commands
 
 Type `/` to list the commands as chips above the field. Keep typing to
 filter. Up and Down move the highlight, Tab or Enter runs the
 highlighted chip, and Esc clears the field. While the chips show, the
-footer describes the highlighted one, reads **Unavailable** when it
-cannot run now, or says how to clear the field when no command matches.
+line below the input describes the highlighted command. When no command
+matches, Enter explains how to clear the field.
 A command runs only from a chip, and a command never goes to the model
 as a message. Text that matches no chip is different: `/new later` is
 not a command, so Enter sends it as an ordinary message.
@@ -101,9 +101,10 @@ not a command, so Enter sends it as an ordinary message.
 | Command | Action |
 | --- | --- |
 | `/new` | Starts a session in this directory. |
-| `/model <name>` | Switches the model from the next message. |
+| `/model <name>` | Filters models across providers. Each choice names its provider and applies from the next message. |
 | `/effort <level>` | Switches the reasoning effort. |
 | `/stop` | Stops the running turn. |
+| `/draw` | Reports that drawing a canvas is not built yet. It sends no message and generates no image. |
 | `/goal <objective>` | Keeps the session working toward an objective until Jev, ev's completion judge, verifies it. Also `/goal pause`, `/goal resume`, `/goal clear`, and `/goal edit <objective>`. See [Goals](../goals.md). |
 | `/plan`, `/plan on`, `/plan off`, `/plan implement` | Enters or leaves [Plan mode](planning.md), or implements the presented plan. |
 | `/compact` | Compacts earlier messages to free the model's context. See [Context](../context.md#compact-on-demand). |
@@ -147,9 +148,9 @@ stays as it was and returns when you leave them.
 
 ## Model and effort
 
-The footer shows the model and the reasoning effort for the next message.
-Click either to pick another, or use `/model` and `/effort`. Models are
-grouped by provider. The effort levels are `minimal`, `low`, `medium`,
+Use `/model` and `/effort` to inspect or change the next message's settings.
+The current choice is marked, each model names its provider, and selecting
+a choice confirms the next message's settings above the input. The effort levels are `minimal`, `low`, `medium`,
 and `high`; a provider that uses the `claude` adapter offers `low`,
 `medium`, and `high`. See [Providers](../providers.md).
 
@@ -177,8 +178,9 @@ an image is still uploading or has failed. The viewer says which, for
 example `NAME is still uploading` or `NAME did not upload. Retry it or
 remove it.` Wait, retry the image, or remove it.
 
-The pencil in the footer (tooltip **Draw a canvas**) opens a blank sheet
-to draw on, which becomes another attachment; see [Canvas](canvas.md).
+`/draw` currently reports that drawing a canvas is not built yet. It does
+not create an attachment or generate an image. [Canvas](canvas.md)
+describes the retired viewer's drawing workflow.
 [Documents](documents.md) covers how images are prepared and previewed.
 
 ## Mentions in a new session
@@ -323,5 +325,5 @@ say into any app.
 - [voicing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/voicing.rs) and
   [voice.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/voice.rs): voice.
 - [editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-ui/src/editor.rs): the text field and
-  its editing keys; the rebindable composer keys are in
+  its editing keys; the remaining configurable editor shortcut is in
   [model.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/shortcuts/model.rs).

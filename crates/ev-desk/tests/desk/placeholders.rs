@@ -50,10 +50,13 @@ fn the_composer_placeholder_is_the_second_ink() {
     let key = rig.desk().sidebar().key_at(0).expect("a session");
     rig.desk().open_session(&key);
     rig.ready();
-    let label = ["Send a message", "Steer the running turn"]
-        .into_iter()
-        .find(|l| rig.rect_of(l).is_some())
-        .expect("the composer's field");
+    let label = [
+        "Send a message, or / for commands",
+        "Steer the running turn, or / for commands",
+    ]
+    .into_iter()
+    .find(|l| rig.rect_of(l).is_some())
+    .expect("the composer's field");
     let ink = ink_in(&rig, label);
     assert!(!ink.is_empty(), "the placeholder is drawn");
     assert!(

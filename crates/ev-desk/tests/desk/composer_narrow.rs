@@ -44,12 +44,12 @@ fn in_a_narrow_window_the_box_keeps_to_the_feeds_column() {
         if width < Rig::window_size().0 {
             assert!(column_width < 720.0, "at {width} the column is narrowed");
         }
-        let field = node(&rig, Role::TextField, "Send a message");
+        let field = node(&rig, Role::TextField, "Send a message, or / for commands");
         assert!(
             near(field.x, left - BLEED) && near(field.x + field.w, left + column_width + BLEED),
             "at {width}: the box {field:?} on the column {left} + {column_width}"
         );
-        let placeholder = node(&rig, Role::Label, "Send a message");
+        let placeholder = node(&rig, Role::Label, "Send a message, or / for commands");
         assert!(near(placeholder.x, left), "at {width}: {placeholder:?}");
     }
 }

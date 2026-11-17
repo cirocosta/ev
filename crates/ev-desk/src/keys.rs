@@ -212,32 +212,7 @@ impl ComposerAction {
     }
 }
 
-/// The key of a message box command in `keymap`, `None` when it has none.
-fn keymap_chord(keymap: &Keymap, action: ComposerAction) -> Option<Chord> {
-    let id = match action {
-        ComposerAction::Send => "composer.send",
-        ComposerAction::Queue => "composer.queue",
-        ComposerAction::Newline => "composer.newline",
-        ComposerAction::Interrupt => "composer.interrupt",
-        ComposerAction::Edit => "composer.edit",
-    };
-    keymap.binding(id)?.chord
-}
-
-/// What the message box needs to know of its keys each frame, worked out
-/// when the bindings are set so that a frame parses nothing.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ComposerRules {
-    /// Enter is the key of Send Message: the field's own submit.
-    pub send_is_enter: bool,
-    /// Esc is the key of Stop Turn.
-    pub stop_is_escape: bool,
-    /// The field inserts the newline itself (Shift-Enter, Alt-Enter).
-    pub newline_is_native: bool,
-}
-
-/// The keys the product fixes: tab navigation. The table reserves them,
-/// so no command can take them.
+/// Fixed navigation keys cannot be reassigned by the configurable catalog.
 const FIXED: [(&str, Action); 17] = [
     ("cmd-shift-]", Action::NextTab),
     ("cmd-}", Action::NextTab),
@@ -266,10 +241,6 @@ const FIXED: [(&str, Action); 17] = [
 pub struct Keys {
     keymap: Keymap,
     fixed: Vec<(Chord, Action)>,
-    rules: ComposerRules,
-    /// How the message box says to clear it while commands show, made
-    /// once for these bindings.
-    clear_hint: String,
 }
 
 impl Keys {
@@ -282,31 +253,7 @@ impl Keys {
         if let Ok(chord) = Chord::parse("cmd-9") {
             fixed.push((chord, Action::GoTab(9)));
         }
-        let is = |action: ComposerAction, texts: &[&str]| {
-            keymap_chord(&keymap, action)
-                .is_some_and(|c| texts.iter().any(|t| Chord::parse(t).is_ok_and(|w| w == c)))
-        };
-        let rules = ComposerRules {
-            send_is_enter: is(ComposerAction::Send, &["enter"]),
-            stop_is_escape: is(ComposerAction::Interrupt, &["escape"]),
-            newline_is_native: is(ComposerAction::Newline, &["shift-enter", "alt-enter"]),
-        };
-        let clear_hint = {
-            let key = keymap
-                .binding("composer.interrupt")
-                .map(super::shortcuts::Binding::shown)
-                .filter(|shown| !shown.is_empty());
-            key.map_or_else(
-                || "Delete the command text to clear the box".to_owned(),
-                |k| format!("{k} to clear the box"),
-            )
-        };
-        Self {
-            keymap,
-            fixed,
-            rules,
-            clear_hint,
-        }
+        Self { keymap, fixed }
     }
 
     /// The bindings in use.
@@ -341,8 +288,8 @@ impl Keys {
     }
 
     /// How the message box says to clear it while commands show.
-    pub fn clear_hint(&self) -> &str {
-        &self.clear_hint
+    pub fn clear_hint(&self) -> &'static str {
+        "Esc to clear the box"
     }
 
     /// The product's defaults.
@@ -389,6 +336,16 @@ impl Keys {
 
     /// The key of the command `id` as shown, when it has one.
     pub fn key_of(&self, id: &str) -> Option<String> {
+        let fixed = match id {
+            "composer.send" => Some("Enter"),
+            "composer.queue" => Some("Cmd-Enter"),
+            "composer.newline" => Some("Shift-Enter"),
+            "composer.interrupt" => Some("Esc"),
+            _ => None,
+        };
+        if let Some(key) = fixed {
+            return Some(key.to_owned());
+        }
         let shown = self.keymap.binding(id)?.shown();
         (!shown.is_empty()).then_some(shown)
     }
@@ -400,17 +357,25 @@ impl Keys {
         if key.state != KeyState::Down {
             return None;
         }
+        let m = key.modifiers;
+        let plain = !(m.meta() || m.ctrl() || m.alt() || m.shift());
+        match key.key {
+            Key::Enter if plain => return Some(ComposerAction::Send),
+            Key::Enter if m.meta() && !(m.ctrl() || m.alt() || m.shift()) => {
+                return Some(ComposerAction::Queue);
+            }
+            Key::Enter if m.shift() && !(m.meta() || m.ctrl() || m.alt()) => {
+                return Some(ComposerAction::Newline);
+            }
+            Key::Escape if plain => return Some(ComposerAction::Interrupt),
+            _ => {}
+        }
         let focus = Focus {
             composer: true,
             terminal: false,
         };
         let entry = self.keymap.lookup(&chord_event(key), focus)?;
         ComposerAction::of(entry.id)
-    }
-
-    /// What the message box needs to know of its keys.
-    pub fn composer_rules(&self) -> ComposerRules {
-        self.rules
     }
 
     /// The menus: File, View and Window, with the keys of the table. The

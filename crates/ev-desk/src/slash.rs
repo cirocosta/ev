@@ -19,6 +19,7 @@ pub enum Command {
     Stop,
     Model,
     Effort,
+    Draw,
     Fold,
     Unfold,
     Timeline,
@@ -35,7 +36,7 @@ pub enum Command {
 }
 
 /// Every command, by name, with a line that says what it does.
-const COMMANDS: [(Command, &str, &str); 18] = [
+const COMMANDS: [(Command, &str, &str); 19] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -44,6 +45,7 @@ const COMMANDS: [(Command, &str, &str); 18] = [
     ),
     (Command::Effort, "/effort", "Switch the reasoning effort"),
     (Command::Stop, "/stop", "Stop the running turn"),
+    (Command::Draw, "/draw", "Draw a canvas (not built yet)"),
     (
         Command::Goal,
         "/goal",
@@ -134,6 +136,8 @@ pub enum Pick {
     Choose(Command),
     /// Runs a command with one of its choices.
     With(Command, String),
+    /// A model keeps its provider identity separate from its display label.
+    Model { provider: String, model: String },
 }
 
 /// One chip of the row above the box.
@@ -178,6 +182,40 @@ impl Stand {
             _ => Stand::Cleared,
         }
     }
+}
+
+/// A model's identity, without encoding either part in a display string.
+pub struct ModelChoice {
+    pub provider: String,
+    pub model: String,
+}
+
+/// Filters every provider's models while retaining the selected provider.
+pub fn suggest_models(
+    options: &[ModelChoice],
+    typed: &str,
+    current: (&str, &str),
+) -> Vec<Suggestion> {
+    let labeled: Vec<_> = options
+        .iter()
+        .map(|choice| (format!("{} / {}", choice.provider, choice.model), choice))
+        .collect();
+    ranked(labeled.iter(), typed.trim(), |(label, _)| label)
+        .into_iter()
+        .map(|(label, choice)| Suggestion {
+            label: label.clone(),
+            detail: if (choice.provider.as_str(), choice.model.as_str()) == current {
+                "In use now".into()
+            } else {
+                format!("Use {label} from the next message")
+            },
+            pick: Pick::Model {
+                provider: choice.provider.clone(),
+                model: choice.model.clone(),
+            },
+            current: (choice.provider.as_str(), choice.model.as_str()) == current,
+        })
+        .collect()
 }
 
 /// What a command's choices are, and which is in use.
@@ -429,6 +467,24 @@ mod tests {
             goal,
         };
         suggest(text, &choices).map(|s| s.into_iter().map(|s| s.label).collect())
+    }
+
+    #[test]
+    fn provider_and_model_identifiers_are_not_decoded_from_labels() {
+        let options = [ModelChoice {
+            provider: "route/a:b".into(),
+            model: "vendor/c:d".into(),
+        }];
+        let items = suggest_models(&options, "vendor", ("route/a:b", "vendor/c:d"));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].current);
+        assert_eq!(
+            items[0].pick,
+            Pick::Model {
+                provider: "route/a:b".into(),
+                model: "vendor/c:d".into()
+            }
+        );
     }
 
     #[test]
