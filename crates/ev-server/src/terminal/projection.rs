@@ -335,13 +335,14 @@ fn packed(c: fux_vt::Rgb) -> u32 {
     u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
 }
 /// The dynamic color `number` (10 foreground, 11 background, 12 cursor) of
-/// `appearance` while the program has not set it.
+/// `appearance` while the program has not set it. The default grounds
+/// match the viewer's light and dark background.
 pub(super) fn default_color(appearance: wire::Appearance, number: u8) -> u32 {
     match (appearance, number) {
-        (wire::Appearance::Dark, 11 | 14 | 17 | 19) => 0x0019_1919,
+        (wire::Appearance::Dark, 11) => 0x001b_1a19,
         (wire::Appearance::Dark, 12) => 0x00e0_ac69,
+        (wire::Appearance::Dark, 14 | 17 | 19) => 0x0019_1919,
         (wire::Appearance::Dark, _) => 0x00e8_e6e1,
-        // the viewer's light ground, text and accent (ev-view-ui theme.rs).
         (wire::Appearance::Light, 11 | 14 | 17 | 19) => 0x00f7_f6f2,
         (wire::Appearance::Light, 12) => 0x00b0_7426,
         (wire::Appearance::Light, _) => 0x002a_2926,

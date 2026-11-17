@@ -33,7 +33,7 @@ use ev_ui::{Align, Context, Edges, Id, PaintCx, Sizing, Style, Ui};
 
 use crate::chrome::controls::text_button;
 use crate::term_lines::{TermLines, grid_colors};
-use crate::theme::{MONO_FAMILY, Styles, Type, slots, space};
+use crate::theme::{MONO_FAMILY, Styles, Type, role, slots, space};
 use crate::views::{Body, View, Views};
 
 /// The words of a shell that died on a signal.
@@ -425,12 +425,14 @@ impl Views {
         let Some(tab) = self.term_mut(serial) else {
             return page;
         };
-        // the pane is the server's background, which follows the viewer's
-        // appearance
-        let ground = grid_colors(&tab.snap).background;
-        let column = Style::column()
-            .grow()
-            .fill(Paint::Literal(Rgba::hex(ground << 8 | 0xff)));
+        // use the window ground while there is no terminal screen yet;
+        // once one arrives, fill the pane with the grid's resolved ground
+        let ground = if tab.snap.is_empty() && tab.snap.colors.is_none() {
+            Paint::indexed(role::BG)
+        } else {
+            Paint::Literal(Rgba::hex(tab.view.colors().background << 8 | 0xff))
+        };
+        let column = Style::column().grow().fill(ground);
         let viewport = Style::column().grow().padding(Edges {
             left: space::S12,
             top: space::S8,
