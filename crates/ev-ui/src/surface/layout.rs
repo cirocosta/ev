@@ -111,11 +111,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         layout
     }
 
-    /// The answer for a viewport with no area (a collapsed pane): no rows in
-    /// view, nothing prepared inline, no job planned. The next layout with
-    /// an area starts from scratch.
+    /// Clears an empty presentation without preparing or scheduling rows.
+    /// The anchor and indexed chunks remain for the next visible layout.
     #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
-    pub(super) fn collapse(&mut self) -> SurfaceLayout {
+    pub(crate) fn collapse(&mut self) -> SurfaceLayout {
         self.view.cursor = None;
         self.view.end = 0;
         let old = std::mem::take(&mut self.shown);

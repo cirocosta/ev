@@ -643,6 +643,14 @@ fn inherited_clip_surface_slots_preserve_full_rows_and_reject_hidden_hits() {
     settle(&mut env);
     assert!(env.seen.borrow().last().unwrap().click.is_none());
     assert!(env.view.borrow().hover().is_none());
+    let (anchor, retained) = {
+        let view = env.view.borrow();
+        let surface = view.surface();
+        (
+            surface.anchor(),
+            surface.shown_rows().next().unwrap().chunk.unwrap().fore(),
+        )
+    };
     width.set(0.0);
     env.rig.send(Event::Visibility(true));
     settle(&mut env);
@@ -650,6 +658,11 @@ fn inherited_clip_surface_slots_preserve_full_rows_and_reject_hidden_hits() {
         slots(&env.rig).is_empty(),
         "empty must never become an unclipped slot"
     );
+    assert!(env.view.borrow().surface().shown_viewport().is_empty());
+    assert_eq!(env.view.borrow().surface().shown_rows().count(), 0);
+    assert_eq!(env.view.borrow().layout().unwrap().rows_in_view, 0..0);
+    assert!(!env.view.borrow().layout().unwrap().needs_frame);
+    assert_eq!(env.pool.queued(), 0);
     width.set(80.0);
     env.rig.send(Event::Visibility(true));
     settle(&mut env);
@@ -665,4 +678,16 @@ fn inherited_clip_surface_slots_preserve_full_rows_and_reject_hidden_hits() {
         row_width
     );
     assert!(slots(&env.rig).iter().all(|clip| clip[2] == 80.0));
+    let view = env.view.borrow();
+    assert_eq!(view.surface().anchor(), anchor);
+    assert_eq!(
+        view.surface()
+            .shown_rows()
+            .next()
+            .unwrap()
+            .chunk
+            .unwrap()
+            .fore(),
+        retained
+    );
 }

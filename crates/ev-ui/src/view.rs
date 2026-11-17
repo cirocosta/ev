@@ -354,6 +354,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         let clip = rect.intersect(cx.clip(self.full).unwrap_or_default());
         if clip.is_empty() {
             self.hover = None;
+            self.last = Some(self.surface.collapse());
             return;
         }
         let budget = inline_budget(self.budget, cx.remaining(), self.margin);
