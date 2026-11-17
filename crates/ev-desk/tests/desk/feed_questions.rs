@@ -2,6 +2,7 @@
 
 use crate::common::{approval_waits::Harness, rest::assert_rests, screen};
 use ev_desk::feed::hit::Hit;
+use ev_desk::theme::role;
 use ev_live::RowBody;
 use serde_json::json;
 
@@ -31,7 +32,10 @@ fn closed_and_inline_pending_questions_wait_without_a_composer_hit() {
         };
         prepared(&mut h);
         let shown = screen::painted(&mut h.rig, row);
-        assert!(shown.has("Waiting for an answer"), "{}", shown.line());
+        let waiting = shown
+            .text("Waiting for an answer")
+            .expect("read-only status");
+        assert_eq!(waiting.ink, Some(role::TEXT_2));
         assert!(!shown.has("Answer in composer"));
         assert!(screen::hit_point(&mut h.rig, row, Hit::Composer).is_none());
         assert_rests(&mut h.rig, "read-only pending question");
@@ -68,19 +72,27 @@ fn answered_and_withdrawn_questions_start_closed_and_disclose_full_wrapped_detai
             h.rig.desk().feed().expect("feed").fold_open(index),
             Some(false)
         );
-        assert!(shown.has("Asked 2 questions"));
+        assert_eq!(
+            shown.text("Asked 2 questions").expect("question count").ink,
+            Some(role::TEXT_2)
+        );
         assert!(!shown.has(query) && !shown.has(reply));
         if let Some(reason) = reason {
-            assert!(shown.has(if reason.is_empty() {
+            let words = if reason.is_empty() {
                 "Not answered"
             } else {
                 "Changed direction"
-            }));
+            };
+            assert_eq!(shown.text(words).expect(words).ink, Some(role::TEXT_2));
         }
         screen::click_on(&mut h.rig, row, Hit::Fold);
         prepared(&mut h);
         let shown = screen::row(&mut h.rig, row).expect("expanded question");
-        assert!(shown.has(query) && shown.has("What else?") && shown.has("No answer"));
+        assert!(shown.has(query) && shown.has("What else?"));
+        assert_eq!(
+            shown.text("No answer").expect("unanswered query").ink,
+            Some(role::TEXT_2)
+        );
         if reason.is_none() {
             assert!(shown.has(reply));
             if width < 1000.0 {

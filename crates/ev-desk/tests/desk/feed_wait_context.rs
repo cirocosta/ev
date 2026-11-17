@@ -2,6 +2,7 @@
 
 use crate::common::{approval_waits::Harness, rest::assert_rests, screen};
 use ev_desk::feed::hit::Hit;
+use ev_desk::theme::role;
 use ev_live::Command;
 use serde_json::json;
 
@@ -127,6 +128,10 @@ fn control_and_sending_notes_stay_inside_a_narrow_approval_row() {
             .approval_row
             .expect("approval")
             .0;
+        let shown = screen::row(&mut h.rig, row).expect("busy approval");
+        for note in ["Answering takes control from", "Sending"] {
+            assert_eq!(shown.text(note).expect(note).ink, Some(role::TEXT_2));
+        }
         let feed = h.rig.desk().feed().expect("feed");
         let chunk = feed
             .view()

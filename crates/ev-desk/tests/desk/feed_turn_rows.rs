@@ -11,6 +11,7 @@ use crate::common;
 use common::Rig;
 use common::events::Journal;
 use common::screen::{self, painted, rows_where};
+use ev_desk::theme::role;
 use ev_live::RowBody;
 use serde_json::json;
 
@@ -152,14 +153,27 @@ fn the_workspace_line_comes_before_the_first_turn() {
     assert!(setup[0].0 < turn[0].0, "before the first turn");
     let row = painted(&mut rig, setup[0].1);
     assert_eq!(row.line(), "Working in /work \u{b7} repo @ ev/task/s");
+    assert_eq!(
+        row.text("Working in").expect("workspace").ink,
+        Some(role::TEXT_2)
+    );
     let head = painted(&mut rig, turn[0].1);
     assert!(row.rect.y < head.rect.y, "drawn above the turn");
+    assert_eq!(
+        head.text("Prompt").expect("prompt action").ink,
+        Some(role::TEXT_2)
+    );
 
     // still provisioning, and failed
     let pending = Journal::new(workspace.clone());
     let mut rig = Rig::with_journal(&pending.text());
     let id = rows_where(&mut rig, |b| matches!(b, RowBody::Setup(_)))[0].1;
-    assert_eq!(painted(&mut rig, id).line(), "Preparing workspace\u{2026}");
+    let row = painted(&mut rig, id);
+    assert_eq!(row.line(), "Preparing workspace\u{2026}");
+    let status = row
+        .text("Preparing workspace\u{2026}")
+        .expect("workspace status");
+    assert_eq!(status.ink, Some(role::TEXT_2));
     let mut failed = Journal::new(workspace);
     failed.push(
         1,
@@ -206,10 +220,11 @@ fn notes_between_turns_say_what_happened_in_the_products_words() {
     j.bare(9, "close");
     let mut rig = Rig::with_journal(&j.text());
     let notes = rows_where(&mut rig, |b| matches!(b, RowBody::Note(_)));
-    let mut seen = Vec::new();
-    for (_, id) in notes {
-        seen.push(painted(&mut rig, id).line());
-    }
+    let shown: Vec<_> = notes
+        .into_iter()
+        .map(|(_, id)| painted(&mut rig, id))
+        .collect();
+    let seen: Vec<_> = shown.iter().map(screen::Shown::line).collect();
     let want = [
         "\u{2715} | Discarded \"second task\": the server restarted",
         "\u{2709} | Mail from session abcdefghijkl (not delivered yet) | hello there",
@@ -222,6 +237,10 @@ fn notes_between_turns_say_what_happened_in_the_products_words() {
             seen.iter().any(|s| s.starts_with(line)),
             "{line:?} is not painted; the notes: {seen:#?}"
         );
+    }
+    for words in ["Discarded", "hello there", "Session closed"] {
+        let text = shown.iter().find_map(|row| row.text(words)).expect(words);
+        assert_eq!(text.ink, Some(role::TEXT_2), "{words}");
     }
     let turns = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)));
     let discard = rows_where(

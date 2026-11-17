@@ -42,21 +42,15 @@ pub fn estimate_memory(m: &MemoryRow, width: f32, open: bool) -> f32 {
 pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
-    // a mode change is a rule too, as the old viewer draws it
-    // (`144c5067:crates/ev-view/src/cards.rs:2541`): quiet text, no
-    // button, no model message
-    if matches!(n.kind, NoteKind::Close | NoteKind::Mode) {
-        return rule_note(c, &n.text);
-    }
     let (glyph, text_style) = match n.kind {
+        NoteKind::Close | NoteKind::Mode => return rule_note(c, &n.text),
         NoteKind::Error => ("\u{26A0}", st.error),
         NoteKind::Mail => ("\u{2709}", st.small),
         NoteKind::Fork => ("\u{2442}", st.small),
         NoteKind::Compact | NoteKind::CompactRequested => ("\u{2193}", st.small),
-        NoteKind::Close => ("\u{25A0}", st.faint),
-        NoteKind::Discard => ("\u{2715}", st.faint),
+        NoteKind::Discard => ("\u{2715}", st.small),
         NoteKind::Voice => ("\u{25CF}", st.small),
-        NoteKind::Mode | NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
+        NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
     };
     let top = 0.0;
     // a file edit's counts sit at the right as a tool call's do
@@ -82,7 +76,7 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         y += 4.0;
         y += c.put(
             &n.detail,
-            st.faint,
+            st.small,
             Point::new(x + LEVEL, y),
             Some(w - LEVEL),
         );
@@ -101,7 +95,7 @@ fn rule_note(c: &mut Canvas, text: &str) -> f32 {
     let top = 0.0;
     let middle = (top + LABEL / 2.0 - 0.5).floor();
     c.rule(x, middle, STUB);
-    let words = c.label(text, st.faint, x + STUB + AIR, top);
+    let words = c.label(text, st.small, x + STUB + AIR, top);
     let after = x + STUB + AIR + words + AIR;
     c.rule(after, middle, right - after);
     top + LABEL
@@ -146,7 +140,7 @@ pub fn setup(c: &mut Canvas, s: &SetupLine) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let (text, style) = match s.state {
-        SetupState::Pending => ("Preparing workspace\u{2026}".to_owned(), st.faint),
+        SetupState::Pending => ("Preparing workspace\u{2026}".to_owned(), st.small),
         SetupState::Failed => {
             let why = s.error.as_deref().unwrap_or("workspace failed");
             (format!("Workspace failed: {why}"), st.error)
@@ -159,7 +153,7 @@ pub fn setup(c: &mut Canvas, s: &SetupLine) -> f32 {
             if !s.branch.is_empty() {
                 let _ = write!(line, " @ {}", s.branch);
             }
-            (line, st.faint)
+            (line, st.small)
         }
     };
     let shown = c.fit(&text, style, w);
