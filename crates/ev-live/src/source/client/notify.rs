@@ -3,31 +3,12 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::time::Duration;
 
-use ev_client::{Act, Error, NotifySignal, Transport};
+use ev_client::{Act, Error, NotifySignal};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::Inner;
+use super::{Inner, transport_of};
 use crate::request::RequestError;
-
-/// How long a call waits for discovery to name a machine that is not
-/// known yet.
-const KNOWN_WITHIN: Duration = Duration::from_secs(10);
-
-pub(super) async fn transport_of(
-    inner: &Inner,
-    machine: &Arc<str>,
-) -> Result<Transport, RequestError> {
-    if let Some(transport) = inner.registry.transport(machine) {
-        return Ok(transport);
-    }
-    let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
-    inner
-        .registry
-        .transport(machine)
-        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
-}
 
 /// The server's words when it gave some, else the error's.
 fn failed(error: &Error) -> RequestError {
