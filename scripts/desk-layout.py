@@ -8,7 +8,7 @@ script with `python3 -I scripts/desk-layout.py <command>`:
   gaps <dump>            every distinct padding, gap and sibling distance
   edges <dump>           distinct left and right edges, near-misses, baselines
   scale <dump> [--scale 2,4,...]
-                         every spacing value that is not on the scale
+                         declared padding and gaps outside the spacing scale
   diff <a> <b>           nodes that moved or resized between two dumps
   all <dir> [--scale ...]  the audit: scale and edges over every dump
   rhythm <dump>          vertical distances between the blocks of virtual lists
@@ -31,7 +31,7 @@ import os
 import sys
 from collections import defaultdict
 
-DEFAULT_SCALE = [0, 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48]
+DEFAULT_SCALE = [0, 2, 4, 8, 12, 16, 24, 32, 48]
 # edges and baselines this close to a more common one are near-misses
 NEAR = 3.0
 # the lowest differences that are not noise from rounding to device pixels
@@ -342,7 +342,7 @@ def parse_scale(text):
     return sorted({float(s) for s in text.split(",") if s.strip()})
 
 
-def off_scale(d, scale, kinds=("padding", "gap", "dist")):
+def off_scale(d, scale, kinds=("padding", "gap")):
     return [s for s in spacings(d) if s[1] in kinds and not any(abs(s[0] - v) < EPS for v in scale)]
 
 
@@ -360,7 +360,7 @@ def cmd_scale(d, args):
             print("    %-7s %s (%s)" % (kind, d.name(i), detail))
         if len(items) > 6:
             print("    ... %d more" % (len(items) - 6))
-    print("%d off-scale values, %d distinct" % (len(rows), len(by_value)))
+    print("%d off-scale authored values, %d distinct" % (len(rows), len(by_value)))
     return 0
 
 
@@ -393,7 +393,7 @@ def audit(d, scale):
     misses."""
     all_spacing = spacings(d)
     distinct = {s[0] for s in all_spacing}
-    authored = off_scale(d, scale, ("padding", "gap"))
+    authored = off_scale(d, scale)
     dist = off_scale(d, scale, ("dist",))
     edges = []
     for (side, subject), table in sorted(edge_table(d).items()):
@@ -456,9 +456,10 @@ def selftest():
     assert (5, "dist") in got, got
     # the card (node 1) has padding 8,4,6,4
     assert sorted(v for v, k, i, _ in sp if k == "padding" and i == 1) == [4, 4, 6, 8]
-    off = {s[0] for s in off_scale(a, DEFAULT_SCALE)}
-    assert off == {5}, off
-    assert not off_scale(b, DEFAULT_SCALE, ("padding", "gap")), "b is on the scale"
+    off = [(v, k) for v, k, _, _ in off_scale(a, DEFAULT_SCALE)]
+    assert sorted(off) == [(5, "gap"), (5, "gap"), (6, "padding")], off
+    assert not off_scale(b, DEFAULT_SCALE), "b is on the scale"
+    assert not off_scale(a, parse_scale("0,4,5,6,8")), "custom scale includes a's spacing"
     # text edges: left 8 (x2), 10 (x1): 10 is within 3 of the more common 8
     misses = near_misses(edge_table(a)[("left", "text")])
     assert [(m[0], m[2]) for m in misses] == [(10, 8)], misses
@@ -471,9 +472,10 @@ def selftest():
         abs(p - q) > EPS for p, q in zip(n["rect"], next(m for m in b.nodes if m["id"] == n["id"])["rect"]))]
     assert moved == [1, 2, 3, 4, 5], moved
     audit_a = audit(a, DEFAULT_SCALE)
-    # values 4, 5, 6 and 8; two declared gaps of 5 and two distances of 5
+    # the two measured distances of 5 stay separate from authored spacing
     assert audit_a["distinct"] == 4, audit_a
-    assert len(audit_a["authored"]) == 2 and len(audit_a["dist"]) == 2, audit_a
+    assert [(v, k) for v, k, _, _ in audit_a["authored"]] == off, audit_a
+    assert [(v, k) for v, k, _, _ in audit_a["dist"]] == [(5, "dist"), (5, "dist")], audit_a
     # --within keeps the nodes centered in the region: only the card's row
     a.within = [0.0, 0.0, 200.0, 20.0]
     assert {v for v, k, i, _ in spacings(a) if k == "gap"} == {5}, spacings(a)
@@ -505,7 +507,7 @@ def main(argv):
     sub.choices["lefts"].add_argument("--starts", action="store_true", help="only the leftmost item of each line of a row")
     sub.choices["lefts"].add_argument("--origin", help="x of the column's text edge; default: the leftmost")
     for s in (sub.choices["scale"], sub.choices["all"]):
-        s.add_argument("--scale", default=",".join(str(v) for v in DEFAULT_SCALE if v))
+        s.add_argument("--scale", default=",".join(str(v) for v in DEFAULT_SCALE), help="comma-separated scale")
     s = sub.add_parser("diff")
     s.add_argument("a")
     s.add_argument("b")

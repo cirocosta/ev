@@ -467,16 +467,16 @@ measures the dumps:
 | --- | --- | --- |
 | `gaps <dump>` | Each distinct padding, gap and sibling distance, with counts and node names | `python3 -I scripts/desk-layout.py gaps /tmp/dumps/dense-feed.json` |
 | `edges <dump>` | Distinct left and right edges of text and boxes; an edge within 3 points of a more common one, and baselines in one row that differ by 3 or less | `... edges /tmp/dumps/dense-feed.json` |
-| `scale <dump> --scale 2,4,8` | Spacing values not on the scale, with node names | `... scale /tmp/dumps/home.json --scale 2,4,6,8,12,16,20,24,32,40,48` |
+| `scale <dump>` | Off-scale declared padding and gaps, with node names | `... scale /tmp/dumps/home.json` |
 | `diff <a> <b>` | Nodes that moved or resized between two dumps | `... diff before/home.json after/home.json` |
 | `rhythm <dump>` | The distances between consecutive blocks of each virtual list: between rows, and between the blocks of a row | `... rhythm /tmp/dumps/01-feed-light.json` |
 | `lefts <dump> --within X,Y,W,H` | The distinct x where text or icons start in a region, from the leftmost or `--origin X`, with counts | `... lefts /tmp/dumps/01-feed-light.json --within 272,75,848,689` |
-| `all <dir>` | One row per pose and a total: distinct values, off-scale values, near-miss edges and baselines | `... all /tmp/dumps` |
+| `all <dir>` | Per-pose counts for distinct spacings, off-scale authored values and measured distances, near-miss edges and baselines | `... all /tmp/dumps` |
 | `selftest` | Checks the script on `scripts/fixtures/` | `python3 -I scripts/desk-layout.py selftest` |
 
-The script separates what the code declares (`padding`, `gap`) from the
-distances it measures between siblings (`dist`), which include centering
-and spacers: only the first two are authored values.
+Use `--scale` with a comma-separated list to override the [default](design-system.md#layout-and-type).
+The `off:dist` count in `all` covers measured sibling distances, including
+centering and spacers. Review off-scale authored values in context.
 
 ## Status
 

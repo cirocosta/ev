@@ -36,8 +36,9 @@ style for anything small or secondary.
 
 ## Layout and type
 
-- Use the named spacing, height, radius, icon and type roles in `theme.rs`.
-  One density keeps component behavior and comparisons predictable.
+- Use `space` in `theme.rs` for authored padding and gaps. The scale is
+  0, 2, 4, 8, 12, 16, 24, 32 and 48 points. Use the named height, radius,
+  icon and type roles for their own dimensions. Use one density throughout.
 - Align text and icons to the region's text edges. Fills bleed beyond those
   edges; reserve enough gutter for their paint and hit bounds at narrow widths.
 - Express hierarchy with grouping, whitespace and type before adding lines.
@@ -45,8 +46,8 @@ style for anything small or secondary.
   shared filled or ghost treatments.
 - Derive nested radii from their container and inset. Use the same type role
   for the same job, rather than inheriting old fractional line heights.
-- Document optical exceptions where they are made. Editor cells, terminal
-  grids and derived viewport geometry are not arbitrary spacing violations.
+- Document optical exceptions at their point of use. Preserve editor cell
+  and terminal grid geometry where font metrics determine it.
 
 Preserve the current Files and Details workflows and editing affordances while
 finishing presentation consistency. The original issue's alternative workflow
@@ -71,9 +72,11 @@ operation, selected plus focused state, errors, and focus with the caret off.
 Use representative integrations rather than repeat every shared-control
 permutation on every screen.
 
-Use the existing layout dumps, guides and `scripts/desk-layout.py` alongside
-actual native captures. Geometry, contrast tests and token counts each prove
-different things; none replaces interaction checks.
+Use [layout dumps and guides](README.md#measuring-layout) alongside native
+captures. `scripts/desk-layout.py scale` surfaces declared padding and gaps
+for review. `all` reports measured distances separately. Inspect flagged
+values in context, including documented optical adjustments and viewport
+insets. Verify contrast and interaction with their own checks.
 
 Retain drafts and resource ownership, and preserve edit/save/cancel and stale
 response handling. Verify affected allocation bounds and idle behavior. Use
