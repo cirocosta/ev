@@ -10,7 +10,7 @@
 
 use crate::common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ use ev_ui::surface::Anchor;
 use ev_ui::surface::{
     Change, Pool, Prepare, PrepareCx, Prepared, Row, RowList, Surface, SurfaceHit,
 };
-use ev_ui::{FrameRequest, Id, LINK, Style, SurfaceView, Ui, ViewResponse};
+use ev_ui::{FrameRequest, Id, LINK, Sizing, Style, SurfaceView, Ui, ViewResponse};
 
 const ROW: f32 = 40.0;
 const VIEW: Id = Id::new("feed");
@@ -101,6 +101,14 @@ struct Env {
 
 /// A 400 x 300 window with a view over `n` rows, drawn until idle.
 fn env(n: u64, pool_of: impl FnOnce(&Atlas, &Arena) -> Pool) -> Env {
+    env_with_clip(n, pool_of, None)
+}
+
+fn env_with_clip(
+    n: u64,
+    pool_of: impl FnOnce(&Atlas, &Arena) -> Pool,
+    clip: Option<Rc<Cell<f32>>>,
+) -> Env {
     let heap = Arc::new(HeapBlocks::new());
     let arena = Arena::new(heap.clone(), 1 << 14);
     let atlas = Atlas::default();
@@ -126,10 +134,27 @@ fn env(n: u64, pool_of: impl FnOnce(&Atlas, &Arena) -> Pool) -> Env {
         (atlas, arena, heap),
         move |ui: &mut Ui| {
             let (v, s) = (v.clone(), s.clone());
-            ui.container(Id::new("root"), &Style::row().grow(), move |ui| {
+            let declare = move |ui: &mut Ui| {
                 let response = v.borrow_mut().declare(ui);
                 s.borrow_mut().push(response);
-            });
+            };
+            if let Some(width) = &clip {
+                ui.container(
+                    Id::new("viewport"),
+                    &Style::column()
+                        .size(Sizing::Fixed(width.get()), Sizing::GROW)
+                        .clip(),
+                    |ui| {
+                        ui.container(
+                            Id::new("root"),
+                            &Style::row().size(Sizing::Fixed(400.0), Sizing::GROW),
+                            declare,
+                        );
+                    },
+                );
+            } else {
+                ui.container(Id::new("root"), &Style::row().grow(), declare);
+            }
         },
     );
     let painted = view.clone();
@@ -575,4 +600,69 @@ fn a_jump_to_latest_from_a_command_draws_exactly_one_frame() {
     settle(&mut env);
     assert_eq!(env.rig.frames(), frames + 1);
     assert_eq!(env.scroll(), 1000.0 * ROW - 300.0);
+}
+
+#[test]
+fn inherited_clip_surface_slots_preserve_full_rows_and_reject_hidden_hits() {
+    let width = Rc::new(Cell::new(80.0));
+    let mut env = env_with_clip(
+        10,
+        |atlas, arena| Pool::inline(Arc::new(FixedShaper), atlas.clone(), arena.clone()),
+        Some(width.clone()),
+    );
+    env.view.borrow_mut().set_highlight(Some(Paint::indexed(7)));
+    settle(&mut env);
+    let row_width = env
+        .view
+        .borrow()
+        .surface()
+        .shown_rows()
+        .next()
+        .unwrap()
+        .rect
+        .w;
+    assert_eq!(row_width, 400.0);
+    let slots = |rig: &Rig| {
+        rig.driver().presenter().0.resolved()
+        .filter(|(i, _)| matches!(i.fill_paint(), Paint::Indexed { index, .. } if index.0 == 1 || index.0 == 7))
+        .map(|(_, s)| s.clip).collect::<Vec<_>>()
+    };
+    assert_ne!(slots(&env.rig), [] as [[f32; 4]; 0]);
+    assert!(
+        slots(&env.rig)
+            .iter()
+            .all(|clip| clip[0] == 0.0 && clip[2] == 80.0)
+    );
+    env.rig.send(pointer_move(70.0, 20.0));
+    settle(&mut env);
+    assert!(env.view.borrow().hover().is_some());
+    assert!(slots(&env.rig).iter().all(|clip| clip[2] == 80.0));
+    env.rig.send(pointer_move(150.0, 20.0));
+    env.rig.send(pointer_down(150.0, 20.0));
+    env.rig.send(pointer_up(150.0, 20.0));
+    settle(&mut env);
+    assert!(env.seen.borrow().last().unwrap().click.is_none());
+    assert!(env.view.borrow().hover().is_none());
+    width.set(0.0);
+    env.rig.send(Event::Visibility(true));
+    settle(&mut env);
+    assert!(
+        slots(&env.rig).is_empty(),
+        "empty must never become an unclipped slot"
+    );
+    width.set(80.0);
+    env.rig.send(Event::Visibility(true));
+    settle(&mut env);
+    assert_eq!(
+        env.view
+            .borrow()
+            .surface()
+            .shown_rows()
+            .next()
+            .unwrap()
+            .rect
+            .w,
+        row_width
+    );
+    assert!(slots(&env.rig).iter().all(|clip| clip[2] == 80.0));
 }

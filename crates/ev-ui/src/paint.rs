@@ -543,6 +543,12 @@ impl PaintCx<'_> {
         self.table.rect_of(id)
     }
 
+    /// The node's effective inherited clip, in window coordinates. Its full
+    /// layout rectangle is unchanged. An empty clip must not become a slot.
+    pub fn clip(&self, id: Id) -> Option<Rect> {
+        self.table.find(id).map(|at| self.table.clip[at])
+    }
+
     /// The frame to draw into. The application's content lands above the
     /// toolkit's tree and below floating layers.
     pub fn frame(&mut self) -> &mut Frame {
