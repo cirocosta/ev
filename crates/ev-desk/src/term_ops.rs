@@ -189,6 +189,8 @@ impl Desk {
         self.reconcile_panes();
         self.tabs_dirty = true;
         self.again = true;
+        // the next frame activates demand for the newly visible terminal.
+        self.cx.waker.wake();
     }
 
     /// Takes what the data plane published of the terminals, once a
