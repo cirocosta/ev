@@ -100,6 +100,8 @@ pub struct Setup {
     /// The files the Settings page reads and writes. None by default: a
     /// window keeps no settings unless its owner names the files.
     pub files: crate::settings::Files,
+    /// The synthetic component page, when requested by showcase.
+    pub gallery: Option<crate::chrome::gallery::Section>,
     /// The process service; synthetic and automated windows leave this absent.
     pub dictation: Option<crate::dictation::Host>,
 }
@@ -123,6 +125,7 @@ impl Setup {
             images: None,
             terminals: None,
             files: crate::settings::Files::default(),
+            gallery: None,
             dictation: None,
         }
     }
@@ -276,9 +279,8 @@ pub struct Desk {
     /// The Settings page: its tab and what the settings file said.
     pub(crate) settings: crate::settings::State,
     pub(crate) dictation: Option<crate::dictation::Host>,
-    /// The page that lays every button kind and state out (a showcase
-    /// pose, never reached by the reader).
-    pub(crate) buttons_gallery: bool,
+    /// Retained synthetic component states; absent in normal windows.
+    pub(crate) gallery: Option<Box<crate::chrome::gallery::Gallery>>,
     /// The page that starts a session, when one covers the conversation.
     pub(crate) start: Option<crate::start::Start>,
     /// The Archives page, while it is open: nothing exists for it
@@ -548,6 +550,7 @@ impl Desk {
             terminals,
             files,
             dictation,
+            gallery,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -613,7 +616,7 @@ impl Desk {
             menus_plain: false,
             settings: crate::settings::State::new(files),
             dictation,
-            buttons_gallery: false,
+            gallery: gallery.map(|section| Box::new(crate::chrome::gallery::Gallery::new(section))),
             start: None,
             archives: None,
             machine_page: None,
@@ -694,6 +697,9 @@ impl Desk {
         };
         desk.apply_seen();
         desk.restore(launch, &open);
+        if gallery.is_some() {
+            desk.set_sidebar_open(false);
+        }
         desk
     }
 
@@ -888,7 +894,11 @@ impl Desk {
 
     /// Shows or hides the page of every button kind and state.
     pub fn set_buttons_gallery(&mut self, open: bool) {
-        self.buttons_gallery = open;
+        self.gallery = open.then(|| {
+            Box::new(crate::chrome::gallery::Gallery::new(
+                crate::chrome::gallery::Section::Buttons,
+            ))
+        });
     }
 
     /// Shows or hides the Settings page.

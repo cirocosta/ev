@@ -191,7 +191,14 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
     if args.auto {
         return crate::auto::run(args);
     }
-    let (setup, _firehose) = crate::showcase::setup(crate::showcase::params(args), args.follows);
+    let mut params = crate::showcase::params(args);
+    if args.gallery.is_some() {
+        params.sessions = 0;
+        params.summary_changes_per_sec = 0.0;
+        params.events_per_sec = 0.0;
+    }
+    let (mut setup, _firehose) = crate::showcase::setup(params, args.follows);
+    setup.gallery = args.gallery;
     crate::window::run(setup, None, None)
 }
 

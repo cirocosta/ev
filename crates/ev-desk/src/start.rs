@@ -284,7 +284,7 @@ impl Desk {
             || self.archives.is_some()
             || self.machine_page.is_some()
             || self.project_page.is_some()
-            || self.buttons_gallery
+            || self.gallery.is_some()
     }
 
     /// Whether the active conversation's feed is what the page shows:

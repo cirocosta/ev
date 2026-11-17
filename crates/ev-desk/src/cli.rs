@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|buttons] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -41,6 +41,8 @@ pub enum Source {
 /// What `showcase` generates and whether it runs by itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Showcase {
+    /// A component page instead of the streaming feed.
+    pub gallery: Option<crate::chrome::gallery::Section>,
     /// Sessions in the directory.
     pub sessions: usize,
     /// Summary changes a second, over all sessions.
@@ -60,6 +62,7 @@ pub struct Showcase {
 impl Default for Showcase {
     fn default() -> Self {
         Self {
+            gallery: None,
             sessions: 5_000,
             summary_changes: 2_000.0,
             follows: 4,
@@ -170,6 +173,13 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
         }
         let value = inline.or_else(|| words.next()).ok_or(Error::Usage)?;
         match flag {
+            "--gallery" => {
+                out.gallery = Some(match value {
+                    "composers" => crate::chrome::gallery::Section::Composers,
+                    "buttons" => crate::chrome::gallery::Section::Buttons,
+                    _ => return Err(Error::Usage),
+                });
+            }
             "--sessions" => out.sessions = value.parse().map_err(|_| Error::Usage)?,
             "--follows" => out.follows = value.parse().map_err(|_| Error::Usage)?,
             "--replay" => out.replay = value.parse().map_err(|_| Error::Usage)?,
@@ -179,7 +189,7 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             _ => return Err(Error::Usage),
         }
     }
-    if out.screenshot.is_some() && !out.auto {
+    if (out.screenshot.is_some() && !out.auto) || (out.gallery.is_some() && out.auto) {
         return Err(Error::Usage);
     }
     Ok(Command::Showcase(out))
@@ -291,6 +301,24 @@ mod tests {
                 screenshot: "/tmp/real".into()
             }
         );
+    }
+
+    #[test]
+    fn gallery_sections_are_interactive_only() {
+        use crate::chrome::gallery::Section;
+        for (name, section) in [
+            ("composers", Section::Composers),
+            ("buttons", Section::Buttons),
+        ] {
+            let Command::Showcase(show) = ok(&["showcase", "--gallery", name]) else {
+                panic!("showcase");
+            };
+            assert_eq!(show.gallery, Some(section));
+            assert!(parse(&["showcase", "--gallery", name, "--auto"]).is_err());
+            assert!(parse(&["showcase", "--auto", "--gallery", name]).is_err());
+        }
+        assert!(parse(&["showcase", "--gallery", "unknown"]).is_err());
+        assert!(parse(&["showcase", "--gallery"]).is_err());
     }
 
     #[test]

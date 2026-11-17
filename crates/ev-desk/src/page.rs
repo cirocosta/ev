@@ -31,7 +31,7 @@ use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{self as tabs, MenuButton};
-use crate::chrome::{empty, gallery, side, toolbar};
+use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{FloatMarks, Icon, Mark};
 use crate::pane_ops::{pane_scope, resource_scope};
@@ -365,8 +365,13 @@ impl Desk {
                     self.declare_project_page(ui);
                     return;
                 }
-                if self.buttons_gallery {
-                    gallery::buttons(ui, &self.styles, &mut self.marks);
+                if let Some(gallery) = &mut self.gallery {
+                    let dark =
+                        gallery.show(ui, &self.styles, &self.keys, &mut self.marks, self.dark);
+                    if let Some(dark) = dark {
+                        self.set_dark(ui, dark);
+                        ui.request_frame();
+                    }
                     return;
                 }
                 if self.settings_open {
