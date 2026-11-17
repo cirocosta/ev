@@ -17,6 +17,15 @@ fn journal() -> String {
 }
 
 fn click_prompt(rig: &mut Rig) {
+    // record-backed fixtures return before their journal has arrived.
+    rig.settle("the Prompt control's turn row", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|row| matches!(&*row.body, RowBody::Turn(_)))
+        })
+    });
     let (index, id) = {
         let feed = rig.desk().feed().expect("feed");
         let rows = feed.snapshot().rows.clone();
