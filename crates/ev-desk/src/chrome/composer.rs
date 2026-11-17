@@ -1589,10 +1589,6 @@ pub fn show(
                 &mut composer.thumbs,
                 marks,
             );
-            if composer.focus && ui.focus_requests_allowed() {
-                composer.focus = false;
-                ui.focus(Id::new("field"));
-            }
             let placeholder = if view.running {
                 "Steer the running turn, or / for commands"
             } else {
@@ -1634,6 +1630,11 @@ pub fn show(
                     out.redraw = true;
                     composer.refresh_slash(view.stand);
                 }
+            }
+            // a picked chip disappears in this frame, so restore its field now.
+            if composer.focus && ui.focus_requests_allowed() {
+                composer.focus = false;
+                ui.focus(Id::new("field"));
             }
             // slash choices own Enter before it can submit the field.
             let mut style = field_style;
@@ -1799,6 +1800,9 @@ fn chips(
                 spec,
             ) {
                 clicked = Some(at);
+            }
+            if let Some(field) = composer.field_id {
+                ui.pointer_focus(Id::new("chip").with(at as u64), field);
             }
             if lit
                 && moved
