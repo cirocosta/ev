@@ -387,6 +387,10 @@ pub struct Library {
     /// The row last clicked: where a shift-click range starts.
     pub anchor: Option<SessionKey>,
     pub details_open: bool,
+    /// Local navigation on a narrow page; never persisted with a record.
+    pub preview: bool,
+    /// The last declared page uses the narrow presentation (layout only).
+    pub narrow: bool,
     pub deletion: Option<Deletion>,
     pub banner: Option<Banner>,
     pub texts: Texts,
@@ -433,6 +437,8 @@ impl Library {
             checked: Checked::default(),
             anchor: None,
             details_open: false,
+            preview: false,
+            narrow: false,
             deletion: None,
             banner: None,
             texts: Texts::default(),
@@ -579,7 +585,8 @@ impl Library {
             let _ = if checked > 0 {
                 write!(self.texts.count, "{checked} selected")
             } else {
-                write!(self.texts.count, "{shown} records")
+                let noun = if shown == 1 { "record" } else { "records" };
+                write!(self.texts.count, "{shown} {noun}")
             };
         }
         let key = self.selected.clone();

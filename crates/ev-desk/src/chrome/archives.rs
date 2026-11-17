@@ -24,7 +24,7 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 use super::controls::{self, Button, Kind, button};
 use super::page_shell::{self, Shell};
 use super::popup::Popup;
-use crate::archives::{Library, Stage, describe};
+use crate::archives::{Banner, Library, Stage, describe};
 use crate::theme::{Styles, Type, bleed, height, page, radius, role, side, space};
 
 /// What the reader did in the page in one frame.
@@ -34,6 +34,12 @@ use crate::theme::{Styles, Type, bleed, height, page, radius, role, side, space}
 pub struct Out {
     /// "Back to app".
     pub back: bool,
+    /// Return from the narrow preview to its retained list.
+    pub list_back: bool,
+    /// Open the selected record's narrow preview.
+    pub preview: bool,
+    /// Escape pressed while the narrow search has focus.
+    pub escape: bool,
     /// The search changed.
     pub changed: bool,
     /// A click on a row: the index and id the row had in the snapshot
@@ -104,17 +110,22 @@ pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library, width: f32) -> O
     lib.texts();
     let window = ui.input().size;
     let side = (window.w * 0.30).clamp(220.0, 340.0);
+    lib.narrow = !page_shell::roomy(width, side);
+    let list_only = lib.narrow && !lib.preview;
     // every control of the record's column is scoped by the record, and
     // its scroll too: a press made on one record cannot release on the
     // next, and each record opens at its top
-    let key = lib
-        .selected_record()
-        .map_or(0, |r| crate::sidebar::row_id(&r.summary.key));
+    let key = if list_only {
+        0
+    } else {
+        lib.selected_record()
+            .map_or(0, |r| crate::sidebar::row_id(&r.summary.key))
+    };
     let shell = Shell {
         title: "Archives",
         description: None,
         bleed: bleed::READING,
-        side: Some(side),
+        side: if lib.narrow { None } else { Some(side) },
         key,
         scroll_to: None,
         footed: false,
@@ -122,21 +133,46 @@ pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library, width: f32) -> O
         action: None,
         notice: None,
     };
-    let shown = page_shell::page(
-        ui,
-        styles,
-        &shell,
-        &mut (&mut *lib, &mut out),
-        (
-            |ui: &mut Ui, (lib, out): &mut (&mut Library, &mut Out)| {
-                list_pane(ui, styles, lib, out);
-            },
-            |ui: &mut Ui, (lib, out): &mut (&mut Library, &mut Out)| {
-                detail(ui, styles, lib, out);
-            },
-            |_: &mut Ui, _: &mut (&mut Library, &mut Out)| {},
-        ),
-    );
+    let list = |ui: &mut Ui, (lib, out): &mut (&mut Library, &mut Out)| {
+        // the list moves between layout parents when the window resizes
+        ui.absolute_scope(Id::new("archives-list-pane"), |ui| {
+            list_pane(ui, styles, lib, out);
+        });
+    };
+    let mut cx = (&mut *lib, &mut out);
+    let shown = if list_only {
+        page_shell::viewport(ui, styles, &shell, &mut cx, |ui, cx| {
+            if let Some(report) = &cx.0.banner {
+                banner(ui, styles, report, true, cx.1);
+            }
+            ui.container(Id::new("list-pane"), &Style::column().grow(), |ui| {
+                list(ui, cx);
+            });
+        })
+    } else {
+        page_shell::page(
+            ui,
+            styles,
+            &shell,
+            &mut cx,
+            (
+                list,
+                |ui, (lib, out)| {
+                    if lib.narrow {
+                        out.list_back = action(
+                            ui,
+                            styles,
+                            "archives-list-back",
+                            "Back to records",
+                            Kind::Ghost,
+                        );
+                    }
+                    detail(ui, styles, lib, out);
+                },
+                |_, _| {},
+            ),
+        )
+    };
     out.back = shown.back;
     out.scrolled = shown.scrolled;
     dialog(ui, styles, lib, &mut out);
@@ -195,6 +231,8 @@ fn head(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     Key::Up => out.step -= 1,
                     Key::Down => out.step += 1,
                     Key::Enter => out.open = true,
+                    // a return from the preview puts focus back here
+                    Key::Escape if lib.narrow => out.escape = true,
                     _ => continue,
                 }
                 e.consume();
@@ -269,14 +307,27 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     // the keys are said nowhere else: the second ink
     let foot = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(0.0, space::S12));
+        .padding(Edges::xy(side::FILL, space::S12))
+        .gap(space::S4);
     ui.container(Id::new("archives-hint"), &foot, |ui| {
+        if lib.narrow {
+            let selected = lib.selected.as_ref().map(crate::sidebar::row_id);
+            out.preview = button(
+                ui,
+                styles,
+                None,
+                Id::new("archives-preview").with(selected.unwrap_or(0)),
+                Button::new(Kind::Ghost, "Preview record")
+                    .chrome()
+                    .enabled(selected.is_some()),
+            );
+        }
         words(
             ui,
             Id::new("l"),
             "Up / Down to browse \u{b7} Enter to open",
             &typed(styles, Type::CAPTION, role::TEXT_2),
-            edge,
+            (bleed::CHROME, true),
         );
     });
 }
@@ -336,6 +387,43 @@ fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     });
 }
 
+/// The deletion outcome. Over a finite list, long reports scroll inside
+/// the banner so the dismissal and the list can still be reached.
+fn banner(ui: &mut Ui, styles: &Styles, report: &Banner, above_list: bool, out: &mut Out) {
+    let style = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(bleed::READING, space::S12))
+        .gap(space::S4)
+        .fill(Paint::indexed(role::FILL_1))
+        .radius(radius::BLOCK);
+    ui.container(Id::new("archives-banner"), &style, |ui| {
+        let ink = if report.failed {
+            styles.error
+        } else {
+            typed(styles, Type::UI.weight(500), role::TEXT)
+        };
+        ui.label(Id::new("t"), &report.title, &ink, true);
+        if !report.detail.is_empty() {
+            let body = |ui: &mut Ui| {
+                ui.label(
+                    Id::new("d"),
+                    &report.detail,
+                    &typed(styles, Type::LABEL, role::TEXT_2),
+                    true,
+                );
+            };
+            if above_list {
+                let scroll =
+                    Style::column().size(Sizing::GROW, Sizing::fit(0.0, 3.0 * Type::LABEL.line));
+                ui.scroll(Id::new("report"), &scroll, body);
+            } else {
+                body(ui);
+            }
+        }
+        out.dismiss |= action(ui, styles, "archive-dismiss", "Dismiss", Kind::Ghost);
+    });
+}
+
 /// The record in the reading column: the banner of how something ended,
 /// then the record's state, title, place and tags, its actions, notices,
 /// summary and details, 24 apart; or what the list holds when no record
@@ -343,30 +431,8 @@ fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
 #[allow(clippy::too_many_lines)]
 fn detail(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     let text = (bleed::READING, true);
-    if let Some(banner) = &lib.banner {
-        let style = Style::column()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(bleed::READING, space::S12))
-            .gap(space::S4)
-            .fill(Paint::indexed(role::FILL_1))
-            .radius(radius::BLOCK);
-        ui.container(Id::new("archives-banner"), &style, |ui| {
-            let ink = if banner.failed {
-                styles.error
-            } else {
-                typed(styles, Type::UI.weight(500), role::TEXT)
-            };
-            ui.label(Id::new("t"), &banner.title, &ink, true);
-            if !banner.detail.is_empty() {
-                ui.label(
-                    Id::new("d"),
-                    &banner.detail,
-                    &typed(styles, Type::LABEL, role::TEXT_2),
-                    true,
-                );
-            }
-            out.dismiss |= action(ui, styles, "archive-dismiss", "Dismiss", Kind::Ghost);
-        });
+    if let Some(report) = &lib.banner {
+        banner(ui, styles, report, false, out);
     }
     let Some(record) = lib.selected_record().cloned() else {
         nothing(ui, styles, lib.snap.total == 0);

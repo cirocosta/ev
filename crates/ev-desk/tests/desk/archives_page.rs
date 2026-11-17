@@ -414,3 +414,197 @@ fn the_dialog_warns_when_a_session_to_delete_has_an_unsent_message() {
         "the deleted session's tab closed"
     );
 }
+
+#[test]
+fn narrow_archives_give_the_list_a_readable_finite_viewport() {
+    let (mut rig, _world) = world();
+    open_page(&mut rig, 3);
+    rig.desk().set_sidebar_open(false);
+    rig.resize(400.0, 900.0);
+    let row = rig.desk().archive_rect(0).expect("a visible list row");
+    assert!(
+        row.2 >= 320.0,
+        "list must use the narrow reading column: {row:?}"
+    );
+    assert!(
+        row.1 >= 36.0 && row.1 + row.3 <= 900.0,
+        "visible row: {row:?}"
+    );
+    assert!(
+        rig.rect_of("Full record").is_none(),
+        "list and preview must not compete for narrow width"
+    );
+    let (x, y, w, h) = rig.rect_of("Search records").unwrap();
+    assert!(x >= 0.0 && x + w <= 400.0 && y + h < 900.0);
+}
+
+#[test]
+fn narrow_archives_retain_filter_checks_and_record_folds_through_navigation() {
+    let (mut rig, _world) = world();
+    open_page(&mut rig, 3);
+    rig.desk().set_sidebar_open(false);
+    rig.resize(400.0, 900.0);
+    rig.click_label("Search records");
+    rig.type_text("the");
+    rig.settle("filtered records", |desk| desk.archive_records() == Some(2));
+    rig.pump();
+    click_box(&mut rig, 0);
+    assert_eq!(rig.desk().archive_checked(), 1);
+    assert!(
+        rig.rect_of("Search records").is_some(),
+        "checkbox stays in list"
+    );
+    rig.click_label("Delete");
+    rig.settle("delete dialog", |desk| {
+        desk.archive_dialog() == Some("asking")
+    });
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().archive_dialog(), None);
+    assert_eq!(
+        rig.desk().archive_checked(),
+        1,
+        "dialog dismisses before checks"
+    );
+    click_row(&mut rig, 1);
+    assert!(rig.rect_of("Search records").is_none());
+    assert!(rig.rect_of("Approved summary").is_some());
+    rig.click_label("Record details");
+    assert!(rig.rect_of("github.com/acme/atlas").is_some());
+    rig.resize(1400.0, 900.0);
+    assert!(rig.rect_of("Search records").is_some());
+    assert!(rig.rect_of("github.com/acme/atlas").is_some());
+    rig.resize(400.0, 900.0);
+    assert!(
+        rig.rect_of("Search records").is_none(),
+        "preview survives resize"
+    );
+    rig.click_label("Back to records");
+    rig.click_label("Search records");
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("the"));
+    assert_eq!(rig.desk().archive_checked(), 1);
+    assert_eq!(&*rig.desk().archive_selected().unwrap().id, "kept");
+    click_row(&mut rig, 1);
+    assert!(
+        rig.rect_of("github.com/acme/atlas").is_some(),
+        "fold retained"
+    );
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().archive_checked(), 0);
+    assert!(
+        rig.rect_of("Search records").is_none(),
+        "checks clear before preview"
+    );
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.rect_of("Search records").is_some());
+    assert!(rig.desk().archives_open());
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(!rig.desk().archives_open());
+}
+
+#[test]
+fn narrow_keyboard_reaches_the_preview_and_full_record() {
+    let (mut rig, _world) = world();
+    open_page(&mut rig, 3);
+    rig.desk().set_sidebar_open(false);
+    rig.resize(400.0, 900.0);
+    // the search's keyboard focus survives moving the list from its wide
+    // side column to the narrow viewport.
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    assert_eq!(&*rig.desk().archive_selected().unwrap().id, "kept");
+    // from the search, Tab passes Select all and the list before Preview record.
+    for _ in 0..3 {
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    }
+    rig.enter(false);
+    assert!(
+        rig.rect_of("Approved summary").is_some(),
+        "keyboard preview"
+    );
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.rect_of("Search records").is_some());
+    rig.enter(false);
+    assert!(!rig.desk().archives_open(), "Enter opens the full record");
+    assert_eq!(&*rig.desk().active_key().unwrap().id, "kept");
+    rig.desk().open_archives();
+    rig.nudge();
+    rig.settle("records again", |desk| desk.archive_records() == Some(3));
+    rig.pump();
+    click_row(&mut rig, 1);
+    assert!(rig.rect_of("Back to records").is_some());
+    rig.resize(1400.0, 900.0);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(
+        !rig.desk().archives_open(),
+        "a retained preview flag must not intercept wide Escape"
+    );
+}
+
+#[test]
+fn narrow_list_shows_the_deletion_report_after_its_last_record_goes() {
+    let (mut rig, world) = rig(vec![
+        session("live", "still going", SessionStatus::Idle, 900),
+        closed("last", "Last archived record", 100),
+    ]);
+    open_page(&mut rig, 1);
+    rig.resize(640.0, 420.0);
+    click_box(&mut rig, 0);
+    rig.click_label("Delete");
+    rig.settle("delete dialog", |desk| {
+        desk.archive_dialog() == Some("asking")
+    });
+    rig.click_label("Delete permanently");
+    rig.settle("deletion report and empty list", |desk| {
+        desk.archive_banner().is_some() && desk.archive_records() == Some(0)
+    });
+    assert_eq!(world.calls(), ["delete last"]);
+    let report = rig.rect_of("Deleted 1 session").expect("visible report");
+    assert!(report.1 + report.3 < 420.0);
+    assert!(rig.rect_of("No archived sessions yet").is_some());
+    rig.click_label("Dismiss");
+    assert!(rig.rect_of("Deleted 1 session").is_none());
+    assert!(rig.rect_of("No archived sessions yet").is_some());
+}
+
+#[test]
+fn narrow_list_owns_a_finite_viewport_and_reaches_its_last_row() {
+    use ev_host::{Event, Scroll, ScrollUnit};
+
+    let records = std::iter::once(session("live", "still going", SessionStatus::Idle, 900))
+        .chain((0..60).map(|n| closed(&format!("r{n}"), &format!("Archived record {n}"), n)))
+        .collect();
+    let (mut rig, _world) = rig(records);
+    open_page(&mut rig, 60);
+    // the visible sidebar leaves only the narrow main column at 640.
+    rig.resize(640.0, 900.0);
+    let sidebar = rig.desk().sidebar_width();
+    let first = rig.desk().archive_rect(0).unwrap();
+    assert!(
+        first.0 >= sidebar && first.0 + first.2 <= 640.0 && first.2 > 200.0,
+        "{first:?}"
+    );
+    rig.settle("list viewport prepared", ev_desk::app::Desk::archive_ready);
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -10000.0), ScrollUnit::Pixels)
+            .with_position((first.0 + first.2 / 2.0, first.1 + first.3 / 2.0)),
+    ));
+    rig.settle("last row prepared", |desk| {
+        desk.archive_rect(59)
+            .is_some_and(|(_, y, _, h)| y >= first.1 && y + h <= 900.0)
+    });
+    let last = rig.desk().archive_rect(59).unwrap();
+    assert!(last.1 > first.1, "list fills a finite viewport: {last:?}");
+    let hint = rig
+        .rect_of("Up / Down to browse · Enter to open")
+        .expect("list navigation hint");
+    assert!(last.1 + last.3 <= hint.1, "the list stops above its hint");
+    let selected = rig.desk().archive_selected().cloned();
+    // a row under the list's head is clipped out of the pointer's hit area.
+    rig.click(first.0 + first.2 * 0.8, first.1 - 4.0);
+    assert_eq!(rig.desk().archive_selected(), selected.as_ref());
+    assert!(rig.rect_of("Back to records").is_none());
+    click_row(&mut rig, 59);
+    assert_eq!(&*rig.desk().archive_selected().unwrap().id, "r0");
+    assert!(rig.rect_of("Back to records").is_some());
+}
