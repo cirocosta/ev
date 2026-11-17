@@ -5,8 +5,10 @@ use common::listed::{Listed, summary};
 use common::rest::assert_rests;
 use ev_desk::app::Setup;
 use ev_desk::chrome::gallery::Section;
+use ev_draw::geom::Rect;
+use ev_host::code;
 use ev_live::{Firehose, SessionKey};
-use ev_ui::Role;
+use ev_ui::{Id, Role};
 use std::sync::Arc;
 
 fn gallery() -> (Rig, Bus) {
@@ -26,17 +28,79 @@ fn gallery() -> (Rig, Bus) {
     (rig, bus)
 }
 
-fn assert_in_specimen(rig: &Rig, title: &str, label: &str) {
+fn card(rig: &Rig, title: &str) -> usize {
     let geometry = rig.script.handler().geometry();
     let heading = geometry
         .iter()
         .find(|node| node.label() == title)
         .expect("specimen heading");
-    let card = geometry
+    geometry
         .node(heading.parent().unwrap())
         .unwrap()
         .parent()
-        .unwrap();
+        .unwrap()
+}
+
+fn field(rig: &Rig, title: &str) -> (Id, Rect) {
+    let card = card(rig, title);
+    let geometry = rig.script.handler().geometry();
+    let field = geometry
+        .iter()
+        .find(|node| {
+            if node.role() != Role::TextField {
+                return false;
+            }
+            let mut parent = node.parent();
+            while let Some(at) = parent {
+                if at == card {
+                    return true;
+                }
+                parent = geometry.node(at).and_then(|node| node.parent());
+            }
+            false
+        })
+        .expect("specimen field");
+    (field.id(), field.rect())
+}
+
+fn copy_draft(rig: &mut Rig, title: &str) -> String {
+    let (_, rect) = field(rig, title);
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    rig.script.host().clipboard.clone().expect("draft copied")
+}
+
+fn assert_cards_fit(rig: &Rig) {
+    for title in [
+        "Idle",
+        "Draft",
+        "Running · steer or queue",
+        "Slash commands",
+        "Plan",
+        "Goal · working",
+        "Goal · paused",
+        "Pending inputs",
+        "Question · saved draft",
+        "Send failure",
+        "Control handover",
+        "Stopping / closed",
+    ] {
+        let geometry = rig.script.handler().geometry();
+        let bounds = geometry.node(card(rig, title)).unwrap().rect();
+        assert!(
+            bounds.x >= 0.0
+                && bounds.x + bounds.w <= 1400.0
+                && bounds.y >= 0.0
+                && bounds.y + bounds.h <= 900.0,
+            "{title} card outside the viewport: {bounds:?}"
+        );
+    }
+}
+
+fn assert_in_specimen(rig: &Rig, title: &str, label: &str) {
+    let geometry = rig.script.handler().geometry();
+    let card = card(rig, title);
     let mut node = geometry
         .iter()
         .find(|node| node.label() == label)
@@ -55,28 +119,7 @@ fn assert_in_specimen(rig: &Rig, title: &str, label: &str) {
 fn composers_cover_sessions_and_keep_interactions_local() {
     let (mut rig, bus) = gallery();
     assert!(!rig.desk().conversation_shown());
-    for label in [
-        "Idle",
-        "Draft",
-        "Running · steer or queue",
-        "Slash commands",
-        "Plan",
-        "Goal · working",
-        "Goal · paused",
-        "Pending inputs",
-        "Question · saved draft",
-        "Send failure",
-        "Control handover",
-        "Stopping / closed",
-    ] {
-        let (_, y, _, height) = rig
-            .rect_of(label)
-            .unwrap_or_else(|| panic!("no specimen {label}"));
-        assert!(
-            y >= 0.0 && y + height <= 900.0,
-            "{label} outside the viewport: y={y} h={height}"
-        );
-    }
+    assert_cards_fit(&rig);
     let geometry = rig.script.handler().geometry();
     let field = geometry
         .iter()
@@ -127,12 +170,21 @@ fn composers_cover_sessions_and_keep_interactions_local() {
 #[test]
 fn sections_and_narrow_layout_remain_reachable() {
     let (mut rig, bus) = gallery();
-    rig.resize(640.0, 900.0);
-    assert!(rig.rect_of("Idle").is_some());
-    rig.click_label("Buttons");
-    assert!(rig.rect_of("Primary").is_some());
-    rig.click_label("Composers");
-    assert!(rig.rect_of("Idle").is_some());
+    for width in [640.0, 400.0] {
+        rig.resize(width, 900.0);
+        for label in ["Composers", "Buttons", "Light", "Reset"] {
+            let (x, _, w, _) = rig.rect_of(label).expect("gallery navigation control");
+            assert!(
+                x >= 0.0 && x + w <= width,
+                "{label} overflows {width}: x={x} w={w}"
+            );
+        }
+        assert!(rig.rect_of("Idle").is_some());
+        rig.click_label("Buttons");
+        assert!(rig.rect_of("Primary").is_some());
+        rig.click_label("Composers");
+        assert!(rig.rect_of("Idle").is_some());
+    }
     assert_rests(&mut rig, "switching gallery sections in a narrow window");
     assert_eq!(bus.sent(), []);
 }
@@ -140,39 +192,10 @@ fn sections_and_narrow_layout_remain_reachable() {
 #[test]
 fn specimen_widget_identity_survives_stacking_columns() {
     let (mut rig, _) = gallery();
-    let field = |rig: &Rig| {
-        let geometry = rig.script.handler().geometry();
-        let heading = geometry
-            .iter()
-            .find(|node| node.label() == "Plan")
-            .expect("Plan heading");
-        let card = geometry
-            .node(heading.parent().unwrap())
-            .unwrap()
-            .parent()
-            .unwrap();
-        geometry
-            .iter()
-            .find(|node| {
-                if node.role() != Role::TextField {
-                    return false;
-                }
-                let mut parent = node.parent();
-                while let Some(at) = parent {
-                    if at == card {
-                        return true;
-                    }
-                    parent = geometry.node(at).and_then(|node| node.parent());
-                }
-                false
-            })
-            .expect("Plan field")
-            .id()
-    };
-    let wide = field(&rig);
+    let wide = field(&rig, "Plan").0;
     rig.resize(640.0, 900.0);
     assert_eq!(
-        field(&rig),
+        field(&rig, "Plan").0,
         wide,
         "stacking must retain the same field identity"
     );
@@ -244,5 +267,94 @@ fn a_choice_routes_text_queued_before_its_release_frame_to_its_own_composer() {
         "Slash commands",
         "Message accepted locally; no request sent.",
     );
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn attachment_variations_preserve_drafts_and_block_only_local_acceptance() {
+    let (mut rig, bus) = gallery();
+    let draft = "Keep the input simple.\nPreserve the useful context.";
+    for (variation, reason) in [
+        ("Uploading", "screenshot.png is still uploading"),
+        (
+            "Failed",
+            "screenshot.png did not upload. Retry it or remove it.",
+        ),
+    ] {
+        rig.click_label(variation);
+        rig.enter(false);
+        assert_in_specimen(&rig, "Draft", reason);
+        assert_eq!(copy_draft(&mut rig, "Draft"), draft);
+        assert_cards_fit(&rig);
+        assert_rests(&mut rig, "frozen attachment variation");
+    }
+    rig.click_label("Retry");
+    assert_in_specimen(&rig, "Draft", "Preparing");
+    assert_in_specimen(&rig, "Draft", "Retry simulated locally; no upload started.");
+    assert_eq!(copy_draft(&mut rig, "Draft"), draft);
+    rig.click_label("Remove");
+    rig.click_label("Plain");
+    rig.enter(false);
+    assert_in_specimen(&rig, "Draft", "Message accepted locally; no request sent.");
+    rig.click_label("Uploading");
+    rig.click_label("Reset");
+    assert!(rig.rect_of("62%").is_none());
+    assert_eq!(copy_draft(&mut rig, "Draft"), draft);
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn staged_settings_distinguish_duplicate_provider_models_and_effort() {
+    let (mut rig, bus) = gallery();
+    rig.click_label("Uploading");
+    rig.click_label("Staged");
+    assert_in_specimen(
+        &rig,
+        "Slash commands",
+        "Next message uses example / gpt-6.1-sol / low.",
+    );
+    assert_cards_fit(&rig);
+    rig.type_text("/model gpt-6.1-sol");
+    assert!(rig.rect_of("codex / gpt-6.1-sol").is_some());
+    assert!(rig.rect_of("example / gpt-6.1-sol").is_some());
+    rig.click_label("codex / gpt-6.1-sol");
+    assert_in_specimen(
+        &rig,
+        "Slash commands",
+        "Next message uses codex / gpt-6.1-sol / low.",
+    );
+    rig.click_label("Choices");
+    assert!(rig.rect_of("gpt-6.1-terra").is_some());
+    rig.click_label("Reset");
+    assert!(rig.rect_of("gpt-6.1-terra").is_some());
+    assert_rests(&mut rig, "restored settings choices");
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn staged_control_routes_immediate_typing_to_its_own_field() {
+    use ev_host::{Button, Event, Modifiers, Pointer, PointerKind, TextEvent, Time};
+    let (mut rig, bus) = gallery();
+    let (_, idle) = field(&rig, "Idle");
+    rig.click(idle.x + idle.w / 2.0, idle.y + idle.h / 2.0);
+    rig.type_text("Previous draft");
+    let point = rig.center_of("Staged").expect("variation control");
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(Pointer {
+            kind,
+            position: (point.x, point.y),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        }));
+    }
+    rig.send(Event::Text(
+        TextEvent::Commit("native draft".into()),
+        Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(copy_draft(&mut rig, "Slash commands"), "native draft");
+    assert_eq!(copy_draft(&mut rig, "Idle"), "Previous draft");
     assert_eq!(bus.sent(), []);
 }
