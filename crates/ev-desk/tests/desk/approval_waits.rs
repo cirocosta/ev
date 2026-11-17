@@ -395,7 +395,7 @@ fn pane_repairs_navigate_into_a_background_question_and_answer_its_live_input() 
     use ev_desk::staged_feed::ID;
     use ev_host::{Key, Modifiers, code};
     use ev_live::SessionKey;
-    for options in [true, false] {
+    for (options, direct) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut h = Harness::new(false, true);
         let parent = SessionKey::new("alpha", ID);
         let child = SessionKey::new("alpha", &ev_protocol::child_id(ID, "spawn"));
@@ -434,11 +434,27 @@ fn pane_repairs_navigate_into_a_background_question_and_answer_its_live_input() 
                     >= seq
             });
         assert!(h.rig.script.handler().geometry().rect(field).is_none());
-        h.rig.key(
-            Key::char('['),
-            Modifiers::ALT | Modifiers::META,
-            code::LEFT_BRACKET,
-        );
+        if direct {
+            h.rig.click_label(if options {
+                "Second"
+            } else {
+                "Write an answer or add detail to your choice"
+            });
+            if options {
+                assert_eq!(h.rig.desk().feed().unwrap().composer.form.picked(0), [1]);
+                h.rig.key(Key::Space, Modifiers::NONE, code::SPACE);
+                assert_eq!(
+                    h.rig.desk().feed().unwrap().composer.form.picked(0),
+                    &[] as &[usize]
+                );
+            }
+        } else {
+            h.rig.key(
+                Key::char('['),
+                Modifiers::ALT | Modifiers::META,
+                code::LEFT_BRACKET,
+            );
+        }
         assert_eq!(h.rig.desk().active_key(), Some(&parent));
         if options {
             h.rig.key(Key::char('a'), Modifiers::NONE, code::A);

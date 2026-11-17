@@ -27,6 +27,14 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyl
 use crate::chrome::composer::who;
 use crate::theme::{Styles, size, slots};
 
+#[derive(Default, PartialEq, Eq)]
+enum OptionFocus {
+    #[default]
+    None,
+    Pending,
+    Deferred,
+}
+
 /// What the reader chose so far for the question that waits.
 #[derive(Default)]
 pub struct Form {
@@ -46,7 +54,7 @@ pub struct Form {
     /// The reader asked for the message box while the question waits.
     pub message_mode: bool,
     /// Give the first option the keyboard at the next frame.
-    focus_options: bool,
+    focus_options: OptionFocus,
     /// The draft editor has the keyboard: the form shows, and takes it
     /// when the editor lets go.
     hold: bool,
@@ -68,7 +76,7 @@ impl Form {
                     question: q.id.clone(),
                     picks: vec![Vec::new(); q.questions.len()],
                     texts: vec![String::new(); q.questions.len()],
-                    focus_options: true,
+                    focus_options: OptionFocus::Pending,
                     ..Self::default()
                 };
             }
@@ -85,7 +93,7 @@ impl Form {
 
     /// Gives the first option the keyboard at the next frame.
     pub fn refocus(&mut self) {
-        self.focus_options = true;
+        self.focus_options = OptionFocus::Pending;
     }
 
     /// The query on screen.
@@ -153,7 +161,7 @@ impl Form {
         self.step = next;
         let words = self.texts[next].clone();
         self.field.set_text(&words);
-        self.focus_options = true;
+        self.focus_options = OptionFocus::Pending;
         None
     }
 
@@ -240,7 +248,22 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         .fill(background)
         .border(1.0, link(if focused { 140 } else { 77 }))
         .radius(8.0);
+    let question_root = ui.scoped(Id::new("question"));
     ui.container(Id::new("question"), &shell, |ui| {
+        if !ui.focus_requests_allowed() && form.focus_options == OptionFocus::Pending {
+            form.focus_options = OptionFocus::Deferred;
+        } else if ui.focus_requests_allowed() && form.focus_options == OptionFocus::Deferred {
+            form.focus_options = OptionFocus::Pending;
+            let geometry = ui.geometry();
+            let mut node = ui.focused().and_then(|id| geometry.get(id));
+            while let Some(at) = node {
+                if at.id() == question_root {
+                    form.focus_options = OptionFocus::None;
+                    break;
+                }
+                node = at.parent().and_then(|parent| geometry.node(parent));
+            }
+        }
         // header: where the reader is, and the way back to the message
         let head = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -286,11 +309,11 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             ..ui.theme().body
         };
         if query.options.is_empty()
-            && form.focus_options
+            && form.focus_options != OptionFocus::None
             && !form.hold
             && ui.focus_requests_allowed()
         {
-            form.focus_options = false;
+            form.focus_options = OptionFocus::None;
             ui.focus(Id::new("answer"));
         }
         let field = ui.text_field(
@@ -303,7 +326,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             out.step = Some(1);
         }
         if field.escaped {
-            form.focus_options = true;
+            form.focus_options = OptionFocus::Pending;
         }
         if let Some(error) = view.error {
             ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(8.0));
@@ -429,8 +452,12 @@ fn option_row(
     });
     let title: &str = suggested.as_deref().unwrap_or_else(|| option.title.trim());
     let id = Id::new("option").with(index as u64);
-    if form.focus_options && !form.hold && index == 0 && ui.focus_requests_allowed() {
-        form.focus_options = false;
+    if form.focus_options != OptionFocus::None
+        && !form.hold
+        && index == 0
+        && ui.focus_requests_allowed()
+    {
+        form.focus_options = OptionFocus::None;
         ui.focus(id);
     }
     ui.clickable(id, Role::Button, title, &style, |ui, _| {
