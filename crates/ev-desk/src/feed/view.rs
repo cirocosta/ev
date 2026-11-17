@@ -100,10 +100,10 @@ pub struct FeedTab {
     stale: FxHashSet<u64>,
     /// Whether the slot wakes the UI.
     watched: bool,
-    /// The title and dot a background tab shows.
-    glance_title: Arc<str>,
+    /// The dot a background tab shows.
     glance_dot: u8,
-    glance_settled: bool,
+    /// Whether the journal is still replaying and has no first input title.
+    glance_untitled: bool,
     glance_seen: u64,
     /// The title the tab bar shows, whole: the bar cuts it to its room.
     label: String,
@@ -231,10 +231,9 @@ impl FeedTab {
         view.set_describe(describe);
         let mut tab = Self {
             key: key.clone(),
-            glance_title: Arc::clone(&published.title),
-            glance_dot: snapshot_dot(&published),
-            glance_settled: settled(&published),
-            glance_seen: newest,
+            glance_dot: 0,
+            glance_untitled: false,
+            glance_seen: 0,
             slot,
             snap,
             seen: generation,
@@ -275,7 +274,7 @@ impl FeedTab {
             waker: cx.waker.clone(),
         };
         tab.view.set_line_height(40.0);
-        tab.retitle();
+        tab.update_glance(&published, newest);
         let all = [Change {
             old: 0..0,
             new: 0..tab.list.rows().len(),
@@ -370,7 +369,7 @@ impl FeedTab {
     /// and no title came yet. A session that is live and has none keeps
     /// the made-up one, and is no longer watched.
     pub fn untitled(&self) -> bool {
-        self.glance_title.is_empty() && !self.glance_settled
+        self.glance_untitled
     }
 
     /// The dot's palette slot.
@@ -470,11 +469,7 @@ impl FeedTab {
             self.recut(&touched);
             self.changes = changes;
         }
-        self.glance_title = Arc::clone(&next.title);
-        self.glance_dot = snapshot_dot(&next);
-        self.glance_settled = settled(&next);
-        self.glance_seen = generation;
-        self.retitle();
+        self.update_glance(&next, generation);
         self.search_stale();
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
@@ -511,11 +506,7 @@ impl FeedTab {
             return;
         }
         let (next, generation) = self.slot.load_with_generation();
-        self.glance_seen = generation;
-        self.glance_title = Arc::clone(&next.title);
-        self.glance_dot = snapshot_dot(&next);
-        self.glance_settled = settled(&next);
-        self.retitle();
+        self.update_glance(&next, generation);
         hub.retire(next);
     }
 
@@ -527,11 +518,7 @@ impl FeedTab {
         }
         let (next, generation) = self.slot.load_with_generation();
         self.facts_seen = generation;
-        self.glance_seen = generation;
-        self.glance_title = Arc::clone(&next.title);
-        self.glance_dot = snapshot_dot(&next);
-        self.glance_settled = settled(&next);
-        self.retitle();
+        self.update_glance(&next, generation);
         if let Some(previous) = self.facts.replace(next) {
             hub.retire(previous);
         }
@@ -545,6 +532,7 @@ impl FeedTab {
         let next = self.slot.load();
         let shown = self.facts();
         next.running != shown.running
+            || next.resolved_title() != shown.resolved_title()
             || (details
                 && (!Arc::ptr_eq(&next.facts, &shown.facts)
                     || !Arc::ptr_eq(&next.summary, &shown.summary)
@@ -927,18 +915,26 @@ impl FeedTab {
         Some((fold.key, open))
     }
 
-    /// Rewrites the tab's title from the one the snapshot gave, when that
-    /// changed: a session with no title yet reads `Session` and the first
-    /// eight characters of its id.
-    fn retitle(&mut self) {
-        let title: &str = &self.glance_title;
-        if title.is_empty() {
-            self.label.clear();
-            self.label.push_str("Session ");
-            self.label.push_str(short(&self.key.id));
-        } else if self.label != title {
-            self.label.clear();
-            self.label.push_str(title);
+    /// Takes the tab's title and dot independently of the rows on screen.
+    fn update_glance(&mut self, snap: &SessionSnap, generation: u64) {
+        // an older row build can finish after newer facts have been shown
+        if generation < self.glance_seen {
+            return;
+        }
+        self.glance_seen = generation;
+        self.glance_dot = snapshot_dot(snap);
+        self.glance_untitled = snap.title.is_empty() && !settled(snap);
+        if let Some(title) = snap.resolved_title() {
+            if self.label != title {
+                title.clone_into(&mut self.label);
+            }
+        } else {
+            let id = short(&self.key.id);
+            if self.label.strip_prefix("Session ") != Some(id) {
+                self.label.clear();
+                self.label.push_str("Session ");
+                self.label.push_str(id);
+            }
         }
     }
 
