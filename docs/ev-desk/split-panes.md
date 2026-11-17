@@ -27,7 +27,10 @@ draft, editor, selection, scroll, undo and live requests.
   Numbered tab shortcuts address the focused pane; next/previous tab traverses
   the arrangement. `app.move_tab_left/right` (CmdAltShiftLeft/Right) swaps the
   selected tab with its neighbor inside the pane and clamps at either end.
-  Existing custom shortcut bindings keep working.
+  Existing custom shortcut bindings keep working. Widen/narrow transfers up to
+  40 rendered points with the next pane, or the previous pane for the last
+  column. A single pane cannot resize; movement clamps at either pane's
+  width limit.
 - Merge and swap change placement only. They do not close an editor, stop a
   terminal, release a follow or clear an unsent answer. Merge appends into the
   next pane, or the previous pane when the source is last, and keeps the source
