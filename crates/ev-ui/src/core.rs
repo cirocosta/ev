@@ -323,6 +323,7 @@ impl Core {
             Decl {
                 id,
                 role: spec.role,
+                pointer_focus: None,
                 parent,
                 unit: NONE,
                 label: NONE,

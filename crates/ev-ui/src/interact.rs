@@ -275,10 +275,21 @@ impl Interaction {
         });
         if !immediate {
             self.focus_visible = false;
-            // a press on something that cannot take focus lets go of focus
-            self.focus = target
-                .filter(|&i| table.has(i, flag::FOCUS))
-                .map(|i| table.id(i));
+            // resolve focus before later key and text events are targeted.
+            self.focus = target.and_then(|at| {
+                let proxy = table.decl[at]
+                    .pointer_focus
+                    .and_then(|id| table.find(id))
+                    .filter(|&i| table.has(i, flag::FOCUS))
+                    .filter(|&i| {
+                        table
+                            .modal_root()
+                            .is_none_or(|root| (root..table.end(root)).contains(&i))
+                    });
+                proxy
+                    .or_else(|| table.has(at, flag::FOCUS).then_some(at))
+                    .map(|i| table.id(i))
+            });
         }
     }
 

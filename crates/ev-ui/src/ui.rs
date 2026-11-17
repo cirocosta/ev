@@ -321,6 +321,19 @@ impl Ui<'_> {
         response
     }
 
+    /// Sets the fully scoped keyboard focus `target` for pointer presses on
+    /// the declared `id`. Press, click and keyboard activation keep their owners.
+    /// The target may be declared later. A missing, nonfocusable or modal-blocked
+    /// target leaves ordinary pointer focus in effect. Returns whether `id` exists.
+    pub fn pointer_focus(&mut self, id: Id, target: Id) -> bool {
+        let full = self.core.scoped(id);
+        let Some(at) = self.core.table.find(full) else {
+            return false;
+        };
+        self.core.table.decl[at].pointer_focus = Some(target);
+        true
+    }
+
     /// A pointer handle that preserves keyboard focus and starts dragging on
     /// the first nonzero motion, including motion reported only on release.
     /// An unmoved press still clicks and can double click.
