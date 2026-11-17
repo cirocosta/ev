@@ -682,6 +682,7 @@ impl Desk {
             ui.request_frame();
             return;
         };
+        let top = area.y;
         // a match in the first rows cannot scroll below the bar: the bar
         // steps aside and hangs under the match's row
         let current = search
@@ -704,8 +705,16 @@ impl Desk {
         // the tab's scope: the field's state belongs to its session
         let mut out = search_bar::Outcome::default();
         let (styles, marks) = (&self.styles, &mut self.float_marks);
-        ui.scope(Id::new("find").with(tab.serial), |ui| {
-            out = search_bar::bar(ui, styles, search, marks, area);
+        ui.scope(Id::new("tab").with(tab.serial), |ui| {
+            out = search_bar::bar(
+                ui,
+                styles,
+                search,
+                marks,
+                area,
+                Id::new("feed"),
+                area.y - top,
+            );
         });
         if out != search_bar::Outcome::default() {
             self.search_outcome_at(index, out, ui);

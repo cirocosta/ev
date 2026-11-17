@@ -120,8 +120,8 @@ pub fn editor_icons(editor: &ev_edit::editor::Editor, marks: &mut FloatMarks) {
     marks.seal(icons.float);
 }
 
-/// Declares the bar as a float at the top right of `area` (the feed's
-/// rectangle on screen), 8 inside its top and right edges. Its icons go
+/// Declares a clipped bar at the target's top right, shifted down by
+/// `down` to avoid an early match. `area` gives its full layout width. Icons go
 /// to `marks`, which paint in the float's layer.
 pub fn bar(
     ui: &mut Ui,
@@ -129,6 +129,8 @@ pub fn bar(
     search: &mut Search,
     marks: &mut FloatMarks,
     area: Rect,
+    target: Id,
+    down: f32,
 ) -> Outcome {
     let popup = Popup::MENU;
     let width = (area.w - 2.0 * MARGIN).clamp(1.0, WIDTH);
@@ -139,10 +141,12 @@ pub fn bar(
     .size(Sizing::Fixed(width), Sizing::Fixed(HEIGHT))
     .gap(space::S8)
     .align(Align::Start, Align::Center);
-    let corner = Anchor::Point(Point::new(
-        area.x + area.w - MARGIN - width,
-        area.y + MARGIN,
-    ));
+    let corner = Anchor::Inside {
+        id: target,
+        x: Align::End,
+        y: Align::Start,
+        offset: Point::new(-MARGIN, MARGIN + down),
+    };
     let field = field_style(ui, styles, &popup);
     let count = TextStyle {
         paint: Paint::indexed(role::TEXT_3),
@@ -151,7 +155,7 @@ pub fn bar(
     let any = !search.set().is_empty();
     let float = ui.scoped(Id::new("find"));
     let mut out = Outcome::default();
-    ui.floating(Id::new("find"), corner, &panel, |ui| {
+    ui.floating_clipped(Id::new("find"), corner, target, &panel, |ui| {
         let room = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
