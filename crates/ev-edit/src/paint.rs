@@ -442,7 +442,7 @@ impl Editor {
         let rows = (rect.h / v.lh).floor().max(1.0);
         if n as f32 > rows {
             let first = v.top_line as f32 / n as f32;
-            let h = (rect.h * rows / n as f32).clamp(24.0, rect.h);
+            let h = (rect.h * rows / n as f32).max(24.0).min(rect.h);
             let y = rect.y + first * (rect.h - h);
             let thumb = Rect::new(rect.x + rect.w - 6.0, y, 4.0, h);
             frame.over(

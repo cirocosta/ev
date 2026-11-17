@@ -1262,6 +1262,10 @@ impl Editor {
         self.find_icons = None;
         let root = Style {
             fill: Some(Paint::indexed(pslot::BODY)),
+            padding: Edges {
+                top: 8.0,
+                ..Edges::default()
+            },
             ..Style::column().grow()
         };
         let mut response = None;
