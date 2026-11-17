@@ -91,6 +91,8 @@ pub trait App {
     /// focused node for keys/text. Call `EventCx::handled` to own input:
     /// it is not routed or delivered again and cancels existing toolkit
     /// presses and field drags, preserving actual and requested focus.
+    /// [`EventCx::handled_preserving_press`] owns only scroll without ending
+    /// capture; a normal handled claim always cancels.
     /// A field observes cancellation on its next declaration, even if hidden
     /// now. Visible press cancellation requests a frame; otherwise only the
     /// callback can request one. A handled event that requests a visible frame
@@ -153,6 +155,13 @@ pub trait App {
     fn captured(&mut self, _tag: u64, _capture: &Capture) {}
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputDisposition {
+    Unhandled,
+    PreservePress,
+    CancelPress,
+}
+
 /// What `App::start`, `App::after_build`, `App::event` and `App::command` can do besides
 /// reading what they were given.
 pub struct EventCx<'a> {
@@ -160,7 +169,7 @@ pub struct EventCx<'a> {
     window: WindowId,
     request: bool,
     request_at: Option<(Time, &'static Location<'static>)>,
-    handled: bool,
+    disposition: InputDisposition,
     theme: Option<Theme>,
     focus: Option<Id>,
     geometry: Geometry<'a>,
@@ -222,7 +231,16 @@ impl EventCx<'_> {
     /// this keeps the window open; without it the driver closes the window
     /// and quits.
     pub fn handled(&mut self) {
-        self.handled = true;
+        self.disposition = InputDisposition::CancelPress;
+    }
+
+    /// Owns a scroll before toolkit routing while retaining pointer capture.
+    /// Other input kinds still cancel capture. A normal [`Self::handled`]
+    /// claim always wins, in either call order.
+    pub fn handled_preserving_press(&mut self) {
+        if self.disposition == InputDisposition::Unhandled {
+            self.disposition = InputDisposition::PreservePress;
+        }
     }
 }
 
@@ -551,7 +569,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             window,
             request,
             request_at: None,
-            handled: false,
+            disposition: InputDisposition::Unhandled,
             theme: None,
             focus: None,
             geometry: Geometry::new(&self.core.prev),
@@ -560,7 +578,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let EventCx {
             request,
             request_at,
-            handled,
+            disposition,
             theme,
             focus,
             ..
@@ -577,7 +595,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if request {
             self.want(host, Cause::of(kind));
         }
-        handled
+        disposition != InputDisposition::Unhandled
     }
 
     fn deliver(&mut self, host: &mut dyn Host, target: Option<Id>, event: &Event) -> bool {
@@ -806,12 +824,20 @@ impl<A: App, P: Presenter> Driver<A, P> {
             _ => None,
         };
         let mut requested = false;
+        let mut disposition = InputDisposition::Unhandled;
         let handled = self.with_cx(host, (window, "pre_input"), false, |app, cx| {
             app.pre_input(cx, target, event);
+            disposition = cx.disposition;
             requested = cx.request || cx.request_at.is_some_and(|(at, _)| at <= cx.now());
         });
         if handled && !matches!(event, Event::Focus(false)) {
-            let canceled = self.core.cancel_press();
+            let canceled = if disposition == InputDisposition::PreservePress
+                && matches!(event, Event::Scroll(_))
+            {
+                false
+            } else {
+                self.core.cancel_press()
+            };
             if canceled {
                 self.want(host, Cause::of("input"));
             }

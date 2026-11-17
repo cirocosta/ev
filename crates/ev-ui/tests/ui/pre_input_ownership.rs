@@ -471,3 +471,130 @@ fn a_fresh_ordinary_down_after_takeover_can_start_a_new_drag() {
     assert_eq!(field.state.borrow().selection(), (5, 13));
     field.assert_no_drag_after_release();
 }
+
+#[test]
+fn a_scroll_claim_keeps_handle_capture_composition_and_the_release_point() {
+    use crate::common::events::scroll;
+    const SCROLL: Id = Id::new("scroll");
+    for order in [0, 1, 2] {
+        let state = Rc::new(RefCell::new(TextFieldState::new()));
+        let field = state.clone();
+        let seen = Rc::new(Cell::new(None::<Response>));
+        let record = seen.clone();
+        let sample = Rc::new(Cell::new((None, Modifiers::NONE, 0.0)));
+        let sampled = sample.clone();
+        let mut first = true;
+        let mut rig = Rig::new(
+            move |ui| {
+                if std::mem::take(&mut first) {
+                    ui.focus(FIELD);
+                }
+                ui.text_field(FIELD, &mut field.borrow_mut(), "", &single_style());
+                sampled.set((
+                    ui.input().pointer,
+                    ui.input().modifiers,
+                    ui.scroll_offset_of(SCROLL),
+                ));
+                ui.scroll(
+                    SCROLL,
+                    &Style::column().size(Sizing::Fixed(200.0), Sizing::Fixed(80.0)),
+                    |ui| {
+                        record.set(Some(ui.drag_handle(
+                            BUTTON,
+                            &Style::row().size(Sizing::Fixed(100.0), Sizing::Fixed(20.0)),
+                        )));
+                        ui.spacer(Sizing::GROW, Sizing::Fixed(240.0));
+                    },
+                );
+            },
+            Box::new(move |cx, _, event| {
+                if let Event::Scroll(scroll) = event {
+                    let owner = cx.geometry().wheel_target(ev_draw::geom::Point::new(
+                        scroll.position.0,
+                        scroll.position.1,
+                    ));
+                    assert_eq!(owner.map(|node| node.id()), Some(SCROLL));
+                    cx.request_frame();
+                    if order == 1 {
+                        cx.handled();
+                    }
+                    cx.handled_preserving_press();
+                    if order == 2 {
+                        cx.handled();
+                    }
+                }
+            }),
+        );
+        rig.send(compose("marked", (2, 5), None));
+        rig.settle();
+        let node = Id::within(SCROLL, BUTTON);
+        let rect = rig.script.handler().geometry().rect(node).unwrap();
+        let (x, y) = (rect.x + 10.0, rect.y + 10.0);
+        rig.send(pointer_down(x, y));
+        rig.send(pointer_move(x + 1.0, y));
+        rig.settle();
+        let mut wheel = scroll(x + 2.0, y, -30.0, 0.0);
+        if let Event::Scroll(ref mut s) = wheel {
+            s.modifiers = Modifiers::ALT;
+        }
+        rig.send(at(wheel, 500));
+        rig.settle();
+        let r = seen.get().unwrap();
+        assert_eq!(r.pressed(), order == 0);
+        assert_eq!(state.borrow().composition(), Some((0, 6)));
+        assert_eq!(state.borrow().selection(), (2, 5));
+        let (pointer, modifiers, offset) = sample.get();
+        assert_eq!(pointer.unwrap().x, x + 2.0);
+        assert_eq!(modifiers, Modifiers::ALT);
+        assert_eq!(offset, 0.0, "claimed wheel never reaches the scroll owner");
+        assert_eq!(
+            rig.script.handler().stats().oldest_input,
+            Some(Time::from_nanos(500))
+        );
+        rig.send(pointer_up(x + 4.0, y));
+        rig.send(scroll(150.0, y + 30.0, -20.0, 0.0));
+        rig.settle();
+        let r = seen.get().unwrap();
+        assert!(!r.clicked());
+        if order == 0 {
+            let drag = r.drag().unwrap();
+            assert!(drag.ended);
+            assert_eq!((drag.current.x, drag.current.y), (x + 4.0, y));
+        } else {
+            assert!(
+                r.drag().is_none(),
+                "a normal claim wins in either call order"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_preserving_claim_for_other_input_still_cancels_capture() {
+    let seen = Rc::new(Cell::new(None::<Response>));
+    let record = seen.clone();
+    let mut rig = Rig::new(
+        move |ui| {
+            record.set(Some(ui.drag_handle(
+                BUTTON,
+                &Style::row().size(Sizing::Fixed(100.0), Sizing::Fixed(40.0)),
+            )));
+        },
+        Box::new(|cx, _, event| {
+            if matches!(event, Event::Key(_)) {
+                cx.handled_preserving_press();
+            }
+        }),
+    );
+    rig.send(pointer_down(10.0, 10.0));
+    rig.send(pointer_move(20.0, 10.0));
+    rig.settle();
+    assert!(seen.get().unwrap().drag().is_some());
+    rig.send(key_down(Key::Escape));
+    rig.settle();
+    let response = seen.get().unwrap();
+    assert!(!response.pressed() && response.drag().is_none());
+    rig.send(pointer_up(20.0, 10.0));
+    rig.settle();
+    assert!(!seen.get().unwrap().clicked());
+}

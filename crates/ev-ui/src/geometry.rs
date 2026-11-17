@@ -112,6 +112,11 @@ impl<'a> Geometry<'a> {
         (0..self.len()).filter_map(|i| self.node(i))
     }
 
+    /// The presented wheel owner: a scroll, reserved surface or blocking float.
+    pub fn wheel_target(&self, p: ev_draw::geom::Point) -> Option<GeoNode<'a>> {
+        self.node(self.table.wheel_target(p)?)
+    }
+
     /// The topmost pointer target at `p`.
     pub fn hit(&self, p: ev_draw::geom::Point) -> Option<GeoNode<'a>> {
         self.node(self.table.hit(p)?)
