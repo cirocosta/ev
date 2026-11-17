@@ -211,3 +211,23 @@ fn a_long_choice_or_takeover_label_cannot_use_the_old_short_width() {
     assert!(stop.x + stop.w <= send.x && (stop.y - send.y).abs() < 1.0);
     assert_rests(&mut rig, "the changed footer labels");
 }
+
+#[test]
+fn default_picker_labels_do_not_shrink_send_at_intermediate_widths() {
+    let (mut rig, _, _) = footer::rig(false, false);
+    {
+        let composer = &mut rig.desk().feed().unwrap().composer;
+        composer.staged.model = "Server default model".into();
+        composer.staged.effort = "Default effort".into();
+    }
+    rig.nudge();
+    rig.resize(1400.0, 900.0);
+    let full = crate::common::ink::glyphs_in(&rig, control(&rig, "Send").1).len();
+    assert!(full >= 4);
+    for width in [816.0, 816.5, 750.0, 751.0, 749.0, 800.0] {
+        rig.resize(width, 900.0);
+        let send = control(&rig, "Send").1;
+        let glyphs = crate::common::ink::glyphs_in(&rig, send).len();
+        assert_eq!(glyphs, full, "Send was truncated at {width}: {send:?}");
+    }
+}

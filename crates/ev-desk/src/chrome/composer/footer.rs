@@ -114,7 +114,7 @@ pub(super) fn show(
         || fit
             .required
             .zip(room)
-            .is_none_or(|(need, room)| need > room + 0.5);
+            .is_none_or(|(need, room)| need > room);
     let outer = if stacked {
         Style::column()
     } else {
