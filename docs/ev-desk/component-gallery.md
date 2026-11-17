@@ -44,3 +44,19 @@ BG_SIDE and is explicitly a forced appearance, not a sidebar interaction.
 Forced button states remain labeled appearance samples.
 `--gallery` and `--auto` cannot be combined; the numbered button and feed
 poses remain available through ordinary `showcase --auto`.
+
+## Details title editor
+
+These native poses show the focused title editor in dark mode and its
+save error in light mode, both at 640 × 800 points. They reuse the same
+draft and the real Details editor. The failure is seeded locally and
+persists across redraws. The poses send no save request.
+
+```sh
+EV_DESK_SHOTS=391-details-title-edit-dark,392-details-title-error-light \
+  cargo run -p ev-desk -- showcase --auto --screenshot target/ev-details
+```
+
+Add `64-details-idle-light,65-details-idle-dark` to the filter for the
+idle page and `68-details-goal-light,69-details-goal-dark` for the page
+with a goal.

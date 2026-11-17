@@ -791,6 +791,8 @@ enum Pose {
     /// The Details tab with Linked sessions and Tools open, and the calls
     /// of the most used tool listed.
     DetailsCalls,
+    /// The Details title editor with an optional staged save error.
+    DetailsTitleEdit(Option<&'static str>),
     /// The Files tab with `crates` and `crates/app` opened.
     Files,
     /// A Rust file in a file tab, NORMAL mode.
@@ -973,7 +975,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 275] = [
+static SHOTS: [Shot; 277] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -2024,6 +2026,22 @@ static SHOTS: [Shot; 275] = [
         NARROW,
     ),
     sized(
+        "391-details-title-edit-dark",
+        DETAILED,
+        true,
+        Pose::DetailsTitleEdit(None),
+        NARROW,
+    ),
+    sized(
+        "392-details-title-error-light",
+        DETAILED,
+        false,
+        Pose::DetailsTitleEdit(Some(
+            "Could not save: the connection was lost. Try again when the server reconnects.",
+        )),
+        NARROW,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2105,6 +2123,9 @@ const HOME_PROJECTS: [(&str, &str); 3] = [
 /// The windows of the strip's poses: the showcase's default, and narrow.
 const WIDE: (f32, f32) = (1440.0, 900.0);
 const NARROW: (f32, f32) = (640.0, 800.0);
+
+/// The unsubmitted title in both title editor poses.
+const DETAILS_TITLE_DRAFT: &str = "Verify the delivery checklist";
 
 /// The message the draft poses edit.
 const DRAFT_TEXT: &str = "Please make the greeting read the name from an argument first,\nand fall back to standard input when none is given.\n\nShow me the diff before you run the tests.";
@@ -2684,6 +2705,15 @@ impl Auto {
             Pose::DetailsOpen => {
                 desk.show_details();
                 desk.unfold_details(&["Files", "Linked sessions", "Skills"]);
+            }
+            Pose::DetailsTitleEdit(error) => {
+                desk.show_details();
+                if let Some(key) = desk.active_key().cloned() {
+                    desk.details
+                        .entry(key)
+                        .or_default()
+                        .pose_title_edit(DETAILS_TITLE_DRAFT, error);
+                }
             }
             Pose::DetailsCalls => {
                 desk.show_details();
@@ -3399,6 +3429,16 @@ impl Script for Auto {
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::ExpandedPreview => expanded_preview::ready(desk),
                     Pose::MissingDetails => missing::ready(desk),
+                    Pose::DetailsTitleEdit(error) => desk
+                        .active_key()
+                        .and_then(|key| desk.details.get(key))
+                        .and_then(|details| details.edit.open.as_ref())
+                        .is_some_and(|edit| {
+                            edit.field == crate::chrome::details::Field::Title
+                                && edit.state.text() == DETAILS_TITLE_DRAFT
+                                && edit.error.as_deref() == error
+                                && !edit.saving
+                        }),
                     Pose::Recovery(refused) => {
                         (refused || self.late.is_some()) && recovery::ready(desk, refused)
                     }
@@ -3479,6 +3519,7 @@ impl Script for Auto {
                                 | Pose::FeedQuestions
                                 | Pose::FeedMcp
                                 | Pose::MissingDetails
+                                | Pose::DetailsTitleEdit(_)
                                 | Pose::Recovery(_)
                         ))
                 {
