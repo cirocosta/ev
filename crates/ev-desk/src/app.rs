@@ -1036,7 +1036,6 @@ impl Desk {
         let hub = self.wiring.hub();
         let covered = self.covered();
         let (panes, views) = (&self.panes, &self.views);
-        let mut opened = false;
         let mut memory_notices = Vec::new();
         let mut jump = None;
         for tab in self.tabs.iter_mut() {
@@ -1055,8 +1054,13 @@ impl Desk {
             }
             if feed {
                 tab.data.sync(hub, ui);
-                opened |= tab.data.frame_search(ui);
-                opened |= tab.data.frame_reveal(ui);
+                let opened = tab.data.frame_search(ui);
+                let revealed = tab.data.frame_reveal(ui);
+                if (opened || revealed)
+                    && let Some(persist) = &self.persist
+                {
+                    persist.folds(&tab.key, &tab.data.folds(), self.compact.on());
+                }
             }
             if facts {
                 tab.data.sync_facts(hub);
@@ -1087,9 +1091,6 @@ impl Desk {
         if let Some((key, row)) = jump {
             self.pending_jump = Some((key.clone(), row));
             self.open_session(&key);
-        }
-        if opened {
-            self.remember_folds();
         }
         for notice in memory_notices {
             self.notify(notice);

@@ -477,3 +477,91 @@ fn a_query_is_limited_to_four_kibibytes() {
         .len();
     assert!(len <= 4096 && len > 4000, "{len} bytes, cut on a character");
 }
+
+#[test]
+fn pane_folds_background_search_and_reveal_are_saved_for_their_own_session() {
+    use ev_desk::persist::Persist;
+    use ev_desk::record::Records;
+    use ev_host::{Event, KeyEvent, KeyState, TextEvent, Time};
+    use ev_live::SessionKey;
+    use std::collections::HashSet;
+    for search in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = std::fs::read_to_string(format!("{FIXTURE}/shell.jsonl")).unwrap();
+        let (mut rig, _bus) = Rig::with_records(&journal, dir.path());
+        rig.settle("the fixture feed is drawn", |desk| {
+            desk.feed().is_some_and(|feed| {
+                matches!(feed.snapshot().status, ev_live::Status::Live)
+                    && feed.view().layout().is_some()
+            })
+        });
+        let a = SessionKey::new("alpha", "fixture");
+        let b = SessionKey::new("alpha", "peer");
+        let origin = rig.desk().panes().command();
+        rig.desk().open_session_beside(origin, &b);
+        rig.nudge();
+        rig.settle("the fixture feed is drawn", |desk| {
+            desk.feed().is_some_and(|feed| {
+                matches!(feed.snapshot().status, ev_live::Status::Live)
+                    && feed.view().layout().is_some()
+            })
+        });
+        let b_folds = rig.desk().feed().unwrap().folds();
+        rig.desk().open_session(&a);
+        rig.nudge();
+        let output = rig.desk().feed().unwrap().snapshot().rows.iter()
+            .find_map(|row| matches!(&*row.body, RowBody::Output(o) if o.text().contains("Files excluding .git"))
+                .then_some(row.id.0)).unwrap();
+        assert!(rig.desk().feed().unwrap().folds().expanded.is_empty());
+        if search {
+            rig.cmd('f', code::F);
+            rig.send(Event::Text(
+                TextEvent::Commit("Files excluding".into()),
+                Time::default(),
+            ));
+        } else {
+            // citations queue this reveal; it is consumed in the next frame.
+            rig.desk().feed().unwrap().show_row(output);
+        }
+        // deliver navigation before the next frame can adopt the scan/reveal.
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char(']'))
+                .with_modifiers(Modifiers::ALT | Modifiers::META)
+                .with_code(code::RIGHT_BRACKET),
+        ));
+        rig.settle("the background feed opens its hidden match", |desk| {
+            let tab = desk.tabs().get(desk.tabs().find(&a).unwrap()).unwrap();
+            !tab.data.folds().expanded.is_empty()
+                && (!search || tab.data.found() == Some(("Files excluding", 2)))
+        });
+        assert_eq!(rig.desk().active_key(), Some(&b));
+        rig.type_text("still in peer");
+        let (a_folds, b_after) = {
+            let desk = rig.desk();
+            let tab = desk.tabs().get(desk.tabs().find(&a).unwrap()).unwrap();
+            (tab.data.folds(), desk.feed().unwrap().folds())
+        };
+        assert_eq!(b_folds, b_after);
+        assert_eq!(
+            rig.desk().feed().unwrap().composer.field.text(),
+            "still in peer"
+        );
+        rig.desk().shutdown();
+        drop(rig);
+        let (_persist, restored) = Persist::open(Records::new(dir.path())).unwrap();
+        let saved = restored.session(&a);
+        assert_eq!(
+            saved.expanded.into_iter().collect::<HashSet<_>>(),
+            a_folds.expanded.iter().copied().collect::<HashSet<_>>(),
+            "background folds survive a restart for A"
+        );
+        assert_eq!(
+            restored
+                .session(&b)
+                .expanded
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            b_folds.expanded.iter().copied().collect::<HashSet<_>>()
+        );
+    }
+}
