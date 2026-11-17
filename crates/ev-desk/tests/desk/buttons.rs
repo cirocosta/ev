@@ -145,6 +145,25 @@ fn every_kind_takes_its_colors_from_the_roles() {
 }
 
 #[test]
+fn question_actions_use_the_shared_attention_button() {
+    let fixture = include_str!("../../../ev-protocol/tests/fixtures/question.jsonl");
+    let journal = fixture.lines().take(6).collect::<Vec<_>>().join("\n");
+    let (mut rig, _) = Rig::with_bus(&journal);
+    for label in ["Next question", "Send answers"] {
+        pointer(&mut rig, PointerKind::Moved, (0.0, 0.0));
+        let at = node(&rig, label);
+        assert_eq!(
+            fill_at(&rig, at).map(|f| f.0),
+            Some(solid(role::ACCENT, 255))
+        );
+        assert!(near(at.h, 28.0), "{at:?}");
+        if label == "Next question" {
+            rig.click_label(label);
+        }
+    }
+}
+
+#[test]
 fn a_primary_button_is_ink_and_28_tall_at_rest_hover_and_pressed() {
     let mut rig = empty_card();
     let at = node(&rig, "New directory session");

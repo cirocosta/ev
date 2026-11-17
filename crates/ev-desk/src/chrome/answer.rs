@@ -25,6 +25,7 @@ use ev_protocol::{Query, Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use crate::chrome::composer::who;
+use crate::chrome::controls::{self, Button, Kind};
 use crate::theme::{Styles, size, slots, space};
 
 #[derive(Default, PartialEq, Eq)]
@@ -569,15 +570,13 @@ fn actions(
         } else {
             "Next question"
         };
-        let primary = button.fill(Paint::indexed(slots::LINK));
-        let on = TextStyle {
-            paint: Paint::indexed(ev_ui::slot::RAISED),
-            ..small
-        };
-        let r = ui.clickable(Id::new("next"), Role::Button, label, &primary, |ui, _| {
-            ui.label(Id::new("l"), label, &on, false);
-        });
-        if r.clicked() && !sending {
+        if controls::button(
+            ui,
+            styles,
+            None,
+            Id::new("next"),
+            Button::new(Kind::Attention, label).enabled(!sending),
+        ) {
             out.step = Some(1);
         }
         keys_on(ui, Id::new("next"), options, out);
