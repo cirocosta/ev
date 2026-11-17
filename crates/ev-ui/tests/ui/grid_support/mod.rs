@@ -30,7 +30,7 @@ use ev_ui::grid::{
     CursorShape, GridColors, GridCursor, GridEvent, GridLines, GridResponse, GridStyle, GridView,
     LineBuf, attr,
 };
-use ev_ui::{Id, Ui};
+use ev_ui::{Id, Sizing, Style, Ui};
 
 use crate::common::{Rig, driver_shaped, events};
 
@@ -267,16 +267,27 @@ impl Grid {
     }
 
     pub fn sized(width: f32, height: f32, scale: f32, lines: Lines) -> Grid {
-        Self::recording(width, height, scale, lines, true)
+        Self::recording(width, height, scale, lines, true, None)
     }
 
     /// A grid whose frames are not recorded (recording allocates), for
     /// the allocation tests.
     pub fn quiet(lines: Lines) -> Grid {
-        Self::recording(300.0, 200.0, 1.0, lines, false)
+        Self::recording(300.0, 200.0, 1.0, lines, false, None)
     }
 
-    fn recording(width: f32, height: f32, scale: f32, lines: Lines, record: bool) -> Grid {
+    pub fn clipped(lines: Lines, clip: Rc<Cell<f32>>) -> Grid {
+        Self::recording(300.0, 200.0, 1.0, lines, true, Some(clip))
+    }
+
+    fn recording(
+        width: f32,
+        height: f32,
+        scale: f32,
+        lines: Lines,
+        record: bool,
+        clip: Option<Rc<Cell<f32>>>,
+    ) -> Grid {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 14);
         let atlas = Atlas::default();
@@ -296,7 +307,24 @@ impl Grid {
         let (v, l, r) = (view.clone(), lines.clone(), response.clone());
         let build: Box<dyn FnMut(&mut Ui)> = Box::new(move |ui| {
             let lines = l.borrow();
-            *r.borrow_mut() = Some(v.borrow_mut().declare(ui, &*lines));
+            let declare = |ui: &mut Ui| *r.borrow_mut() = Some(v.borrow_mut().declare(ui, &*lines));
+            if let Some(clip) = &clip {
+                ui.container(
+                    Id::new("viewport"),
+                    &Style::column()
+                        .size(Sizing::Fixed(clip.get()), Sizing::GROW)
+                        .clip(),
+                    |ui| {
+                        ui.container(
+                            Id::new("full"),
+                            &Style::column().size(Sizing::Fixed(width), Sizing::GROW),
+                            declare,
+                        );
+                    },
+                );
+            } else {
+                declare(ui);
+            }
         });
         let driver = driver_shaped(
             build,

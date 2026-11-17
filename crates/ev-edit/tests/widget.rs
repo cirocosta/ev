@@ -596,3 +596,70 @@ fn a_presentation_hidden_editor_keeps_input_save_and_deferred_reveal_without_bui
     assert!(rig.editor().stats().cells_built > 0);
     assert!(!rig.script.host().timers().is_empty());
 }
+
+#[test]
+fn inherited_clip_editor_slots_keep_full_wrapping_and_find_bounds() {
+    let mut rig = Rig::new(
+        "a.txt",
+        &format!("{}\nsecond\n", "abcdefghij".repeat(30)),
+        400.0,
+        300.0,
+    );
+    rig.key(Key::Down, Modifiers::NONE);
+    let next_row = rig.editor().document().cursor();
+    rig.key(Key::Up, Modifiers::NONE);
+    rig.script.handler_mut().app_mut().clip_widths = Some((80.0, 400.0));
+    rig.script.handler_mut().app_mut().focus = true;
+    rig.nudge();
+    rig.nudge();
+    rig.key(Key::Down, Modifiers::NONE);
+    assert_eq!(
+        rig.editor().document().cursor(),
+        next_row,
+        "clipping does not rewrap"
+    );
+    rig.editor_mut().document_mut().select(0, 200);
+    rig.nudge();
+    let clips = |rig: &Rig| {
+        rig.script.handler().presenter().0.resolved()
+        .filter(|(i, _)| i.glyph_slot().is_some() || matches!(i.fill_paint(), ev_draw::color::Paint::Indexed { index, .. } if index.0 == ev_edit::palette::slot::SELECTION))
+        .map(|(_, slot)| slot.clip).collect::<Vec<_>>()
+    };
+    assert!(!clips(&rig).is_empty());
+    assert!(
+        clips(&rig)
+            .iter()
+            .all(|clip| clip[0] >= 0.0 && clip[0] + clip[2] <= 80.0)
+    );
+    rig.key(Key::char('f'), Modifiers::META);
+    let geometry = rig.script.handler().geometry();
+    let field = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|node| node.role() == ev_ui::Role::TextField && node.id() != rig.editor().node())
+        .map(|node| node.rect());
+    assert!(field.is_some(), "the live find field is declared");
+    let field = field.unwrap();
+    assert!(
+        field.x + field.w > 80.0,
+        "the find bar keeps full-width anchoring"
+    );
+    assert!(
+        geometry
+            .wheel_target(ev_draw::geom::Point::new(
+                field.x + field.w / 2.0,
+                field.y + field.h / 2.0
+            ))
+            .is_none()
+    );
+    assert!(
+        clips(&rig)
+            .iter()
+            .all(|clip| clip[0] >= 0.0 && clip[0] + clip[2] <= 80.0)
+    );
+    rig.script.handler_mut().app_mut().clip_widths = Some((0.0, 400.0));
+    rig.nudge();
+    assert!(
+        clips(&rig).is_empty(),
+        "empty clips emit no editor or find glyph slots"
+    );
+}

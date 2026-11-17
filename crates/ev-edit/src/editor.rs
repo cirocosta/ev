@@ -1304,7 +1304,7 @@ impl Editor {
         let steps = self.doc.find().has_matches(self.doc.buf.revision());
         let float = ui.scoped(BAR);
         let mut icons = [Id::new("none"); 3];
-        ui.floating(BAR, corner, &panel, |ui| {
+        ui.floating_clipped(BAR, corner, self.id, &panel, |ui| {
             let room = Style::row()
                 .width(Sizing::GROW)
                 .align(Align::Start, Align::Center);

@@ -552,3 +552,43 @@ fn the_input_method_is_told_where_the_cursor_is_and_nothing_while_option_is_down
             .is_some()
     );
 }
+
+#[test]
+fn inherited_clip_grid_slots_keep_full_columns_and_selection() {
+    use std::{cell::Cell, rc::Rc};
+    let width = Rc::new(Cell::new(80.0));
+    let mut grid = Grid::clipped(
+        Lines {
+            cursor: cursor(0, 1, CursorShape::Block),
+            ..Lines::texts(&["abcdefghijklmnopqrst", "second"])
+        },
+        width.clone(),
+    );
+    grid.drag((1, 0), (10, 0));
+    let selected = grid.view.borrow_mut().selection_text(&*grid.lines.borrow());
+    assert_ne!(selected, None);
+    let clips = |grid: &Grid| {
+        grid.rig.driver().presenter().0.resolved()
+        .filter(|(i, _)| i.glyph_slot().is_some() || matches!(i.fill_paint(), Paint::Literal(color) if color.a == 110 || color.a == 140))
+        .map(|(_, slot)| slot.clip).collect::<Vec<_>>()
+    };
+    assert_ne!(clips(&grid), [] as [[f32; 4]; 0]);
+    for clip in clips(&grid) {
+        assert_eq!((clip[0], clip[2]), (0.0, 80.0));
+    }
+    assert_eq!(grid.response().cols, 50);
+    width.set(0.0);
+    grid.refresh();
+    assert_eq!(clips(&grid), [] as [[f32; 4]; 0]);
+    assert_eq!(grid.response().cols, 50);
+    assert_eq!(
+        grid.view.borrow_mut().selection_text(&*grid.lines.borrow()),
+        selected
+    );
+    width.set(80.0);
+    grid.refresh();
+    assert_ne!(clips(&grid), [] as [[f32; 4]; 0]);
+    for clip in clips(&grid) {
+        assert_eq!(clip[2], 80.0);
+    }
+}
