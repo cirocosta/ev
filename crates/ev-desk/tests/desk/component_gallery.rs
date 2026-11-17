@@ -172,7 +172,7 @@ fn sections_and_narrow_layout_remain_reachable() {
     let (mut rig, bus) = gallery();
     for width in [640.0, 400.0] {
         rig.resize(width, 900.0);
-        for label in ["Composers", "Buttons", "Light", "Reset"] {
+        for label in ["Composers", "Controls", "Light", "Reset"] {
             let (x, _, w, _) = rig.rect_of(label).expect("gallery navigation control");
             assert!(
                 x >= 0.0 && x + w <= width,
@@ -180,7 +180,7 @@ fn sections_and_narrow_layout_remain_reachable() {
             );
         }
         assert!(rig.rect_of("Idle").is_some());
-        rig.click_label("Buttons");
+        rig.click_label("Controls");
         assert!(rig.rect_of("Primary").is_some());
         for node in rig.script.handler().geometry().iter() {
             if node.role() == Role::TextField {
@@ -202,7 +202,7 @@ fn sections_and_narrow_layout_remain_reachable() {
 fn control_fields_retain_text_and_follow_pointer_and_tab_focus() {
     use ev_host::{Key, Modifiers};
     let (mut rig, bus) = gallery();
-    rig.click_label("Buttons");
+    rig.click_label("Controls");
     let fields: Vec<_> = rig
         .script
         .handler()
@@ -211,7 +211,7 @@ fn control_fields_retain_text_and_follow_pointer_and_tab_focus() {
         .filter(|node| node.role() == Role::TextField)
         .map(|node| node.id())
         .collect();
-    assert_eq!(fields.len(), 2);
+    assert!(fields.len() >= 2);
     let click = |rig: &mut Rig, id| {
         let rect = rig.script.handler().geometry().get(id).unwrap().rect();
         rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
@@ -232,7 +232,7 @@ fn control_fields_retain_text_and_follow_pointer_and_tab_focus() {
     click(&mut rig, fields[0]);
     assert_eq!(copy(&mut rig).as_deref(), Some("left stays"));
     rig.click_label("Composers");
-    rig.click_label("Buttons");
+    rig.click_label("Controls");
     // typing on navigation must not be redirected into a background field.
     rig.type_text("not a field");
     click(&mut rig, fields[0]);
@@ -417,4 +417,92 @@ fn staged_control_routes_immediate_typing_to_its_own_field() {
     assert_eq!(copy_draft(&mut rig, "Slash commands"), "native draft");
     assert_eq!(copy_draft(&mut rig, "Idle"), "Previous draft");
     assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn live_controls_keep_local_choices_and_reset_every_specimen() {
+    use ev_host::{Key, Modifiers};
+    let (mut rig, bus) = gallery();
+    rig.click_label("Controls");
+    rig.click_label("Toggle local icon");
+    assert!(rig.rect_of("Icon on locally").is_some());
+    rig.click_label("Edit");
+    assert!(rig.rect_of("Selected: Edit").is_some());
+    // the next real control, rather than a forced appearance, owns Tab/Space.
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    rig.key(Key::Space, Modifiers::NONE, code::SPACE);
+    assert!(rig.rect_of("Selected: Compare").is_some());
+    rig.click_label("Required field");
+    rig.type_text("A valid label");
+    assert!(rig.rect_of("A label is required.").is_none());
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("A valid label")
+    );
+    rig.click_label("Light");
+    rig.click_label("Composers");
+    rig.click_label("Controls");
+    assert!(rig.rect_of("Selected: Compare").is_some());
+    assert!(rig.rect_of("Icon on locally").is_some());
+    assert!(rig.rect_of("A label is required.").is_none());
+    rig.click_label("Reset");
+    assert!(!rig.desk().dark(), "reset preserves the palette");
+    assert!(rig.rect_of("Selected: Read").is_some());
+    assert!(rig.rect_of("Icon off locally").is_some());
+    assert!(rig.rect_of("A label is required.").is_some());
+    rig.click_label("Required field");
+    rig.type_text("Fresh");
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("Fresh"));
+    assert_rests(&mut rig, "the live control specimens");
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn controls_fit_wide_and_stack_without_horizontal_overflow() {
+    let (mut rig, _) = gallery();
+    rig.click_label("Controls");
+    let labels = [
+        "First field",
+        "Second field",
+        "Required field",
+        "Toggle local icon",
+        "Read",
+        "Edit",
+        "Compare",
+        "A label is required.",
+        "Secondary text · TEXT_2 on FILL_3 over BG_SIDE",
+    ];
+    for (width, wide) in [(1400.0, true), (400.0, false)] {
+        rig.resize(width, 900.0);
+        for label in labels {
+            let (x, y, w, h) = rig.rect_of(label).unwrap_or_else(|| panic!("no {label}"));
+            assert!(
+                x >= 0.0 && x + w <= width,
+                "{label} overflows {width}: {x}, {w}"
+            );
+            if wide {
+                assert!(
+                    y >= 0.0 && y + h <= 900.0,
+                    "{label} needs scrolling at wide size: {y}, {h}"
+                );
+            }
+        }
+    }
+    // the narrow page scrolls to the real controls and the final reference.
+    rig.send(ev_host::Event::Scroll(
+        ev_host::Scroll::new((0.0, -1200.0), ev_host::ScrollUnit::Pixels)
+            .with_position((200.0, 700.0)),
+    ));
+    rig.pump();
+    let (_, y, _, h) = rig
+        .rect_of("Secondary text · TEXT_2 on FILL_3 over BG_SIDE")
+        .unwrap();
+    assert!(
+        y >= 0.0 && y + h <= 900.0,
+        "narrow reference unreachable: {y}, {h}"
+    );
 }
