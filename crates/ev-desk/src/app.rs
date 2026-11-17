@@ -181,6 +181,7 @@ pub struct Desk {
     pub(crate) tabs: Tabs<FeedTab>,
     pub(crate) panes: crate::panes::Arrangement,
     pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
+    pub(crate) workbench: crate::workbench::Workbench,
     /// The terminal tabs, listed after the session tabs.
     /// Where the hub gets terminals, kept for a restarted data plane.
     pub(crate) terminal_source: Option<Arc<dyn ev_live::TerminalSource>>,
@@ -567,6 +568,7 @@ impl Desk {
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
             tab_drag: None,
+            workbench: crate::workbench::Workbench::default(),
             terminal_source: terminals,
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
@@ -1006,6 +1008,7 @@ impl Desk {
     fn build_underlay(&mut self, ui: &mut Ui) {
         self.handle_mail(ui);
         self.apply_pane_drop(ui);
+        self.prepare_workbench(ui);
         self.sync(ui);
         self.declare(ui);
         // what the reader typed in this frame is recorded in this frame:
@@ -1038,17 +1041,16 @@ impl Desk {
         }
         let hub = self.wiring.hub();
         let covered = self.covered();
-        let (panes, views) = (&self.panes, &self.views);
+        let workbench = &self.workbench;
         let mut memory_notices = Vec::new();
         let mut jump = None;
         for tab in self.tabs.iter_mut() {
             let feed = !covered
-                && panes
-                    .selected()
-                    .any(|resource| resource == crate::panes::Resource::Session(tab.serial));
-            let facts = !covered && crate::pane_ops::facts_visible(panes, views, &tab.key);
-            let details_shown =
-                !covered && crate::pane_ops::details_visible(panes, views, &tab.key);
+                && workbench
+                    .visible
+                    .contains(&crate::panes::Resource::Session(tab.serial));
+            let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
+            let details_shown = !covered && crate::pane_ops::details_visible(workbench, &tab.key);
             if tab.data.composer.is_deciding() {
                 let slot = tab.data.slot().clone();
                 tab.data
@@ -1084,7 +1086,7 @@ impl Desk {
             }
         }
         for (key, details) in &mut self.details {
-            if covered || !crate::pane_ops::details_visible(panes, views, key) {
+            if covered || !crate::pane_ops::details_visible(workbench, key) {
                 details.leave_calls();
                 details.memory.leave();
             }
@@ -1117,11 +1119,11 @@ impl Desk {
         if self.covered() {
             return;
         }
-        let panes = &self.panes;
+        let workbench = &self.workbench;
         for tab in self.tabs.iter_mut().filter(|tab| {
-            panes
-                .selected()
-                .any(|resource| resource == crate::panes::Resource::Session(tab.serial))
+            workbench
+                .visible
+                .contains(&crate::panes::Resource::Session(tab.serial))
         }) {
             let (key, now) = (session(&tab.key.id), std::time::Instant::now());
             mark(Hop::Presented, key, tab.data.snapshot().generation, 0, now);
@@ -1176,9 +1178,9 @@ impl Desk {
         let now = (self.clock)();
         let at = now + SEEN_AHEAD_MS;
         for tab in self.tabs.iter_mut().filter(|tab| {
-            self.panes
-                .selected()
-                .any(|resource| resource == crate::panes::Resource::Session(tab.serial))
+            self.workbench
+                .visible
+                .contains(&crate::panes::Resource::Session(tab.serial))
         }) {
             if tab
                 .data
@@ -1673,6 +1675,7 @@ impl App for Desk {
         self.paint_machine_charts(cx);
         self.check_settings_edge(cx);
         self.paint_pane_drag(cx);
+        self.paint_workbench(cx);
         #[cfg(feature = "probe")]
         self.trace_paint();
     }
@@ -1816,6 +1819,7 @@ impl App for Desk {
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
         self.pane_drag_input(cx, target, event);
+        self.workbench_input(cx, target, event);
         self.pane_input(cx, target, event);
         self.expansion_input(cx, target, event);
     }

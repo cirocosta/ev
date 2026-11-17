@@ -651,6 +651,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
     /// screen: its own, else its nearest ancestor's, else the pointing
     /// hand for clickable nodes.
     fn cursor_for(&self, hover: Option<Id>) -> Cursor {
+        if let Some(cursor) = self.capture_cursor() {
+            return cursor;
+        }
         let t = &self.core.prev;
         let mut at = hover.and_then(|id| t.find(id));
         while let Some(i) = at {
@@ -664,6 +667,24 @@ impl<A: App, P: Presenter> Driver<A, P> {
             at = (parent != crate::node::NONE).then_some(parent as usize);
         }
         Cursor::Arrow
+    }
+
+    fn capture_cursor(&self) -> Option<Cursor> {
+        let table = &self.core.prev;
+        let mut at = table.find(self.core.inter.pressed?)?;
+        if !table.has(at, flag::DRAG_HANDLE) {
+            return None;
+        }
+        loop {
+            if let Some(cursor) = table.style(at).cursor {
+                return Some(cursor);
+            }
+            let parent = table.decl[at].parent;
+            if parent == crate::node::NONE {
+                return None;
+            }
+            at = parent as usize;
+        }
     }
 
     fn set_cursor(&mut self, host: &mut dyn Host, cursor: Cursor) {
@@ -1133,7 +1154,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 crate::logical_flow::text_geometry(&core.prev, claim, self.scale.0, self.size)
             });
         let hover = core.inter.hover;
-        let cursor = override_cursor.unwrap_or_else(|| self.cursor_for(hover));
+        let cursor = self
+            .capture_cursor()
+            .or(override_cursor)
+            .unwrap_or_else(|| self.cursor_for(hover));
         self.set_cursor(host, cursor);
         let mut wanted = published
             .filter(|(id, _)| Some(*id) == focus)

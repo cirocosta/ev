@@ -27,7 +27,6 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
 use rustc_hash::{FxHashMap, FxHasher};
 
 use super::controls::{IconButton, icon_button};
-use super::toolbar::LIGHTS;
 use super::viewmenu;
 use crate::feed::FeedTab;
 use crate::icons::{Icon, Mark};
@@ -65,7 +64,7 @@ pub struct Facts<'a> {
     /// The sidebar shows: the strip does not have to leave room for the
     /// traffic lights and carry the sidebar's toggle.
     pub sidebar_open: bool,
-    pub leading: bool,
+    pub leading: f32,
     pub focused: bool,
     /// A page covers the conversation (Home, Settings, the empty page):
     /// no tab is selected.
@@ -290,27 +289,8 @@ pub fn strip(
     let selected = (!facts.covered).then(|| pane.selected()).flatten();
     let count = pane.tabs().len();
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
-        if facts.leading && !facts.sidebar_open {
-            // the traffic lights, which sit on the strip, then the toggle
-            ui.spacer(Sizing::Fixed(LIGHTS), Sizing::Fixed(1.0));
-            let toggle = IconButton {
-                size: (height::CONTROL, height::CONTROL),
-                icon: icon::ROW,
-                radius: radius::CONTROL,
-                on: false,
-                enabled: true,
-            };
-            if icon_button(
-                ui,
-                marks,
-                Id::new("sidebar-toggle"),
-                "Toggle Sidebar",
-                Icon::PanelLeft,
-                toggle,
-            ) {
-                out.push(TabAction::ToggleSidebar);
-            }
-            ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
+        if facts.leading > 0.0 && !facts.sidebar_open {
+            ui.spacer(Sizing::Fixed(facts.leading), Sizing::Fixed(1.0));
         }
         let room = ui.rect(Id::new("tabs")).map(|r| r.w);
         let mut sum = 0.0;

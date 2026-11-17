@@ -364,4 +364,236 @@ fn dragging_an_inactive_tab_paints_a_half_then_splits_and_appends_without_reopen
         "Escape cancels a later drop"
     );
     assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
+    rig.type_text("cancel");
+    assert!(
+        rig.desk()
+            .feed()
+            .unwrap()
+            .composer
+            .field
+            .text()
+            .contains("cancel")
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one viewport and capture scenario keeps real native ownership
+fn overflow_and_dividers_keep_the_hidden_composer_and_reveal_keyboard_input() {
+    use ev_desk::panes::{PaneId, Resource};
+    use ev_host::{
+        Button, Cursor, Event, Pointer, PointerKind, Scroll, ScrollUnit, TextEvent, Time,
+    };
+    use ev_ui::Id;
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let a = key_of(&rig, 0);
+    rig.desk().open_session(&a);
+    for at in [1, 2] {
+        let key = key_of(&rig, at);
+        let origin = rig.desk().panes().command();
+        rig.desk().open_session_beside(origin, &key);
+    }
+    rig.nudge();
+    rig.ready();
+    rig.desk().open_session(&a);
+    rig.nudge();
+    rig.ready();
+    rig.type_text("alpha");
+    rig.send(Event::Text(
+        TextEvent::Compose {
+            text: " marked".into(),
+            selection: (7, 7),
+            replacement: None,
+        },
+        Time::default(),
+    ));
+    rig.pump();
+    let (serial, field) = {
+        let tab = rig.desk().tabs().active_tab().unwrap();
+        (tab.serial, tab.data.composer.field_id.unwrap())
+    };
+    let pane_rect = |rig: &Rig, pane: PaneId| {
+        rig.script
+            .handler()
+            .geometry()
+            .rect(Id::within(
+                Id::new("pane").with(pane.serial()),
+                Id::new("pane-root"),
+            ))
+            .unwrap()
+    };
+    let panes: Vec<_> = rig
+        .desk()
+        .panes()
+        .panes()
+        .iter()
+        .map(ev_desk::panes::Pane::id)
+        .collect();
+    rig.resize(1000.0, 700.0);
+    let ends = rig.script.window(rig.window).unwrap().composition_ends();
+    let bar = Id::within(Id::new("workbench"), Id::new("scrollbar"));
+    let gutter = rig
+        .script
+        .handler()
+        .geometry()
+        .rect(bar)
+        .expect("overflow reserves a scrollbar");
+    assert_eq!(gutter.h, 12.0);
+    assert_eq!(gutter.y + gutter.h, 700.0);
+    for pane in &panes[..2] {
+        assert_eq!(pane_rect(&rig, *pane).w, 400.0);
+    }
+    assert!(
+        rig.script
+            .handler()
+            .geometry()
+            .rect(Id::within(
+                Id::new("pane").with(panes[2].serial()),
+                Id::new("pane-root")
+            ))
+            .is_none(),
+        "offscreen panes do not declare unused headers or bodies"
+    );
+    let shown = rig.desk().feed().unwrap().view().surface().shown_viewport();
+    rig.send(Event::Scroll(
+        Scroll::new((-1000.0, 0.0), ScrollUnit::Pixels).with_position((850.0, 200.0)),
+    ));
+    rig.pump();
+    let hidden = pane_rect(&rig, panes[0]);
+    assert!(
+        hidden.x + hidden.w <= rig.desk().sidebar_width(),
+        "A is entirely outside the viewport"
+    );
+    assert_eq!(
+        rig.script.window(rig.window).unwrap().composition_ends(),
+        ends
+    );
+    assert!(
+        rig.script
+            .window(rig.window)
+            .unwrap()
+            .text_input()
+            .unwrap()
+            .text
+            .contains("marked")
+    );
+    let desk = rig.desk();
+    let tab = desk.tabs().get(desk.tabs().find(&a).unwrap()).unwrap();
+    assert!(
+        !tab.data.watched(),
+        "native ownership grants no hidden feed watch"
+    );
+    assert_eq!(
+        rig.desk().feed().unwrap().view().surface().shown_viewport(),
+        shown,
+        "the hidden feed does not adopt a new viewport"
+    );
+    rig.type_text("!");
+    assert_eq!(rig.desk().active_key(), Some(&a));
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "alpha!");
+    assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
+    assert!(
+        pane_rect(&rig, panes[0]).x >= rig.desk().sidebar_width(),
+        "typing reveals its original owner"
+    );
+    // resize begins on the first pixel and keeps the actual keyboard owner.
+    rig.resize(1800.0, 700.0);
+    let left = pane_rect(&rig, panes[0]);
+    let third = pane_rect(&rig, panes[2]);
+    let grip = Id::within(
+        Id::within(
+            Id::new("workbench"),
+            Id::new("divider").with(panes[0].serial()),
+        ),
+        Id::new("resize"),
+    );
+    let handle = rig.script.handler().geometry().rect(grip).unwrap();
+    let pointer = |kind, point| {
+        Event::Pointer(Pointer {
+            kind,
+            position: point,
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        })
+    };
+    let down = (handle.x + handle.w / 2.0, 650.0);
+    rig.send(pointer(PointerKind::Down, down));
+    rig.send(pointer(PointerKind::Moved, (down.0 + 1.0, down.1)));
+    assert!(rig.script.frame(rig.window));
+    assert!(
+        (pane_rect(&rig, panes[0]).w - left.w - 1.0).abs() < 0.01,
+        "one pixel resizes without waiting for a drag threshold"
+    );
+    assert_eq!(
+        pane_rect(&rig, panes[2]).w,
+        third.w,
+        "other columns keep rendered widths"
+    );
+    let b = rig
+        .desk()
+        .panes()
+        .pane(panes[1])
+        .unwrap()
+        .selected()
+        .unwrap();
+    let Resource::Session(b) = b else {
+        panic!("session")
+    };
+    let desk = rig.desk();
+    let bfield = desk
+        .tabs()
+        .get(desk.tabs().find_serial(b).unwrap())
+        .unwrap()
+        .data
+        .composer
+        .field_id
+        .unwrap();
+    let rect = rig.script.handler().geometry().rect(bfield).unwrap();
+    let across = (rect.x + 4.0, rect.y + 4.0);
+    rig.send(pointer(PointerKind::Moved, across));
+    assert_eq!(
+        rig.script.window(rig.window).unwrap().cursor(),
+        Cursor::ResizeHorizontal,
+        "capture owns the cursor before the next frame"
+    );
+    rig.pump();
+    assert_eq!(
+        rig.script.window(rig.window).unwrap().cursor(),
+        Cursor::ResizeHorizontal,
+        "a neighbor field cannot override resize capture"
+    );
+    rig.send(pointer(PointerKind::Up, across));
+    rig.pump();
+    assert_eq!(
+        rig.desk().panes().placement(Resource::Session(serial)),
+        Some(panes[0])
+    );
+    rig.type_text("resize");
+    assert!(
+        rig.desk()
+            .feed()
+            .unwrap()
+            .composer
+            .field
+            .text()
+            .contains("resize")
+    );
+    // The leading controls remain fixed when the first strip scrolls away.
+    rig.cmd('b', code::B);
+    rig.resize(700.0, 700.0);
+    rig.send(Event::Scroll(
+        Scroll::new((-1000.0, 0.0), ScrollUnit::Pixels).with_position((500.0, 200.0)),
+    ));
+    rig.pump();
+    let geometry = rig.script.handler().geometry();
+    let toggle = geometry
+        .iter()
+        .find(|node| node.label() == "Toggle Sidebar")
+        .unwrap();
+    assert_eq!(toggle.rect().x, 80.0);
+    let island = geometry.hit(ev_draw::geom::Point::new(20.0, 18.0)).unwrap();
+    assert!(island.in_float());
+    assert_eq!(island.rect().w, 116.0);
 }

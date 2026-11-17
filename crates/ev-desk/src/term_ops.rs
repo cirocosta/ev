@@ -219,12 +219,12 @@ impl Desk {
             self.terminals_changed();
         }
         let covered = self.covered();
-        let panes = &self.panes;
+        let workbench = &self.workbench;
         self.views.sync_term_watches(|serial| {
             !covered
-                && panes
-                    .selected()
-                    .any(|resource| resource == crate::panes::Resource::View(serial))
+                && workbench
+                    .visible
+                    .contains(&crate::panes::Resource::View(serial))
         });
     }
 

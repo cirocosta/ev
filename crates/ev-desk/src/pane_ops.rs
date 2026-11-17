@@ -25,35 +25,12 @@ pub(crate) fn resource_scope(resource: Resource) -> Id {
     }
 }
 
-pub(crate) fn details_visible(
-    panes: &Arrangement,
-    views: &crate::views::Views,
-    owner: &SessionKey,
-) -> bool {
-    views.iter().any(|view| {
-        view.owner == *owner
-            && matches!(view.body, Body::Details)
-            && panes
-                .selected()
-                .any(|resource| resource == Resource::View(view.serial))
-    })
+pub(crate) fn details_visible(workbench: &crate::workbench::Workbench, owner: &SessionKey) -> bool {
+    workbench.details.contains(owner)
 }
 
-pub(crate) fn facts_visible(
-    panes: &Arrangement,
-    views: &crate::views::Views,
-    owner: &SessionKey,
-) -> bool {
-    views.iter().any(|view| {
-        panes
-            .selected()
-            .any(|resource| resource == Resource::View(view.serial))
-            && match &view.body {
-                Body::Details => view.owner == *owner,
-                Body::Files(files) => files.session == *owner,
-                _ => false,
-            }
-    })
+pub(crate) fn facts_visible(workbench: &crate::workbench::Workbench, owner: &SessionKey) -> bool {
+    workbench.facts.contains(owner)
 }
 
 impl Desk {
@@ -250,6 +227,7 @@ impl Desk {
                 }
             }
         }
+        self.workbench.reveal_command(self.panes.command());
         self.tabs_changed();
         self.restore_selected_focus();
     }
@@ -276,10 +254,10 @@ impl Desk {
             if tab.data.search_ready() {
                 return Some("search");
             }
-        } else if !self.covered() && facts_visible(&self.panes, &self.views, &tab.key) {
+        } else if !self.covered() && facts_visible(&self.workbench, &tab.key) {
             if tab
                 .data
-                .facts_stale(details_visible(&self.panes, &self.views, &tab.key))
+                .facts_stale(details_visible(&self.workbench, &tab.key))
             {
                 return Some("facts");
             }
@@ -290,14 +268,14 @@ impl Desk {
     }
 
     pub(crate) fn resource_visible(&self, resource: Resource) -> bool {
-        !self.covered() && self.panes.selected().any(|selected| selected == resource)
+        !self.covered() && self.workbench.visible.contains(&resource)
     }
 
     pub(crate) fn presented_pane(&self, cx: &EventCx, target: Option<Id>) -> Option<PaneId> {
         self.pane_in(cx.geometry(), target)
     }
 
-    fn pane_in(&self, geometry: Geometry<'_>, target: Option<Id>) -> Option<PaneId> {
+    pub(crate) fn pane_in(&self, geometry: Geometry<'_>, target: Option<Id>) -> Option<PaneId> {
         let mut node = geometry.get(target?)?;
         loop {
             if let Some(pane) = self
@@ -374,7 +352,11 @@ impl Desk {
         self.resource_in(cx.geometry(), target)
     }
 
-    fn resource_in(&self, geometry: Geometry<'_>, target: Option<Id>) -> Option<Resource> {
+    pub(crate) fn resource_in(
+        &self,
+        geometry: Geometry<'_>,
+        target: Option<Id>,
+    ) -> Option<Resource> {
         let mut node = geometry.get(target?)?;
         loop {
             let resource = self
