@@ -48,9 +48,9 @@ style for anything small or secondary.
 - Document optical exceptions where they are made. Editor cells, terminal
   grids and derived viewport geometry are not arbitrary spacing violations.
 
-The original issue also proposed page and Files workflow layouts. Those
-proposals need reconciliation with the current app before a presentation
-migration changes navigation or removes an editing affordance.
+Preserve the current Files and Details workflows and editing affordances while
+finishing presentation consistency. The original issue's alternative workflow
+layouts are superseded for this rollout by the owner's scope decision.
 
 ## Interaction
 
