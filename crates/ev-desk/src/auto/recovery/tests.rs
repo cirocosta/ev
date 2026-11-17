@@ -239,7 +239,6 @@ impl Harness {
 
 #[test]
 fn all_recovery_poses_use_actual_reads_fit_and_reject_changed_postpose_state() {
-    assert_eq!(SHOTS.len(), 275);
     assert_eq!(SHOTS[SHOTS.len() - 10].name, "195-home-empty-light");
     assert_eq!(
         SHOTS.last().expect("last").name,

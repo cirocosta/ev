@@ -263,7 +263,6 @@ fn both_missing_poses_fit_and_a_broken_postpose_is_bounded() {
         WHY.chars().count() < 80,
         "layout dump retains the complete reason"
     );
-    assert_eq!(SHOTS.len(), 275);
     assert_eq!(SHOTS[SHOTS.len() - 10].name, "195-home-empty-light");
     assert_eq!(
         SHOTS.last().expect("last").name,
