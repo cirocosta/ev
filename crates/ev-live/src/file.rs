@@ -12,7 +12,7 @@ use std::sync::Arc;
 use ev_client::Error;
 use ev_protocol::FileContent;
 
-use crate::request::RequestError;
+use crate::request::{RequestError, client_error_text};
 
 /// The most bytes of text the server reads or saves.
 pub const MAX_FILE_BYTES: usize = 1 << 20;
@@ -105,16 +105,9 @@ impl std::fmt::Display for SaveError {
     }
 }
 
-fn words(error: &Error) -> Arc<str> {
-    match error {
-        Error::Refused { text, .. } if !text.is_empty() => text.as_str().into(),
-        other => other.to_string().into(),
-    }
-}
-
 /// The typed reason a read failed.
 pub(crate) fn read_error(error: &Error) -> FileReadError {
-    let message = words(error);
+    let message: Arc<str> = client_error_text(error).as_ref().into();
     match error.code() {
         Some("not_found") => FileReadError::Missing(message),
         Some("invalid") => {
@@ -136,32 +129,25 @@ pub(crate) fn read_error(error: &Error) -> FileReadError {
 /// The typed reason a save failed, without the conflict's `server`,
 /// which the caller reads.
 pub(crate) fn save_error(error: &Error) -> SaveError {
-    let message = words(error);
+    let message = client_error_text(error);
     match (error, error.code()) {
         (_, Some("conflict")) => SaveError::Conflict { server: None },
         (_, Some("not_controller")) => SaveError::NotController,
-        (_, Some("saved_uncertain")) => SaveError::Unconfirmed(message),
+        (_, Some("saved_uncertain")) => SaveError::Unconfirmed(message.as_ref().into()),
+        (Error::Refused { code, .. }, _) if !code.is_empty() => SaveError::Refused {
+            code: code.as_str().into(),
+            message: message.as_ref().into(),
+        },
         // everything that can fail after the request left may hide a save
         // that happened: the connection, a body that is no file (the
         // server answered 200 and the client could not read it), and the
         // answers a proxy gives during a cut or a crash, which carry no
         // code of the server's: a refusal without a code is never taken
         // as proof that nothing was written.
-        (Error::Io(_) | Error::Decode(_), _) => SaveError::Uncertain(
-            format!("{message}; the save may have completed")
-                .as_str()
-                .into(),
-        ),
-        (Error::Refused { code, .. }, _) if code.is_empty() => SaveError::Uncertain(
-            format!("{message}; the save may have completed")
-                .as_str()
-                .into(),
-        ),
-        (Error::Refused { code, .. }, _) => SaveError::Refused {
-            code: code.as_str().into(),
-            message,
-        },
-        _ => SaveError::Failed(RequestError::Failed(message)),
+        (Error::Io(_) | Error::Decode(_) | Error::Refused { .. }, _) => {
+            SaveError::Uncertain(format!("{message}; the save may have completed").into())
+        }
+        (Error::Invalid(_), _) => SaveError::Failed(RequestError::new(&message)),
     }
 }
 

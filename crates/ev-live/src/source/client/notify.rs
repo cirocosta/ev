@@ -8,7 +8,7 @@ use ev_client::{Act, Error, NotifySignal};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{Inner, transport_of};
-use crate::request::RequestError;
+use crate::request::{RequestError, client_error_text};
 
 /// The server's words when it gave some, else the error's.
 fn failed(error: &Error) -> RequestError {
@@ -18,10 +18,7 @@ fn failed(error: &Error) -> RequestError {
             controller: "".into(),
         };
     }
-    match error {
-        Error::Refused { text, .. } if !text.is_empty() => RequestError::new(text),
-        other => RequestError::new(&other.to_string()),
-    }
+    RequestError::new(&client_error_text(error))
 }
 
 /// One connection of the notification stream, until it ends.

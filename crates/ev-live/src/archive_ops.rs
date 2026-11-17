@@ -32,7 +32,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::archives::ArchiveSnap;
 use crate::directory::{DirectorySnap, MachineStatus, SessionKey, SessionStatus, Summary};
 
-use crate::request::RequestError;
+use crate::request::{RequestError, client_error_text};
 
 /// What one step of an archive asks of a session's server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,13 +80,6 @@ impl std::fmt::Display for ArchiveError {
     }
 }
 
-fn words(error: &Error) -> Arc<str> {
-    match error {
-        Error::Refused { text, .. } if !text.is_empty() => text.as_str().into(),
-        other => other.to_string().into(),
-    }
-}
-
 /// The codes a server answers with before it acted: a refusal with one
 /// of them proves nothing was done. Anything else (`unavailable` is what
 /// an I/O error after the journal record maps to, an unknown code may be
@@ -100,15 +93,15 @@ fn proves_nothing_happened(code: &str) -> bool {
 
 /// The typed reason a close failed.
 pub(crate) fn archive_error(error: &Error) -> ArchiveError {
-    let message = words(error);
+    let message = client_error_text(error);
     match (error, error.code()) {
         (_, Some("not_controller")) => ArchiveError::NotController,
-        (_, Some("workspace_dirty")) => ArchiveError::WorkspaceDirty(message),
+        (_, Some("workspace_dirty")) => ArchiveError::WorkspaceDirty(message.as_ref().into()),
         // a refusal with a code that proves the server did nothing
         (Error::Refused { code, .. }, _) if proves_nothing_happened(code) => {
             ArchiveError::Refused {
                 code: code.as_str().into(),
-                message,
+                message: message.as_ref().into(),
             }
         }
         // everything else that can fail after the request left may hide an
@@ -120,7 +113,7 @@ pub(crate) fn archive_error(error: &Error) -> ArchiveError {
                 .as_str()
                 .into(),
         ),
-        _ => ArchiveError::Failed(RequestError::Failed(message)),
+        _ => ArchiveError::Failed(RequestError::new(&message)),
     }
 }
 
@@ -128,7 +121,7 @@ pub(crate) fn archive_error(error: &Error) -> ArchiveError {
 pub(crate) fn claim_error(error: &Error) -> ArchiveError {
     match error.code() {
         Some("not_controller") => ArchiveError::NotController,
-        _ => ArchiveError::Failed(RequestError::Failed(words(error))),
+        _ => ArchiveError::Failed(RequestError::new(&client_error_text(error))),
     }
 }
 
@@ -429,11 +422,11 @@ impl std::fmt::Display for DeleteError {
 
 /// The typed reason a delete failed.
 pub(crate) fn delete_error(error: &Error) -> DeleteError {
-    let message = words(error);
+    let message = client_error_text(error);
     match error {
         Error::Refused { code, .. } if proves_nothing_happened(code) => DeleteError::Refused {
             code: code.as_str().into(),
-            message,
+            message: message.as_ref().into(),
         },
         // a lost connection, an answer that is no answer, a refusal
         // without a code (a proxy's) or with one that proves nothing
@@ -442,7 +435,7 @@ pub(crate) fn delete_error(error: &Error) -> DeleteError {
                 .as_str()
                 .into(),
         ),
-        Error::Invalid(_) => DeleteError::Failed(RequestError::Failed(message)),
+        Error::Invalid(_) => DeleteError::Failed(RequestError::new(&message)),
     }
 }
 
