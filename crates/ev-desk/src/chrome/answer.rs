@@ -25,7 +25,7 @@ use ev_protocol::{Query, Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use crate::chrome::composer::who;
-use crate::theme::{Styles, size, slots};
+use crate::theme::{Styles, size, slots, space};
 
 #[derive(Default, PartialEq, Eq)]
 enum OptionFocus {
@@ -588,6 +588,7 @@ fn actions(
 fn footer(ui: &mut Ui, form: &Form, view: &View, muted: &TextStyle) {
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S8)
         .padding(Edges {
             left: 0.0,
             top: 8.0,
@@ -610,7 +611,7 @@ fn footer(ui: &mut Ui, form: &Form, view: &View, muted: &TextStyle) {
             "Enter to continue \u{b7} click the field to write an answer"
         };
         let _ = form;
-        ui.label(Id::new("right"), right, muted, false);
+        ui.label(Id::new("right"), right, muted, true);
     });
 }
 

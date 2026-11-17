@@ -452,6 +452,32 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
     assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
     assert!(rig.center_of("Message draft preserved").is_some());
     assert_eq!(composer_text(&mut rig), "a half-written message");
+    for width in [1200.0, 720.0] {
+        rig.resize(width, 900.0);
+        let geometry = rig.script.handler().geometry();
+        let left = geometry
+            .iter()
+            .find(|node| node.label() == "Message draft preserved")
+            .expect("draft note");
+        let right = geometry
+            .iter()
+            .find(|node| node.label().starts_with("Enter to continue"))
+            .expect("keyboard instruction");
+        let footer = geometry
+            .node(left.parent().expect("footer"))
+            .unwrap()
+            .rect();
+        let (left, right) = (left.rect(), right.rect());
+        assert!(
+            right.x >= left.x + left.w + 8.0 - 0.5,
+            "footer labels collide at {width}: {left:?} {right:?}"
+        );
+        assert!(
+            right.x + right.w <= footer.x + footer.w + 0.5,
+            "instruction overflows at {width}: {right:?} in {footer:?}"
+        );
+        assert_eq!(composer_text(&mut rig), "a half-written message");
+    }
 }
 
 #[test]
