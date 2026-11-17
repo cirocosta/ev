@@ -182,10 +182,70 @@ fn sections_and_narrow_layout_remain_reachable() {
         assert!(rig.rect_of("Idle").is_some());
         rig.click_label("Buttons");
         assert!(rig.rect_of("Primary").is_some());
+        for node in rig.script.handler().geometry().iter() {
+            if node.role() == Role::TextField {
+                let rect = node.rect();
+                assert!(
+                    rect.x >= 0.0 && rect.x + rect.w <= width,
+                    "control field overflows {width}: {rect:?}"
+                );
+            }
+        }
         rig.click_label("Composers");
         assert!(rig.rect_of("Idle").is_some());
     }
     assert_rests(&mut rig, "switching gallery sections in a narrow window");
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn control_fields_retain_text_and_follow_pointer_and_tab_focus() {
+    use ev_host::{Key, Modifiers};
+    let (mut rig, bus) = gallery();
+    rig.click_label("Buttons");
+    let fields: Vec<_> = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|node| node.role() == Role::TextField)
+        .map(|node| node.id())
+        .collect();
+    assert_eq!(fields.len(), 2);
+    let click = |rig: &mut Rig, id| {
+        let rect = rig.script.handler().geometry().get(id).unwrap().rect();
+        rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    };
+    let copy = |rig: &mut Rig| {
+        rig.cmd('a', code::A);
+        rig.cmd('c', code::C);
+        rig.script.host().clipboard.clone()
+    };
+    click(&mut rig, fields[0]);
+    rig.type_text("left");
+    rig.nudge();
+    rig.type_text(" stays");
+    assert_eq!(copy(&mut rig).as_deref(), Some("left stays"));
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    rig.type_text("right");
+    assert_eq!(copy(&mut rig).as_deref(), Some("right"));
+    click(&mut rig, fields[0]);
+    assert_eq!(copy(&mut rig).as_deref(), Some("left stays"));
+    rig.click_label("Composers");
+    rig.click_label("Buttons");
+    // typing on navigation must not be redirected into a background field.
+    rig.type_text("not a field");
+    click(&mut rig, fields[0]);
+    assert_eq!(copy(&mut rig).as_deref(), Some("left stays"));
+    click(&mut rig, fields[1]);
+    assert_eq!(copy(&mut rig).as_deref(), Some("right"));
+    rig.click_label("Reset");
+    for id in fields {
+        click(&mut rig, id);
+        rig.type_text("fresh");
+        assert_eq!(copy(&mut rig).as_deref(), Some("fresh"));
+    }
+    assert_rests(&mut rig, "retained control fields");
     assert_eq!(bus.sent(), []);
 }
 
