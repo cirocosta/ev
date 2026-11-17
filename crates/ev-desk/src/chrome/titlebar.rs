@@ -15,6 +15,7 @@
 //!
 //! There is no line under the strip at rest: a hairline shows only while
 //! content sits under it ([`Facts::edge`]).
+//! Clipped tabs fade into the strip's ground at the scroller's edges.
 //!
 //! The strip only reports what the user did ([`TabAction`]); the
 //! application decides what it means.
@@ -22,8 +23,11 @@
 use std::hash::{Hash, Hasher};
 
 use ev_draw::color::Paint;
+use ev_draw::frame::Slot;
+use ev_draw::geom::{Point, Rect};
+use ev_draw::instance::Instance;
 use ev_draw::text::{ShapedGlyph, Shaper, StyleRun};
-use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 use rustc_hash::{FxHashMap, FxHasher};
 
 use super::controls::{IconButton, icon_button};
@@ -254,6 +258,13 @@ fn one_of<'a>(
     }
 }
 
+/// The occupied span of one strip, resolved after layout for the edge fades.
+pub struct StripSpan {
+    viewport: Id,
+    first: Id,
+    last: Id,
+}
+
 /// Declares the pane's ordered tabs and the view menu's button.
 #[allow(clippy::too_many_arguments)] // the pieces of one frame
 #[allow(clippy::too_many_lines)] // one declaration of the strip
@@ -268,7 +279,7 @@ pub fn strip(
     marks: &mut Vec<Mark>,
     clips: &mut Vec<(usize, usize, Id)>,
     out: &mut Vec<TabAction>,
-) {
+) -> Option<StripSpan> {
     let t = ui.theme();
     let (background, border) = (t.background, t.border);
     let bar = Style::row()
@@ -288,6 +299,7 @@ pub fn strip(
     // what is selected: a page covers a conversation and its views
     let selected = (!facts.covered).then(|| pane.selected()).flatten();
     let count = pane.tabs().len();
+    let mut span = None;
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
         if facts.leading > 0.0 && !facts.sidebar_open {
             ui.spacer(Sizing::Fixed(facts.leading), Sizing::Fixed(1.0));
@@ -317,12 +329,21 @@ pub fn strip(
         reveal(ui, (selected, count, plan.share, facts.focused), lies);
         let (first, scroll) = (marks.len(), ui.scoped(Id::new("tabs")));
         ui.scroll(Id::new("tabs"), &row, |ui| {
+            let mut ends = None;
             for entry in pane.tabs().iter().copied() {
                 let Some(one) = one_of(tabs, views, entry, selected) else {
                     continue;
                 };
+                ends.get_or_insert((one.id, one.id)).1 = one.id;
                 let width = plan.width(natural(widths, shaper, styles, &one), one.selected);
                 one_tab(ui, styles, marks, out, &one, width, facts.focused);
+            }
+            if let Some((first, last)) = ends {
+                span = Some(StripSpan {
+                    viewport: scroll,
+                    first: ui.scoped(first),
+                    last: ui.scoped(last),
+                });
             }
         });
         // icons of tabs scrolled out are not drawn: the toolkit does not
@@ -362,6 +383,45 @@ pub fn strip(
             .size(Sizing::Fixed(width), Sizing::Fixed(1.0))
             .fill(border);
         ui.floating(Id::new("strip-edge"), at, &line, |_| {});
+    }
+    span
+}
+
+/// Fades each edge where actual tab content continues past the clip.
+pub(crate) fn paint_fades(cx: &mut PaintCx, spans: &[StripSpan]) {
+    for span in spans {
+        let (Some(view), Some(first), Some(last)) = (
+            cx.rect(span.viewport),
+            cx.rect(span.first),
+            cx.rect(span.last),
+        ) else {
+            continue;
+        };
+        let clip = view.intersect(cx.clip(span.viewport).unwrap_or_default());
+        let left = first.x < clip.x;
+        let right = last.max().x > clip.max().x;
+        // even with both edges clipped, leave the center clear in a narrow pane
+        let blur = space::S8.min(clip.w / 4.0);
+        if clip.is_empty() || blur < 1.0 || !(left || right) {
+            continue;
+        }
+
+        // a straight soft shadow is solid half its blur inside its edge
+        // and clear one blur outside; keep its other edges out of the clip
+        let y = clip.y - blur;
+        let h = clip.h + 2.0 * blur;
+        let w = 1.5 * blur;
+        let fill = Paint::indexed(role::BG);
+        let frame = cx.frame();
+        let slot = frame.slot(Slot::new(Point::default(), clip, 1.0));
+        if left {
+            let rect = Rect::new(clip.x - blur, y, w, h);
+            frame.over(Instance::shadow(rect, fill, 0.0, blur), slot);
+        }
+        if right {
+            let rect = Rect::new(clip.max().x - blur / 2.0, y, w, h);
+            frame.over(Instance::shadow(rect, fill, 0.0, blur), slot);
+        }
     }
 }
 
