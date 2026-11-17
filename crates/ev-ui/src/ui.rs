@@ -42,6 +42,22 @@ pub struct Ui<'f> {
 }
 
 impl Ui<'_> {
+    /// Whether this subtree intersects the application's presented viewport.
+    /// This is a presentation hint, not input or lifecycle suppression.
+    pub fn presentation_visible(&self) -> bool {
+        self.core.presentation_visible
+    }
+
+    /// Declares a retained offscreen subtree without presentation-only work.
+    /// Input, native text ownership and application frame requests remain live.
+    /// A hidden enclosing scope stays hidden through nested visible scopes.
+    pub fn with_presentation_visible(&mut self, visible: bool, children: impl FnOnce(&mut Ui)) {
+        let saved = self.core.presentation_visible;
+        self.core.presentation_visible &= visible;
+        children(self);
+        self.core.presentation_visible = saved;
+    }
+
     /// Whether this declaration may issue programmatic focus requests.
     pub fn focus_requests_allowed(&self) -> bool {
         !self.core.focus_requests_suppressed

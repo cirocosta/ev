@@ -37,6 +37,9 @@ impl Editor {
     /// Builds what is missing for the lines in view and draws them. Call
     /// it from `App::paint`.
     pub fn paint(&mut self, cx: &mut PaintCx) {
+        if !self.presentation_visible {
+            return;
+        }
         let Some(rect) = cx.rect(self.full) else {
             return;
         };

@@ -76,6 +76,7 @@ pub(crate) struct Core {
     pub input: Input,
     pub input_suppressed: bool,
     pub focus_requests_suppressed: bool,
+    pub presentation_visible: bool,
     pub press_epoch: u64,
     pub theme: Theme,
     open: Vec<Open>,
@@ -145,6 +146,7 @@ impl Core {
             input: Input::default(),
             input_suppressed: false,
             focus_requests_suppressed: false,
+            presentation_visible: true,
             press_epoch: 0,
             theme,
             open: Vec::new(),
@@ -186,6 +188,7 @@ impl Core {
         self.chain.clear();
         self.chain_start = 0;
         self.focus_requests_suppressed = false;
+        self.presentation_visible = true;
         self.scope = ROOT;
         self.texts.begin();
         self.states.begin();
@@ -399,6 +402,7 @@ impl Core {
                 r.id == id
                     && r.key == key
                     && r.in_float == in_float
+                    && r.presentation_visible == self.presentation_visible
                     && r.window.map(f32::to_bits) == window.map(f32::to_bits)
                     && r.scale.to_bits() == scale.to_bits()
             })
@@ -526,26 +530,6 @@ impl Core {
                 });
             }
         }
-        if let Some(claim) = prev.text_claim
-            && Some(claim.owner) == self.inter.focus
-            && prev
-                .find(claim.viewport)
-                .is_some_and(|at| (ps..pe).contains(&at))
-            && self.table.text_claim.is_none()
-        {
-            self.table.text_claim = Some(claim);
-            self.text_input_keep = Some(claim.owner);
-            self.secret_focus |= claim.secret;
-            if claim.wants_tabs {
-                self.inter.tabs_in = Some(claim.owner);
-            }
-            if !self.input_suppressed
-                && let (_, Some(next)) = claim.blink(self.input.time)
-                && self.wake_at.is_none_or(|(at, _)| next < at)
-            {
-                self.wake_at = Some((next, std::panic::Location::caller()));
-            }
-        }
         for overlay in &prev.flow_overlays {
             if !prev
                 .find(overlay.viewport)
@@ -557,7 +541,10 @@ impl Core {
                 &prev.flow_overlay_rects[overlay.rects.start as usize..overlay.rects.end as usize];
             let mut copied = overlay.clone();
             if let Some(claim) = prev.text_claim.filter(|c| c.viewport == overlay.viewport) {
-                copied.caret = if !self.input_suppressed && Some(claim.owner) == self.inter.focus {
+                copied.caret = if !self.input_suppressed
+                    && self.presentation_visible
+                    && Some(claim.owner) == self.inter.focus
+                {
                     claim.blink(self.input.time).0
                 } else {
                     None
@@ -574,6 +561,7 @@ impl Core {
                 from..u32::try_from(self.table.flow_overlay_rects.len()).expect("overlay index");
             self.table.flow_overlays.push(copied);
         }
+        self.copy_text_claim(ps..pe);
         let claims = self.retain_copied_state(rec);
         self.nodes_cached += u32::try_from(pe - ps).unwrap_or(0);
         self.table.cached.push(CachedRec {
@@ -585,6 +573,31 @@ impl Core {
             claims,
             ..rec
         });
+    }
+
+    fn copy_text_claim(&mut self, range: std::ops::Range<usize>) {
+        let prev = &self.prev;
+        if let Some(claim) = prev.text_claim
+            && Some(claim.owner) == self.inter.focus
+            && prev
+                .find(claim.viewport)
+                .is_some_and(|at| range.contains(&at))
+            && self.table.text_claim.is_none()
+        {
+            self.table.text_claim = Some(claim);
+            self.text_input_keep = Some(claim.owner);
+            self.secret_focus |= claim.secret;
+            if claim.wants_tabs {
+                self.inter.tabs_in = Some(claim.owner);
+            }
+            if !self.input_suppressed
+                && self.presentation_visible
+                && let (_, Some(next)) = claim.blink(self.input.time)
+                && self.wake_at.is_none_or(|(at, _)| next < at)
+            {
+                self.wake_at = Some((next, std::panic::Location::caller()));
+            }
+        }
     }
 
     fn retain_copied_state(&mut self, rec: CachedRec) -> (u32, u32) {
@@ -629,6 +642,7 @@ impl Core {
             window: [self.input.size.w, self.input.size.h],
             scale: self.input.scale.0,
             in_float: self.table.has(parent, flag::IN_FLOAT),
+            presentation_visible: self.presentation_visible,
             copied: false,
             from: NONE,
             exact: [0.0; 2],

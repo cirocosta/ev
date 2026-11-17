@@ -13,6 +13,7 @@ use crate::node::{NONE, Table, flag};
 use crate::{Id, Response, Role, Style, Ui};
 
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // independent properties of the text owner
 pub(crate) struct TextClaim {
     pub owner: Id,
     pub viewport: Id,
@@ -21,11 +22,12 @@ pub(crate) struct TextClaim {
     pub collapsed: bool,
     pub epoch: Time,
     pub wants_tabs: bool,
+    pub presentation_visible: bool,
 }
 
 impl TextClaim {
     pub fn blink(&self, now: Time) -> (Option<Rect>, Option<Time>) {
-        if !self.collapsed {
+        if !self.collapsed || !self.presentation_visible {
             return (None, None);
         }
         let n = now.since(self.epoch).as_nanos() / crate::text_field::BLINK.as_nanos();

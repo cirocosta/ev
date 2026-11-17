@@ -564,6 +564,8 @@ pub(crate) struct CachedRec {
     pub scale: f32,
     /// Whether the parent was inside a float.
     pub in_float: bool,
+    /// Whether the declaring scope was presented.
+    pub presentation_visible: bool,
     /// Copied from the frame on screen rather than declared.
     pub copied: bool,
     /// Where the range started in that frame.
