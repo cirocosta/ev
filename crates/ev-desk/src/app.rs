@@ -25,7 +25,7 @@ use ev_ui::surface::Anchor;
 use ev_ui::{App, Capture, Context, EventCx, Id, PaintCx, Theme, Ui};
 
 use crate::chrome::side::{self, Choice, Filters};
-use crate::chrome::titlebar::TabAction;
+use crate::chrome::titlebar::{StripSpan, TabAction};
 use crate::chrome::toolbar::Act;
 use crate::cli::Launch;
 use crate::feed::FeedTab;
@@ -226,6 +226,7 @@ pub struct Desk {
     /// Where the Details tab's marks start and what clips them.
     /// Ranges of `marks` and the node each is clipped to.
     pub(crate) mark_clips: Vec<(usize, usize, Id)>,
+    pub(crate) strip_spans: Vec<StripSpan>,
     /// The same for the sidebar's edge.
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     /// The search, machine and project filters of the sidebar.
@@ -580,6 +581,7 @@ impl Desk {
             sidebar_width: restored.sidebar_width,
             details: rustc_hash::FxHashMap::default(),
             mark_clips: Vec::with_capacity(4),
+            strip_spans: Vec::with_capacity(4),
             details_saves: Vec::new(),
             goal_sent: Vec::new(),
             plans: std::collections::HashMap::new(),

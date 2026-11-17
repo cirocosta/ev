@@ -115,6 +115,7 @@ impl Desk {
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
         self.marks.clear();
         self.mark_clips.clear();
+        self.strip_spans.clear();
         self.float_marks.clear();
         self.draft_frames += 1;
         let column = Style::column().grow();
@@ -475,7 +476,7 @@ impl Desk {
         };
         let shaper = std::sync::Arc::clone(&self.cx.shaper);
         let pane = self.panes.pane(id).expect("declared pane");
-        tabs::strip(
+        let span = tabs::strip(
             ui,
             &self.styles,
             (&*shaper, &mut self.strip_widths),
@@ -487,6 +488,7 @@ impl Desk {
             &mut self.mark_clips,
             &mut self.actions,
         );
+        self.strip_spans.extend(span);
     }
 
     fn declare_view_menu(&mut self, ui: &mut Ui) {
@@ -806,6 +808,7 @@ impl Desk {
         }
         self.paint_archives(cx);
         self.paint_marks(cx);
+        tabs::paint_fades(cx, &self.strip_spans);
         if !self.covered() {
             for at in 0..self.panes.panes().len() {
                 let Some(resource) = self.panes.panes()[at].selected() else {

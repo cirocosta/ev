@@ -5,6 +5,8 @@
 use crate::common;
 
 use common::{Rig, calm, key_of};
+use ev_desk::theme::role;
+use ev_draw::color::Paint;
 use ev_host::{Event, Scroll, ScrollUnit};
 use ev_ui::Role;
 
@@ -53,11 +55,39 @@ fn close_icons(rig: &Rig, close: ev_ui::Id) -> Vec<(ev_draw::geom::Rect, [f32; 4
         .collect()
 }
 
+fn assert_fades(rig: &Rig, clip: [f32; 4], (left, right): (bool, bool)) {
+    let mut fades = (false, false);
+    for (instance, slot) in rig.script.handler().presenter().0.resolved() {
+        let blur = instance.blur();
+        if blur <= 0.0 || instance.fill_paint() != Paint::indexed(role::BG) {
+            continue;
+        }
+        assert_eq!(slot.clip, clip, "a fade is clipped like a tab glyph");
+        let rect = instance.rect();
+        assert!(rect.y < clip[1] && rect.y + rect.h > clip[1] + clip[3]);
+        if rect.x < clip[0] {
+            assert!(!fades.0, "only one fade per edge");
+            assert!((rect.x + rect.w - clip[0] - blur / 2.0).abs() < 0.1);
+            fades.0 = true;
+        } else {
+            assert!(!fades.1, "only one fade per edge");
+            assert!((clip[0] + clip[2] - rect.x - blur / 2.0).abs() < 0.1);
+            fades.1 = true;
+        }
+    }
+    assert_eq!(fades, (left, right), "soft strip edges");
+}
+
 #[test]
 fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
-    for n in 0..12 {
+    let key = key_of(&rig, 0);
+    rig.desk().open_session(&key);
+    rig.nudge();
+    rig.pump();
+    assert_fades(&rig, [0.0; 4], (false, false));
+    for n in 1..12 {
         let key = key_of(&rig, n);
         rig.desk().open_session(&key);
     }
@@ -100,6 +130,7 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
         );
     }
     let (icon, clip) = icons[0];
+    assert_fades(&rig, clip, (true, false));
     let shift = clip[0] + clip[2] - icon.x - icon.w / 2.0 + 2.0;
     rig.send(Event::Scroll(
         Scroll::new((shift, 0.0), ScrollUnit::Pixels).with_position((column + 100.0, 18.0)),
@@ -120,6 +151,7 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
         close_icons(&rig, close).is_empty(),
         "fully clipped icons emit no glyph slot"
     );
+    assert_fades(&rig, clip, (true, true));
 
     // the wheel brings the first tab back into the column
     for _ in 0..4 {
@@ -130,4 +162,5 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     }
     let first = tabs(&rig)[0].0;
     assert!(first >= column, "the first tab is back in view at {first}");
+    assert_fades(&rig, clip, (false, true));
 }
