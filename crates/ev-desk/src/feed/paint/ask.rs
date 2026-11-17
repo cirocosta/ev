@@ -256,18 +256,18 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     if let Some(note) = c.row.note() {
         let needed: f32 = note
             .lines()
-            .map(|line| c.width(line, st.faint) + crate::theme::space::S4 + crate::theme::space::S8)
+            .map(|line| c.width(line, st.small) + crate::theme::space::S4 + crate::theme::space::S8)
             .sum();
         if at + needed <= x + w {
             for line in note.lines() {
                 at += crate::theme::space::S4;
-                at += c.label(line, st.faint, at, y + (BUTTON - LABEL) / 2.0)
+                at += c.label(line, st.small, at, y + (BUTTON - LABEL) / 2.0)
                     + crate::theme::space::S8;
             }
         } else {
             let mut bottom = y + BUTTON + STEP;
             for line in note.lines() {
-                bottom += c.put(line, st.faint, Point::new(first, bottom), Some(w - INDENT));
+                bottom += c.put(line, st.small, Point::new(first, bottom), Some(w - INDENT));
             }
             return bottom;
         }
@@ -280,7 +280,7 @@ fn answer_line(c: &mut Canvas, query: &QueryRow, x: f32, mut y: f32, w: f32) -> 
     y += crate::theme::space::S8;
     y += c.put(query.question.trim(), st.muted, Point::new(x, y), Some(w));
     let (answer, style) = if query.answer.is_empty() {
-        ("No answer", st.faint)
+        ("No answer", st.small)
     } else {
         (query.answer.as_ref(), st.body)
     };
@@ -322,14 +322,14 @@ fn question_header(c: &mut Canvas, q: &QuestionRow, state: &str, pending: bool) 
         c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
     }
     let first = x + INDENT;
-    let used = c.label(&asked_count(q), st.faint, first, 0.0);
+    let used = c.label(&asked_count(q), st.small, first, 0.0);
     if state.is_empty() {
         return LINE;
     }
-    let style = if pending {
+    let style = if pending && c.row.can_answer() {
         tint(st.small, slots::LINK)
     } else {
-        st.faint
+        st.small
     };
     let at = first + used + crate::theme::space::S8;
     if at + c.width(state, style) <= x + w {

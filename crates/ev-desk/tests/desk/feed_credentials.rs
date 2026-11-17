@@ -4,6 +4,7 @@ use crate::common::Rig;
 use crate::common::events::Journal;
 use crate::common::screen::{hit_point, painted, rows_where};
 use ev_desk::feed::hit::Hit;
+use ev_desk::theme::role;
 use ev_live::RowBody;
 use serde_json::json;
 
@@ -41,6 +42,7 @@ fn missing_credentials_wrap_the_full_recovery_block_for_a_prompt_and_compaction(
             let id = rows_where(&mut rig, |b| matches!(b, RowBody::TurnEnd(_)))[0].1;
             let row = painted(&mut rig, id);
             let advice = row.text("Nothing was sent.").expect("recovery guidance");
+            assert_eq!(advice.ink, Some(role::TEXT_2));
             assert_eq!(
                 advice.text,
                 "Nothing was sent. Save a key for the connection, then try again; this conversation is kept."

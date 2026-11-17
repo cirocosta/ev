@@ -5,9 +5,7 @@
 //! when the turn did not finish normally, and a rule. Folded, the rule
 //! gives way to the first line of the prompt. A click anywhere on the
 //! header toggles the fold, except on "Prompt" at its right, which opens
-//! the instructions and the prompt the model received. The snapshot holds
-//! the first line of the prompt and no instructions, so the control is
-//! drawn dim and does nothing until the model carries them. The end is a
+//! the instructions and the prompt the model received. The end is a
 //! quiet line: "Worked for 2m 5s", the tokens and the cost, then the error
 //! of a failed turn in the failure color, cut to the line as the old
 //! viewer cuts it; for a connection without an API key, a button to its
@@ -51,7 +49,7 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     // from the right: "Prompt", then the state; what is left is the
     // rule's, or the folded prompt's
     let mut right = c.right();
-    right -= c.label_right("Prompt", st.faint, right, text) + GAP;
+    right -= c.label_right("Prompt", st.small, right, text) + GAP;
     let prompt_edge = right;
     let state = match head.state {
         TurnState::Running => Some(("running", slot::TEXT_DIM)),
@@ -96,7 +94,7 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     // recovery guidance wraps in full, with its action below it
     // (`144c5067:crates/ev-view/src/session/credentials.rs:30-64`).
     if let Some(connection) = &end.missing_key {
-        let label = lined(st.faint, LABEL);
+        let label = lined(st.small, LABEL);
         let heading = format!("No API key for connection {connection}");
         let mut y = c.put(
             &heading,
