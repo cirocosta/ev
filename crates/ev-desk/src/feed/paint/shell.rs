@@ -36,7 +36,7 @@ pub fn originals(c: &mut Canvas, head: &OriginalsHead) -> f32 {
     if head.hidden > 0 {
         let _ = write!(meta, " \u{b7} {} older not shown", head.hidden);
     }
-    c.label(&meta, st.faint, at, TOP);
+    c.label(&meta, st.small, at, TOP);
     c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEIGHT + 4.0), Hit::Fold);
     HEIGHT
 }

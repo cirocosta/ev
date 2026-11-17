@@ -104,12 +104,12 @@ fn the_verb_follows_the_outcome_and_a_skipped_call_says_why() {
     assert_eq!(verb(1).text, "Attempted to edit", "{}", lines[1].line());
     assert_eq!(verb(2).text, "Skipped editing", "{}", lines[2].line());
     assert!(lines[0].has("./src/a.rs"), "the hint: {}", lines[0].line());
-    // a failure says why in the failure color; the skip says why quietly
+    // a failure says why in the failure color; a skip uses secondary text
     let failed = lines[1].text("no such file").expect("the reason");
     assert_eq!(failed.ink, Some(ev_desk::theme::slots::FAILED));
     assert_eq!(verb(1).ink, Some(ev_desk::theme::slots::FAILED));
     let skipped = lines[2].text("skipped for new input").expect("the reason");
-    assert_eq!(skipped.ink, Some(ev_desk::theme::slots::FAINT));
+    assert_eq!(skipped.ink, Some(slot::TEXT_DIM));
     // the verb is in the group title's ink, the hint in its tally's
     let head = group_head(&mut rig);
     assert_eq!(verb(0).ink, head.texts[0].ink, "verb and group title");
@@ -200,6 +200,7 @@ fn an_expanded_result_stops_at_20000_bytes_and_says_how_many_remain() {
             laid += block.text.len();
         }
         if let Some(t) = row.text("more characters") {
+            assert_eq!(t.ink, Some(slot::TEXT_DIM));
             note = Some(t.text.clone());
         }
     }

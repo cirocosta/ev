@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 
 use ev_draw::geom::{Point, Rect};
-use ev_draw::text::{StyleRun, TextStyle};
+use ev_draw::text::StyleRun;
 use ev_live::row::{
     CaseStatus, DiffChunk, DiffKind, OutputChunk, OutputKind, TestCaseRow, TestFileRow, TestsHead,
 };
@@ -107,21 +107,16 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     } else {
         None
     };
-    let style = super::lined(tint(st.mono, slot::TEXT_DIM), CODE_LINE);
+    let style = super::lined(st.mono_dim, CODE_LINE);
     let origin = Point::new(x, 0.0);
     let room = w.max(40.0);
     let text_h = if chunk.kind == OutputKind::Omitted {
-        c.put(
-            "Earlier output omitted",
-            lined_faint(&st),
-            origin,
-            Some(room),
-        )
+        c.put("Earlier output omitted", style, origin, Some(room))
     } else if chunk.kind == OutputKind::Truncated {
         let mut count = String::new();
         thousands(chunk.remaining, &mut count);
         let line = format!("\u{2026} {count} more characters not shown");
-        c.put(&line, lined_faint(&st), origin, Some(room))
+        c.put(&line, style, origin, Some(room))
     } else {
         let text = chunk.text();
         match c.row.found() {
@@ -143,11 +138,6 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
         height = y + FOOTER;
     }
     height
-}
-
-/// Faint monospace for the notes of a result.
-fn lined_faint(st: &crate::theme::Styles) -> TextStyle {
-    super::lined(tint(st.mono, slots::FAINT), CODE_LINE)
 }
 
 /// A footer line of a block: the chevron icon in the gutter, the words
@@ -245,7 +235,7 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
 
     // the texts of the lines, one shaping each, on 20 point lines
     let mono = super::lined(tint(st.mono, slots::CODE_TEXT), DIFF_LINE);
-    let dim = super::lined(tint(st.mono, slots::FAINT), DIFF_LINE);
+    let hunk = super::lined(st.mono_dim, DIFF_LINE);
     let add = super::lined(tint(st.mono, slots::RUNNING), DIFF_LINE);
     let del = super::lined(tint(st.mono, slots::FAILED), DIFF_LINE);
     let faint = super::lined(tint(st.mono, slots::FAINT), DIFF_LINE);
@@ -274,7 +264,7 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
         code_runs.push(StyleRun {
             len: u32::try_from(code.len() - before).unwrap_or(u32::MAX),
             style: if line.kind == DiffKind::Hunk {
-                dim
+                hunk
             } else {
                 mono
             },
@@ -282,7 +272,7 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
         let (sign, sign_style) = match line.kind {
             DiffKind::Added => ("+", add),
             DiffKind::Removed => ("-", del),
-            _ => (" ", dim),
+            _ => (" ", faint),
         };
         let before = marks.len();
         marks.push_str(sign);
@@ -387,7 +377,7 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
             fmt::count(chunk.omitted, "line", "lines")
         );
         y += FOOTER_GAP;
-        c.label(&text, tint(st.faint, slots::FAINT), text_x, y);
+        c.label(&text, st.small, text_x, y);
         y += FOOTER;
     }
     if let Some(words) = footer {
@@ -435,7 +425,7 @@ pub fn tests(c: &mut Canvas, head: &TestsHead) -> f32 {
     let used = c.label(&head.label, tint(st.small, color), at, 0.0);
     if !head.runner.is_empty() {
         let runner = format!("({})", head.runner);
-        c.label(&runner, st.faint, at + used + 8.0, 0.0);
+        c.label(&runner, st.small, at + used + 8.0, 0.0);
     }
     if foldable {
         c.hit(
@@ -457,10 +447,10 @@ pub fn test_file(c: &mut Canvas, file: &TestFileRow) -> f32 {
     let color = if file.failed {
         slots::FAILED
     } else {
-        slots::FAINT
+        slot::TEXT_DIM
     };
     let summary_w = c.label_right(&file.summary, tint(st.small, color), right, 0.0);
-    let name_style = if file.is_path { st.mono_dim } else { st.faint };
+    let name_style = if file.is_path { st.mono_dim } else { st.small };
     let room = right - x - summary_w - 16.0;
     let name = c.fit(&file.name, name_style, room);
     c.label(&name, name_style, x, 0.0);
