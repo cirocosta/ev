@@ -13,6 +13,7 @@ use crate::app::Desk;
 use crate::feed::{FeedTab, Restore};
 use crate::instance::Request;
 use crate::keys::Action;
+use crate::pane_ops::Origin;
 use crate::wiring::Mail;
 
 /// How long a second launch's id is waited for, listed or not.
@@ -20,8 +21,10 @@ const PENDING_FOR: Duration = Duration::from_secs(120);
 /// The least time between two searches of the directory for such an id.
 const SCAN_EVERY: Duration = Duration::from_secs(1);
 
-/// A session a second launch named that no machine lists yet.
+/// A session a launch or a captured child link waits for.
 pub(crate) struct Pending {
+    pub(crate) ticket: u64,
+    pub(crate) origin: Option<Origin>,
     pub(crate) id: String,
     pub(crate) exact: bool,
     /// The only machine that may list it: a link names one, a second
@@ -49,7 +52,7 @@ fn names((id, exact, machine): &Want, key: &SessionKey) -> bool {
 }
 
 /// The sessions the directory lists for the ids: the first match of each.
-pub(crate) fn find(snap: &DirectorySnap, wants: &[Want]) -> Vec<SessionKey> {
+pub(crate) fn find(snap: &DirectorySnap, wants: &[Want]) -> Vec<Option<SessionKey>> {
     let mut found: Vec<Option<SessionKey>> = vec![None; wants.len()];
     for summary in &snap.rows {
         for (want, slot) in wants.iter().zip(&mut found) {
@@ -61,7 +64,7 @@ pub(crate) fn find(snap: &DirectorySnap, wants: &[Want]) -> Vec<SessionKey> {
             break;
         }
     }
-    found.into_iter().flatten().collect()
+    found
 }
 
 /// What the window says when a live terminal stops a conversation from
@@ -130,8 +133,16 @@ impl Desk {
 
     /// Opens the session in a tab, or shows its tab.
     pub fn open_session(&mut self, key: &SessionKey) {
+        self.open_session_in((self.panes.command(), self.command_resource()), key);
+    }
+
+    pub(crate) fn open_session_in(&mut self, origin: Origin, key: &SessionKey) {
+        if !self.origin_live(origin) {
+            return;
+        }
         self.reveal(key);
-        self.open_tab(key);
+        let resource = self.ensure_tab(key);
+        self.panes.open(origin.0, resource);
         #[cfg(feature = "probe")]
         mark(ev_live::trace::Hop::OpenTab, &key.id);
         self.set_settings_open(false);
@@ -139,6 +150,22 @@ impl Desk {
         self.close_archives();
         self.tabs_changed();
         self.focus_selected();
+    }
+
+    /// A completed link can update its original pane without taking a newer
+    /// command pane's keyboard or relocating a resource opened in the meantime.
+    fn open_deferred_child(&mut self, origin: Origin, key: &SessionKey) {
+        if !self.origin_live(origin) || self.tabs.find(key).is_some() {
+            return;
+        }
+        if self.panes.command() == origin.0 && !self.covered() {
+            self.open_session_in(origin, key);
+        } else {
+            let resource = self.ensure_tab(key);
+            self.panes.insert_after(origin.0, resource, origin.1);
+            self.panes.select_in(origin.0, resource);
+            self.tabs_changed();
+        }
     }
 
     /// Makes the sidebar list the session being opened: it clears only the
@@ -634,15 +661,24 @@ impl Desk {
 
     /// Waits for a machine to list the session `id` names.
     pub(crate) fn want(&mut self, id: &str, exact: bool) {
-        self.want_on(None, id, exact);
+        self.want_on(None, id, exact, None);
     }
 
     /// [`Desk::want`] on one machine only, when `machine` is given.
-    pub(crate) fn want_on(&mut self, machine: Option<&str>, id: &str, exact: bool) {
+    pub(crate) fn want_on(
+        &mut self,
+        machine: Option<&str>,
+        id: &str,
+        exact: bool,
+        origin: Option<Origin>,
+    ) {
         if id.is_empty() {
             return;
         }
+        self.pending_serial += 1;
         self.pending.push(Pending {
+            ticket: self.pending_serial,
+            origin,
             id: id.to_owned(),
             exact,
             machine: machine.map(str::to_owned),
@@ -738,27 +774,32 @@ impl Desk {
                 Mail::Archives(ticket, answer) => self.archives_answer(ticket, answer),
                 Mail::ArchivesStep(ticket, done) => self.archives_step(ticket, done),
                 Mail::Archived(key, report) => self.archived(&key, &report),
-                Mail::Found(keys) => {
-                    self.scanning = false;
-                    // what was found is no longer waited for: a wait that
-                    // outlived its session would open it again at every
-                    // change of the directory until it expired
-                    self.pending.retain(|p| {
-                        let want = (p.id.clone(), p.exact, p.machine.clone());
-                        !keys.iter().any(|key| names(&want, key))
-                    });
-                    for key in keys {
-                        #[cfg(feature = "probe")]
-                        mark(ev_live::trace::Hop::OpenMatched, &key.id);
-                        self.open_session(&key);
-                    }
-                }
+                Mail::Found(found) => self.found_sessions(found, ui.frame_time().now),
             }
         }
         if self.labels_mail_remaining == 0 && self.inbox.waiting() {
             self.cx.waker.wake();
         }
         self.arm_pending(ui);
+    }
+
+    fn found_sessions(&mut self, found: Vec<(u64, SessionKey)>, now: Time) {
+        self.scanning = false;
+        for (ticket, key) in found {
+            let Some(at) = self.pending.iter().position(|p| p.ticket == ticket) else {
+                continue;
+            };
+            let pending = self.pending.remove(at);
+            if pending.until <= now {
+                continue;
+            }
+            #[cfg(feature = "probe")]
+            mark(ev_live::trace::Hop::OpenMatched, &key.id);
+            match pending.origin {
+                None => self.open_session(&key),
+                Some(origin) => self.open_deferred_child(origin, &key),
+            }
+        }
     }
 
     /// Stamps new waits with their deadline, drops the expired, and starts
@@ -790,6 +831,7 @@ impl Desk {
         self.scan_gen = generation;
         self.scan_after = now + SCAN_EVERY;
         self.scanning = true;
+        let tickets: Vec<u64> = self.pending.iter().map(|p| p.ticket).collect();
         let wants: Vec<Want> = self
             .pending
             .iter()
@@ -804,7 +846,11 @@ impl Desk {
         let spawned = std::thread::Builder::new()
             .name("find-session".into())
             .spawn(move || {
-                let found = find(&slot.load(), &wants);
+                let found = tickets
+                    .into_iter()
+                    .zip(find(&slot.load(), &wants))
+                    .filter_map(|(ticket, key)| key.map(|key| (ticket, key)))
+                    .collect();
                 inbox.push(Mail::Found(found), &waker);
             });
         if spawned.is_err() {

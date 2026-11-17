@@ -813,3 +813,64 @@ fn a_catalog_that_arrives_while_held_does_not_move_the_rows() {
             .is_some_and(|r| &*r.summary.key.id == "c")
     });
 }
+
+#[test]
+fn pane_origins_sidebar_open_uses_the_captured_pane_and_rejects_a_closed_origin() {
+    for stale in [0, 1, 2] {
+        let (mut rig, _later) = rig(vec![listing(
+            "alpha",
+            vec![
+                summary("alpha", "new", SessionStatus::Idle, SEPTEMBER),
+                summary("alpha", "a", SessionStatus::Idle, JUNE),
+                summary("alpha", "b", SessionStatus::Idle, JUNE - 1000),
+            ],
+        )]);
+        let a = SessionKey::new("alpha", "a");
+        let b = SessionKey::new("alpha", "b");
+        let new = SessionKey::new("alpha", "new");
+        rig.desk().open_session(&a);
+        let origin = rig.desk().panes().command();
+        rig.desk().open_session_beside(origin, &b);
+        rig.nudge();
+        rig.desk().open_session(&a);
+        rig.nudge();
+        let y = common::side_rows::row_line_y(&rig, 0, 0);
+        right_click(&mut rig, 120.0, y);
+        assert!(rig.center_of("Open").is_some());
+        rig.key(
+            Key::char(']'),
+            Modifiers::ALT | Modifiers::META,
+            code::RIGHT_BRACKET,
+        );
+        assert_eq!(rig.desk().active_key(), Some(&b));
+        if stale == 1 {
+            let at = rig.desk().tabs().find(&a).unwrap();
+            rig.desk().close_tab(at);
+            rig.nudge();
+        } else if stale == 2 {
+            rig.desk().open_session(&a);
+            rig.desk()
+                .open_session(&SessionKey::new("alpha", "replacement"));
+            rig.desk().open_session(&b);
+            rig.nudge();
+        }
+        rig.click_label("Open");
+        let desk = rig.desk();
+        if stale != 0 {
+            assert!(desk.tabs().find(&new).is_none());
+            assert_eq!(desk.active_key(), Some(&b));
+        } else {
+            let serial = desk
+                .tabs()
+                .get(desk.tabs().find(&new).unwrap())
+                .unwrap()
+                .serial;
+            assert_eq!(
+                desk.panes()
+                    .placement(ev_desk::panes::Resource::Session(serial)),
+                Some(origin)
+            );
+            assert_eq!(desk.active_key(), Some(&new));
+        }
+    }
+}

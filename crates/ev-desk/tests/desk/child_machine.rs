@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{Rig, calm};
 use ev_desk::app::Setup;
+use ev_desk::feed::hit::Hit;
+use ev_desk::panes::Resource;
+use ev_host::{Key, Modifiers, code};
+use ev_live::RowBody;
 use ev_live::{
     Command, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, SessionStatus, Source,
     Summary,
@@ -33,17 +37,19 @@ fn summary(machine: &str, id: &str) -> Summary {
 /// `beta_listed` is set from the start.
 struct Machines {
     beta_listed: Arc<AtomicBool>,
+    journal: common::Fixture,
+    beta_id: String,
 }
 
 impl Source for Machines {
     fn follow(
         &self,
-        _session: SessionKey,
-        _after: u64,
+        session: SessionKey,
+        after: u64,
         cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
+        self.journal.follow(session, after, cancel, out)
     }
 
     fn watch(
@@ -52,6 +58,7 @@ impl Source for Machines {
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
         let beta = Arc::clone(&self.beta_listed);
+        let beta_id = self.beta_id.clone();
         Box::pin(async move {
             let _ = out
                 .send(DirectoryUpdate::Listing {
@@ -66,7 +73,7 @@ impl Source for Machines {
                     let _ = out
                         .send(DirectoryUpdate::Listing {
                             machine: "beta".into(),
-                            sessions: vec![summary("beta", "abc-real")],
+                            sessions: vec![summary("beta", &beta_id)],
                         })
                         .await;
                 }
@@ -88,9 +95,18 @@ impl Source for Machines {
 }
 
 fn rig(beta_listed: bool) -> (Rig, Arc<AtomicBool>) {
+    linked_rig(beta_listed, "abc-real")
+}
+
+fn linked_rig(beta_listed: bool, beta_id: &str) -> (Rig, Arc<AtomicBool>) {
     let flag = Arc::new(AtomicBool::new(beta_listed));
     let setup = Setup::new(Arc::new(Machines {
         beta_listed: Arc::clone(&flag),
+        beta_id: beta_id.to_owned(),
+        journal: common::Fixture::parse(
+            &include_str!("../../../ev-protocol/tests/fixtures/subagent.jsonl")
+                .replace("xps", "beta"),
+        ),
     }));
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 0,
@@ -151,4 +167,108 @@ fn a_child_listed_later_by_its_machine_opens_when_it_arrives() {
         Some(&SessionKey::new("beta", "abc-real"))
     );
     assert!(!rig.desk().wants("abc"), "nothing is waited for any more");
+}
+
+#[test]
+fn pane_origins_a_clicked_child_arriving_later_keeps_its_pane_and_the_new_keyboard_owner() {
+    for stale in [0, 1, 2, 3] {
+        let id = ev_protocol::child_id(
+            "207745e9cfc40af4edcafccf48e5cbf1",
+            "call_f399e5bb35ec43649ca870dcad117475",
+        );
+        let (mut rig, beta_listed) = linked_rig(false, &id);
+        let parent = SessionKey::new("alpha", "abc-other");
+        let peer = SessionKey::new("alpha", "peer");
+        let child = SessionKey::new("beta", &id);
+        rig.desk().open_session(&parent);
+        let origin = rig.desk().panes().command();
+        let parent_resource = rig.desk().panes().pane(origin).unwrap().selected().unwrap();
+        rig.desk().open_session_beside(origin, &peer);
+        rig.nudge();
+        rig.desk().open_child("beta", "not-listed");
+        rig.nudge();
+        rig.desk().open_session(&parent);
+        rig.settle("the parent's child link", |desk| {
+            let feed = desk.feed().unwrap();
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|row| matches!(&*row.body, RowBody::Child(_)))
+        });
+        let feed = rig.desk().feed().unwrap();
+        let row = feed
+            .snapshot()
+            .rows
+            .iter()
+            .find_map(|row| matches!(&*row.body, RowBody::Child(_)).then_some(row.id.0))
+            .unwrap();
+        common::screen::click_on(&mut rig, row, Hit::OpenChild);
+        assert!(rig.desk().wants(&id));
+        rig.key(
+            Key::char(']'),
+            Modifiers::ALT | Modifiers::META,
+            code::RIGHT_BRACKET,
+        );
+        assert_eq!(rig.desk().active_key(), Some(&peer));
+        rig.type_text("peer draft");
+        if stale == 1 {
+            let at = rig.desk().tabs().find(&parent).unwrap();
+            rig.desk().close_tab(at);
+            rig.nudge();
+        } else if stale == 2 {
+            rig.desk().open_session(&parent);
+            rig.desk()
+                .open_session(&SessionKey::new("alpha", "replacement"));
+            rig.desk().open_session(&peer);
+            rig.nudge();
+        }
+        if stale == 3 {
+            rig.desk().open_session(&child);
+            rig.desk().open_session(&peer);
+            rig.nudge();
+        }
+        beta_listed.store(true, Ordering::SeqCst);
+        rig.settle("beta's listing", |desk| desk.sidebar().len() == 2);
+        rig.script.advance(std::time::Duration::from_secs(2));
+        rig.settle("the captured lookup completes", |desk| !desk.wants(&id));
+        assert_eq!(
+            rig.desk().active_key(),
+            Some(&peer),
+            "a late link must not take the keyboard"
+        );
+        assert!(
+            rig.desk().wants("not-listed"),
+            "the unmatched request keeps its own ticket"
+        );
+        rig.type_text(" still typing");
+        let desk = rig.desk();
+        assert_eq!(
+            desk.feed().unwrap().composer.field.text(),
+            "peer draft still typing"
+        );
+        if stale == 1 || stale == 2 {
+            assert!(
+                desk.tabs().find(&child).is_none(),
+                "a closed or changed origin rejects its late result"
+            );
+        } else {
+            let tab = desk.tabs().get(desk.tabs().find(&child).unwrap()).unwrap();
+            let resource = Resource::Session(tab.serial);
+            let destination = if stale == 3 {
+                desk.panes().command()
+            } else {
+                origin
+            };
+            assert_eq!(desk.panes().placement(resource), Some(destination));
+            let selected = if stale == 3 {
+                parent_resource
+            } else {
+                resource
+            };
+            assert_eq!(
+                desk.panes().pane(origin).unwrap().selected(),
+                Some(selected)
+            );
+        }
+    }
 }
