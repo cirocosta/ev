@@ -21,6 +21,38 @@ fn tabs(rig: &Rig) -> Vec<(f32, f32)> {
     found
 }
 
+fn close_icons(rig: &Rig, close: ev_ui::Id) -> Vec<(ev_draw::geom::Rect, [f32; 4])> {
+    let geometry = rig.script.handler().geometry();
+    let buttons = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .filter(|node| node.id() == close)
+        .map(|node| node.rect())
+        .collect::<Vec<_>>();
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter_map(|(instance, slot)| {
+            let rect = ev_draw::geom::Rect::new(
+                instance.rect[0] + slot.offset[0],
+                instance.rect[1] + slot.offset[1],
+                instance.rect[2],
+                instance.rect[3],
+            );
+            (instance.glyph_slot().is_some()
+                && (instance.rect[2] - instance.rect[3]).abs() < 0.01
+                && buttons.iter().any(|button| {
+                    button.contains(ev_draw::geom::Point::new(
+                        rect.x + rect.w / 2.0,
+                        rect.y + rect.h / 2.0,
+                    ))
+                }))
+            .then_some((rect, slot.clip))
+        })
+        .collect()
+}
+
 #[test]
 fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     let mut rig = Rig::new(calm(), 0);
@@ -52,6 +84,42 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     let (x, w) = *shown.last().expect("a tab");
     assert!(x + w <= panel - 40.0, "the tab at {x}+{w} reaches the end");
     assert!(shown[0].0 < column, "the first tab is scrolled out");
+
+    let geometry = rig.script.handler().geometry();
+    let close = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|node| node.role() == Role::Button && node.label() == "Close Tab")
+        .expect("selected close")
+        .id();
+    let icons = close_icons(&rig, close);
+    assert_ne!(icons, [] as [(ev_draw::geom::Rect, [f32; 4]); 0]);
+    for (_, clip) in &icons {
+        assert!(
+            clip[2] > 0.0 && clip[0] >= column && clip[0] + clip[2] <= panel,
+            "a strip icon must use its actual clip: {clip:?}"
+        );
+    }
+    let (icon, clip) = icons[0];
+    let shift = clip[0] + clip[2] - icon.x - icon.w / 2.0 + 2.0;
+    rig.send(Event::Scroll(
+        Scroll::new((shift, 0.0), ScrollUnit::Pixels).with_position((column + 100.0, 18.0)),
+    ));
+    rig.pump();
+    let icons = close_icons(&rig, close);
+    assert_eq!(icons.len(), 1);
+    let (icon, clip) = icons[0];
+    assert!(
+        icon.x < clip[0] + clip[2] && icon.x + icon.w > clip[0] + clip[2],
+        "the close glyph straddles the real strip edge: {icon:?}, {clip:?}"
+    );
+    rig.send(Event::Scroll(
+        Scroll::new((40.0, 0.0), ScrollUnit::Pixels).with_position((column + 100.0, 18.0)),
+    ));
+    rig.pump();
+    assert!(
+        close_icons(&rig, close).is_empty(),
+        "fully clipped icons emit no glyph slot"
+    );
 
     // the wheel brings the first tab back into the column
     for _ in 0..4 {

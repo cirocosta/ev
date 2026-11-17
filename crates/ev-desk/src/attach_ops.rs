@@ -453,7 +453,7 @@ impl Desk {
     /// nodes the frame reserved, dimmed while a chip prepares or uploads.
     pub(crate) fn paint_chips_at(&mut self, cx: &mut ev_ui::PaintCx, tab_index: usize) {
         use ev_draw::frame::Slot;
-        use ev_draw::geom::{Point, Rect};
+        use ev_draw::geom::Point;
         use ev_draw::image::ImageDraw;
         if self.covered() {
             return;
@@ -465,12 +465,15 @@ impl Desk {
         if thumbs.is_empty() {
             return;
         }
-        let frame = cx.frame();
-        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
         for thumb in thumbs {
             let Some(rect) = cx.rect(thumb.node) else {
                 continue;
             };
+            let clip = rect.intersect(cx.clip(thumb.node).unwrap_or_default());
+            if clip.is_empty() {
+                continue;
+            }
+            let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
             let draw = ImageDraw::new(rect, icon_key(thumb.chip))
                 .radius(crate::chrome::chips::THUMB_RADIUS)
                 .opacity(if thumb.dim { 0.45 } else { 1.0 });

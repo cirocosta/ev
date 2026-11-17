@@ -331,36 +331,21 @@ impl Icons {
         slot_of(&self.atlas, icon, px)
     }
 
-    /// Draws the marks like [`Icons::paint`], but a mark inside a range of
-    /// `clips` (`from..to` of `marks`, and the node that bounds it) only
-    /// while its node's center is inside that node's rectangle: a
-    /// scrolled list's icons are not clipped by the toolkit.
+    /// Draws marks through their inherited clips and any explicit range clip.
     pub fn paint_clipped(
         &mut self,
         cx: &mut PaintCx,
         marks: &[Mark],
         clips: &[(usize, usize, Id)],
     ) {
-        let mut run = 0;
+        let mut last = None;
         for (at, mark) in marks.iter().enumerate() {
-            let Some(&(.., area)) = clips
+            let area = clips
                 .iter()
                 .find(|(from, to, _)| (*from..*to).contains(&at))
-            else {
-                continue;
-            };
-            // what lies before a clipped mark is not clipped
-            self.paint(cx, &marks[run..at]);
-            run = at + 1;
-            let (Some(area), Some(r)) = (cx.rect(area), cx.rect(mark.id)) else {
-                continue;
-            };
-            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            if x >= area.x && x <= area.x + area.w && y >= area.y && y <= area.y + area.h {
-                self.paint(cx, std::slice::from_ref(mark));
-            }
+                .map(|&(_, _, area)| area);
+            self.paint_mark(cx, mark, area, &mut last);
         }
-        self.paint(cx, &marks[run..]);
     }
 
     /// Draws `icon`, `size` points square, centered in `area`, in the
@@ -387,35 +372,56 @@ impl Icons {
         cx.frame().mid(instance, at);
     }
 
-    /// Draws the marks, each centered in its node, on whole device pixels.
+    /// Draws the marks, each centered in its full node, on whole device pixels.
     pub fn paint(&mut self, cx: &mut PaintCx, marks: &[Mark]) {
-        if marks.is_empty() {
+        let mut last = None;
+        for mark in marks {
+            self.paint_mark(cx, mark, None, &mut last);
+        }
+    }
+
+    fn paint_mark(
+        &mut self,
+        cx: &mut PaintCx,
+        mark: &Mark,
+        area: Option<Id>,
+        last: &mut Option<(Rect, ev_draw::frame::SlotId)>,
+    ) {
+        let Some(node) = cx.rect(mark.id) else { return };
+        let mut clip = cx.clip(mark.id).unwrap_or_default();
+        if let Some(area) = area {
+            let Some(rect) = cx.rect(area) else { return };
+            clip = clip
+                .intersect(rect)
+                .intersect(cx.clip(area).unwrap_or_default());
+        }
+        if clip.is_empty() {
             return;
         }
         let scale = cx.scale().0;
-        let slot = cx
-            .frame()
-            .slot(Slot::new(Point::default(), Rect::default(), 1.0));
-        for mark in marks {
-            let Some(node) = cx.rect(mark.id) else {
-                continue;
-            };
-            // the SVG rasterizer limits a raster to twice the icon's own
-            // size (24 points): that is far above any size used here
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let px = (mark.size * scale).round().max(1.0) as u32;
-            let glyph = self.slot(mark.icon, px);
-            #[allow(clippy::cast_precision_loss)] // a few dozen pixels
-            let side = px as f32 / scale;
-            let x = ((node.x + (node.w - side) / 2.0) * scale).round() / scale;
-            let y = ((node.y + (node.h - side) / 2.0) * scale).round() / scale;
-            let instance = Instance::glyph(
-                Rect::new(x, y, side, side),
-                glyph,
-                Paint::indexed(mark.slot),
-            );
-            cx.frame().mid(instance, slot);
+        // the SVG rasterizer limits a raster to twice the icon's own
+        // size (24 points): that is far above any size used here
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = (mark.size * scale).round().max(1.0) as u32;
+        #[allow(clippy::cast_precision_loss)] // a few dozen pixels
+        let side = px as f32 / scale;
+        let x = ((node.x + (node.w - side) / 2.0) * scale).round() / scale;
+        let y = ((node.y + (node.h - side) / 2.0) * scale).round() / scale;
+        let bounds = Rect::new(x, y, side, side);
+        if bounds.intersect(clip).is_empty() {
+            return;
         }
+        let glyph = self.slot(mark.icon, px);
+        let instance = Instance::glyph(bounds, glyph, Paint::indexed(mark.slot));
+        let slot = match *last {
+            Some((previous, slot)) if previous == clip => slot,
+            _ => {
+                let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
+                *last = Some((clip, slot));
+                slot
+            }
+        };
+        cx.frame().mid(instance, slot);
     }
 }
 

@@ -126,7 +126,15 @@ pub(crate) fn page(
     });
     // Cmd-F's bar floats over the preview's top, as over the feed
     if let (Some(area), Some(search)) = (area, preview.search()) {
-        let bar = crate::chrome::search::bar(ui, styles, search, float, area);
+        let bar = crate::chrome::search::bar(
+            ui,
+            styles,
+            search,
+            float,
+            area,
+            Id::new("md-preview-area"),
+            0.0,
+        );
         if bar.changed {
             preview.search_changed();
         }

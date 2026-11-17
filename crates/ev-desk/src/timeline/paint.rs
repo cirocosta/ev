@@ -50,6 +50,7 @@ pub fn fill(kind: Kind) -> Paint {
 /// What the chart maps through this frame.
 struct Map {
     rect: Rect,
+    clip: Rect,
     from: f64,
     scale: f64,
 }
@@ -71,11 +72,12 @@ pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
     ev_live::timeline::Axis::reset_lookup_comparisons();
     view.labels.set_scale(cx.scale().0);
     let Some(chart) = view.chart.and_then(|id| cx.rect(id)) else {
-        let size = cx.frame().size();
         let visible_header = view
             .range_text
-            .and_then(|id| cx.rect(id))
-            .map(|rect| rect.intersect(Rect::new(0.0, 0.0, size.w, size.h)))
+            .and_then(|id| {
+                cx.rect(id)
+                    .map(|rect| rect.intersect(cx.clip(id).unwrap_or_default()))
+            })
             .is_some_and(|rect| rect.w > 0.0 && rect.h > 0.0);
         if view.snapshot().ready && view.snapshot().spans == 0 && !view.stale() && visible_header {
             // the fresh empty Chart declares a header but needs no owned
@@ -89,6 +91,11 @@ pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
         }
         return;
     };
+    let visible = chart.intersect(view.chart.and_then(|id| cx.clip(id)).unwrap_or_default());
+    if visible.is_empty() {
+        view.labels.abort_paint();
+        return;
+    }
     view.chart_height = chart.h;
     view.scroll_by(0.0);
     let (from, to) = view.window();
@@ -96,10 +103,11 @@ pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
     view.labels.begin_paint();
     let map = Map {
         rect: chart,
+        clip: visible,
         from,
         scale: f64::from(chart.w.max(1.0)) / (to - from).max(f64::MIN_POSITIVE),
     };
-    let clip = cx.frame().slot(Slot::new(Point::default(), chart, 1.0));
+    let clip = cx.frame().slot(Slot::new(Point::default(), visible, 1.0));
     ticks(view, cx, &map);
     breaks(view, cx, &map);
     rows(view, cx, &map, clip);
@@ -134,7 +142,7 @@ fn rows(view: &mut TimelineView, cx: &mut PaintCx, map: &Map, clip: SlotId) {
             break;
         }
         let Some(row) = view.row_of_line(line) else {
-            heading(view, cx, Point::new(rect.x, y));
+            heading(view, cx, Point::new(rect.x, y), map.clip);
             continue;
         };
         let Some(spans) = snap.row(row) else { continue };
@@ -158,7 +166,7 @@ fn rows(view: &mut TimelineView, cx: &mut PaintCx, map: &Map, clip: SlotId) {
             if picked {
                 edge(cx, Rect::new(x0, y, x1 - x0, ROW), clip);
             }
-            label(view, cx, span, (x0, x1, y), rect);
+            label(view, cx, span, (x0, x1, y), map.clip);
         }
         #[cfg(feature = "probe")]
         view.count(|counts| {
@@ -235,15 +243,12 @@ fn label(
 }
 
 /// The Processes lane's heading, on the line before its rows.
-fn heading(view: &mut TimelineView, cx: &mut PaintCx, at: Point) {
-    let Some(chart) = view.chart.and_then(|id| cx.rect(id)) else {
-        return;
-    };
+fn heading(view: &mut TimelineView, cx: &mut PaintCx, at: Point, clip: Rect) {
     let Some(label) = view.labels.get(Look::Faint, "Processes") else {
         return;
     };
     let top = Point::new(at.x, at.y + (ROW - label.size.h) / 2.0);
-    let slot = cx.frame().slot(Slot::new(top, chart, 1.0));
+    let slot = cx.frame().slot(Slot::new(top, clip, 1.0));
     cx.frame().draw(&label.chunk, slot);
 }
 
@@ -292,7 +297,11 @@ fn ticks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
         map.rect.w,
         map.rect.y + map.rect.h - row.y,
     );
-    let lines = cx.frame().slot(Slot::new(Point::default(), full, 1.0));
+    let visible = full.intersect(view.axis_row.and_then(|id| cx.clip(id)).unwrap_or_default());
+    if visible.is_empty() {
+        return;
+    }
+    let lines = cx.frame().slot(Slot::new(Point::default(), visible, 1.0));
     let start = snap.start;
     let room = f64::from(TICK_ROOM) / map.scale;
     let mut position = from;
@@ -331,7 +340,7 @@ fn ticks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
             if left >= previous_right + space::S4 && label.size.h <= row.h {
                 previous_right = left + label.size.w;
                 let at = Point::new(left, row.y + (row.h - label.size.h) / 2.0);
-                let slot = cx.frame().slot(Slot::new(at, full, 1.0));
+                let slot = cx.frame().slot(Slot::new(at, visible, 1.0));
                 cx.frame().draw(&label.chunk, slot);
                 #[cfg(feature = "probe")]
                 let placed = Rect::new(at.x, at.y, label.size.w, label.size.h);
@@ -357,7 +366,11 @@ fn breaks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
         map.rect.w,
         map.rect.y + map.rect.h - row.y,
     );
-    let lines = cx.frame().slot(Slot::new(Point::default(), full, 1.0));
+    let visible = full.intersect(view.axis_row.and_then(|id| cx.clip(id)).unwrap_or_default());
+    if visible.is_empty() {
+        return;
+    }
+    let lines = cx.frame().slot(Slot::new(Point::default(), visible, 1.0));
     let mut gaps = Breaks::new(&snap.axis.breaks, (from, to), f64::from(map.rect.w));
     for gap in gaps.by_ref() {
         #[cfg(feature = "probe")]
@@ -383,7 +396,7 @@ fn breaks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
                 f32::midpoint(x0, x1) - label.size.w / 2.0,
                 row.y + (row.h - label.size.h) / 2.0,
             );
-            let slot = cx.frame().slot(Slot::new(at, full, 1.0));
+            let slot = cx.frame().slot(Slot::new(at, visible, 1.0));
             cx.frame().draw(&label.chunk, slot);
         }
         view.words = words;
@@ -426,6 +439,14 @@ fn range(view: &mut TimelineView, cx: &mut PaintCx) {
     let Some(rect) = view.range_text.and_then(|id| cx.rect(id)) else {
         return;
     };
+    let clip = rect.intersect(
+        view.range_text
+            .and_then(|id| cx.clip(id))
+            .unwrap_or_default(),
+    );
+    if clip.is_empty() {
+        return;
+    }
     let snap = std::sync::Arc::clone(view.snapshot());
     if snap.spans == 0 {
         return;
@@ -441,7 +462,7 @@ fn range(view: &mut TimelineView, cx: &mut PaintCx) {
     let words = std::mem::take(&mut view.words);
     if let Some(label) = view.labels.get(Look::Range, &words) {
         let at = Point::new(rect.x, rect.y + (rect.h - label.size.h) / 2.0);
-        let slot = cx.frame().slot(Slot::new(at, rect, 1.0));
+        let slot = cx.frame().slot(Slot::new(at, clip, 1.0));
         cx.frame().draw(&label.chunk, slot);
         #[cfg(feature = "probe")]
         view.labels.range_painted(&words);

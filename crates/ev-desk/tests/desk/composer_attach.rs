@@ -114,6 +114,26 @@ fn a_pasted_image_becomes_a_chip_that_uploads_and_is_ready() {
     assert_eq!(chips(&mut rig).len(), 1);
     assert_eq!(chips(&mut rig)[0].0, "Screenshot 1");
     settle_chips(&mut rig, "the image is ready", all_ready);
+    rig.nudge();
+    let images = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .filter_map(|draw| match draw {
+            ev_draw::render::Drawn::Image(image, slot, _) => Some((image, slot)),
+            ev_draw::render::Drawn::Instance(..) => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(images.len(), 1, "the composer presents its ready thumbnail");
+    let (image, slot) = images[0];
+    assert_eq!(
+        slot.clip,
+        [image.rect.x, image.rect.y, image.rect.w, image.rect.h],
+        "the thumbnail keeps its full geometry and a real scissor"
+    );
     // a small PNG goes as it is
     assert_eq!(
         bus.uploads(),
