@@ -8,6 +8,11 @@ use ev_edit::editor::EditorEvent;
 use ev_edit::testing::Rig;
 use ev_host::{Key, Modifiers};
 
+const CELL_WIDTH: f32 = 7.8;
+const FIRST_CELL_X: f32 = 12.0 + 3.0 * CELL_WIDTH + 12.0 + 10.0;
+const TOP_INSET: f32 = 8.0;
+const FIRST_ROW_MIDDLE: f32 = TOP_INSET + 10.0;
+
 fn rust_file(lines: usize) -> String {
     (0..lines)
         .map(|i| format!("fn f{i}(a: u32) -> u32 {{ a + {i} }} // line {i}\n"))
@@ -91,16 +96,13 @@ fn scrolling_builds_only_the_lines_that_come_into_view() {
 fn a_click_places_the_cursor_on_the_glyph() {
     let mut rig = Rig::new("a.txt", "hello world\nsecond line\n", 800.0, 400.0);
     rig.nudge();
-    // fixed metrics: 13 px text, a column is 7.8 px; text starts after the gutter
-    let cw = 7.8;
-    let gutter = 10.0 + 3.0 * cw + 12.0;
-    let x = gutter + 10.0 + 6.0 * cw + 1.0;
-    rig.click(x, 20.0 * 0.5);
+    let x = FIRST_CELL_X + 6.0 * CELL_WIDTH + 1.0;
+    rig.click(x, FIRST_ROW_MIDDLE);
     assert_eq!(rig.editor().document().cursor(), 6);
-    rig.click(x, 20.0 * 1.5);
+    rig.click(x, FIRST_ROW_MIDDLE + 20.0);
     assert_eq!(rig.editor().document().cursor(), 12 + 6);
     // a click left of the text is the line's start; below the text, the last line's end
-    rig.click(5.0, 10.0);
+    rig.click(5.0, FIRST_ROW_MIDDLE);
     assert_eq!(rig.editor().document().cursor(), 0);
     rig.click(x, 300.0);
     // the file's final newline is not a line: the last line's end is the end
@@ -116,14 +118,14 @@ fn a_drag_selects_and_double_click_selects_a_word() {
     use ev_host::PointerKind;
     let mut rig = Rig::new("a.txt", "hello world\n", 800.0, 400.0);
     rig.nudge();
-    let cw = 7.8;
-    let x0 = 10.0 + 3.0 * cw + 12.0 + 10.0;
-    rig.pointer(PointerKind::Down, x0 + 1.0, 10.0, 1);
-    rig.pointer(PointerKind::Moved, x0 + 4.0 * cw + 1.0, 10.0, 1);
-    rig.pointer(PointerKind::Up, x0 + 4.0 * cw + 1.0, 10.0, 1);
+    let x = FIRST_CELL_X + 4.0 * CELL_WIDTH + 1.0;
+    rig.pointer(PointerKind::Down, FIRST_CELL_X + 1.0, FIRST_ROW_MIDDLE, 1);
+    rig.pointer(PointerKind::Moved, x, FIRST_ROW_MIDDLE, 1);
+    rig.pointer(PointerKind::Up, x, FIRST_ROW_MIDDLE, 1);
     assert_eq!(rig.editor().document().selection_ranges(), vec![0..4]);
-    rig.pointer(PointerKind::Down, x0 + 7.0 * cw, 10.0, 2);
-    rig.pointer(PointerKind::Up, x0 + 7.0 * cw, 10.0, 2);
+    let x = FIRST_CELL_X + 7.0 * CELL_WIDTH;
+    rig.pointer(PointerKind::Down, x, FIRST_ROW_MIDDLE, 2);
+    rig.pointer(PointerKind::Up, x, FIRST_ROW_MIDDLE, 2);
     assert_eq!(rig.editor().document().selection_ranges(), vec![6..11]);
 }
 
@@ -155,17 +157,19 @@ fn a_selection_covers_the_glyphs_it_names() {
         out
     };
     assert_eq!(rects.len(), 1);
-    let cw = 7.8;
-    let x0 = 10.0 + 3.0 * cw + 12.0 + 10.0;
     let r = rects[0];
-    assert!((r.x - (x0 + 2.0 * cw)).abs() < 0.01, "{r:?}");
-    assert!((r.w - 5.0 * cw).abs() < 0.01, "{r:?}");
+    assert!(
+        (r.x - (FIRST_CELL_X + 2.0 * CELL_WIDTH)).abs() < 0.01,
+        "{r:?}"
+    );
+    assert!((r.w - 5.0 * CELL_WIDTH).abs() < 0.01, "{r:?}");
     assert!((r.h - 20.0).abs() < 0.01);
 }
 
 #[test]
 fn the_input_method_is_on_in_insert_mode_only() {
-    let mut rig = Rig::new("a.txt", "abc\n", 800.0, 400.0);
+    // 16 points remain above the footer and below the top inset.
+    let mut rig = Rig::new("a.txt", "abc\nxyz\n", 800.0, 52.0);
     rig.nudge();
     let on = |rig: &Rig| {
         rig.script
@@ -185,8 +189,11 @@ fn the_input_method_is_on_in_insert_mode_only() {
         .cloned()
         .unwrap();
     // the final newline is not text the editor shows
-    assert_eq!(input.text, "abc");
+    assert_eq!(input.text, "abc\nxyz");
     assert_eq!(input.selection, (0, 0));
+    let rect = input.rect;
+    assert!((rect.y - TOP_INSET).abs() < f32::EPSILON, "{rect:?}");
+    assert!((rect.x - FIRST_CELL_X).abs() < 0.01, "{rect:?}");
     rig.key(Key::Escape, Modifiers::NONE);
     rig.nudge();
     assert!(!on(&rig));
@@ -500,8 +507,8 @@ fn ranges_below_the_first_line_in_view_get_their_own_rows() {
         rig.editor().selection_rects(&mut |r| rects.push(r));
         assert_eq!(rects.len(), rows, "{at}");
         if let Some(r) = rects.first() {
-            assert!((r.y - 7.0 * 20.0).abs() < 0.01, "{r:?}");
-            assert!((r.w - 3.0 * 7.8).abs() < 0.01, "{r:?}");
+            assert!((r.y - (TOP_INSET + 7.0 * 20.0)).abs() < 0.01, "{r:?}");
+            assert!((r.w - 3.0 * CELL_WIDTH).abs() < 0.01, "{r:?}");
         }
     }
 }
@@ -668,7 +675,8 @@ fn inherited_clip_editor_slots_keep_full_wrapping_and_find_bounds() {
 fn canceled_editor_capture_keeps_earlier_moves_and_valid_outside_releases() {
     use ev_host::{Button, Event, Pointer, PointerKind, Time};
     let mut rig = Rig::new("a.txt", &"abcdefghijklmnopqrst\n".repeat(100), 400.0, 300.0);
-    let start = 10.0 + 3.0 * 7.8 + 12.0 + 10.0 + 1.0;
+    let start = FIRST_CELL_X + 1.0;
+    let y = FIRST_ROW_MIDDLE;
     let pointer = |kind, x, y| {
         Event::Pointer(Pointer {
             kind,
@@ -679,16 +687,16 @@ fn canceled_editor_capture_keeps_earlier_moves_and_valid_outside_releases() {
             time: Time::from_nanos(1),
         })
     };
-    rig.pointer(PointerKind::Down, start, 10.0, 1);
+    rig.pointer(PointerKind::Down, start, y, 1);
     rig.script.send(
         rig.window,
-        pointer(PointerKind::Moved, start + 4.0 * 7.8, 10.0),
+        pointer(PointerKind::Moved, start + 4.0 * CELL_WIDTH, y),
     );
     rig.script.send(rig.window, Event::Focus(false));
     rig.script.send(rig.window, Event::Focus(true));
     rig.script.send(
         rig.window,
-        pointer(PointerKind::Moved, start + 10.0 * 7.8, 10.0),
+        pointer(PointerKind::Moved, start + 10.0 * CELL_WIDTH, y),
     );
     rig.nudge();
     assert_eq!(
@@ -696,18 +704,18 @@ fn canceled_editor_capture_keeps_earlier_moves_and_valid_outside_releases() {
         vec![0..4],
         "only moves before cancellation belong to the old drag"
     );
-    rig.pointer(PointerKind::Moved, start + 12.0 * 7.8, 10.0, 1);
+    rig.pointer(PointerKind::Moved, start + 12.0 * CELL_WIDTH, y, 1);
     assert_eq!(rig.editor().document().selection_ranges(), vec![0..4]);
-    rig.pointer(PointerKind::Down, start, 10.0, 1);
-    rig.pointer(PointerKind::Moved, 500.0, 10.0, 1);
-    rig.pointer(PointerKind::Up, 500.0, 10.0, 1);
+    rig.pointer(PointerKind::Down, start, y, 1);
+    rig.pointer(PointerKind::Moved, 500.0, y, 1);
+    rig.pointer(PointerKind::Up, 500.0, y, 1);
     assert_eq!(
         rig.editor().document().selection_ranges(),
         vec![0..20],
         "an owned release outside the viewport still completes selection"
     );
     // cancellation with no later pointer must also stop edge scrolling.
-    rig.pointer(PointerKind::Down, start, 10.0, 1);
+    rig.pointer(PointerKind::Down, start, y, 1);
     rig.pointer(PointerKind::Moved, start, 500.0, 1);
     let before_cancel = rig.editor().visible_lines();
     rig.send(Event::Focus(false));
@@ -717,7 +725,7 @@ fn canceled_editor_capture_keeps_earlier_moves_and_valid_outside_releases() {
         "cancellation stops edge scrolling before layout"
     );
     let selected = rig.editor().document().selection_ranges();
-    rig.pointer(PointerKind::Moved, start + 12.0 * 7.8, 10.0, 1);
+    rig.pointer(PointerKind::Moved, start + 12.0 * CELL_WIDTH, y, 1);
     assert_eq!(rig.editor().document().selection_ranges(), selected);
 }
 
@@ -725,11 +733,11 @@ fn canceled_editor_capture_keeps_earlier_moves_and_valid_outside_releases() {
 fn scripted_pointer_capture_survives_separate_feed_frames() {
     use ev_host::{Button, Event, Pointer, PointerKind, Time};
     let mut rig = Rig::new("a.txt", "abcdefghijklmnopqrst\n", 400.0, 300.0);
-    let start = 10.0 + 3.0 * 7.8 + 12.0 + 10.0 + 1.0;
+    let start = FIRST_CELL_X + 1.0;
     let pointer = |kind, col: f32| {
         Event::Pointer(Pointer {
             kind,
-            position: (start + col * 7.8, 10.0),
+            position: (start + col * CELL_WIDTH, FIRST_ROW_MIDDLE),
             button: Some(Button::Left),
             clicks: 1,
             modifiers: Modifiers::NONE,

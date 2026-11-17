@@ -46,7 +46,7 @@ pub const PAD_X: f32 = 10.0;
 /// The width kept clear of text at the right edge, for the scroll thumb.
 const THUMB_ROOM: f32 = 10.0;
 /// The room left of the line numbers.
-const GUTTER_LEFT: f32 = 10.0;
+const GUTTER_LEFT: f32 = 12.0;
 /// The room right of the line numbers, with the change markers in it.
 const GUTTER_RIGHT: f32 = 12.0;
 /// Fewest columns a wrapped row has.
