@@ -269,7 +269,6 @@ fn head(ui: &mut Ui, styles: &Styles, shell: &Shell, out: &mut Out) {
 ///
 /// The parts share `cx`, which they get by turns: the page's state, to
 /// read in one and write in another.
-#[allow(clippy::too_many_lines)]
 pub fn page<C>(
     ui: &mut Ui,
     styles: &Styles,
@@ -280,6 +279,47 @@ pub fn page<C>(
         impl FnOnce(&mut Ui, &mut C),
         impl FnOnce(&mut Ui, &mut C),
     ),
+) -> Out {
+    page_flow(ui, styles, shell, cx, parts, Flow::Scrolling)
+}
+
+/// A finite page body that owns its scrolling, such as a virtual list.
+/// The header and gutters are shared with the ordinary scrolling page.
+pub fn viewport<C>(
+    ui: &mut Ui,
+    styles: &Styles,
+    shell: &Shell,
+    cx: &mut C,
+    body: impl FnOnce(&mut Ui, &mut C),
+) -> Out {
+    page_flow(
+        ui,
+        styles,
+        shell,
+        cx,
+        (|_, _| {}, body, |_, _| {}),
+        Flow::Viewport,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Scrolling,
+    Viewport,
+}
+
+#[allow(clippy::too_many_lines)]
+fn page_flow<C>(
+    ui: &mut Ui,
+    styles: &Styles,
+    shell: &Shell,
+    cx: &mut C,
+    parts: (
+        impl FnOnce(&mut Ui, &mut C),
+        impl FnOnce(&mut Ui, &mut C),
+        impl FnOnce(&mut Ui, &mut C),
+    ),
+    flow: Flow,
 ) -> Out {
     let (side, body, footer) = parts;
     let mut out = Out::default();
@@ -320,18 +360,26 @@ pub fn page<C>(
             // its parent: each is asked for where it is declared)
             let view = ui.rect(scroll_id);
             let view_id = ui.scoped(scroll_id);
-            out.scrolled = ui.scroll_offset_of(scroll_id) > 0.5;
-            out.scroll = Some(view_id);
+            if flow == Flow::Scrolling {
+                out.scrolled = ui.scroll_offset_of(scroll_id) > 0.5;
+                out.scroll = Some(view_id);
+            }
             let (mut content, mut content_full) = (None, view_id);
             if let Some(offset) = shell.scroll_to {
                 ui.set_scroll_offset(scroll_id, offset);
             }
-            let scroll = Style::column().size(Sizing::GROW, Sizing::GROW);
-            ui.scroll(scroll_id, &scroll, |ui| {
+            let content_body = |ui: &mut Ui| {
                 content = ui.rect(content_id);
                 content_full = ui.scoped(content_id);
                 let style = Style::column()
-                    .size(Sizing::GROW, Sizing::FIT)
+                    .size(
+                        Sizing::GROW,
+                        if flow == Flow::Viewport {
+                            Sizing::GROW
+                        } else {
+                            Sizing::FIT
+                        },
+                    )
                     .padding(Edges {
                         left: gap,
                         right: 0.0,
@@ -340,20 +388,33 @@ pub fn page<C>(
                         } else {
                             space::S24
                         },
-                        bottom: space::S48,
+                        bottom: if flow == Flow::Viewport {
+                            0.0
+                        } else {
+                            space::S48
+                        },
                     })
                     .gap(space::S24);
                 ui.container(content_id, &style, |ui| {
                     head(ui, styles, shell, &mut out);
                     body(ui, cx);
                 });
-            });
-            let under = matches!((view, content), (Some(v), Some(c)) if Edge::under(v, c));
-            out.edge = Some(Edge {
-                view: view_id,
-                content: content_full,
-                under,
-            });
+            };
+            if flow == Flow::Scrolling {
+                let scroll = Style::column().size(Sizing::GROW, Sizing::GROW);
+                ui.scroll(scroll_id, &scroll, content_body);
+            } else {
+                content_body(ui);
+            }
+            let under = flow == Flow::Scrolling
+                && matches!((view, content), (Some(v), Some(c)) if Edge::under(v, c));
+            if flow == Flow::Scrolling {
+                out.edge = Some(Edge {
+                    view: view_id,
+                    content: content_full,
+                    under,
+                });
+            }
             let foot = Style::column()
                 .size(Sizing::GROW, Sizing::FIT)
                 .padding(Edges {

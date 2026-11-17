@@ -345,12 +345,18 @@ impl Desk {
         };
         let out = archives::declare(ui, &self.styles, page, width);
         // the strip was declared with the last frame's answer
-        let scrolled = out.scrolled || page.view.layout().is_some_and(|l| l.scroll > 0.5);
+        let list_scrolled =
+            (!page.narrow || !page.preview) && page.view.layout().is_some_and(|l| l.scroll > 0.5);
+        let scrolled = out.scrolled || list_scrolled;
         if scrolled != page.scrolled {
             page.scrolled = scrolled;
             self.again = true;
         }
-        self.archives_acts(&out, ui);
+        if out.escape {
+            self.archives_escape();
+        } else {
+            self.archives_acts(&out, ui);
+        }
     }
 
     /// What the reader did in the page.
@@ -378,8 +384,16 @@ impl Desk {
                 } else {
                     page.select(at, ui);
                     page.anchor = Some(key);
+                    if page.narrow {
+                        page.preview = true;
+                    }
                 }
             }
+        }
+        if out.list_back {
+            page.preview = false;
+            page.focus = true;
+            self.again = true;
         }
         if out.changed {
             // the next frame's sync sends the search to the data plane
@@ -387,6 +401,10 @@ impl Desk {
         }
         if out.step != 0 {
             page.step(out.step, ui);
+            self.again = true;
+        }
+        if out.preview && page.narrow && page.selected_record().is_some() {
+            page.preview = true;
             self.again = true;
         }
         if out.select_all || out.select_all_key {
@@ -450,7 +468,7 @@ impl Desk {
         }
     }
 
-    /// Esc: the dialog first, then the checks, then the page.
+    /// Esc: the dialog, checks, narrow preview, then the page.
     pub(crate) fn archives_escape(&mut self) {
         let Some(page) = self.archives.as_mut() else {
             return;
@@ -463,6 +481,9 @@ impl Desk {
             }
         } else if page.checked.count() > 0 {
             page.checked.clear();
+        } else if page.narrow && page.preview {
+            page.preview = false;
+            page.focus = true;
         } else {
             self.close_archives();
         }
