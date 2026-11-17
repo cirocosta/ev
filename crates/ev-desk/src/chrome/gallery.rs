@@ -1,15 +1,111 @@
-//! The page of every button: each kind in rest, hover, pressed and
-//! disabled, side by side, and the keyboard focus ring around one. A
-//! showcase pose lays it out so the component can be judged in light and
-//! dark; the reader never reaches it.
+//! Synthetic component pages inside the native showcase window.
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Direction, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
-use super::controls::{Button, Kind, State, button_as, field_edge};
+use super::controls::{Button, Kind, State, button, button_as, field_edge};
 use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, radius, role, space};
+
+/// A component section available in the synthetic showcase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Buttons,
+    Composers,
+}
+
+/// Retained widget state; normal application windows do not allocate it.
+pub struct Gallery {
+    section: Section,
+    composers: super::composer::gallery::Atlas,
+}
+
+impl Gallery {
+    pub fn new(section: Section) -> Self {
+        Self {
+            section,
+            composers: super::composer::gallery::Atlas::new(),
+        }
+    }
+
+    /// Returns a requested whole-window appearance change.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        keys: &crate::keys::Keys,
+        marks: &mut Vec<Mark>,
+        dark: bool,
+    ) -> Option<bool> {
+        let mut appearance = None;
+        let page = Style::column()
+            .grow()
+            .padding(Edges::all(space::S12))
+            .gap(space::S8);
+        ui.container(Id::new("component-gallery"), &page, |ui| {
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .gap(space::S8)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("navigation"), &row, |ui| {
+                ui.label(
+                    Id::new("title"),
+                    "Synthetic component states",
+                    &styles.title,
+                    false,
+                );
+                for (at, section, label) in [
+                    (0, Section::Composers, "Composers"),
+                    (1, Section::Buttons, "Buttons"),
+                ] {
+                    if button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("section").with(at),
+                        Button::new(Kind::Secondary, label).on(self.section == section),
+                    ) {
+                        self.section = section;
+                    }
+                }
+                if button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("appearance"),
+                    Button::new(Kind::Secondary, if dark { "Light" } else { "Dark" }),
+                ) {
+                    appearance = Some(!dark);
+                }
+                if button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("reset"),
+                    Button::new(Kind::Ghost, "Reset"),
+                ) {
+                    self.composers = super::composer::gallery::Atlas::new();
+                }
+            });
+            ui.label(
+                Id::new("local-only"),
+                "Real widgets · local interactions only · no requests are sent",
+                &styles.small,
+                false,
+            );
+            ui.scroll(
+                Id::new("specimens"),
+                &Style::column().grow(),
+                |ui| match self.section {
+                    Section::Buttons => buttons(ui, styles, marks),
+                    Section::Composers => self.composers.show(ui, styles, keys, marks),
+                },
+            );
+        });
+        appearance
+    }
+}
 
 const KINDS: [(Kind, &str); 6] = [
     (Kind::Primary, "Primary"),

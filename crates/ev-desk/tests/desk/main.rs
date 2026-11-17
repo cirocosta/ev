@@ -42,6 +42,7 @@ mod chrome;
 mod cli;
 mod commands;
 mod compact;
+mod component_gallery;
 mod composer;
 mod composer_attach;
 mod composer_attach_check;

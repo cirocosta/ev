@@ -426,9 +426,9 @@ Tests do not assert on wall-clock limits or on the text of a backtrace
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
-gap and inset calls across `ev-desk`. Two options of the showcase show
-what the window really uses; they work on any pose, and cost nothing
-when off.
+gap and inset calls across `ev-desk`. The [component gallery](component-gallery.md)
+compares real widgets. These showcase options work on any pose and cost
+nothing when off.
 
 - `EV_DESK_LAYOUT=DIR` writes `DIR/<pose>.json` for each pose: the laid-out
   tree after the pose settled. Per node: index, parent, kind, label,

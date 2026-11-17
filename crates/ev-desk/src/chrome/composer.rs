@@ -55,6 +55,7 @@
 //! the draft editor, and voice.
 
 pub(crate) mod decision;
+pub(crate) mod gallery;
 
 use std::collections::HashSet;
 use std::sync::Arc;
