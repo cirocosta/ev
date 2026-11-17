@@ -498,3 +498,70 @@ fn a_goal_action_whose_outcome_was_dropped_says_so_and_works_again() {
     press(&mut rig, "Pause");
     rig.settle("it works again", |_| goal_commands(&bus) == 2);
 }
+
+/// The inline editor's emitted box edge, excluding the surrounding chrome.
+fn editor_edges(rig: &Rig) -> Vec<(f32, ev_draw::color::Paint)> {
+    let geometry = rig.script.handler().geometry();
+    let field = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.role() == ev_ui::Role::TextField && n.label() == "Name this session")
+        .expect("the inline title editor")
+        .rect();
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter(|(i, at)| {
+            let r = i.rect();
+            i.glyph_slot().is_none()
+                && i.border_width() > 0.0
+                && (r.x + at.offset[0] - field.x).abs() < 1.0
+                && (r.y + at.offset[1] - field.y).abs() < 1.0
+                && (r.w - field.w).abs() < 1.0
+                && (r.h - field.h).abs() < 1.0
+        })
+        .map(|(i, _)| (i.border_width(), i.border_paint()))
+        .collect()
+}
+
+#[test]
+fn the_inline_editor_keeps_its_focus_edge_when_the_caret_blinks_off() {
+    let mut rig = details(Rig::with_journal(&session_with_title()));
+    retitle(&mut rig, "Draft");
+    let expected = (
+        1.5,
+        ev_draw::color::Paint::indexed(ev_desk::theme::role::TEXT_2),
+    );
+    assert!(
+        editor_edges(&rig).contains(&expected),
+        "{:?}",
+        editor_edges(&rig)
+    );
+    rig.script.advance(std::time::Duration::from_millis(600));
+    rig.pump();
+    assert!(
+        editor_edges(&rig).contains(&expected),
+        "focus persists between caret paints: {:?}",
+        editor_edges(&rig)
+    );
+}
+
+#[test]
+fn the_focused_inline_editor_keeps_its_edge_width_when_a_save_fails() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+    bus.refuse("the server is down");
+    retitle(&mut rig, "Draft");
+    rig.enter(false);
+    settled(&mut rig);
+    assert!(says(&rig, "the server is down"));
+    let expected = (
+        1.5,
+        ev_draw::color::Paint::indexed(ev_desk::theme::slots::FAILED),
+    );
+    assert!(
+        editor_edges(&rig).contains(&expected),
+        "{:?}",
+        editor_edges(&rig)
+    );
+}

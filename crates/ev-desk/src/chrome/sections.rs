@@ -1073,7 +1073,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                 .size(Sizing::GROW, Sizing::FIT)
                 .padding(Edges::xy(0.0, 2.0))
                 .radius(6.0);
-            let faint = ink(&look.text, slots::FAINT);
+            let instruction = look.muted;
             ui.container(
                 Id::new("set-row"),
                 &Style::row().size(Sizing::GROW, Sizing::FIT),
@@ -1085,7 +1085,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                             "Set a goal",
                             &style,
                             |ui, _| {
-                                ui.label(Id::new("l"), "Set a goal", &faint, false);
+                                ui.label(Id::new("l"), "Set a goal", &instruction, false);
                             },
                         )
                         .clicked()
@@ -1189,7 +1189,7 @@ fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce
         .align(Align::Start, Align::Center);
     let mut clicked = false;
     ui.container(Id::new("empty-line"), &row, |ui| {
-        ui.label(Id::new("none"), text, &ink(&look.text, slots::FAINT), false);
+        ui.label(Id::new("none"), text, &look.muted, false);
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         clicked = action(ui, look, "set", label, true, false);
     });

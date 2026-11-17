@@ -165,3 +165,36 @@ fn health_refresh_feedback_has_readable_contrast() {
     assert_readable_in_both_themes(&mut rig, "connection refused", role::BG);
     assert!(rig.rect_of("2.0 of 8 CPUs").is_some(), "last report stays");
 }
+
+#[test]
+fn details_edit_instructions_have_readable_contrast() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hi", "hello")]));
+    rig.desk().show_details();
+    rig.nudge();
+    assert_readable_in_both_themes(&mut rig, "Permissions: ask", role::BG);
+    let geometry = rig.script.handler().geometry();
+    let title = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.label() == "hi" && n.rect().x >= 272.0 && n.rect().y >= 40.0)
+        .expect("Details title")
+        .rect();
+    rig.click(title.x + title.w / 2.0, title.y + title.h / 2.0);
+    assert_readable_in_both_themes(&mut rig, "Enter to save · Esc to cancel", role::BG);
+    bus.hold(true);
+    rig.type_text(" edited");
+    rig.enter(false);
+    assert_readable_in_both_themes(&mut rig, "Saving", role::BG);
+    bus.hold(false);
+    // the bus records SetMeta but does not journal it; seed the durable result.
+    let edited = format!(
+        "{}\n{}\n",
+        journal(&[("hi", "hello")]),
+        serde_json::json!({"seq": 7, "time": "2026-10-18T10:00:00Z",
+            "type": "meta", "meta": {"title": "Mine"}})
+    );
+    let mut rig = Rig::with_journal(&edited);
+    rig.desk().show_details();
+    rig.nudge();
+    assert_readable_in_both_themes(&mut rig, "Reset to auto", role::BG);
+    assert_readable_in_both_themes(&mut rig, "Set a goal", role::BG);
+}
