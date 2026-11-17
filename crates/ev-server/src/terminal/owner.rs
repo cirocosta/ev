@@ -1246,19 +1246,22 @@ mod tests {
         assert_eq!(colors[1], 0x0012_3456);
         assert_eq!(colors[3 + 1], 0x00ab_cdef);
         assert_eq!(colors[3 + 2], palette(Dark, 2));
-        feed(&mut e, b"\x1b]4;2;?\x07\x1b]10;?\x07");
+        feed(&mut e, b"\x1b]4;2;?\x07\x1b]10;?\x07\x1b]11;?\x07");
         let replies = String::from_utf8(queued(&e)).unwrap();
         assert!(replies.contains(&reply(palette(Dark, 2))), "{replies}");
+        assert!(replies.contains(&reply(0x0012_3456)), "{replies}");
         assert!(
             replies.contains(&reply(default_color(Dark, 10))),
             "{replies}"
         );
         // a reset returns to the current appearance's default.
         e.queue.clear();
-        feed(&mut e, b"\x1b]104;1\x07\x1b]111\x07");
+        feed(&mut e, b"\x1b]104;1\x07\x1b]111\x07\x1b]11;?\x07");
         let colors = state(&mut e, false).colors;
         assert_eq!(colors[1], default_color(Dark, 11));
         assert_eq!(colors[3 + 1], palette(Dark, 1));
+        let replies = String::from_utf8(queued(&e)).unwrap();
+        assert!(replies.contains(&reply(colors[1])), "{replies}");
     }
     #[test]
     fn the_light_ansi_colors_read_on_the_light_background() {

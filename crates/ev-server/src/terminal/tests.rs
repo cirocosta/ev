@@ -242,11 +242,12 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
     until_text(&viewer, "GOT:]11;rgb:f7f7/f6f6/f2f2").await;
     drop(viewer);
     let viewer = client.attach_terminal(&id, Light).unwrap();
-    assert_eq!(until_colors(&viewer).await.colors[1], 0x00f7_f6f2);
+    let colors = until_colors(&viewer).await.colors;
+    assert_eq!(colors[..3], [0x002a_2926, 0x00f7_f6f2, 0x00b0_7426]);
     // a live change through the server's agreement reaches the owner.
     viewer.input.send(Input::Appearance(Dark)).unwrap();
     let change = until_colors(&viewer).await;
-    assert_eq!(change.colors[1], 0x0019_1919);
+    assert_eq!(change.colors[..3], [0x00e8_e6e1, 0x001b_1a19, 0x00e0_ac69]);
     assert!(change.base != 0 && change.rows.is_empty());
     // a takeover in light shows light at once.
     let taken = client.attach_terminal(&id, Light).unwrap();
@@ -264,7 +265,7 @@ async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets
     .unwrap()
     .unwrap();
     let viewer = client.attach_terminal(&old, Dark).unwrap();
-    until_text(&viewer, "GOT:]11;rgb:1919/1919/1919").await;
+    until_text(&viewer, "GOT:]11;rgb:1b1b/1a1a/1919").await;
     drop(viewer);
     stop(app, [server]).await;
 }

@@ -5,20 +5,22 @@
 use ev_live::terminal::{Colors, CursorShape as Shape, TerminalSnap, flag};
 use ev_ui::grid::{CursorShape, GridColors, GridCursor, GridLines, LineBuf, attr};
 
-/// The colors a terminal shows before its server has sent any.
-fn fallback() -> Colors {
-    let mut palette = [0u32; 256];
-    for (i, c) in palette.iter_mut().enumerate() {
-        let v = u32::try_from(i).unwrap_or(0);
-        *c = v << 16 | v << 8 | v;
+/// The terminal's dark defaults when a snapshot has lines but no palette.
+static FALLBACK: Colors = {
+    let mut palette = [0; 256];
+    let (mut i, mut gray) = (0, 0);
+    while i < palette.len() {
+        palette[i] = gray;
+        gray += 0x01_0101;
+        i += 1;
     }
     Colors {
-        foreground: 0x00c5_c8c6,
-        background: 0x001d_1f21,
-        cursor: 0x00c5_c8c6,
+        foreground: 0x00e8_e6e1,
+        background: 0x001b_1a19,
+        cursor: 0x00e0_ac69,
         palette,
     }
-}
+};
 
 /// A snapshot as the lines of a grid.
 pub struct TermLines<'a>(pub &'a TerminalSnap);
@@ -48,8 +50,7 @@ impl GridLines for TermLines<'_> {
         let Some(line) = self.0.line(i) else {
             return;
         };
-        let fallback = fallback();
-        let colors = self.0.colors.as_deref().unwrap_or(&fallback);
+        let colors = self.0.colors.as_deref().unwrap_or(&FALLBACK);
         out.cells = line.width;
         out.copy_cells = line.copy_width;
         out.wraps = line.continues;
@@ -107,8 +108,7 @@ impl GridLines for TermLines<'_> {
 /// The colors the grid paints with for `snap`: the pane is the server's
 /// background, or its foreground when the whole screen is in reverse.
 pub fn grid_colors(snap: &TerminalSnap) -> GridColors {
-    let fallback = fallback();
-    let colors = snap.colors.as_deref().unwrap_or(&fallback);
+    let colors = snap.colors.as_deref().unwrap_or(&FALLBACK);
     let (foreground, background) = if snap.reverse {
         (colors.background, colors.foreground)
     } else {

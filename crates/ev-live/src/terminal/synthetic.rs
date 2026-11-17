@@ -1179,10 +1179,12 @@ pub fn default_colors(dark: bool) -> Vec<u32> {
         0xb42318, 0x3d6a00, 0x7c5700, 0x1f55b0, 0x8b3aa8, 0x0f6c66, 0xa0a4a8,
     ];
     let ansi = if dark { &ANSI_DARK } else { &ANSI_LIGHT };
+    // mirror ev-server's dynamic defaults so an uncolored synthetic screen
+    // has the same ground, text and caret as a real terminal
     let mut colors = if dark {
-        vec![0xc5c8c6, 0x1d1f21, 0xc5c8c6]
+        vec![0x00e8_e6e1, 0x001b_1a19, 0x00e0_ac69]
     } else {
-        vec![0x24292f, 0xffffff, 0x24292f]
+        vec![0x002a_2926, 0x00f7_f6f2, 0x00b0_7426]
     };
     colors.extend_from_slice(ansi);
     let level = |v: u32| if v == 0 { 0 } else { 55 + v * 40 };
@@ -1201,9 +1203,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn baseline_colors_have_the_wire_length() {
-        assert_eq!(default_colors(true).len(), 259);
-        assert_eq!(default_colors(false).len(), 259);
+    fn baseline_colors_match_the_servers_dynamic_defaults() {
+        for (dark, defaults) in [
+            (true, [0x00e8_e6e1, 0x001b_1a19, 0x00e0_ac69]),
+            (false, [0x002a_2926, 0x00f7_f6f2, 0x00b0_7426]),
+        ] {
+            let colors = default_colors(dark);
+            assert_eq!(colors.len(), 259);
+            assert_eq!(colors[..3], defaults);
+        }
     }
 
     #[test]
