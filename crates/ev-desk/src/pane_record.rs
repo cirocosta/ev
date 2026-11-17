@@ -132,11 +132,13 @@ impl Desk {
     fn resolve_record(&self, record: &Tab) -> Option<Resource> {
         if let Tab::File { owner } = record {
             let key = SessionKey::new(&owner.0, &owner.1);
-            return self
-                .views
-                .file_iter()
-                .find(|file| file.session == key)
-                .map(|file| Resource::View(file.serial));
+            let mut files = self.views.file_iter().filter(|file| file.session == key);
+            let file = files.next()?;
+            // legacy markers identify an owner, not one of its files.
+            return files
+                .next()
+                .is_none()
+                .then_some(Resource::View(file.serial));
         }
         self.tabs
             .iter()
