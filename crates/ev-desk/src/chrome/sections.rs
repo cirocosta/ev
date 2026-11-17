@@ -419,14 +419,14 @@ pub fn stand(status: &str, running: bool) -> (&'static str, u8, bool, bool) {
     // (word, ink, active, paused)
     match status {
         ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING if !running => {
-            ("Jev is checking", slots::FAINT, true, false)
+            ("Jev is checking", slot::TEXT_DIM, true, false)
         }
         ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING => {
             ("Working", slot::TEXT_DIM, true, false)
         }
         ev_protocol::GOAL_VERIFIED => ("Verified", slots::RUNNING, false, false),
         ev_protocol::GOAL_PAUSED => ("Paused", slots::WAITING, false, true),
-        _ => ("Cleared", slots::FAINT, false, false),
+        _ => ("Cleared", slot::TEXT_DIM, false, false),
     }
 }
 
@@ -734,7 +734,7 @@ pub(super) fn show(
                     ui.label(Id::new("summary"), &label.summary, &look.text, true);
                 }
                 if !rows.next.is_empty() {
-                    ui.label(Id::new("next"), &rows.next, &look.note, true);
+                    ui.label(Id::new("next"), &rows.next, &look.small, true);
                 }
                 let fresh = label.through > 0 && facts.source_seq > label.through;
                 let text = if fresh {
@@ -742,7 +742,12 @@ pub(super) fn show(
                 } else {
                     "Auto-generated"
                 };
-                ui.label(Id::new("origin"), text, &look.note, true);
+                ui.label(
+                    Id::new("origin"),
+                    text,
+                    if fresh { &look.small } else { &look.note },
+                    true,
+                );
             },
         );
     }
@@ -966,7 +971,7 @@ fn section_inset(
                 ui.label(Id::new("title"), title, &head, false);
                 if !count.is_empty() {
                     ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
-                    ui.label(Id::new("count"), count, &look.note, false);
+                    ui.label(Id::new("count"), count, &look.small, false);
                 }
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                 if let Some(refresh) = refresh.as_mut()
@@ -1139,7 +1144,7 @@ fn goal(
         .align(Align::Start, Align::Center);
     ui.container(Id::new("status"), &status, |ui| {
         ui.label(Id::new("word"), word, &ink(&look.medium, paint), false);
-        ui.label(Id::new("turn"), &rows.goal_turn, &look.note, false);
+        ui.label(Id::new("turn"), &rows.goal_turn, &look.small, false);
     });
     let controls = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
@@ -1226,14 +1231,14 @@ fn plan_body(
         .align(Align::Start, Align::Center);
     ui.container(Id::new("plan-title"), &head, |ui| {
         ui.label_truncating(Id::new("t"), &plan.title, &look.text, Truncate::End);
-        ui.label(Id::new("n"), &rows.plan_progress, &look.note, false);
+        ui.label(Id::new("n"), &rows.plan_progress, &look.small, false);
     });
     if !plan.goal.is_empty() {
-        ui.label(Id::new("plan-goal"), &plan.goal, &look.note, true);
+        ui.label(Id::new("plan-goal"), &plan.goal, &look.small, true);
     }
     for (at, step) in plan.steps.iter().enumerate() {
         let (icon, mark, text) = match step.status.as_str() {
-            ev_protocol::STEP_DONE => (Icon::CircleCheck, slots::FAINT, look.faint13),
+            ev_protocol::STEP_DONE => (Icon::CircleCheck, slots::FAINT, look.muted),
             ev_protocol::STEP_IN_PROGRESS => (Icon::Loader, slot::TEXT_DIM, look.text),
             _ => (Icon::Circle, slots::FAINT, look.muted),
         };
@@ -1337,7 +1342,7 @@ fn activity(ui: &mut Ui, look: &Look, snap: &SessionSnap, rows: &Rows) {
                 ui.container(Id::new("s").with(at as u64), &part, |_| {});
             }
         });
-        ui.label(Id::new("note"), &rows.percent, &look.note, false);
+        ui.label(Id::new("note"), &rows.percent, &look.small, false);
     });
 }
 
@@ -1370,7 +1375,7 @@ fn children(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, out: &
                             );
                             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                             ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
-                            ui.label(Id::new("d"), &child.detail, &look.note, false);
+                            ui.label(Id::new("d"), &child.detail, &look.small, false);
                         },
                     )
                     .clicked();
@@ -1403,7 +1408,7 @@ fn tools(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, calls: &m
                     ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
                     ui.label_truncating(Id::new("t"), &tool.label, &look.muted, Truncate::End);
                     ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                    ui.label(Id::new("n"), &tool.count, &look.faint13, false);
+                    ui.label(Id::new("n"), &tool.count, &look.muted, false);
                 })
                 .clicked();
             if toggled {
@@ -1467,7 +1472,7 @@ fn call_rows(ui: &mut Ui, look: &Look, tool: &ToolRow, calls: &mut CallsState) {
                 .align(Align::Start, Align::Center);
             let more = ui
                 .clickable(Id::new("more"), Role::Button, &tool.more, &row, |ui, _| {
-                    ui.label(Id::new("l"), &tool.more, &look.note, false);
+                    ui.label(Id::new("l"), &tool.more, &look.small, false);
                 })
                 .clicked();
             if more {
@@ -1488,19 +1493,19 @@ fn files(ui: &mut Ui, look: &Look, rows: &Rows) {
             .align(Align::Start, Align::Center);
         ui.container(Id::new("file").with(at as u64), &row, |ui| {
             if !file.dir.is_empty() {
-                ui.label_truncating(Id::new("d"), &file.dir, &look.faint13, Truncate::Middle);
+                ui.label_truncating(Id::new("d"), &file.dir, &look.muted, Truncate::Middle);
             }
             ui.label_truncating(Id::new("n"), &file.name, &look.text, Truncate::Middle);
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
             let paint = match file.touch {
-                Touch::Read => slots::FAINT,
+                Touch::Read => slot::TEXT_DIM,
                 _ => slots::RUNNING,
             };
             ui.label(
                 Id::new("t"),
                 file.touch.label(),
-                &ink(&look.note, paint),
+                &ink(&look.small, paint),
                 false,
             );
         });
@@ -1518,8 +1523,8 @@ fn skills(ui: &mut Ui, look: &Look, rows: &Rows, out: &mut Out) {
             })
             .gap(6.0);
         ui.container(Id::new("group").with(g as u64), &head, |ui| {
-            ui.label(Id::new("l"), group.label, &look.note, false);
-            ui.label(Id::new("n"), &group.count, &look.note, false);
+            ui.label(Id::new("l"), group.label, &look.small, false);
+            ui.label(Id::new("n"), &group.count, &look.small, false);
         });
         for (at, skill) in group.rows.iter().enumerate() {
             let row = Style::row()
@@ -1531,11 +1536,10 @@ fn skills(ui: &mut Ui, look: &Look, rows: &Rows, out: &mut Out) {
                 .clickable(id, Role::Button, &skill.name, &row, |ui, _| {
                     ui.label(Id::new("n"), &skill.name, &look.muted, false);
                     if !skill.description.is_empty() {
-                        let faint = ink(&look.text, slots::FAINT);
                         ui.label_truncating(
                             Id::new("d"),
                             &skill.description,
-                            &faint,
+                            &look.muted,
                             Truncate::End,
                         );
                     }
@@ -1549,7 +1553,7 @@ fn skills(ui: &mut Ui, look: &Look, rows: &Rows, out: &mut Out) {
             ui.label(
                 Id::new("more").with(g as u64),
                 &group.more,
-                &look.note,
+                &look.small,
                 false,
             );
         }
@@ -1748,7 +1752,16 @@ mod tests {
     #[test]
     fn a_goal_stands_by_its_status_and_the_turn() {
         assert_eq!(stand("working", true).0, "Working");
-        assert_eq!(stand("working", false).0, "Jev is checking");
+        for status in [ev_protocol::GOAL_WORKING, ev_protocol::GOAL_AUDITING] {
+            assert_eq!(
+                stand(status, false),
+                ("Jev is checking", slot::TEXT_DIM, true, false)
+            );
+        }
+        assert_eq!(
+            stand(ev_protocol::GOAL_CLEARED, false),
+            ("Cleared", slot::TEXT_DIM, false, false)
+        );
         assert_eq!(stand("paused", false).0, "Paused");
         assert!(stand("working", true).2 && !stand("verified", false).2);
     }
