@@ -33,19 +33,24 @@ use ev_ui::{Align, Context, Edges, Id, PaintCx, Sizing, Style, Ui};
 
 use crate::chrome::controls::text_button;
 use crate::term_lines::{TermLines, grid_colors};
-use crate::theme::{MONO_FAMILY, Styles, slots};
+use crate::theme::{MONO_FAMILY, Styles, Type, slots, space};
 use crate::views::{Body, View, Views};
 
 /// The words of a shell that died on a signal.
 const SIGNAL: &str = "exited on a signal";
 
-/// The grid's font: 13 points on an 18 point line, as the old viewer
-/// set it.
-fn style() -> GridStyle {
+/// The terminal uses the mono view role, with the grid's intrinsic minimum
+/// and device rounding.
+fn style(cx: &Context) -> GridStyle {
+    let ty = Type::MONO_VIEW;
+    let font = cx.shaper.font(MONO_FAMILY, ty.weight, false);
+    let metrics = cx.shaper.metrics(font);
+    let font_height = (metrics.ascent + metrics.descent) * ty.size;
     GridStyle {
         family: MONO_FAMILY.to_owned(),
-        size: 13.0,
-        line_height: 18.0 / 13.0,
+        size: ty.size,
+        // GridStyle expresses line height relative to the font's metrics.
+        line_height: ty.line / font_height.max(1.0),
     }
 }
 
@@ -220,7 +225,7 @@ impl Views {
             colors_for: snap.style_revision,
             snap,
             seen,
-            view: GridView::from_context(Id::new("grid"), cx, style()),
+            view: GridView::from_context(Id::new("grid"), cx, style(cx)),
             told: Told::default(),
             refused: None,
             focus: false,
@@ -426,15 +431,22 @@ impl Views {
         let column = Style::column()
             .grow()
             .fill(Paint::Literal(Rgba::hex(ground << 8 | 0xff)));
+        let viewport = Style::column().grow().padding(Edges {
+            left: space::S12,
+            top: space::S8,
+            ..Edges::default()
+        });
         ui.scope(Id::new("term").with(tab.serial), |ui| {
             ui.container(Id::new("page"), &column, |ui| {
-                if std::mem::take(&mut tab.focus) {
-                    ui.focus(Id::new("grid"));
-                }
-                let lines = TermLines(&tab.snap);
-                let response = tab.view.declare(ui, &lines);
-                tab.focused = response.focused;
-                tab.pump(&response);
+                ui.container(Id::new("viewport"), &viewport, |ui| {
+                    if std::mem::take(&mut tab.focus) {
+                        ui.focus(Id::new("grid"));
+                    }
+                    let lines = TermLines(&tab.snap);
+                    let response = tab.view.declare(ui, &lines);
+                    tab.focused = response.focused;
+                    tab.pump(&response);
+                });
                 page.reconnect = status_line(ui, styles, tab);
             });
         });
