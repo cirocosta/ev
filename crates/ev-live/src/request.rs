@@ -23,6 +23,7 @@
 //! with a message instead of waiting. A failed command does not stop the
 //! ones behind it.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -337,6 +338,14 @@ impl SubmitMode {
 /// Names one command, to match its outcome.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(pub u64);
+
+/// The server's own refusal text when present, otherwise the client error.
+pub(crate) fn client_error_text(error: &ev_client::Error) -> Cow<'_, str> {
+    match error {
+        ev_client::Error::Refused { text, .. } if !text.is_empty() => Cow::Borrowed(text),
+        other => Cow::Owned(other.to_string()),
+    }
+}
 
 /// Why a command failed.
 #[derive(Clone, Debug, PartialEq, Eq)]

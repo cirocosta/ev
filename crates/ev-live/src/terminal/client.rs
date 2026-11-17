@@ -22,6 +22,7 @@ use super::source::{
     Appearance, Attachment, Info, InputSink, TerminalError, TerminalSource, WireInput,
 };
 use crate::directory::SessionKey;
+use crate::request::client_error_text;
 use crate::source::{BoxFuture, ClientConfig};
 
 /// How long the servers a discovery found are trusted.
@@ -67,11 +68,7 @@ impl ClientTerminals {
 }
 
 fn failure(error: &Error) -> TerminalError {
-    // the server's own words, without the status the client appends
-    let message = match error {
-        Error::Refused { text, .. } if !text.is_empty() => text.clone(),
-        other => other.to_string(),
-    };
+    let message = client_error_text(error);
     if error.transient() {
         TerminalError::transient(&message)
     } else {

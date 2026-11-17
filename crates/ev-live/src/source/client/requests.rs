@@ -25,6 +25,7 @@ use crate::directory::SessionKey;
 use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::request::{
     Command, GoalCommand, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
+    client_error_text,
 };
 use crate::source::DocumentImageRequest;
 
@@ -59,7 +60,7 @@ pub(super) async fn run(
 /// exact input; the old viewer kept the attempt for any code but
 /// `conflict`, `invalid` and `not_controller`.
 fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
-    let text = message(error);
+    let text = client_error_text(error);
     let after_send = match error {
         Error::Io(_) | Error::Decode(_) => true,
         Error::Refused { code, .. } => code.is_empty() || (unavailable && code == "unavailable"),
@@ -197,14 +198,6 @@ fn goal_command(goal: GoalCommand) -> Wire {
     }
 }
 
-/// What the server said, without the status the client appends.
-fn message(error: &Error) -> String {
-    match error {
-        Error::Refused { text, .. } if !text.is_empty() => text.clone(),
-        other => other.to_string(),
-    }
-}
-
 /// The bytes of a blob the session keeps. `ev-client`'s call blocks, so it
 /// runs on the blocking pool and the runtime's workers stay free. The
 /// blob is shared, not copied, from here on.
@@ -235,7 +228,7 @@ pub(super) async fn blob(
     let bytes = tokio::task::spawn_blocking(move || client.blob(&id, &reference))
         .await
         .map_err(|_| RequestError::new("the blob load was cancelled"))?
-        .map_err(|error| RequestError::new(&message(&error)))?;
+        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
     Ok(Arc::from(bytes))
 }
 
@@ -248,7 +241,7 @@ pub(super) async fn models(
         .await?
         .models()
         .await
-        .map_err(|error| RequestError::new(&message(&error)))
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 /// Rediscovers endpoints before checking a machine. The normal discovery
@@ -283,7 +276,7 @@ pub(super) async fn info(
         .await?
         .info()
         .await
-        .map_err(|error| RequestError::new(&message(&error)))
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 /// What runs on `machine`'s server's machine.
@@ -295,7 +288,7 @@ pub(super) async fn machine_report(
         .await?
         .machine()
         .await
-        .map_err(|error| RequestError::new(&message(&error)))
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 /// One question or change for the provider configuration of `machine`'s
@@ -352,7 +345,7 @@ fn provider_error(error: &Error, write: bool) -> ProviderError {
         conflict: error.code() == Some("conflict"),
         uncertain,
         code: error.code().unwrap_or_default().into(),
-        message: message(error).into(),
+        message: client_error_text(error).as_ref().into(),
     }
 }
 
@@ -391,7 +384,7 @@ pub(super) async fn refresh_label(
     let label = transport
         .refresh_label(&session.id)
         .await
-        .map_err(|error| RequestError::new(&message(&error)))?;
+        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
     let title_reset = match replace_title {
         None => Ok(()),
         Some(title) => {
@@ -406,7 +399,7 @@ pub(super) async fn refresh_label(
                 .map_err(|error| {
                     RequestError::new(&format!(
                         "AI label refreshed, but could not replace the custom title: {}",
-                        message(&error)
+                        client_error_text(&error)
                     ))
                 })
         }
@@ -443,7 +436,7 @@ pub(super) async fn archive(
         let info = transport
             .session(&session.id)
             .await
-            .map_err(|error| ArchiveError::Failed(RequestError::new(&message(&error))))?;
+            .map_err(|error| ArchiveError::Failed(RequestError::new(&client_error_text(&error))))?;
         // a closed session is archived already: its retry only cleans up,
         // and a review sent now would be written for good, over a summary
         // nobody approved
@@ -495,7 +488,7 @@ pub(super) async fn journal_path(
     let info = transport
         .info()
         .await
-        .map_err(|error| RequestError::new(&message(&error)))?;
+        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
     if info.sessions_directory.is_empty() {
         return Err(RequestError::new(
             "the server did not say where it keeps journals",
@@ -518,7 +511,7 @@ pub(super) async fn list_dir(
         .await?
         .files(&session.id, &path)
         .await
-        .map_err(|error| RequestError::new(&message(&error)))
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 /// The git status of the names of one directory.
@@ -531,7 +524,7 @@ pub(super) async fn file_status(
         .await?
         .file_status(&session.id, &path)
         .await
-        .map_err(|error| RequestError::new(&message(&error)))
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 /// Each file the session changed, with the net diffs its server
@@ -544,7 +537,7 @@ pub(super) async fn changes(
         .await?
         .changes(&session.id)
         .await
-        .map_err(|error| RequestError::new(&message(&error)))
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 /// The text of one file of the session's workspace.
@@ -606,7 +599,7 @@ pub(super) async fn document_image(
     }
     answer.map_err(|error| match error {
         Error::Refused { status: 404, .. } => RequestError::new("The image is unavailable"),
-        other => RequestError::new(&message(&other)),
+        other => RequestError::new(&client_error_text(&other)),
     })
 }
 
@@ -652,13 +645,13 @@ pub(super) async fn upload(
     progress: Arc<dyn Fn(usize) + Send + Sync>,
 ) -> Result<ev_protocol::Attachment, UploadError> {
     let name: Arc<str> = image.name.as_str().into();
-    let failed = |reason: String| UploadError::Failed {
+    let failed = |reason: &str| UploadError::Failed {
         name: Arc::clone(&name),
         reason: reason.into(),
     };
     let transport = transport_of(&inner, &session.machine)
         .await
-        .map_err(|error| failed(error.to_string()))?;
+        .map_err(|error| failed(&error.to_string()))?;
     let uploaded = transport
         .upload(&session.id, &image.mime, image.bytes, move |sent| {
             progress(sent);
@@ -672,7 +665,7 @@ pub(super) async fn upload(
         Err(Error::Refused {
             status: 404, code, ..
         }) if code.is_empty() => Err(UploadError::Unsupported { name }),
-        Err(error) => Err(failed(message(&error))),
+        Err(error) => Err(failed(&client_error_text(&error))),
     }
 }
 
@@ -738,7 +731,7 @@ async fn memory_at(
     transport: &Transport,
     request: MemoryRequest,
 ) -> Result<MemoryAnswer, RequestError> {
-    let refused = |error: Error| RequestError::new(&message(&error));
+    let refused = |error: Error| RequestError::new(&client_error_text(&error));
     // a write's failure after the request left may hide a change that was
     // made: the connection, a 200 whose body could not be read, a proxy's
     // answer without a code of the server's (see `failure`)
@@ -802,7 +795,7 @@ async fn watch_memory_at(
             }
         })
         .await;
-    ended.map_err(|error| RequestError::new(&message(&error)))
+    ended.map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
 #[cfg(test)]
