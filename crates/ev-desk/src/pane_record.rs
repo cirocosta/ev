@@ -68,16 +68,39 @@ impl Desk {
 
     pub(crate) fn saved_arrangement(&self) -> Workbench {
         let mut columns = Vec::new();
+        let mut focused = None;
         for pane in self.panes.panes() {
             let tabs: Vec<_> = pane
                 .tabs()
                 .iter()
                 .filter_map(|resource| self.resource_record(*resource))
                 .collect();
-            let active = pane
-                .selected()
+            let selected = pane.selected().and_then(|selected| {
+                if self.resource_record(selected).is_some() {
+                    return Some(selected);
+                }
+                pane.tabs()
+                    .iter()
+                    .skip_while(|resource| **resource != selected)
+                    .skip(1)
+                    .copied()
+                    .find(|resource| self.resource_record(*resource).is_some())
+                    .or_else(|| {
+                        self.resource_owner(selected)
+                            .and_then(|owner| self.tabs.find(owner))
+                            .and_then(|at| self.tabs.get(at))
+                            .map(|tab| Resource::Session(tab.serial))
+                    })
+            });
+            let active = selected
+                .filter(|resource| pane.tabs().contains(resource))
                 .and_then(|resource| self.resource_record(resource))
                 .or_else(|| tabs.first().cloned());
+            if pane.id() == self.panes.command() {
+                focused = selected
+                    .and_then(|resource| self.resource_record(resource))
+                    .or_else(|| active.clone());
+            }
             columns.push(Column {
                 id: pane.id().serial(),
                 tabs,
@@ -112,15 +135,6 @@ impl Desk {
                 column.tabs.push(terminal);
             }
         }
-        let focused = self
-            .command_resource()
-            .and_then(|resource| self.resource_record(resource))
-            .or_else(|| {
-                columns
-                    .iter()
-                    .find(|column| column.id == self.panes.command().serial())
-                    .and_then(|column| column.active.clone())
-            });
         Workbench {
             columns,
             focused,

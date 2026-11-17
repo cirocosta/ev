@@ -92,3 +92,85 @@ fn asking_again_retargets_the_one_view_and_closing_the_conversation_closes_it() 
     rig.pump();
     assert!(rig.desk().views().is_empty());
 }
+
+#[test]
+fn restart_selects_the_restorable_tab_after_prompt() {
+    use ev_desk::views::Body;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    click_prompt(&mut rig);
+    let prompt = rig.desk().views().shown.unwrap();
+    rig.desk().open_file("/tmp/after-prompt.txt", 0);
+    rig.nudge();
+    rig.desk().show_view(prompt);
+    rig.nudge();
+    rig.desk().shutdown();
+    drop(rig);
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    let desk = rig.desk();
+    assert!(matches!(
+        desk.views()
+            .shown
+            .and_then(|id| desk.views().get(id))
+            .map(|view| &view.body),
+        Some(Body::File(_))
+    ));
+    assert!(
+        !desk
+            .views()
+            .iter()
+            .any(|view| matches!(view.body, Body::Prompt(_)))
+    );
+    desk.shutdown();
+}
+
+#[test]
+fn restart_selects_prompt_owner_when_no_restorable_tab_follows() {
+    use ev_host::{Key, Modifiers, code};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    rig.desk().open_details_view();
+    rig.nudge();
+    rig.key(
+        Key::Left,
+        Modifiers::META | Modifiers::ALT | Modifiers::SHIFT,
+        code::ARROW_LEFT,
+    );
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    click_prompt(&mut rig);
+    rig.desk().shutdown();
+    drop(rig);
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    assert!(rig.desk().views().shown.is_none());
+    assert_eq!(rig.desk().tabs().len(), 1);
+    rig.desk().shutdown();
+}
+
+#[test]
+fn restart_of_prompt_only_pane_focuses_its_owner_without_duplicating_it() {
+    use ev_host::{Key, Modifiers, code};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    click_prompt(&mut rig);
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    rig.desk().shutdown();
+    drop(rig);
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    assert_eq!(rig.desk().tabs().len(), 1);
+    assert!(rig.desk().views().is_empty());
+    assert!(
+        rig.desk()
+            .panes()
+            .panes()
+            .iter()
+            .all(|pane| pane.tabs().len() <= 1)
+    );
+    assert_eq!(rig.desk().panes().selected().count(), 1);
+    rig.desk().shutdown();
+}
