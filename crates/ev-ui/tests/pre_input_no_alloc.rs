@@ -17,18 +17,29 @@ const BUTTON: Id = Id::new("button");
 
 #[test]
 fn warm_handled_input_allocates_nothing_and_stays_idle() {
-    let mut rig = Rig::new(|_| {}, Box::new(|cx, _, _| cx.handled()));
-    for round in 0..12 {
-        let before = thread_counts().0;
-        rig.send(pointer_move(10.0, 10.0));
-        rig.send(pointer_down(10.0, 10.0));
-        rig.send(scroll(10.0, 10.0, 0.0, -20.0));
-        rig.send(Event::Magnify(ev_host::Magnify::new(0.2, (10.0, 10.0))));
-        rig.send(key_down(Key::Tab));
-        rig.send(pointer_up(10.0, 10.0));
-        let count = thread_counts().0 - before;
-        assert!(!rig.wants_frame());
-        assert_eq!(count, 0, "handled batch {round}");
+    for preserving in [false, true] {
+        let mut rig = Rig::new(
+            |_| {},
+            Box::new(move |cx, _, event| {
+                if preserving && matches!(event, Event::Scroll(_)) {
+                    cx.handled_preserving_press();
+                } else {
+                    cx.handled();
+                }
+            }),
+        );
+        for round in 0..12 {
+            let before = thread_counts().0;
+            rig.send(pointer_move(10.0, 10.0));
+            rig.send(pointer_down(10.0, 10.0));
+            rig.send(scroll(10.0, 10.0, 0.0, -20.0));
+            rig.send(Event::Magnify(ev_host::Magnify::new(0.2, (10.0, 10.0))));
+            rig.send(key_down(Key::Tab));
+            rig.send(pointer_up(10.0, 10.0));
+            let count = thread_counts().0 - before;
+            assert!(!rig.wants_frame());
+            assert_eq!(count, 0, "handled batch {round}");
+        }
     }
 }
 
