@@ -1,5 +1,7 @@
 # Component gallery
 
+Use the [design-system contract](design-system.md) when comparing specimens.
+
 `cargo run -p ev-desk -- showcase --gallery composers` opens the real
 composer widgets together in a native window, with synthetic local state.
 The three columns show drafting and slash choices; Plan, working and
