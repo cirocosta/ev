@@ -101,15 +101,17 @@ fn minimize_asks_the_host_to_minimize_the_window() {
 }
 
 #[test]
-fn a_command_whose_feature_is_not_built_says_so() {
+fn moving_the_only_tab_left_is_a_noop() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
+    let before = rig.desk().panes().panes()[0].tabs().to_vec();
     rig.key(
         Key::Left,
         Modifiers::META | Modifiers::ALT | Modifiers::SHIFT,
         code::ARROW_LEFT,
     );
-    assert_eq!(rig.desk().notice(), Some("Move Tab Left is not built yet"));
+    assert_eq!(rig.desk().notice(), None);
+    assert_eq!(rig.desk().panes().panes()[0].tabs(), before);
 }
 
 #[test]

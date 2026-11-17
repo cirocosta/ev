@@ -31,9 +31,11 @@ fn fill_at(rig: &Rig, rect: Rect) -> Option<(Paint, f32)> {
         .presenter()
         .0
         .resolved()
-        .map(|(instance, _)| instance)
-        .filter(|i| same(i.rect(), rect) && i.fill_paint() != Paint::Literal(Rgba::TRANSPARENT))
-        .map(|i| (i.fill_paint(), i.corner_radius()))
+        .filter(|(i, slot)| {
+            same(i.rect().translate(slot.offset[0], slot.offset[1]), rect)
+                && i.fill_paint() != Paint::Literal(Rgba::TRANSPARENT)
+        })
+        .map(|(i, _)| (i.fill_paint(), i.corner_radius()))
         .last()
 }
 
@@ -44,13 +46,18 @@ fn rings(rig: &Rig) -> Vec<(Rect, f32, f32)> {
         .presenter()
         .0
         .resolved()
-        .map(|(instance, _)| instance)
-        .filter(|i| {
+        .filter(|(i, _)| {
             i.border_width() > 0.0
                 && i.border_paint() == Paint::indexed(ev_ui::slot::FOCUS)
                 && i.fill_paint() == Paint::Literal(Rgba::TRANSPARENT)
         })
-        .map(|i| (i.rect(), i.border_width(), i.corner_radius()))
+        .map(|(i, slot)| {
+            (
+                i.rect().translate(slot.offset[0], slot.offset[1]),
+                i.border_width(),
+                i.corner_radius(),
+            )
+        })
         .collect()
 }
 
