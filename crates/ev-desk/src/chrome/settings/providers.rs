@@ -173,15 +173,15 @@ fn card(ui: &mut Ui, styles: &Styles, at: usize, s: &Providers, out: &mut Out) {
                         );
                     });
                     // configured is a fact, not something waiting: no amber
-                    let (word, slot) = if card.configured {
-                        ("Configured", ink::TEXT_2)
+                    let word = if card.configured {
+                        "Configured"
                     } else {
-                        ("Not configured", ink::TEXT_3)
+                        "Not configured"
                     };
                     ui.label(
                         Id::new("state"),
                         word,
-                        &typed(styles, Type::LABEL, slot),
+                        &typed(styles, Type::LABEL, ink::TEXT_2),
                         false,
                     );
                 });

@@ -1,34 +1,18 @@
-//! Text that is the only place an instruction appears reads in the
-//! second ink (4.5:1), not the faint one: the placeholders of the fields.
+//! Necessary instructions and state feedback remain readable in both themes.
 
 use crate::common;
 
-use common::{Rig, calm};
+use common::{Rig, calm, ink, journal};
 use ev_desk::theme::role;
-use ev_draw::color::Paint;
+use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::geom::Rect;
+use ev_host::{Appearance, code};
 
 /// The paints of the glyphs drawn inside the node with this label.
 fn ink_in(rig: &Rig, label: &str) -> Vec<Paint> {
     let (left, top, width, height) = rig.rect_of(label).unwrap_or_else(|| panic!("no {label}"));
     let bounds = Rect::new(left, top, width, height);
-    rig.script
-        .handler()
-        .presenter()
-        .0
-        .resolved()
-        .filter(|(i, _)| i.glyph_slot().is_some())
-        .filter(|(i, at)| {
-            // a unit's own coordinates: add where it sits in the window
-            let rect = i.rect();
-            let (x0, y0) = (rect.x + at.offset[0], rect.y + at.offset[1]);
-            x0 >= bounds.x - 1.0
-                && y0 >= bounds.y - 1.0
-                && x0 + rect.w <= bounds.x + bounds.w + 1.0
-                && y0 + rect.h <= bounds.y + bounds.h + 1.0
-        })
-        .map(|(i, _)| i.fill_paint())
-        .collect()
+    ink::glyphs_in(rig, bounds)
 }
 
 #[test]
@@ -63,4 +47,121 @@ fn the_composer_placeholder_is_the_second_ink() {
         ink.iter().all(|p| *p == Paint::indexed(role::TEXT_2)),
         "{ink:?}"
     );
+}
+
+/// Resolve emitted glyph paint over the fixture's opaque surface. These
+/// fixtures leave provider rows unselected and put counts on the raised popup.
+fn assert_readable_in_both_themes(rig: &mut Rig, label: &str, surface: u8) {
+    fn luminance(rgb: [f64; 3]) -> f64 {
+        let linear = rgb.map(|c| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    }
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        rig.script.set_appearance(appearance);
+        rig.pump();
+        let palette = rig.desk().theme().palette;
+        let background = palette.get(PaletteIndex(surface));
+        assert_eq!(background.a, 255, "the fixture surface is opaque");
+        let rgb = |c: ev_draw::color::Rgba| {
+            [f64::from(c.r), f64::from(c.g), f64::from(c.b)].map(|v| v / 255.0)
+        };
+        let background = rgb(background);
+        let (left, top, width, height) = rig.rect_of(label).expect("feedback label");
+        let paints = ink::glyphs_on_surface(
+            rig,
+            Rect::new(left, top, width, height),
+            Paint::indexed(surface),
+        );
+        assert!(!paints.is_empty(), "{label:?} must emit glyphs");
+        let mut minimum = f64::INFINITY;
+        for paint in paints {
+            let (color, alpha) = match paint {
+                Paint::Literal(color) => (color, 1.0),
+                Paint::Indexed { index, alpha } => (palette.get(index), f64::from(alpha) / 255.0),
+            };
+            let alpha = alpha * f64::from(color.a) / 255.0;
+            let foreground =
+                std::array::from_fn(|at| rgb(color)[at] * alpha + background[at] * (1.0 - alpha));
+            let (ink_luma, surface_luma) = (luminance(foreground), luminance(background));
+            let contrast =
+                (ink_luma.max(surface_luma) + 0.05) / (ink_luma.min(surface_luma) + 0.05);
+            minimum = minimum.min(contrast);
+            assert!(
+                contrast >= 4.5,
+                "{appearance:?} {label:?}: {contrast:.6}:1 from {paint:?}"
+            );
+        }
+        println!("{appearance:?} {label:?} minimum glyph contrast: {minimum:.6}:1");
+    }
+}
+
+#[test]
+fn chat_search_feedback_has_readable_contrast() {
+    let mut rig = Rig::with_journal(&journal(&[("needle", "needle")]));
+    rig.cmd('f', code::F);
+    rig.type_text("needle");
+    rig.until_shown("1 of 2");
+    assert_readable_in_both_themes(&mut rig, "1 of 2", role::BG_RAISED);
+    rig.cmd('a', code::A);
+    rig.type_text("not present");
+    rig.until_shown("no match");
+    assert_readable_in_both_themes(&mut rig, "no match", role::BG_RAISED);
+}
+
+#[test]
+fn editor_search_feedback_has_readable_contrast() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hi", "hello")]));
+    rig.desk().open_file("notes.txt", 1);
+    rig.settle("file read requested", |_| bus.file_calls().len() == 1);
+    let before = rig.desk().documents_consumed();
+    bus.answer_read(0, Ok(("abc\nabc\n", "v1")));
+    rig.settle("file shown", |desk| desk.documents_consumed() > before);
+    rig.cmd('f', code::F);
+    rig.type_text("abc");
+    rig.until_shown("1 of 2");
+    assert_readable_in_both_themes(&mut rig, "1 of 2", role::BG_RAISED);
+}
+
+#[test]
+fn provider_configuration_feedback_has_readable_contrast() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    rig.click_label("Providers");
+    rig.until_shown("Not configured");
+    assert_readable_in_both_themes(&mut rig, "Not configured", role::BG);
+}
+
+#[test]
+fn health_refresh_feedback_has_readable_contrast() {
+    use common::machine::{self, Call};
+    let (mut rig, server) = machine::page();
+    let Call::Info(initial) = server.next() else {
+        panic!("initial health");
+    };
+    initial
+        .send(Ok(machine::info()))
+        .expect("initial health waits");
+    machine::published(&mut rig, |health| health.polled);
+    rig.click_label("Refresh");
+    let Call::Discovery(discovery) = server.next() else {
+        panic!("refresh discovery");
+    };
+    discovery.send(Ok(())).expect("discovery waits");
+    let Call::Info(fresh) = server.next() else {
+        panic!("refreshed health");
+    };
+    fresh
+        .send(Err(ev_live::RequestError::new("connection refused")))
+        .expect("health waits");
+    machine::published(&mut rig, |health| health.refreshed == 1);
+    assert_readable_in_both_themes(&mut rig, "connection refused", role::BG);
+    assert!(rig.rect_of("2.0 of 8 CPUs").is_some(), "last report stays");
 }

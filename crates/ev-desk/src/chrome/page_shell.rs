@@ -60,7 +60,7 @@ pub struct Shell<'a> {
     /// A ghost button on the title's row before "Back to app" (the
     /// machine page's Refresh), and whether it takes a click now.
     pub action: Option<(&'a str, bool)>,
-    /// A line under the description, in `label` and `text_3`: what went
+    /// A line under the description, in `label` and `text_2`: what went
     /// wrong while the page keeps what it had.
     pub notice: Option<&'a str>,
 }
@@ -255,7 +255,7 @@ fn head(ui: &mut Ui, styles: &Styles, shell: &Shell, out: &mut Out) {
                 ui,
                 Id::new("notice"),
                 notice,
-                &typed(styles, Type::LABEL, role::TEXT_3),
+                &typed(styles, Type::LABEL, role::TEXT_2),
                 (shell.bleed, true),
             );
         }
