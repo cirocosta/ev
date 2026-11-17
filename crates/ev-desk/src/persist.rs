@@ -855,17 +855,25 @@ fn merge_placement(
         let opaque: Vec<_> = old
             .tabs
             .iter()
-            .filter(|tab| !emitted(tab) && !claimed.iter().any(|one| one.same_resource(tab)))
-            .cloned()
+            .enumerate()
+            .filter(|(_, tab)| !emitted(tab) && !claimed.iter().any(|one| one.same_resource(tab)))
+            .map(|(at, tab)| (at, tab.clone()))
             .collect();
         if opaque.is_empty() {
             continue;
         }
         if let Some(column) = bench.columns.iter_mut().find(|column| column.id == old.id) {
-            column.tabs.extend(opaque);
+            for (old_at, tab) in opaque {
+                let before = old.tabs[old_at + 1..].iter().find_map(|next| {
+                    emitted(next)
+                        .then(|| column.tabs.iter().position(|one| one.same_resource(next)))
+                        .flatten()
+                });
+                column.tabs.insert(before.unwrap_or(column.tabs.len()), tab);
+            }
         } else {
             let mut column = old.clone();
-            column.tabs = opaque;
+            column.tabs = opaque.into_iter().map(|(_, tab)| tab).collect();
             column.active = column
                 .active
                 .filter(|active| column.tabs.iter().any(|tab| tab.same_resource(active)));
@@ -960,6 +968,24 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewriting_keeps_opaque_tabs_around_surviving_known_tabs() {
+        let original: workbench::Workbench = serde_json::from_value(serde_json::json!({
+            "columns": [{"id": 1, "tabs": [{"future": "a"}, ["alpha", "s1"], {"future": "a"}, ["alpha", "s2"], {"future": "b"}],
+                         "active": ["alpha", "s1"], "width": 560}],
+            "focused": ["alpha", "s1"], "next_id": 2
+        }))
+        .unwrap();
+        let mut live = original.clone();
+        live.columns[0]
+            .tabs
+            .retain(|tab| matches!(tab, Tab::Session(_)));
+        assert_eq!(
+            merge_placement(&original, &live, &[]).columns[0].tabs,
+            original.columns[0].tabs
+        );
+    }
 
     /// Remembers an anchor the way the window does: `anchor` answers
     /// `false` while the writer holds the model, and the caller offers
