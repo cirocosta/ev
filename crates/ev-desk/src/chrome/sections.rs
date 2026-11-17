@@ -20,7 +20,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::controls::{Button, Kind, button_styled};
 use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, glyph, ink, tilde};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, slots};
+use crate::theme::{Styles, height, icon, radius, slots, space};
 
 /// The sections that start folded.
 pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
@@ -1227,7 +1227,7 @@ fn plan_body(
 ) {
     let head = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .gap(8.0)
+        .gap(space::S8)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("plan-title"), &head, |ui| {
         ui.label_truncating(Id::new("t"), &plan.title, &look.text, Truncate::End);
@@ -1237,20 +1237,22 @@ fn plan_body(
         ui.label(Id::new("plan-goal"), &plan.goal, &look.small, true);
     }
     for (at, step) in plan.steps.iter().enumerate() {
-        let (icon, mark, text) = match step.status.as_str() {
+        let (symbol, mark, text) = match step.status.as_str() {
             ev_protocol::STEP_DONE => (Icon::CircleCheck, slots::FAINT, look.muted),
             ev_protocol::STEP_IN_PROGRESS => (Icon::Loader, slot::TEXT_DIM, look.text),
             _ => (Icon::Circle, slots::FAINT, look.muted),
         };
         let row = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(0.0, 3.0));
+            .size(Sizing::GROW, Sizing::fit(height::SMALL, f32::INFINITY))
+            .padding(Edges::xy(0.0, space::S2))
+            .gap(space::S8);
         ui.container(Id::new("step").with(at as u64), &row, |ui| {
+            // center the icon on the first line even when the step wraps
             let mark_col = Style::row()
-                .size(Sizing::Fixed(21.0), Sizing::Fixed(20.0))
+                .size(Sizing::Fixed(icon::ROW), Sizing::Fixed(text.line_height))
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("m"), &mark_col, |ui| {
-                glyph(ui, marks, Id::new("i"), icon, 13.0, mark);
+                glyph(ui, marks, Id::new("i"), symbol, icon::ROW, mark);
             });
             ui.label(Id::new("t"), &step.text, &text, true);
         });
@@ -1350,8 +1352,8 @@ fn activity(ui: &mut Ui, look: &Look, snap: &SessionSnap, rows: &Rows) {
 fn children(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, out: &mut Out) {
     for (at, child) in rows.children.iter().enumerate() {
         let row = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(24.0))
-            .radius(6.0)
+            .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+            .radius(radius::CONTROL)
             .align(Align::Start, Align::Center);
         let mut clicked = false;
         ui.container(
@@ -1365,8 +1367,15 @@ fn children(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, out: &
                         &child.title,
                         &row,
                         |ui, _| {
-                            glyph(ui, marks, Id::new("i"), Icon::Users, 13.0, slots::FAINT);
-                            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                            glyph(
+                                ui,
+                                marks,
+                                Id::new("i"),
+                                Icon::Users,
+                                icon::ROW,
+                                slots::FAINT,
+                            );
+                            ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                             ui.label_truncating(
                                 Id::new("t"),
                                 &child.title,
@@ -1374,7 +1383,7 @@ fn children(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, out: &
                                 Truncate::End,
                             );
                             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                            ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                             ui.label(Id::new("d"), &child.detail, &look.small, false);
                         },
                     )
@@ -1394,8 +1403,8 @@ fn tools(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, calls: &m
         let column = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.container(Id::new("tool").with(at as u64), &column, |ui| {
             let row = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(24.0))
-                .radius(6.0)
+                .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+                .radius(radius::CONTROL)
                 .align(Align::Start, Align::Center);
             let toggled = ui
                 .clickable(Id::new("head"), Role::Button, &tool.label, &row, |ui, _| {
@@ -1404,8 +1413,8 @@ fn tools(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, calls: &m
                     } else {
                         Icon::ChevronRight
                     };
-                    glyph(ui, marks, Id::new("c"), chevron, 12.0, slots::FAINT);
-                    ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
+                    glyph(ui, marks, Id::new("c"), chevron, icon::SMALL, slots::FAINT);
+                    ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                     ui.label_truncating(Id::new("t"), &tool.label, &look.muted, Truncate::End);
                     ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                     ui.label(Id::new("n"), &tool.count, &look.muted, false);
@@ -1432,16 +1441,17 @@ fn call_rows(ui: &mut Ui, look: &Look, tool: &ToolRow, calls: &mut CallsState) {
     let inset = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            left: 18.0,
+            // align the calls with the name after the tool's chevron and gap
+            left: icon::SMALL + space::S8,
             ..Edges::default()
         });
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+        .radius(radius::CONTROL)
+        .align(Align::Start, Align::Center);
     ui.container(Id::new("calls"), &inset, |ui| {
         let shell = matches!(&*tool.name, "shell" | "experiment");
         for (at, call) in tool.calls.iter().enumerate() {
-            let row = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(24.0))
-                .radius(6.0)
-                .align(Align::Start, Align::Center);
             let hint = match (call.failed, shell) {
                 (true, _) => ink(&look.small, slots::FAILED),
                 (false, true) => look.mono,
@@ -1456,7 +1466,7 @@ fn call_rows(ui: &mut Ui, look: &Look, tool: &ToolRow, calls: &mut CallsState) {
                     |ui, _| {
                         ui.label_truncating(Id::new("h"), &call.hint, &hint, Truncate::End);
                         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                        ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                        ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                         ui.label(Id::new("w"), &call.time, &look.note, false);
                     },
                 )
@@ -1466,10 +1476,6 @@ fn call_rows(ui: &mut Ui, look: &Look, tool: &ToolRow, calls: &mut CallsState) {
             }
         }
         if !tool.more.is_empty() {
-            let row = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(24.0))
-                .radius(6.0)
-                .align(Align::Start, Align::Center);
             let more = ui
                 .clickable(Id::new("more"), Role::Button, &tool.more, &row, |ui, _| {
                     ui.label(Id::new("l"), &tool.more, &look.small, false);
