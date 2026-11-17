@@ -481,7 +481,11 @@ fn one_tab(
         .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     if tab.selected {
-        style = style.fill(Paint::indexed(role::FILL_2));
+        style = style.fill(Paint::indexed(if focused {
+            role::FILL_3
+        } else {
+            role::FILL_2
+        }));
     }
     let (selected, lead) = (tab.selected, tab.lead);
     let r = ui.clickable(tab.id, Role::Tab, tab.label, &style, |ui, response| {
