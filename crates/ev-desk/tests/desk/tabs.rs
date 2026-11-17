@@ -222,3 +222,146 @@ fn pane_repairs_tab_crossing_changes_the_command_owner_before_search() {
         "only B"
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one gesture scenario across paint, release and input
+fn dragging_an_inactive_tab_paints_a_half_then_splits_and_appends_without_reopening() {
+    use ev_desk::panes::Resource;
+    use ev_desk::theme::role;
+    use ev_draw::{color::Paint, geom::Rect};
+    use ev_host::{Button, Event, Pointer, PointerKind, Time};
+    use ev_ui::{Id, Role};
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let a = key_of(&rig, 0);
+    rig.desk().open_session(&a);
+    rig.nudge();
+    rig.ready();
+    rig.type_text("alpha");
+    let (serial, field, caption) = {
+        let tab = rig.desk().tabs().active_tab().unwrap();
+        (
+            tab.serial,
+            tab.data.composer.field_id.unwrap(),
+            tab.data.label().to_owned(),
+        )
+    };
+    for at in [1, 2] {
+        let key = key_of(&rig, at);
+        rig.desk().open_session(&key);
+    }
+    rig.nudge();
+    rig.ready();
+    let tab_rect = |rig: &Rig| {
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .find(|node| node.role() == Role::Tab && node.label() == caption)
+            .unwrap()
+            .rect()
+    };
+    let pointer = |kind, point: (f32, f32)| {
+        Event::Pointer(Pointer {
+            kind,
+            position: point,
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        })
+    };
+    let source = tab_rect(&rig);
+    let pane = rig.desk().panes().command();
+    let pane_id = Id::within(Id::new("pane").with(pane.serial()), Id::new("pane-root"));
+    let body = rig.script.handler().geometry().rect(pane_id).unwrap();
+    let drop = (body.x + body.w - 12.0, 200.0);
+    rig.send(pointer(
+        PointerKind::Down,
+        (source.x + 24.0, source.y + source.h / 2.0),
+    ));
+    rig.send(pointer(PointerKind::Moved, drop));
+    rig.pump();
+    let expected = Rect::new(
+        body.x + body.w / 2.0,
+        body.y + 36.0,
+        body.w / 2.0,
+        body.h - 36.0,
+    );
+    assert!(
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .any(|(instance, _)| instance.rect() == expected
+                && instance.fill_paint() == Paint::indexed(role::FILL_2)
+                && instance.border_paint() == Paint::indexed(role::LINE_STRONG)),
+        "the active drag paints its exact half-body rectangle"
+    );
+    assert!(
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .any(
+                |(instance, slot)| instance.fill_paint() == Paint::indexed(role::BG_RAISED)
+                    && instance.rect[3].to_bits() == 28.0_f32.to_bits()
+                    && slot.offset[0] > body.x
+            ),
+        "the source caption badge is painted"
+    );
+    rig.send(pointer(PointerKind::Up, drop));
+    rig.send(pointer(PointerKind::Moved, (body.x + 10.0, 200.0)));
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(
+        rig.desk().panes().panes().len(),
+        2,
+        "release changes placement in the very next frame"
+    );
+    let panes = rig.desk().panes();
+    assert_eq!(
+        panes.panes()[1].selected(),
+        Some(Resource::Session(serial)),
+        "later movement cannot retarget the released right split"
+    );
+    rig.pump();
+    rig.type_text("!");
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "alpha!");
+    assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
+    // release-only motion also crosses Core's threshold and appends to a strip.
+    let source = tab_rect(&rig);
+    rig.send(pointer(
+        PointerKind::Down,
+        (source.x + 24.0, source.y + source.h / 2.0),
+    ));
+    rig.send(pointer(PointerKind::Up, (body.x + 100.0, 18.0)));
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(
+        rig.desk().panes().panes().len(),
+        1,
+        "append removes the empty source pane"
+    );
+    assert_eq!(
+        rig.desk().panes().placement(Resource::Session(serial)),
+        Some(pane)
+    );
+    rig.pump();
+    let source = tab_rect(&rig);
+    rig.send(pointer(
+        PointerKind::Down,
+        (source.x + 24.0, source.y + source.h / 2.0),
+    ));
+    rig.send(pointer(PointerKind::Moved, drop));
+    rig.pump();
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.send(pointer(PointerKind::Up, drop));
+    rig.pump();
+    assert_eq!(
+        rig.desk().panes().panes().len(),
+        1,
+        "Escape cancels a later drop"
+    );
+    assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(field));
+}

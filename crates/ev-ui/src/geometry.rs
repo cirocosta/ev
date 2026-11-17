@@ -41,6 +41,16 @@ impl<'a> GeoNode<'a> {
         self.table.rect(self.index)
     }
 
+    /// The effective inherited clip in window coordinates.
+    pub fn clip(&self) -> Rect {
+        self.table.clip[self.index]
+    }
+
+    /// Whether this node is a floating root or belongs to a floating subtree.
+    pub fn in_float(&self) -> bool {
+        self.table.has(self.index, flag::FLOAT | flag::IN_FLOAT)
+    }
+
     /// Position in declaration order.
     pub fn index(&self) -> usize {
         self.index

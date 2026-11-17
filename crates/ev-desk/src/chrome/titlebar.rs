@@ -144,6 +144,15 @@ struct One<'a> {
     counts: Option<(&'a str, &'a str)>,
 }
 
+/// The stable local tab id and borrowed caption used by a drag.
+pub(crate) fn drag_tab<'a>(
+    tabs: &'a Tabs<FeedTab>,
+    views: &'a Views,
+    resource: Resource,
+) -> Option<(Id, &'a str)> {
+    one_of(tabs, views, resource, None).map(|tab| (tab.id, tab.label))
+}
+
 /// The side of a status dot.
 const DOT: f32 = 6.0;
 /// The narrowest a tab gets before the strip scrolls, and the widest.
