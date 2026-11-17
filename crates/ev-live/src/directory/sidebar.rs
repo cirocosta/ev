@@ -273,17 +273,14 @@ pub struct Filter {
 impl Filter {
     /// Whether the filter keeps every session.
     pub fn is_empty(&self) -> bool {
-        self.query.trim().is_empty()
-            && self.machine.is_none()
-            && self.project == ProjectFilter::Any
-            && !self.hide_closed
+        self.incremental() && !self.hide_closed
     }
 
     /// Whether the rows follow the sessions incrementally under this
     /// filter: it keeps every session but may hide the closed ones, which
     /// leaves nesting as the full list has it.
     pub(super) fn incremental(&self) -> bool {
-        self.query.trim().is_empty() && self.machine.is_none() && self.project == ProjectFilter::Any
+        self.machine.is_none() && !self.opens_branches()
     }
 
     /// A text or a project filter shows every matching branch whole, as
@@ -565,12 +562,9 @@ pub(super) fn filtered(
     {
         // a search opens every branch: a fold does not apply to it
         let none = FxHashSet::default();
-        let folded = if filter.opens_branches() {
-            &none
-        } else {
-            folded
-        };
-        let mut builder = Builder::new(&mut out, !filter.opens_branches(), expanded, folded);
+        let opens_branches = filter.opens_branches();
+        let folded = if opens_branches { &none } else { folded };
+        let mut builder = Builder::new(&mut out, !opens_branches, expanded, folded);
         // (the session's own depth, how many kept sessions are above and
         // including it, whether it is gone with a closed session) for
         // each open ancestor.
@@ -610,14 +604,8 @@ impl super::Directory {
         } else {
             self.expanded.remove(parent)
         };
-        if !changed {
-            return;
-        }
-        if self.filter.is_empty() || !self.filter.opens_branches() {
-            match self.by_key.get(parent).map(|e| Arc::clone(&e.summary)) {
-                Some(summary) => self.touch(&summary),
-                None => self.view_all = true,
-            }
+        if changed {
+            self.branch_changed(parent);
         }
     }
 
@@ -631,14 +619,18 @@ impl super::Directory {
         } else {
             self.folded.remove(parent)
         };
-        if !changed {
+        if changed {
+            self.branch_changed(parent);
+        }
+    }
+
+    fn branch_changed(&mut self, parent: &SessionKey) {
+        if self.filter.opens_branches() {
             return;
         }
-        if self.filter.is_empty() || !self.filter.opens_branches() {
-            match self.by_key.get(parent).map(|e| Arc::clone(&e.summary)) {
-                Some(summary) => self.touch(&summary),
-                None => self.view_all = true,
-            }
+        match self.by_key.get(parent).map(|e| Arc::clone(&e.summary)) {
+            Some(summary) => self.touch(&summary),
+            None => self.view_all = true,
         }
     }
 
