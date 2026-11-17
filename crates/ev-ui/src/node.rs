@@ -69,6 +69,8 @@ pub(crate) struct Hot {
 pub(crate) struct Decl {
     pub id: Id,
     pub role: Role,
+    /// Pointer presses keep their click owner but focus this full node id.
+    pub pointer_focus: Option<Id>,
     /// The declaring parent, `NONE` for the root.
     pub parent: u32,
     /// The paint unit this node belongs to.
@@ -625,6 +627,7 @@ mod tests {
                 unit: 0,
                 label: NONE,
                 text: (0, 0),
+                pointer_focus: None,
             };
             t.push(hot, decl);
             t.size.push([10.0, 10.0]);
@@ -674,6 +677,7 @@ mod tests {
                     unit: 0,
                     label: NONE,
                     text: (0, 0),
+                    pointer_focus: None,
                 };
                 let hot = Hot {
                     end: 0,
@@ -699,6 +703,7 @@ mod tests {
             unit: 0,
             label: NONE,
             text: (0, 0),
+            pointer_focus: None,
         };
         let hot = t.hot[0];
         assert_eq!(t.push(hot, decl).1, Some(0));

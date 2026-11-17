@@ -41,6 +41,7 @@ mod menus;
 mod paint;
 mod paste_image;
 mod pointer_events;
+mod pointer_focus;
 mod pre_input;
 mod pre_input_cancel_order;
 mod pre_input_magnify;
