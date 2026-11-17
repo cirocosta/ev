@@ -188,7 +188,7 @@ impl TextFieldState {
     }
 
     /// Final text: replaces the marked text, or the selection.
-    fn commit(&mut self, text: &str, cx: &Cx) {
+    pub(super) fn commit(&mut self, text: &str, cx: &Cx) {
         let (Some(range), Some(origin)) = (self.buf.comp.clone(), self.composition.take()) else {
             self.type_text(text, cx);
             return;

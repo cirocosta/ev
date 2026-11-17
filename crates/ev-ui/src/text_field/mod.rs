@@ -603,10 +603,20 @@ impl Ui<'_> {
                         if let Some(text) = out.copy.take() {
                             self.clipboard_set(&text);
                         }
-                        e.consume();
-                        if fresh {
-                            unpress(&mut self.core.input.keys, k);
-                        }
+                    } else if fresh
+                        && !k.modifiers.ctrl()
+                        && !k.modifiers.meta()
+                        && let Some(text) = &k.text
+                    {
+                        // A field can gain focus before it has published
+                        // its input method geometry.
+                        state.commit(&edit::clean(text, single), &cx);
+                    } else {
+                        continue;
+                    }
+                    e.consume();
+                    if fresh {
+                        unpress(&mut self.core.input.keys, k);
                     }
                 }
                 Event::Text(t, _) if focused && mine && !e.consumed() => {

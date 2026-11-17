@@ -303,6 +303,92 @@ fn find_highlights_matches_and_the_footer_counts() {
 }
 
 #[test]
+fn find_takes_the_keys_and_text_queued_after_cmd_f() {
+    use ev_host::{Event, KeyEvent, KeyState, TextEvent};
+
+    let text = "one beta\nbeta\n";
+    for (insert, already_open) in [(false, false), (true, false), (true, true)] {
+        let mut rig = Rig::new("a.txt", text, 800.0, 400.0);
+        if insert {
+            rig.press('i');
+        }
+        if already_open {
+            rig.key(Key::char('f'), Modifiers::META);
+            rig.commit("one");
+            rig.key(Key::Escape, Modifiers::NONE);
+            assert!(
+                rig.script
+                    .window(rig.window)
+                    .and_then(|window| window.text_input())
+                    .is_some_and(|input| input.text.starts_with("one beta\n")),
+                "Escape returns native input to the editor"
+            );
+        }
+        let time = rig.tick(1);
+        rig.script.send(
+            rig.window,
+            Event::Key(
+                KeyEvent::new(KeyState::Down, Key::char('f'))
+                    .with_modifiers(Modifiers::META)
+                    .with_time(time),
+            ),
+        );
+        if already_open {
+            rig.script.send(
+                rig.window,
+                Event::Key(KeyEvent::new(KeyState::Up, Key::Tab).with_time(time)),
+            );
+            rig.script.send(
+                rig.window,
+                Event::Key(
+                    KeyEvent::new(KeyState::Down, Key::char('a'))
+                        .with_modifiers(Modifiers::META)
+                        .with_time(time),
+                ),
+            );
+        }
+        for ch in "beta".chars() {
+            let text = ch.to_string();
+            let event = if insert {
+                Event::Text(TextEvent::Commit(text), time)
+            } else {
+                Event::Key(
+                    KeyEvent::new(KeyState::Down, Key::char(ch))
+                        .with_text(&text)
+                        .with_time(time),
+                )
+            };
+            rig.script.send(rig.window, event);
+        }
+        rig.settle();
+        let doc = rig.editor().document();
+        assert_eq!(
+            doc.find().query(),
+            "beta",
+            "Insert mode: {insert}, already open: {already_open}"
+        );
+        assert_eq!(rig.editor().text(), text);
+        assert!(!rig.editor().dirty());
+        assert!(
+            rig.script
+                .window(rig.window)
+                .and_then(|window| window.text_input())
+                .is_some_and(|input| input.text == "beta"),
+            "the native input method belongs to Find"
+        );
+        let start = std::time::Instant::now();
+        while {
+            let doc = rig.editor().document();
+            doc.find().matches(doc.buffer().revision()).len() != 2
+        } {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            rig.nudge();
+        }
+    }
+}
+
+#[test]
 fn a_preview_shows_source_and_changes_nothing() {
     let mut rig = Rig::new("a.rs", "fn main() {}\nlet x = 1;\n", 800.0, 400.0);
     rig.editor_mut().set_read_only(true);
