@@ -196,7 +196,7 @@ fn colors(dark: bool) -> [(u8, u32); 15] {
             (SURFACE, 0xefee_e9ff),
             (RAISED, 0xffff_ffff),
             (TEXT, 0x2a29_26ff),
-            (TEXT_DIM, 0x605d_56ff),
+            (TEXT_DIM, 0x5c59_52ff),
             (ACCENT, 0x975f_17ff),
             (BORDER, 0xe2df_d8ff),
             (HOVER, 0x2a29_260f),
@@ -924,22 +924,20 @@ mod tests {
             (role::BG, "bg"),
             (role::BG_RAISED, "bg_raised"),
         ] {
-            for (fill, what, floor) in [
-                (role::FILL_2, "selected", 4.5),
-                // selected and focused: one step stronger, a transient
-                // state of the lists on the sidebar's tone
-                (role::FILL_3, "selected and focused", 4.0),
+            for (fill, what) in [
+                (role::FILL_2, "selected"),
+                // selected and focused: one step stronger on the sidebar
+                (role::FILL_3, "selected and focused"),
             ] {
                 if fill == role::FILL_3 && base != role::BG_SIDE {
                     continue;
                 }
                 let surface = over(at(fill), at(base));
                 for (ink, name) in [(role::TEXT, "text"), (role::TEXT_2, "text_2")] {
-                    let floor = if ink == role::TEXT { 4.5 } else { floor };
                     out.push((
                         format!("{name} on a {what} row over {on}"),
                         contrast(at(ink), surface),
-                        floor,
+                        4.5,
                     ));
                 }
             }
