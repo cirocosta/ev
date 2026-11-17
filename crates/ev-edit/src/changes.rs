@@ -67,8 +67,8 @@ pub struct Changes {
     worker: Option<Worker<Request, Answer>>,
     waker: Option<Waker>,
     markers: Vec<Marker>,
-    /// The revision the markers describe.
-    revision: Option<u64>,
+    /// Whether the worker has answered for this HEAD.
+    ready: bool,
     asked: Option<u64>,
 }
 
@@ -96,7 +96,7 @@ impl Changes {
         self.head = head;
         self.generation += 1;
         self.markers.clear();
-        self.revision = None;
+        self.ready = false;
         self.asked = None;
     }
 
@@ -112,7 +112,7 @@ impl Changes {
 
     /// Shifts the markers through an edit.
     pub fn apply(&mut self, ch: &Change) {
-        if self.revision.is_none() {
+        if !self.ready {
             return;
         }
         if ch.line >= self.markers.len() {
@@ -184,7 +184,7 @@ impl Changes {
             return None;
         }
         self.markers = answer.markers.unwrap_or_default();
-        self.revision = Some(answer.revision);
+        self.ready = true;
         Some(answer.revision)
     }
 
@@ -193,9 +193,9 @@ impl Changes {
         self.worker.as_ref().is_some_and(Worker::has_answer)
     }
 
-    /// Whether the markers are for a revision at all.
+    /// Whether the worker has answered for the current HEAD.
     pub fn ready(&self) -> bool {
-        self.revision.is_some()
+        self.ready
     }
 }
 
@@ -424,7 +424,7 @@ mod tests {
         let mut c = Changes::default();
         c.set_head(Some("a\nb\nc\n"));
         c.markers = vec![Marker::default(); 4];
-        c.revision = Some(0);
+        c.ready = true;
         let mut b = Buffer::new("a\nb\nc\n");
         let r = b.revision();
         b.replace(2..2, "x");
