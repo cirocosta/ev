@@ -719,6 +719,12 @@ impl Ui<'_> {
             .flatten()
     }
 
+    /// The current press cancellation epoch. Widgets with private capture
+    /// reconcile queued pointer events first, then this epoch and `pressed`.
+    pub fn press_epoch(&self) -> u64 {
+        self.core.press_epoch
+    }
+
     /// Focus last moved or acted by key, not by pointer.
     pub fn focus_visible(&self) -> bool {
         !self.core.input_suppressed && self.core.inter.focus_visible

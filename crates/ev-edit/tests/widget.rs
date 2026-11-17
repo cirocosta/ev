@@ -663,3 +663,60 @@ fn inherited_clip_editor_slots_keep_full_wrapping_and_find_bounds() {
         "empty clips emit no editor or find glyph slots"
     );
 }
+
+#[test]
+fn canceled_editor_capture_keeps_earlier_moves_and_valid_outside_releases() {
+    use ev_host::{Button, Event, Pointer, PointerKind, Time};
+    let mut rig = Rig::new("a.txt", &"abcdefghijklmnopqrst\n".repeat(100), 400.0, 300.0);
+    let start = 10.0 + 3.0 * 7.8 + 12.0 + 10.0 + 1.0;
+    let pointer = |kind, x, y| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (x, y),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::from_nanos(1),
+        })
+    };
+    rig.pointer(PointerKind::Down, start, 10.0, 1);
+    rig.script.send(
+        rig.window,
+        pointer(PointerKind::Moved, start + 4.0 * 7.8, 10.0),
+    );
+    rig.script.send(rig.window, Event::Focus(false));
+    rig.script.send(rig.window, Event::Focus(true));
+    rig.script.send(
+        rig.window,
+        pointer(PointerKind::Moved, start + 10.0 * 7.8, 10.0),
+    );
+    rig.nudge();
+    assert_eq!(
+        rig.editor().document().selection_ranges(),
+        vec![0..4],
+        "only moves before cancellation belong to the old drag"
+    );
+    rig.pointer(PointerKind::Moved, start + 12.0 * 7.8, 10.0, 1);
+    assert_eq!(rig.editor().document().selection_ranges(), vec![0..4]);
+    rig.pointer(PointerKind::Down, start, 10.0, 1);
+    rig.pointer(PointerKind::Moved, 500.0, 10.0, 1);
+    rig.pointer(PointerKind::Up, 500.0, 10.0, 1);
+    assert_eq!(
+        rig.editor().document().selection_ranges(),
+        vec![0..20],
+        "an owned release outside the viewport still completes selection"
+    );
+    // cancellation with no later pointer must also stop edge scrolling.
+    rig.pointer(PointerKind::Down, start, 10.0, 1);
+    rig.pointer(PointerKind::Moved, start, 500.0, 1);
+    let before_cancel = rig.editor().visible_lines();
+    rig.send(Event::Focus(false));
+    assert_eq!(
+        rig.editor().visible_lines(),
+        before_cancel,
+        "cancellation stops edge scrolling before layout"
+    );
+    let selected = rig.editor().document().selection_ranges();
+    rig.pointer(PointerKind::Moved, start + 12.0 * 7.8, 10.0, 1);
+    assert_eq!(rig.editor().document().selection_ranges(), selected);
+}

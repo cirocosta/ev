@@ -175,6 +175,7 @@ pub struct GridView {
     metrics: Option<Metrics>,
     selection: Option<Selection>,
     dragging: bool,
+    press_epoch: u64,
     epoch: u64,
     events: Vec<GridEvent>,
     unpress: Vec<(Key, ev_host::Modifiers, bool)>,
@@ -236,6 +237,7 @@ impl GridView {
             metrics: None,
             selection: None,
             dragging: false,
+            press_epoch: 0,
             epoch: 0,
             events: Vec::new(),
             unpress: Vec::new(),
@@ -572,12 +574,20 @@ impl GridView {
                     e.consume();
                 }
                 Event::Pointer(p) => {
+                    if self.press_epoch != e.press_epoch() || e.press_owner() != Some(self.full) {
+                        self.end_selection();
+                    }
+                    self.press_epoch = e.press_epoch();
                     pointer_events += 1;
                     self.pointer(lines, p, mine);
                 }
                 _ => {}
             }
         }
+        if self.press_epoch != ui.press_epoch() || ui.pressed() != Some(self.full) {
+            self.end_selection();
+        }
+        self.press_epoch = ui.press_epoch();
         let _ = pointer_events;
         if copy && let Some(text) = self.selection_text(lines) {
             ui.clipboard_set(&text);
