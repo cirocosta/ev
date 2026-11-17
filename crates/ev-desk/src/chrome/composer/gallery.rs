@@ -1,14 +1,16 @@
 //! Fixed synthetic specimens rendered by the production composer.
 
 use super::{Composer, Mode, Send, View, show};
+use crate::chrome::attach::{Attachments, State};
 use crate::chrome::controls::{Button, Kind, button};
+use crate::chrome::picker::{self, Staged};
 use crate::chrome::plan;
 use crate::icons::Mark;
 use crate::keys::Keys;
 use crate::slash::Stand;
 use crate::theme::{Styles, role, space};
 use ev_draw::color::Paint;
-use ev_live::{Models, PendingInput, RequestId, SubmitMode};
+use ev_live::{Models, PendingInput, Provider, RequestId, SubmitMode};
 use ev_protocol::{Query, QueryOption, Question};
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 use std::sync::Arc;
@@ -28,6 +30,14 @@ const NAMES: [&str; 12] = [
     "Stopping / closed",
 ];
 
+fn models() -> Models {
+    Models {
+        models: vec!["gpt-6.1-sol".into(), "gpt-6.1-terra".into()],
+        efforts: vec!["low".into(), "high".into()],
+        ..Models::default()
+    }
+}
+
 /// Each specimen owns its field, slash choices and question answers.
 pub(crate) struct Atlas {
     composers: [Composer; 12],
@@ -41,11 +51,7 @@ impl Atlas {
         let mut composers = std::array::from_fn(|_| Composer::new(""));
         composers[1] = Composer::new("Keep the input simple.\nPreserve the useful context.");
         composers[3] = Composer::new("/model ");
-        composers[3].models = Some(Arc::new(Models {
-            models: vec!["gpt-6.1-sol".into(), "gpt-6.1-terra".into()],
-            efforts: vec!["low".into(), "high".into()],
-            ..Models::default()
-        }));
+        composers[3].models = Some(Arc::new(models()));
         composers[3].set_settings("codex", "gpt-6.1-sol", "high");
         for composer in &mut composers[4..7] {
             composer.field.set_text("Review the proposed change.");
@@ -155,6 +161,90 @@ impl Atlas {
                                     .align(Align::Start, Align::Center);
                                 ui.container(Id::new("heading"), &heading, |ui| {
                                     ui.label(Id::new("name"), NAMES[at], &styles.title, false);
+                                    if at == 1 {
+                                        let composer = &mut self.composers[at];
+                                        for (variant, id, label) in [
+                                            (0, "plain", "Plain"),
+                                            (1, "uploading", "Uploading"),
+                                            (2, "failed", "Failed"),
+                                        ] {
+                                            let state = composer
+                                                .attach
+                                                .chips()
+                                                .first()
+                                                .map(|chip| &chip.state);
+                                            let selected = match variant {
+                                                0 => state.is_none(),
+                                                1 => matches!(state, Some(State::Uploading(_))),
+                                                _ => matches!(state, Some(State::Failed(_))),
+                                            };
+                                            if button(
+                                                ui,
+                                                styles,
+                                                None,
+                                                Id::new(id),
+                                                Button::new(Kind::Ghost, label).on(selected),
+                                            ) {
+                                                composer.attach = Attachments::default();
+                                                composer.dismiss();
+                                                let state = match variant {
+                                                    1 => Some(State::Uploading(62)),
+                                                    2 => Some(State::Failed(
+                                                        "Upload interrupted".into(),
+                                                    )),
+                                                    _ => None,
+                                                };
+                                                if let Some(state) = state {
+                                                    composer.attach.stage(
+                                                        "screenshot.png",
+                                                        state,
+                                                        false,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if at == 3 {
+                                        let composer = &mut self.composers[at];
+                                        if button(
+                                            ui,
+                                            styles,
+                                            None,
+                                            Id::new("choices"),
+                                            Button::new(Kind::Ghost, "Choices"),
+                                        ) {
+                                            composer.models = Some(Arc::new(models()));
+                                            composer.staged = Staged::default();
+                                            composer.clear_box();
+                                            composer.set_box("/model ");
+                                        }
+                                        if button(
+                                            ui,
+                                            styles,
+                                            None,
+                                            Id::new("staged"),
+                                            Button::new(Kind::Ghost, "Staged"),
+                                        ) {
+                                            let mut catalog = models();
+                                            catalog.providers = ["codex", "example"]
+                                                .map(|name| Provider {
+                                                    name: name.into(),
+                                                    models: vec!["gpt-6.1-sol".into()],
+                                                    efforts: None,
+                                                })
+                                                .to_vec();
+                                            composer.models = Some(Arc::new(catalog));
+                                            composer.clear_box();
+                                            composer.apply_pick(picker::Out {
+                                                model: Some((
+                                                    "example".into(),
+                                                    "gpt-6.1-sol".into(),
+                                                )),
+                                                effort: Some("low".into()),
+                                                ..picker::Out::default()
+                                            });
+                                        }
+                                    }
                                     if at == 10
                                         && button(
                                             ui,
@@ -243,6 +333,21 @@ impl Atlas {
                                     });
                                 }
                                 let out = out.expect("composer declared");
+                                // bind after declaration so the first presented frame already
+                                // routes immediate typing from these controls to its own field.
+                                if let Some(field) = composer.field_id {
+                                    let controls: &[&str] = match at {
+                                        1 => &["plain", "uploading", "failed"],
+                                        3 => &["choices", "staged"],
+                                        _ => &[],
+                                    };
+                                    ui.scope(Id::new("heading"), |ui| {
+                                        for id in controls {
+                                            ui.pointer_focus(Id::new(id), field);
+                                        }
+                                    });
+                                }
+
                                 // these are local demonstrations. no outcome reaches Desk's
                                 // request, attachment, editor or plan handlers.
                                 if at == 8 {
@@ -277,8 +382,22 @@ impl Atlas {
                                     self.waiting.retain(|input| input.id.as_ref() != id);
                                     ui.request_frame();
                                 }
+                                if let Some(id) = out.chips.remove {
+                                    composer.attach.remove(id);
+                                    composer.dismiss();
+                                    ui.request_frame();
+                                }
+                                if let Some(id) = out.chips.retry {
+                                    drop(composer.attach.retry(id));
+                                    composer.say("Retry simulated locally; no upload started.");
+                                    ui.request_frame();
+                                }
                                 if out.submitted.is_some() {
-                                    composer.say("Message accepted locally; no request sent.");
+                                    match composer.attach.ready() {
+                                        Ok(_) => composer
+                                            .say("Message accepted locally; no request sent."),
+                                        Err(why) => composer.say(why),
+                                    }
                                     ui.request_frame();
                                 }
                                 if out.escape && matches!(at, 2 | 5 | 11) {
