@@ -319,7 +319,11 @@ impl Desk {
         for record in files {
             let identity = Identity {
                 machine: Arc::from(record.session.0.as_str()),
-                root: Arc::from(record.root.as_str()),
+                root: Arc::from(if record.path.starts_with('/') {
+                    ""
+                } else {
+                    record.root.as_str()
+                }),
                 path: normalized(&record.path),
             };
             if identity.path.is_empty() || self.views.file_iter().any(|t| t.identity == identity) {
@@ -369,7 +373,7 @@ impl Desk {
         self.tabs_changed();
         if let Some(tab) = self.views.file_mut(serial) {
             tab.focus = true;
-            if std::mem::take(&mut tab.unstarted) {
+            if !self.restoring && std::mem::take(&mut tab.unstarted) {
                 tab.host.start();
                 tab.describe();
             }
@@ -484,6 +488,10 @@ impl Desk {
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
+        if ui.presentation_visible() && std::mem::take(&mut tab.unstarted) {
+            tab.host.start();
+            tab.describe();
+        }
         // the keyboard goes to the editor once there is one
         let focus = tab.focus && *tab.host.phase() == Phase::Ready;
         if focus {

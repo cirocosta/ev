@@ -55,6 +55,7 @@ pub mod palette;
 mod palette_ops;
 mod pane_drag;
 mod pane_ops;
+mod pane_record;
 pub mod panes;
 pub mod paths;
 #[cfg(feature = "perf")]

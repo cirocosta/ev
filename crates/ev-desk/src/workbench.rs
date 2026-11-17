@@ -66,6 +66,10 @@ impl Workbench {
     pub(crate) fn reveal_command(&mut self, pane: PaneId) {
         self.reveal = Some(pane);
     }
+    pub(crate) fn acknowledge_pointer(&mut self, pane: PaneId, resource: Option<Resource>) {
+        self.command = Some((pane, resource));
+        self.reveal = None;
+    }
     fn max(&self) -> f32 {
         (self.content - self.viewport.w).max(0.0)
     }

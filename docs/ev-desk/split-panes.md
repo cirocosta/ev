@@ -1,7 +1,10 @@
 # Split panes
 
-Design for restoring side-by-side panes. Implementation is in progress; this
-document specifies the complete interaction, including overflow and persistence.
+Side-by-side panes use independent selections, draggable tabs, resize handles
+and horizontal overflow. The native workbench file keeps their placement and
+widths. This document records the interaction and ownership contracts.
+Headless input and allocation tests cover these paths; native computer-use and
+paired performance verification remain separate checks.
 
 The old viewer's [columns](../ev-view/workspace.md#columns) are the behavior
 reference. The new implementation keeps the current viewer's resource owners,

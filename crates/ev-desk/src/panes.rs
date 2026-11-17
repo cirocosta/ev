@@ -77,6 +77,7 @@ pub struct Arrangement {
     panes: Vec<Pane>,
     command: PaneId,
     next_id: u64,
+    reserved: Vec<u64>,
 }
 
 impl Default for Arrangement {
@@ -90,6 +91,7 @@ impl Default for Arrangement {
             }],
             command: PaneId(1),
             next_id: 2,
+            reserved: Vec::new(),
         }
     }
 }
@@ -135,6 +137,105 @@ impl Arrangement {
             }
         }
         out.iter().sum()
+    }
+
+    /// Restores validated columns; unresolved resources stay outside this model.
+    pub(crate) fn restore(
+        &mut self,
+        columns: Vec<(u64, Vec<Resource>, Option<Resource>, f32)>,
+        focused: Option<Resource>,
+        reserved: Vec<u64>,
+    ) {
+        let mut panes = Vec::new();
+        let mut used = Vec::new();
+        let mut next = 1;
+        let fresh = |next: &mut u64, panes: &[Pane]| {
+            while reserved.contains(next) || panes.iter().any(|pane| pane.id.0 == *next) {
+                *next = next.checked_add(1).unwrap_or(1);
+            }
+            let id = *next;
+            *next = next.checked_add(1).unwrap_or(1);
+            id
+        };
+        for (id, tabs, selected, width) in columns {
+            let tabs: Vec<_> = tabs
+                .into_iter()
+                .filter(|resource| {
+                    if used.contains(resource) {
+                        false
+                    } else {
+                        used.push(*resource);
+                        true
+                    }
+                })
+                .collect();
+            if tabs.is_empty() {
+                continue;
+            }
+            let id = if id > 0 && id < u64::MAX && !panes.iter().any(|pane: &Pane| pane.id.0 == id)
+            {
+                id
+            } else {
+                fresh(&mut next, &panes)
+            };
+
+            let selected = selected
+                .filter(|resource| tabs.contains(resource))
+                .or_else(|| tabs.first().copied());
+            panes.push(Pane {
+                id: PaneId(id),
+                tabs,
+                selected,
+                width: if width.is_finite() {
+                    width.clamp(MIN_WIDTH, MAX_WIDTH)
+                } else {
+                    DEFAULT_WIDTH
+                },
+            });
+        }
+        if panes.is_empty() {
+            *self = Self::default();
+            self.panes[0].id = PaneId(fresh(&mut next, &[]));
+        } else {
+            self.panes = panes;
+        }
+        self.next_id = next;
+        self.reserved = reserved;
+        self.command = focused
+            .and_then(|resource| self.placement(resource))
+            .unwrap_or(self.panes[0].id);
+        if let Some(resource) = focused {
+            self.select(resource);
+        }
+    }
+
+    /// Moves within the current strip, clamping at either edge.
+    pub fn reorder(&mut self, resource: Resource, direction: Direction) {
+        let Some(pane) = self
+            .panes
+            .iter_mut()
+            .find(|pane| pane.tabs.contains(&resource))
+        else {
+            return;
+        };
+        let at = pane.tabs.iter().position(|tab| *tab == resource).unwrap();
+        let next = match direction {
+            Direction::Previous => at.saturating_sub(1),
+            Direction::Next => (at + 1).min(pane.tabs.len() - 1),
+        };
+        pane.tabs.swap(at, next);
+    }
+
+    pub(crate) fn next_serial(&self) -> u64 {
+        self.reserved
+            .iter()
+            .copied()
+            .chain(self.panes.iter().map(|pane| pane.id.0))
+            .filter(|id| *id < u64::MAX - 1)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .unwrap_or(self.next_id)
     }
 
     pub fn panes(&self) -> &[Pane] {
@@ -385,8 +486,13 @@ impl Arrangement {
     }
 
     fn insert(&mut self, at: usize, width: f32) -> PaneId {
+        while self.reserved.contains(&self.next_id)
+            || self.panes.iter().any(|pane| pane.id.0 == self.next_id)
+        {
+            self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+        }
         let id = PaneId(self.next_id);
-        self.next_id = self.next_id.checked_add(1).expect("pane serial exhausted");
+        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.panes.insert(
             at,
             Pane {
@@ -464,6 +570,12 @@ mod tests {
             !panes.open(second, Resource::View(9)),
             "stale origins cannot open"
         );
+        panes.reorder(file, Direction::Previous);
+        assert_eq!(panes.pane(first).unwrap().tabs(), [a, b, file, terminal, c]);
+        panes.reorder(a, Direction::Previous);
+        panes.reorder(c, Direction::Next);
+        assert_eq!(panes.pane(first).unwrap().selected(), Some(file));
+        assert_eq!(panes.pane(first).unwrap().tabs(), [a, b, file, terminal, c]);
         for resource in [a, b, file, terminal, c] {
             assert!(panes.remove(resource));
         }
@@ -530,6 +642,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             [a, c, b]
         );
+        let mut restored = Arrangement::default();
+        restored.restore(
+            vec![
+                (0, vec![a, b], Some(b), f32::NAN),
+                (u64::MAX, vec![b, c], Some(b), 9000.0),
+            ],
+            Some(c),
+            vec![81, u64::MAX],
+        );
+        assert_eq!(restored.selected().collect::<Vec<_>>(), [b, c]);
+        assert_eq!(restored.panes()[0].width(), DEFAULT_WIDTH);
+        assert_eq!(restored.panes()[1].width(), MAX_WIDTH);
+        assert_eq!(
+            restored
+                .panes()
+                .iter()
+                .flat_map(|pane| pane.tabs().iter().copied())
+                .collect::<Vec<_>>(),
+            [a, b, c]
+        );
+        let new = restored
+            .beside(restored.command(), Resource::View(99))
+            .unwrap();
+        assert_ne!(new.serial(), 81);
+        assert_ne!(new.serial(), u64::MAX);
         assert!(!panes.set_width(left, f32::NAN));
         assert!(!panes.set_width(right, f32::INFINITY));
         panes.set_width(left, 9999.0);

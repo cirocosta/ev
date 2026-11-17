@@ -314,7 +314,7 @@ pub fn strip(
             }
             left += width + GAP;
         }
-        reveal(ui, (selected, count, plan.share), lies);
+        reveal(ui, (selected, count, plan.share, facts.focused), lies);
         let (first, scroll) = (marks.len(), ui.scoped(Id::new("tabs")));
         ui.scroll(Id::new("tabs"), &row, |ui| {
             for entry in pane.tabs().iter().copied() {
@@ -422,17 +422,26 @@ fn natural(widths: &mut Widths, shaper: &dyn Shaper, styles: &Styles, one: &One)
 /// Scrolls the strip so that the selected tab, which lies at `(left,
 /// width)` in the row, is inside the column, when the selection, the count
 /// or the widths changed since the last frame.
-fn reveal(ui: &mut Ui, seen: (Option<Resource>, usize, f32), lies: Option<(f32, f32)>) {
-    type Seen = (Option<Resource>, usize, u32, u32);
+fn reveal(ui: &mut Ui, seen: (Option<Resource>, usize, f32, bool), lies: Option<(f32, f32)>) {
+    type Seen = ((Option<Resource>, usize, u32, u32, u32), bool);
     // the width of the viewport comes from the frame before: wait for one
     let view = ui.rect(Id::new("tabs"));
     let now: Seen = (
-        seen.0,
-        seen.1,
-        seen.2.to_bits(),
-        view.map_or(0, |v| v.w.to_bits()),
+        (
+            seen.0,
+            seen.1,
+            seen.2.to_bits(),
+            view.map_or(0, |v| v.w.to_bits()),
+            lies.map_or(0, |(left, _)| left.to_bits()),
+        ),
+        seen.3,
     );
-    if *ui.state::<Seen>(Id::new("revealed")) == now {
+    let prior = *ui.state::<Seen>(Id::new("revealed"));
+    if prior == now {
+        return;
+    }
+    if prior.0 == now.0 && !now.1 {
+        *ui.state::<Seen>(Id::new("revealed")) = now;
         return;
     }
     let (Some((left, width)), Some(view)) = (lies, view) else {

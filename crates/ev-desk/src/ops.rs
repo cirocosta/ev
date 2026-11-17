@@ -99,11 +99,12 @@ impl Desk {
         // or a live shell
         let views = &self.views;
         let panes = &self.panes;
+        let restoring = self.restoring;
         let opened = self.tabs.open_keeping(
             key,
             |_| FeedTab::open(hub, cx, styles, pictures, key, &restore, compact),
             |tab| {
-                panes
+                restoring || panes
                     .selected()
                     .any(|resource| match resource {
                         crate::panes::Resource::Session(serial) => serial == tab.serial,
@@ -122,7 +123,11 @@ impl Desk {
         if !restore.attachments.is_empty() {
             self.start_checks(key);
         }
-        crate::panes::Resource::Session(self.tabs.get(opened.index).expect("opened tab").serial)
+        let resource = crate::panes::Resource::Session(
+            self.tabs.get(opened.index).expect("opened tab").serial,
+        );
+        self.claim_resource(resource);
+        resource
     }
 
     pub(crate) fn open_tab(&mut self, key: &SessionKey) {
@@ -347,6 +352,8 @@ impl Desk {
     /// remember the tabs, show the new header.
     pub(crate) fn tabs_changed(&mut self) {
         self.again = true;
+        // visibility is solved in the next frame, before new watches can wake it.
+        self.cx.waker.wake();
         self.reconcile_panes();
         let active = self.tabs.active_tab().map(|t| t.key.clone());
         self.history.visit(active.as_ref());

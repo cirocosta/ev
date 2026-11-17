@@ -112,6 +112,58 @@ pub enum Tab {
     Other(Value),
 }
 
+impl Tab {
+    /// Identity excludes extension fields and request-session metadata.
+    pub(crate) fn same_resource(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Terminal { owner: a, id: ai }, Self::Terminal { owner: b, id: bi }) => {
+                a == b && ai == bi
+            }
+            (Self::Session(a), Self::Session(b))
+            | (Self::File { owner: a }, Self::File { owner: b })
+            | (Self::Changes { changes: a }, Self::Changes { changes: b }) => a == b,
+            (Self::FileReference { file: a, .. }, Self::FileReference { file: b, .. }) => {
+                let path = |file: &FileReference| crate::file_tabs::normalized(&file.path);
+                let root = |file: &FileReference| {
+                    if file.path.starts_with('/') {
+                        String::new()
+                    } else {
+                        file.root.clone()
+                    }
+                };
+                a.machine == b.machine && root(a) == root(b) && path(a) == path(b)
+            }
+            (Self::ViewReference { view: a, .. }, Self::ViewReference { view: b, .. }) => {
+                match (a, b) {
+                    (
+                        ViewReference::Details { session: a, .. },
+                        ViewReference::Details { session: b, .. },
+                    )
+                    | (
+                        ViewReference::Timeline { session: a, .. },
+                        ViewReference::Timeline { session: b, .. },
+                    ) => a == b,
+                    (
+                        ViewReference::Files {
+                            machine: a,
+                            root: ar,
+                            ..
+                        },
+                        ViewReference::Files {
+                            machine: b,
+                            root: br,
+                            ..
+                        },
+                    ) => a == b && ar == br,
+                    _ => false,
+                }
+            }
+            (Self::Other(a), Self::Other(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Tab {
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(input)?;

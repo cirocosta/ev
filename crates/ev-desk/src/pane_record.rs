@@ -1,0 +1,247 @@
+//! The native workbench envelope is provenance; Arrangement owns live placement.
+
+use crate::app::Desk;
+use crate::panes::Resource;
+use crate::persist::record_key;
+use crate::record::workbench::{Column, Tab, ViewReference, Workbench};
+use crate::views::Body;
+use ev_live::SessionKey;
+
+impl Desk {
+    fn resource_record(&self, resource: Resource) -> Option<Tab> {
+        match resource {
+            Resource::Session(serial) => self
+                .tabs
+                .find_serial(serial)
+                .and_then(|at| self.tabs.get(at))
+                .map(|tab| Tab::Session(record_key(&tab.key))),
+            Resource::View(serial) => {
+                let view = self.views.get(serial)?;
+                let extra = std::collections::BTreeMap::new();
+                Some(match &view.body {
+                    Body::File(tab) => Tab::FileReference {
+                        file: (&tab.identity).into(),
+                        extra,
+                    },
+                    Body::Terminal(tab) => Tab::Terminal {
+                        owner: record_key(&view.owner),
+                        id: tab.id().to_string(),
+                    },
+                    Body::Changes(_) => Tab::Changes {
+                        changes: record_key(&view.owner),
+                    },
+                    Body::Details => Tab::ViewReference {
+                        view: ViewReference::Details {
+                            session: record_key(&view.owner),
+                            extra: extra.clone(),
+                        },
+                        extra,
+                    },
+                    Body::Timeline(_) => Tab::ViewReference {
+                        view: ViewReference::Timeline {
+                            session: record_key(&view.owner),
+                            extra: extra.clone(),
+                        },
+                        extra,
+                    },
+                    Body::Files(files) => Tab::ViewReference {
+                        view: ViewReference::Files {
+                            machine: files.machine.to_string(),
+                            root: files.root.to_string(),
+                            extra: extra.clone(),
+                        },
+                        extra,
+                    },
+                    Body::Prompt(_) => return None,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn claim_resource(&self, resource: Resource) {
+        if let Some(persist) = &self.persist
+            && let Some(tab) = self.resource_record(resource)
+        {
+            persist.claim(tab);
+        }
+    }
+
+    pub(crate) fn saved_arrangement(&self) -> Workbench {
+        let mut columns = Vec::new();
+        for pane in self.panes.panes() {
+            let tabs: Vec<_> = pane
+                .tabs()
+                .iter()
+                .filter_map(|resource| self.resource_record(*resource))
+                .collect();
+            let active = pane
+                .selected()
+                .and_then(|resource| self.resource_record(resource))
+                .or_else(|| tabs.first().cloned());
+            columns.push(Column {
+                id: pane.id().serial(),
+                tabs,
+                active,
+                width: pane.width(),
+                extra: std::collections::BTreeMap::default(),
+            });
+        }
+        // a shell awaiting its accepted server close remains restorable.
+        for (owner, id) in self.views.term_ids() {
+            let terminal = Tab::Terminal {
+                owner: record_key(owner),
+                id: id.to_string(),
+            };
+            if columns
+                .iter()
+                .any(|column| column.tabs.iter().any(|tab| tab.same_resource(&terminal)))
+            {
+                continue;
+            }
+            let target = self
+                .tabs
+                .find(owner)
+                .and_then(|at| self.tabs.get(at))
+                .and_then(|tab| self.panes.placement(Resource::Session(tab.serial)))
+                .map(crate::panes::PaneId::serial);
+            let at = columns
+                .iter()
+                .position(|column| Some(column.id) == target)
+                .unwrap_or(0);
+            if let Some(column) = columns.get_mut(at) {
+                column.tabs.push(terminal);
+            }
+        }
+        let focused = self
+            .command_resource()
+            .and_then(|resource| self.resource_record(resource))
+            .or_else(|| {
+                columns
+                    .iter()
+                    .find(|column| column.id == self.panes.command().serial())
+                    .and_then(|column| column.active.clone())
+            });
+        Workbench {
+            columns,
+            focused,
+            next_id: self.panes.next_serial(),
+            ..Workbench::default()
+        }
+    }
+
+    fn resolve_record(&self, record: &Tab) -> Option<Resource> {
+        if let Tab::File { owner } = record {
+            let key = SessionKey::new(&owner.0, &owner.1);
+            return self
+                .views
+                .file_iter()
+                .find(|file| file.session == key)
+                .map(|file| Resource::View(file.serial));
+        }
+        self.tabs
+            .iter()
+            .map(|tab| Resource::Session(tab.serial))
+            .chain(self.views.iter().map(|view| Resource::View(view.serial)))
+            .find(|resource| {
+                self.resource_record(*resource)
+                    .is_some_and(|one| one.same_resource(record))
+            })
+    }
+
+    pub(crate) fn restore_arrangement(&mut self) {
+        let bench = std::mem::take(&mut self.restored.workbench);
+        if bench.columns.is_empty() {
+            return;
+        }
+        // owner facts may be needed even when no conversation tab was persisted.
+        for record in bench.columns.iter().flat_map(|column| &column.tabs) {
+            if self.resolve_record(record).is_some() {
+                continue;
+            }
+            let (owner, kind) = match record {
+                Tab::Changes { changes } => (changes, 0),
+                Tab::ViewReference {
+                    view: ViewReference::Details { session, .. },
+                    ..
+                } => (session, 1),
+                Tab::ViewReference {
+                    view: ViewReference::Timeline { session, .. },
+                    ..
+                } => (session, 2),
+                _ => continue,
+            };
+            let owner = SessionKey::new(&owner.0, &owner.1);
+            self.ensure_tab(&owner);
+            let body = match kind {
+                0 => self.new_changes(&owner),
+                1 => Body::Details,
+                _ => self.new_timeline(&owner),
+            };
+            self.push_view(&owner, body);
+        }
+        let focused = bench
+            .focused
+            .as_ref()
+            .and_then(|record| self.resolve_record(record));
+        let columns = bench
+            .columns
+            .iter()
+            .map(|column| {
+                (
+                    column.id,
+                    column
+                        .tabs
+                        .iter()
+                        .filter_map(|record| self.resolve_record(record))
+                        .collect(),
+                    column
+                        .active
+                        .as_ref()
+                        .and_then(|record| self.resolve_record(record)),
+                    column.width,
+                )
+            })
+            .collect();
+        let remaining: Vec<_> = self
+            .panes
+            .panes()
+            .iter()
+            .flat_map(|pane| pane.tabs().iter().copied())
+            .collect();
+        self.panes.restore(
+            columns,
+            focused,
+            bench.columns.iter().map(|column| column.id).collect(),
+        );
+        let target = self.panes.command();
+        for resource in remaining {
+            if self.panes.placement(resource).is_some() {
+                continue;
+            }
+            let owner_pane = self
+                .resource_owner(resource)
+                .and_then(|owner| self.tabs.find(owner))
+                .and_then(|at| self.tabs.get(at))
+                .and_then(|tab| self.panes.placement(Resource::Session(tab.serial)))
+                .unwrap_or(target);
+            match resource {
+                Resource::View(serial) => self.register_view_in(owner_pane, serial),
+                Resource::Session(_) => {
+                    self.panes.insert_after(owner_pane, resource, None);
+                }
+            }
+        }
+        for record in bench.columns.iter().flat_map(|column| &column.tabs) {
+            if self.resolve_record(record).is_some()
+                && let Some(persist) = &self.persist
+            {
+                persist.claim(record.clone());
+            }
+        }
+        self.derive_selection();
+        if !self.covered() {
+            self.restore_selected_focus();
+        }
+        self.tabs_changed();
+    }
+}
