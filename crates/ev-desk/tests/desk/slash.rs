@@ -368,6 +368,46 @@ fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
 }
 
 #[test]
+fn a_pointer_model_pick_restores_focus_in_its_release_frame() {
+    use ev_host::{Button, Event, Pointer, PointerKind};
+    use std::sync::Arc;
+    for release_frame in [false, true] {
+        let (mut rig, bus) = Rig::with_bus(&calm());
+        composer(&mut rig).models = Some(Arc::new(ev_live::Models {
+            models: vec!["next".into()],
+            efforts: vec!["high".into()],
+            providers: vec![],
+        }));
+        typed(&mut rig, "/model ");
+        let point = rig.center_of("next").expect("model choice");
+        let pointer = |kind| {
+            Event::Pointer(Pointer {
+                kind,
+                position: (point.x, point.y),
+                button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            })
+        };
+        rig.send(pointer(PointerKind::Down));
+        rig.pump();
+        rig.send(pointer(PointerKind::Up));
+        if release_frame {
+            assert!(rig.script.frame(rig.window));
+        }
+        rig.send(Event::Text(
+            ev_host::TextEvent::Commit("native ".into()),
+            ev_host::Time::default(),
+        ));
+        rig.pump();
+        rig.type_text("draft");
+        assert_eq!(text(&mut rig), "native draft");
+        assert_eq!(bus.sent(), []);
+    }
+}
+
+#[test]
 fn a_multiline_model_draft_is_a_message() {
     use std::sync::Arc;
     let (mut rig, bus) = Rig::with_bus(&calm());
