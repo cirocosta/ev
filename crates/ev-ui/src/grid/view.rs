@@ -717,6 +717,10 @@ impl GridView {
             // application the size the next frame
             cx.request_frame();
         }
+        let visible = rect.intersect(cx.clip(self.full).unwrap_or_default());
+        if visible.is_empty() {
+            return;
+        }
         self.frame += 1;
         // everything kept was built for one key: a resize, a scale, a new
         // palette build again
@@ -776,13 +780,15 @@ impl GridView {
             if let Some(kept) = self.chunks.get(&id) {
                 #[allow(clippy::cast_precision_loss)] // a few hundred rows
                 let y = rect.y + (k as f32 - frac) * m.line_h;
-                let slot = cx.frame().slot(Slot::new(Point::new(rect.x, y), rect, 1.0));
+                let slot = cx
+                    .frame()
+                    .slot(Slot::new(Point::new(rect.x, y), visible, 1.0));
                 cx.frame().draw(&kept.chunk, slot);
             }
         }
 
         // transient: the selection and the cursor
-        let clip = cx.frame().slot(Slot::new(Point::default(), rect, 1.0));
+        let clip = cx.frame().slot(Slot::new(Point::default(), visible, 1.0));
         if let Some((a, b)) = self.selected(lines) {
             let tint = Rgba::new(
                 u8::try_from(colors.selection >> 16 & 0xff).unwrap_or(0),

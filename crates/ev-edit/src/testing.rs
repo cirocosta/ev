@@ -12,7 +12,7 @@ use ev_host::{
     Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Script, TextEvent,
     Time, WindowId, WindowOptions,
 };
-use ev_ui::{App, Driver, FrameStats, Id, NullPresenter, PaintCx, Theme, Ui};
+use ev_ui::{App, Driver, FrameStats, Id, NullPresenter, PaintCx, Sizing, Style, Theme, Ui};
 
 use crate::editor::{EditEnv, Editor};
 use crate::palette::set_palette;
@@ -28,6 +28,8 @@ pub struct EditApp {
     pub focus: bool,
     /// Whether the editor is inside the presented viewport.
     pub presentation_visible: bool,
+    /// Optional viewport and full layout widths for clipping cases.
+    pub clip_widths: Option<(f32, f32)>,
 }
 
 impl App for EditApp {
@@ -37,7 +39,25 @@ impl App for EditApp {
             self.editor.request_focus();
         }
         ui.with_presentation_visible(self.presentation_visible, |ui| {
-            self.editor.show(ui);
+            if let Some((viewport, full)) = self.clip_widths {
+                ui.container(
+                    Id::new("viewport"),
+                    &Style::column()
+                        .size(Sizing::Fixed(viewport), Sizing::GROW)
+                        .clip(),
+                    |ui| {
+                        ui.container(
+                            Id::new("full"),
+                            &Style::column().size(Sizing::Fixed(full), Sizing::GROW),
+                            |ui| {
+                                self.editor.show(ui);
+                            },
+                        );
+                    },
+                );
+            } else {
+                self.editor.show(ui);
+            }
         });
     }
 
@@ -92,6 +112,7 @@ impl Rig {
                 editor,
                 focus: true,
                 presentation_visible: true,
+                clip_widths: None,
             };
             Driver::new(
                 app,

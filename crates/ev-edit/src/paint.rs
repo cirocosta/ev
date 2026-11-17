@@ -43,6 +43,10 @@ impl Editor {
         let Some(rect) = cx.rect(self.full) else {
             return;
         };
+        let visible = rect.intersect(cx.clip(self.full).unwrap_or_default());
+        if visible.is_empty() {
+            return;
+        }
         let Some(m) = self.metrics else { return };
         if self.laid != Some(rect) {
             self.view.layout(&self.doc.buf, rect, self.style.wrap, m);
@@ -55,11 +59,11 @@ impl Editor {
         let scale = cx.scale();
         self.ensure_chunks(scale);
         let area = self.view.text;
-        let clip = area.intersect(rect);
+        let clip = area.intersect(visible);
         let gutter = Rect::new(rect.x, rect.y, self.view.gutter_w, rect.h);
         let frame = cx.frame();
         // transients live in window coordinates: a slot with no offset
-        let flat = frame.slot(Slot::new(Point::default(), rect, 1.0));
+        let flat = frame.slot(Slot::new(Point::default(), visible, 1.0));
         frame.mid(
             Instance::quad(gutter, Paint::indexed(pslot::GUTTER_BG)),
             flat,
@@ -68,7 +72,10 @@ impl Editor {
         self.draw_matches(frame, flat);
         self.draw_selection(frame, flat);
         self.draw_cells(frame, clip);
-        self.draw_gutter(frame, flat, gutter);
+        let gutter_clip = gutter.intersect(visible);
+        if !gutter_clip.is_empty() {
+            self.draw_gutter(frame, flat, gutter_clip);
+        }
         self.draw_caret_and_thumb(frame, flat, rect);
         if self.focused && self.doc.wants_text() {
             // the blink is a frame request made while building
