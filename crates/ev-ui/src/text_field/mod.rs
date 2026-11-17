@@ -654,7 +654,10 @@ impl Ui<'_> {
 
         // a drag past the edge scrolls, and keeps asking for frames
         let pointer = self.core.input.pointer;
-        if !self.core.input_suppressed && state.edge_scroll(pointer, rect, &cx) {
+        if self.core.presentation_visible
+            && !self.core.input_suppressed
+            && state.edge_scroll(pointer, rect, &cx)
+        {
             self.request_frame();
         }
 
@@ -692,7 +695,9 @@ impl Ui<'_> {
         // what the painter and the input method need
         let changed = state.revision != revision;
         let active = focused && !self.core.input_suppressed;
-        self.overlay(state, style, viewport, wrap_to, active, height);
+        if self.core.presentation_visible {
+            self.overlay(state, style, viewport, wrap_to, active, height);
+        }
         // response suppression does not hand the actual input-method owner away.
         if focused {
             self.core.secret_focus |= state.secret;
@@ -713,6 +718,7 @@ impl Ui<'_> {
                         collapsed: state.buf.anchor == state.buf.head,
                         epoch: state.epoch,
                         wants_tabs: style.wants_tabs,
+                        presentation_visible: self.core.presentation_visible,
                     });
                     caret
                 } else {

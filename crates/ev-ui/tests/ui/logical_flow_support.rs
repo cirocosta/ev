@@ -43,6 +43,9 @@ pub(crate) struct Page {
     pub(crate) layouts: usize,
     pub(crate) cache: bool,
     pub(crate) cache_key: u64,
+    pub(crate) cache_presentation: bool,
+    pub(crate) claim_presentation: bool,
+    pub(crate) presentation_retry: Option<ev_host::Time>,
     pub(crate) popup: bool,
     pub(crate) field_visible: bool,
     pub(crate) drawn_caret: Option<Rect>,
@@ -81,6 +84,9 @@ impl Page {
             layouts: 0,
             cache: false,
             cache_key: 0,
+            cache_presentation: true,
+            claim_presentation: true,
+            presentation_retry: None,
             popup: false,
             field_visible: true,
             drawn_caret: None,
@@ -298,36 +304,47 @@ impl Page {
                     MIDDLE,
                     &Style::column().size(Sizing::GROW, Sizing::Fixed(self.immediate_height)),
                     |ui| {
+                        let claim_presentation = self.claim_presentation;
+                        let cache_presentation = self.cache_presentation;
                         let mut show = |ui: &mut Ui| {
-                            if self.field_visible {
-                                if let Some(top) = self.lower_field_top {
-                                    ui.container(
-                                        Id::new("field-spacer"),
-                                        &Style::column().size(Sizing::GROW, Sizing::Fixed(top)),
-                                        |_| {},
+                            ui.with_presentation_visible(claim_presentation, |ui| {
+                                if self.field_visible {
+                                    if let Some(top) = self.lower_field_top {
+                                        ui.container(
+                                            Id::new("field-spacer"),
+                                            &Style::column().size(Sizing::GROW, Sizing::Fixed(top)),
+                                            |_| {},
+                                        );
+                                    }
+                                    ui.text_field(
+                                        FIELD,
+                                        &mut self.input,
+                                        "actual field",
+                                        &ev_ui::TextFieldStyle {
+                                            wants_tabs: self.wants_tabs,
+                                            ..field::single_style()
+                                        },
                                     );
+                                    if self.focus_field {
+                                        ui.focus(FIELD);
+                                        self.focus_field = false;
+                                    }
                                 }
-                                ui.text_field(
-                                    FIELD,
-                                    &mut self.input,
-                                    "actual field",
-                                    &ev_ui::TextFieldStyle {
-                                        wants_tabs: self.wants_tabs,
-                                        ..field::single_style()
-                                    },
-                                );
-                                if self.focus_field {
-                                    ui.focus(FIELD);
-                                    self.focus_field = false;
-                                }
-                            }
+                            });
                         };
                         let declare = |ui: &mut Ui| {
-                            if self.cache {
-                                ui.cached(CACHE, self.cache_key, show);
-                            } else {
-                                show(ui);
-                            }
+                            ui.with_presentation_visible(cache_presentation, |ui| {
+                                if let Some(at) =
+                                    self.presentation_retry.filter(|at| *at > ui.now())
+                                {
+                                    ui.request_frame_at(at);
+                                }
+                                if self.cache {
+                                    ui.cached(CACHE, self.cache_key, show);
+                                } else {
+                                    show(ui);
+                                }
+                            });
                         };
                         if self.suppress_field {
                             ui.without_input(declare);

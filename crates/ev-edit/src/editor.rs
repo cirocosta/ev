@@ -292,6 +292,7 @@ pub struct Editor {
     events: Vec<EditorEvent>,
     injected: VecDeque<Event>,
     pub(crate) focused: bool,
+    pub(crate) presentation_visible: bool,
     drag: Option<Drag>,
     pub(crate) epoch: Time,
     clock: Time,
@@ -359,6 +360,7 @@ impl Editor {
             events: Vec::new(),
             injected: VecDeque::new(),
             focused: false,
+            presentation_visible: true,
             drag: None,
             epoch: Time::default(),
             clock: Time::default(),
@@ -598,6 +600,9 @@ impl Editor {
     /// them in. Without this an idle editor would draw a frame for every
     /// answer.
     pub fn wants_frame(&self) -> bool {
+        if !self.presentation_visible {
+            return false;
+        }
         if self.doc.find_has_answer() || self.changes.has_answer() {
             return true;
         }
@@ -745,6 +750,7 @@ impl Editor {
     /// Handles the frame's input, declares the chrome, and informs the input
     /// method. Call it while building; see the module documentation.
     pub fn show(&mut self, ui: &mut Ui) -> EditorResponse {
+        self.presentation_visible = ui.presentation_visible();
         self.clock = ui.now();
         self.changed_now = false;
         self.stats = EditorStats::default();
@@ -766,9 +772,11 @@ impl Editor {
         } else {
             0.0
         };
-        self.layout_and_reveal(rect, metrics);
-        self.workers();
-        self.footer_text_update();
+        if self.presentation_visible {
+            self.layout_and_reveal(rect, metrics);
+            self.workers();
+            self.footer_text_update();
+        }
         let copy = self.doc.take_copy();
         if let Some(text) = copy {
             ui.clipboard_set(&text);
@@ -1142,7 +1150,9 @@ impl Editor {
     }
 
     fn inform_input_method(&mut self, ui: &mut Ui, m: Metrics) {
-        let blink_on = if self.doc.mode() == Mode::Insert || self.doc.wants_text() {
+        let blink_on = if !self.presentation_visible {
+            false
+        } else if self.doc.mode() == Mode::Insert || self.doc.wants_text() {
             let n = self.clock.since(self.epoch).as_nanos() / BLINK.as_nanos();
             let next = self.epoch + BLINK * u32::try_from(n + 1).unwrap_or(u32::MAX);
             ui.request_frame_at(next);

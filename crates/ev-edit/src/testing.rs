@@ -26,6 +26,8 @@ pub struct EditApp {
     pub editor: Editor,
     /// Ask for focus on the next frame.
     pub focus: bool,
+    /// Whether the editor is inside the presented viewport.
+    pub presentation_visible: bool,
 }
 
 impl App for EditApp {
@@ -34,7 +36,9 @@ impl App for EditApp {
             self.focus = false;
             self.editor.request_focus();
         }
-        self.editor.show(ui);
+        ui.with_presentation_visible(self.presentation_visible, |ui| {
+            self.editor.show(ui);
+        });
     }
 
     fn wake(&mut self) -> bool {
@@ -87,6 +91,7 @@ impl Rig {
             let app = EditApp {
                 editor,
                 focus: true,
+                presentation_visible: true,
             };
             Driver::new(
                 app,

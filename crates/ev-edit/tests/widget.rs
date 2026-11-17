@@ -552,3 +552,47 @@ fn a_notice_button_shows_its_question_without_another_input() {
     // no more input: the frame the click caused must show the question
     assert!(find(&rig, "Discard draft").is_some(), "the question is up");
 }
+
+#[test]
+fn a_presentation_hidden_editor_keeps_input_save_and_deferred_reveal_without_building_cells() {
+    use ev_host::Host;
+    let mut rig = Rig::new("a.txt", "original\n", 800.0, 400.0);
+    rig.press('i');
+    rig.commit("start");
+    let ends = rig.script.window(rig.window).unwrap().composition_ends();
+    rig.script.handler_mut().app_mut().presentation_visible = false;
+    rig.nudge();
+    let visible = rig.editor().visible_lines();
+    rig.commit(&"hidden\n".repeat(200));
+    assert_eq!(rig.editor().stats().cells_built, 0);
+    assert_eq!(rig.editor().stats().lines_mapped, 0);
+    assert_eq!(
+        rig.editor().visible_lines(),
+        visible,
+        "reveal waits for presentation"
+    );
+    let input = rig.script.window(rig.window).unwrap().text_input().unwrap();
+    assert!(input.text.contains("hidden"));
+    assert_eq!(
+        rig.script.window(rig.window).unwrap().composition_ends(),
+        ends
+    );
+    rig.key(Key::char('s'), Modifiers::META);
+    assert!(
+        rig.editor_mut()
+            .take_events()
+            .iter()
+            .any(|event| matches!(event, EditorEvent::Save(save) if save.text.contains("hidden")))
+    );
+    // a previous visible blink can fire once, then hidden input must stay idle.
+    while let Some((at, _)) = rig.script.host().timers().first().copied() {
+        rig.script.advance(at.since(rig.script.host().now()));
+        rig.frame();
+        assert!(rig.script.host().timers().is_empty());
+    }
+    rig.script.handler_mut().app_mut().presentation_visible = true;
+    rig.nudge();
+    assert!(rig.editor().visible_lines().start > 100);
+    assert!(rig.editor().stats().cells_built > 0);
+    assert!(!rig.script.host().timers().is_empty());
+}

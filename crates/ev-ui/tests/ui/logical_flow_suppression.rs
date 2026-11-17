@@ -140,3 +140,114 @@ fn suppressed_copies_do_not_rearm_blink_and_unsuppressed_copy_resumes_it() {
     );
     assert!(!w.script.frame(w.id));
 }
+
+#[test]
+fn presentation_hidden_cached_claims_keep_native_input_without_rearming_the_caret() {
+    for (outer, inner) in [(false, true), (true, false)] {
+        let mut w = Window::new(16_777_216.5, 2.0);
+        let app = w.script.handler_mut().app_mut();
+        app.input.set_secret(true);
+        app.wants_tabs = true;
+        w.frame();
+        w.focus();
+        w.send(events::compose("marked", (6, 6), None));
+        w.script.handler_mut().app_mut().cache = true;
+        w.frame();
+        let input = w.script.window(w.id).unwrap().text_input().unwrap().clone();
+        let secure = w.script.host().secure_input();
+        let owner = Owner {
+            input,
+            ends: w.script.window(w.id).unwrap().composition_ends(),
+            secure: (secure.enables(), secure.disables()),
+        };
+        let retry = w.script.host().now() + std::time::Duration::from_secs(3);
+        let app = w.script.handler_mut().app_mut();
+        app.presentation_retry = Some(retry);
+        app.cache_presentation = outer;
+        app.claim_presentation = inner;
+        if !inner {
+            app.cache_key += 1;
+        }
+        w.frame();
+        assert_owner(&w, &owner);
+        assert!(w.script.handler().app().drawn_caret.is_none());
+        assert_eq!(
+            w.script.handler().stats().nodes_cached,
+            0,
+            "entry mode invalidates once"
+        );
+        w.frame();
+        assert!(w.script.handler().stats().nodes_cached > 0);
+        assert_owner(&w, &owner);
+        assert!(w.script.handler().app().drawn_caret.is_none());
+        fire_next_timer(&mut w);
+        assert_eq!(
+            w.script.host().timers().len(),
+            1,
+            "only the explicit retry stays armed"
+        );
+        assert_eq!(w.script.host().timers()[0].0, retry);
+        w.script.advance(std::time::Duration::from_secs(2));
+        assert!(!w.script.frame(w.id));
+        w.script.advance(retry.since(w.script.host().now()));
+        assert!(
+            w.script.frame(w.id),
+            "hidden presentation preserves application retry deadlines"
+        );
+        assert_eq!(w.script.host().timers(), [] as [(ev_host::Time, u64); 0]);
+        w.send(events::compose("updated", (2, 5), None));
+        assert_eq!(w.script.handler().app().input.selection(), (2, 5));
+        assert_eq!(
+            w.script.window(w.id).unwrap().composition_ends(),
+            owner.ends
+        );
+        w.send(events::text_commit("updated"));
+        w.send(events::key_down(Key::Tab));
+        assert_eq!(w.script.handler().app().input.text(), "updated\t");
+        assert_eq!(
+            w.script.handler().app().focused,
+            Some(Id::within(Id::within(PAGE, MIDDLE), FIELD))
+        );
+        assert_eq!(
+            w.script.window(w.id).unwrap().composition_ends(),
+            owner.ends
+        );
+        assert!(w.script.host().secure_input().active());
+        let app = w.script.handler_mut().app_mut();
+        app.cache_presentation = true;
+        app.claim_presentation = true;
+        if !inner {
+            app.cache_key += 1;
+        }
+        w.frame();
+        assert!(w.script.handler().app().drawn_caret.is_some());
+        assert_ne!(w.script.host().timers(), [] as [(ev_host::Time, u64); 0]);
+        assert_eq!(
+            w.script.window(w.id).unwrap().text_input().unwrap().text,
+            "\u{2022}".repeat(8)
+        );
+    }
+}
+
+#[test]
+fn a_hidden_presentation_scope_keeps_a_focused_sibling_visible_and_editable() {
+    let mut w = Window::new(16_777_216.5, 2.0);
+    w.focus();
+    let app = w.script.handler_mut().app_mut();
+    app.cache = true;
+    app.cache_presentation = false;
+    w.frame();
+    let other = Id::within(Id::within(PAGE, MIDDLE), OTHER);
+    let rect = w.script.handler().geometry().rect(other).unwrap();
+    w.send(events::pointer_down(rect.x + 8.0, rect.y + 4.0));
+    w.send(events::pointer_up(rect.x + 8.0, rect.y + 4.0));
+    w.send(events::text_commit("outside"));
+    assert_eq!(w.script.handler().app().other.text(), "outside");
+    assert_eq!(w.script.handler().app().focused, Some(other));
+    assert!(w.script.handler().app().drawn_caret.is_some());
+    assert_ne!(w.script.host().timers(), [] as [(ev_host::Time, u64); 0]);
+    assert_eq!(
+        w.script.window(w.id).unwrap().text_input().unwrap().text,
+        "outside"
+    );
+}
