@@ -1,13 +1,7 @@
 # Split panes
 
-Design for restoring side-by-side panes. Implementation is in progress.
-
-The first functional checkpoint renders selected resources together, with one
-strip per pane. Move Beside, focus, move, merge and swap use the arrangement;
-sidebar Beside opens a second pane from a single open tab. Current layout fits
-all columns proportionally into the available width. The minimum-width solver,
-horizontal overflow, dividers, dragging and arrangement persistence follow in
-later checkpoints.
+Design for restoring side-by-side panes. Implementation is in progress; this
+document specifies the complete interaction, including overflow and persistence.
 
 The old viewer's [columns](../ev-view/workspace.md#columns) are the behavior
 reference. The new implementation keeps the current viewer's resource owners,
@@ -28,7 +22,9 @@ draft, editor, selection, scroll, undo and live requests.
 - Existing pane shortcut IDs regain their actions: next/previous focus, move to
   next/previous column, widen/narrow by 40 points, swap and merge keeping tabs.
   Numbered tab shortcuts address the focused pane; next/previous tab traverses
-  the arrangement. Existing custom shortcut bindings keep working.
+  the arrangement. `app.move_tab_left/right` (CmdAltShiftLeft/Right) swaps the
+  selected tab with its neighbor inside the pane and clamps at either end.
+  Existing custom shortcut bindings keep working.
 - Merge and swap change placement only. They do not close an editor, stop a
   terminal, release a follow or clear an unsent answer. Merge appends into the
   next pane, or the previous pane when the source is last, and keeps the source
@@ -37,17 +33,20 @@ draft, editor, selection, scroll, undo and live requests.
 - The command-target pane remains selected while the sidebar or popup has actual
   keyboard focus. Pane navigation restores its remembered live content node,
   falling back to its composer, editor/grid, or pane content root as appropriate.
-  A pointer press selects its pane before the clicked control handles input.
+  A primary pointer press selects its pane before the clicked control handles
+  input. Secondary clicks retain keyboard and command ownership.
   Wheel input follows the pointer and preserves keyboard focus. Background
   questions, replay completions and catalog refreshes do not take focus.
 - Dividers resize adjacent panes from their rendered widths in the first input
   frame. Other panes keep their widths. Cancel, focus loss and modal takeover
   clear capture and retain the last valid widths. Pane mutation commands are
   disabled while a window-owned page or modal covers the workbench.
-- Tab dragging supports append into another strip or the middle of a pane,
-  and a new pane on the left/right edges of its body. A strip is always an
-  append target. Cues and release use clipped current bounds; canceled or stale
-  drags cannot move another resource. A lone tab cannot split beside itself.
+- Active and inactive tabs can be dragged. Another strip or the middle third of
+  another body appends; the outer thirds split left/right. A strip always
+  appends, and the same pane is not an append target. Validate resource identity,
+  source membership and node capture; changing source selection alone does not
+  invalidate a drag. Close, move, source removal and cancellation do. A lone tab
+  cannot split beside itself.
 
 Vertical/nested layouts and duplicate readers of one resource are outside this
 restoration. The old viewer used flat horizontal columns. Its one-tab Move
@@ -63,6 +62,33 @@ workbench horizontally. Above preferred widths, share spare room equally up to
 rendered widths as preferences, then trades a clamped delta between its adjacent
 pair; it never restores stale pre-growth widths. Keyboard pane targets are
 revealed horizontally after move, focus, swap and window contraction.
+
+Only actual multiple-pane overflow reserves a 12-point gutter below the
+workbench. Its rounded track is 8 points high, inset 8, with a minimum 32-point
+thumb. Use current `BG`, `FILL_1` and `TEXT_3` tokens, with `TEXT_2` on hover or
+capture. The full gutter owns input; its drag handle preserves keyboard focus.
+Track clicks page by one viewport. Keep composers, footers and grid rows above
+the gutter; one pane does not gain a scrollbar.
+
+Dominant nonzero horizontal wheel input over a vertical-only pane body belongs
+to the workbench before the body's `Ui::scroll` consumes it. Strip, editor and
+grid scrolling stays local; popups, sidebar and window-owned pages block
+underlying workbench scrolling. Boundary input remains owned. Wheel, reveal,
+track and thumb changes share a pending absolute offset, seeded from the last
+applied offset and clamped after each input. `Ui::scroll` remains its sole owner.
+
+Traffic lights and the sidebar toggle sit in a window-owned opaque leading
+island above scrolling strips. It blocks hit, wheel and drop targets beneath
+it; its icons paint above the island and menus paint above both.
+
+During a drag, retain one source badge chunk, using current UI 12-point text,
+`BG_RAISED` and a 6-point radius. Rebuild only when title, bounded width, text
+style, actual paint scale or atlas validity changes; pointer movement changes
+its slot. Destination cues use indexed `FILL_2` at full slot opacity and a
+1-point `LINE_STRONG` edge. Add no colors, shadows or animations. Cues use
+clipped presented bounds. Freeze the drop at primary release against that
+presentation: later wheel, resize or movement in the same batch cannot retarget
+it. A stationary wheel followed by a frame updates the cue before release.
 
 ## Ownership and identity
 
@@ -106,9 +132,10 @@ across all panes and accepts only its presented owner's release.
 ## Visibility and frame work
 
 Visible means a selected pane intersects the workbench viewport with nonempty
-area. Reconcile after arrangement, selection, coverage, viewport resize and
-horizontal-scroll changes. Reuse that set for watch synchronization, snapshot adoption, wake
-decisions, declaration, painting and readiness. Do not equate focus with
+area. After mail mutations, solve widths, applied scroll and reveal before
+snapshot synchronization. Reconcile after selection, coverage and viewport
+changes. Reuse that same set for watches, adoption, wake decisions, declaration,
+painting, seen marks, anchors and readiness. Do not equate focus with
 visibility. Preserve cheap owner facts required by secondary views separately
 from demand for a conversation's rows: rendering, session facts, feed rows and
 auxiliary watches are distinct direct demands. Read secondary-view owner facts
@@ -119,7 +146,11 @@ Lay out content at its full pane width for wrapping. Intersect its paint, hit,
 overlay and drop-target bounds with the effective workbench clip; ancestor
 chrome clipping alone does not clip manually painted surfaces. Empty clips skip
 surface work. Offscreen panes retain state without adopting rows or requesting
-frames for their hidden sources.
+frames for their hidden sources. Declare the actually focused offscreen resource
+and an active drag's source strip with presentation disabled only to retain the
+native text owner or capture. This exception grants no feed/facts watch,
+snapshot adoption or preparation demand. Nested presentation scopes inherit an
+outer hidden mode; cached native claims keep their own visibility qualification.
 
 Use the existing shared prepare pool and each surface's remaining-frame budget.
 Retain inactive widget state and existing drawing chunks. Avoid a new pane
@@ -129,11 +160,10 @@ Selected session tabs in every pane are excluded from tab-limit eviction,
 regardless of viewport intersection. Each visible feed's anchor is saved.
 Session count and resource ownership remain window-wide.
 
-Fold Changes into the same visibility/watch synchronization. Its current page
-declaration can leave a wake subscription enabled after hiding it. Move its
-showcase-only last-author scan inside the `pick_last` guard. These remove
-unnecessary work; they do not establish bounded full-snapshot adoption or a
-measured speedup. Measure hidden queued preparation before adding cancellation.
+Changes shares visibility/watch synchronization, and its showcase-only
+last-author scan stays inside the `pick_last` guard. These policies do not
+establish bounded full-snapshot adoption or a measured speedup. Measure hidden
+queued preparation before adding cancellation.
 
 ## Persistence
 

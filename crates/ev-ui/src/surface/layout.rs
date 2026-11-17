@@ -429,7 +429,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// placeholder quad as a transient instance for rows without a chunk.
     /// It draws what that layout presented, whatever `set_rows` did since.
     pub fn paint(&self, frame: &mut Frame) {
-        let viewport = self.shown_view;
+        self.paint_clipped(frame, self.shown_view);
+    }
+
+    /// Paints the full-width layout through an additional window-space clip.
+    pub fn paint_clipped(&self, frame: &mut Frame, clip: Rect) {
+        let viewport = self.shown_view.intersect(clip);
+        if viewport.is_empty() {
+            return;
+        }
         for row in &self.shown {
             let clip = row.rect.intersect(viewport);
             // an empty clip means "unclipped" to a slot: a row that shows

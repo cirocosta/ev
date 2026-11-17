@@ -351,12 +351,17 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         let Some(rect) = cx.rect(self.full) else {
             return;
         };
+        let clip = rect.intersect(cx.clip(self.full).unwrap_or_default());
+        if clip.is_empty() {
+            self.hover = None;
+            return;
+        }
         let budget = inline_budget(self.budget, cx.remaining(), self.margin);
         let layout = self.surface.layout(rect, cx.scale(), budget);
         if layout.needs_frame {
             cx.request_frame();
         }
-        self.surface.paint(cx.frame());
+        self.surface.paint_clipped(cx.frame(), clip);
         if let Some(trace) = cx.trace() {
             trace.surfaces.push(crate::trace::report(
                 &self.surface,
@@ -365,13 +370,18 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             ));
         }
         // the row under the pointer may have moved with the scroll
-        self.hover = self.pointer.and_then(|p| self.surface.hit(p));
+        self.hover = self
+            .pointer
+            .filter(|point| clip.contains(*point))
+            .and_then(|p| self.surface.hit(p));
         if let (Some(paint), Some(hover)) = (self.highlight, &self.hover)
             && let Some(row) = self.surface.presented_rect(hover.id)
         {
-            let clip = row.intersect(rect);
-            let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
-            cx.frame().mid(Instance::quad(row, paint), slot);
+            let clip = row.intersect(clip);
+            if !clip.is_empty() {
+                let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
+                cx.frame().mid(Instance::quad(row, paint), slot);
+            }
         }
         self.last = Some(layout);
     }

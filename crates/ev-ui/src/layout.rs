@@ -51,7 +51,7 @@
 //! and neither is one whose `clip_to` node no frame has. A float is
 //! clamped to keep its top-left corner inside the window, then to keep its
 //! far edges inside when it fits; its clip is the window, or the
-//! `clip_to` node's rectangle within it.
+//! `clip_to` node's rectangle intersected with its inherited clip within it.
 
 // `i` (node), `a` (axis), `m` and `c` (main and cross axes) are the notation
 // of every pass; longer names would hide the symmetry between them.
@@ -880,17 +880,22 @@ fn finish(table: &mut Table, prev: &Table, env: Env) -> bool {
                 return None;
             }
             if placed(table, j) {
-                return Some(table.rect(j));
+                return Some((table.rect(j), table.clip[j]));
             }
             used_prev.set(true);
-            prev.rect_of(id)
+            let j = prev.find(id)?;
+            Some((prev.rect(j), prev.clip[j]))
         };
-        // a clip node that no frame knows hides the float, like an anchor
+        // the clip and rect belong to the same presentation, including fallback.
         let clip = match table.floats[k].clip_to {
-            Some(id) => lookup(id).map(|r| r.intersect(full)),
+            Some(id) => lookup(id)
+                .map(|(rect, clip)| rect.intersect(clip).intersect(full))
+                .filter(|clip| !clip.is_empty()),
             None => Some(full),
         };
-        let place = anchor_position(&anchor, own, env.window, lookup);
+        let place = anchor_position(&anchor, own, env.window, |id| {
+            lookup(id).map(|(rect, _)| rect)
+        });
         let (Some(p), Some(clip)) = (place, clip) else {
             // the anchor's node is gone: the float is not shown this frame
             table.pos[at] = [0.0, 0.0];
@@ -903,7 +908,11 @@ fn finish(table: &mut Table, prev: &Table, env: Env) -> bool {
         let x = p.x.min(env.window.w - own.w).max(0.0);
         let y = p.y.min(env.window.h - own.h).max(0.0);
         table.pos[at] = [x, y];
-        table.clip[at] = clip;
+        table.clip[at] = if table.hot[at].flags & flag::CLIP != 0 {
+            clip.intersect(table.rect(at))
+        } else {
+            clip
+        };
         position_tree(table, at, env.scale);
     }
     for r in &mut table.cached {

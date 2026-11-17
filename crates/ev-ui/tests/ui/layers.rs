@@ -287,3 +287,90 @@ fn an_app_draws_into_a_floats_layer_above_the_floats_fill() {
     assert!(app_mark < fill, "the app's paint is under the float");
     assert!(fill < from_float, "the float's own paint is above its fill");
 }
+
+#[test]
+fn inherited_clip_floats_use_paired_current_or_previous_geometry() {
+    use ev_host::Event;
+    for later in [false, true] {
+        let width = Rc::new(Cell::new(100.0));
+        let viewport = width.clone();
+        let mut rig = Rig::new(400.0, 200.0, 1.0, move |ui| {
+            let parent = Id::new("viewport");
+            let feed = Id::new("feed");
+            let float = |ui: &mut Ui, target| {
+                let anchor = Anchor::Inside {
+                    id: target,
+                    x: Align::End,
+                    y: Align::Start,
+                    offset: Point::new(-80.0, 10.0),
+                };
+                ui.floating_clipped(
+                    Id::new("jump"),
+                    anchor,
+                    target,
+                    &Style::column()
+                        .size(Sizing::Fixed(80.0), Sizing::Fixed(30.0))
+                        .fill(MENU_FILL),
+                    |_| {},
+                );
+            };
+            let clip = Style::column()
+                .size(Sizing::Fixed(viewport.get()), Sizing::Fixed(100.0))
+                .clip();
+            let full = Style::column().size(Sizing::Fixed(200.0), Sizing::Fixed(100.0));
+            if later {
+                float(ui, Id::within(parent, feed));
+                ui.floating(parent, Anchor::Point(Point::default()), &clip, |ui| {
+                    ui.container(feed, &full, |_| {});
+                });
+            } else {
+                ui.container(parent, &clip, |ui| {
+                    ui.container(feed, &full, |_| {});
+                    float(ui, feed);
+                });
+            }
+        });
+        rig.send(Event::Visibility(true));
+        rig.settle();
+        let clip_of = |rig: &Rig| {
+            drawn(rig)
+                .into_iter()
+                .find(|(i, _)| is_menu_fill(i))
+                .map(|(_, s)| s.clip)
+        };
+        assert_eq!(clip_of(&rig), Some([0.0, 0.0, 100.0, 100.0]));
+        let full = rig.rect(Id::new("jump")).unwrap();
+        assert_eq!([full.x, full.y, full.w, full.h], [40.0, 10.0, 80.0, 30.0]);
+        assert!(
+            rig.driver()
+                .geometry()
+                .wheel_target(Point::new(110.0, 20.0))
+                .is_none()
+        );
+        width.set(60.0);
+        rig.send(Event::Visibility(true));
+        rig.settle();
+        assert_eq!(
+            clip_of(&rig),
+            Some([0.0, 0.0, if later { 100.0 } else { 60.0 }, 100.0])
+        );
+        rig.send(Event::Visibility(true));
+        rig.settle();
+        assert_eq!(clip_of(&rig), Some([0.0, 0.0, 60.0, 100.0]));
+        width.set(0.0);
+        for _ in 0..2 {
+            rig.send(Event::Visibility(true));
+            rig.settle();
+        }
+        assert!(
+            clip_of(&rig).is_none(),
+            "an empty inherited clip draws no float slot"
+        );
+        assert!(
+            rig.driver()
+                .geometry()
+                .wheel_target(Point::new(50.0, 20.0))
+                .is_none()
+        );
+    }
+}
