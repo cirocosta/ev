@@ -90,3 +90,87 @@ fn a_kind_this_version_does_not_know_is_written_back() {
         "{text}"
     );
 }
+
+#[test]
+fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close() {
+    use ev_desk::record::workbench::{Loaded, Tab, WorkbenchFile};
+    use ev_host::{Key, Modifiers, code};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
+    rig.desk().open_details_view();
+    rig.nudge();
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    let selected: Vec<_> = rig
+        .desk()
+        .panes()
+        .panes()
+        .iter()
+        .map(|pane| (pane.id(), pane.width(), pane.selected()))
+        .collect();
+    rig.desk().shutdown();
+    drop(rig);
+    let path = dir.path().join("view-workbench/workbench.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["content"]["state"]["workbench"]["columns"].as_array_mut().unwrap().push(serde_json::json!({"id": 81,"tabs":[{"future":"opaque"}],"active":{"future":"opaque"},"width":777,"extra-column":true}));
+    value["content"]["state"]["views"][0]["future-metadata"] = serde_json::json!(7);
+    std::fs::write(&path, value.to_string()).unwrap();
+    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
+    let actual: Vec<_> = rig
+        .desk()
+        .panes()
+        .panes()
+        .iter()
+        .map(|pane| (pane.id(), pane.width(), pane.selected().is_some()))
+        .collect();
+    assert_eq!(
+        actual,
+        selected
+            .iter()
+            .map(|(id, width, _)| (*id, *width, true))
+            .collect::<Vec<_>>()
+    );
+    let desk = rig.desk();
+    assert!(matches!(
+        desk.views().get(desk.views().shown.unwrap()).unwrap().body,
+        Body::Details
+    ));
+    let details = rig.desk().views().shown.unwrap();
+    rig.desk().close_view(details);
+    rig.nudge();
+    rig.desk().shutdown();
+    drop(rig);
+    let Loaded::Ready(file) = WorkbenchFile::load(&path) else {
+        panic!("saved file")
+    };
+    assert_eq!(
+        file.content
+            .state
+            .workbench
+            .columns
+            .iter()
+            .find(|column| column.id == 81)
+            .unwrap()
+            .tabs,
+        [Tab::Other(serde_json::json!({"future":"opaque"}))]
+    );
+    assert!(
+        !file
+            .content
+            .state
+            .workbench
+            .columns
+            .iter()
+            .flat_map(|column| &column.tabs)
+            .any(|tab| matches!(tab, Tab::ViewReference { .. })),
+        "closed known references do not resurrect from the immutable template"
+    );
+    let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
+    assert!(rig.desk().views().is_empty());
+    rig.desk().shutdown();
+}

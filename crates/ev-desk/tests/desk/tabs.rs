@@ -45,6 +45,7 @@ fn reopening_remembers_the_last_twelve_closed_tabs_and_no_more() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one caret owner survives move and catalog reorder
 fn split_panes_keep_independent_drafts_and_the_first_click_places_the_caret() {
     let mut rig = Rig::new_paused(calm(), 0);
     rig.ready();
@@ -145,6 +146,27 @@ fn split_panes_keep_independent_drafts_and_the_first_click_places_the_caret() {
     assert_eq!(tab.data.composer.field_id, Some(a_field));
     assert_eq!(tab.data.composer.field.text(), expected);
     assert_eq!(desk.panes().panes().len(), 1, "the empty source is removed");
+    rig.key(
+        Key::Left,
+        Modifiers::META | Modifiers::ALT | Modifiers::SHIFT,
+        code::ARROW_LEFT,
+    );
+    let desk = rig.desk();
+    assert_eq!(
+        desk.panes().panes()[0].tabs()[0],
+        ev_desk::panes::Resource::Session(serial)
+    );
+    rig.type_text("reorder");
+    assert_eq!(rig.desk().feed().unwrap().composer.field_id, Some(a_field));
+    assert!(
+        rig.desk()
+            .feed()
+            .unwrap()
+            .composer
+            .field
+            .text()
+            .contains("reorder")
+    );
 }
 
 #[test]
@@ -496,6 +518,94 @@ fn overflow_and_dividers_keep_the_hidden_composer_and_reveal_keyboard_input() {
         pane_rect(&rig, panes[0]).x >= rig.desk().sidebar_width(),
         "typing reveals its original owner"
     );
+    // activating a partially visible composer must not move it under capture.
+    let second = pane_rect(&rig, panes[1]);
+    let resource = rig
+        .desk()
+        .panes()
+        .pane(panes[1])
+        .unwrap()
+        .selected()
+        .unwrap();
+    let Resource::Session(other) = resource else {
+        panic!("session")
+    };
+    let desk = rig.desk();
+    let other_field = desk
+        .tabs()
+        .get(desk.tabs().find_serial(other).unwrap())
+        .unwrap()
+        .data
+        .composer
+        .field_id
+        .unwrap();
+    let rect = rig.script.handler().geometry().rect(other_field).unwrap();
+    let point = (rect.x + 12.0, rect.y + rect.h / 2.0);
+    let press = |kind, point| {
+        Event::Pointer(Pointer {
+            kind,
+            position: point,
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        })
+    };
+    let blank = (988.0, 18.0);
+    assert_eq!(
+        rig.script
+            .handler()
+            .geometry()
+            .hit(ev_draw::geom::Point::new(blank.0, blank.1))
+            .unwrap()
+            .id(),
+        Id::within(
+            Id::new("pane").with(panes[1].serial()),
+            Id::new("pane-root")
+        )
+    );
+    rig.send(press(PointerKind::Down, blank));
+    rig.send(press(PointerKind::Up, blank));
+    rig.pump();
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&a),
+        "window dragging does not change keyboard command ownership"
+    );
+    let blank = (995.0, 18.0);
+    assert_eq!(
+        rig.script
+            .handler()
+            .geometry()
+            .hit(ev_draw::geom::Point::new(blank.0, blank.1))
+            .unwrap()
+            .id(),
+        Id::within(
+            Id::new("pane").with(panes[1].serial()),
+            Id::new("pane-root")
+        )
+    );
+    rig.click(blank.0, blank.1);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&a),
+        "window dragging on another strip retains keyboard ownership"
+    );
+    rig.send(press(PointerKind::Down, point));
+    rig.pump();
+    assert_eq!(
+        pane_rect(&rig, panes[1]),
+        second,
+        "a pointer places the caret without scrolling its pane"
+    );
+    rig.send(press(PointerKind::Moved, (point.0 + 1.0, point.1)));
+    rig.send(press(PointerKind::Up, (point.0 + 1.0, point.1)));
+    rig.pump();
+    rig.type_text("B");
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "B");
+    rig.desk().open_session(&a);
+    rig.nudge();
+    rig.ready();
     // resize begins on the first pixel and keeps the actual keyboard owner.
     rig.resize(1800.0, 700.0);
     let left = pane_rect(&rig, panes[0]);

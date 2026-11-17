@@ -180,6 +180,7 @@ pub struct Desk {
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
     pub(crate) panes: crate::panes::Arrangement,
+    pub(crate) restoring: bool,
     pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
     pub(crate) workbench: crate::workbench::Workbench,
     /// The terminal tabs, listed after the session tabs.
@@ -567,6 +568,7 @@ impl Desk {
             notices,
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
+            restoring: true,
             tab_drag: None,
             workbench: crate::workbench::Workbench::default(),
             terminal_source: terminals,
@@ -720,12 +722,6 @@ impl Desk {
         if let Some(at) = active.or((!open.is_empty()).then_some(0)) {
             self.activate_tab(at);
         }
-        match launch {
-            Launch::Activate => {}
-            Launch::Settings => self.set_settings_open(true),
-            Launch::Cluster(id) => self.want(&id, false),
-            Launch::Local(id) => self.want(&id, true),
-        }
         self.tabs_changed();
         // after the session tabs settled: showing a file leaves them as
         // they are
@@ -733,6 +729,14 @@ impl Desk {
         self.restore_file_tabs(&files);
         self.restore_terminals();
         self.restore_views();
+        self.restore_arrangement();
+        self.restoring = false;
+        match launch {
+            Launch::Activate => {}
+            Launch::Settings => self.set_settings_open(true),
+            Launch::Cluster(id) => self.want(&id, false),
+            Launch::Local(id) => self.want(&id, true),
+        }
     }
 
     /// The theme for the first frame.
@@ -891,6 +895,7 @@ impl Desk {
     pub fn set_settings_open(&mut self, open: bool) {
         self.settings.providers.cancel_recovery();
         self.settings_open = open;
+        self.derive_selection();
     }
 
     /// The sidebar's width.
@@ -1221,7 +1226,7 @@ impl Desk {
             return;
         };
         if self.tabs_dirty {
-            persist.tabs(self.tabs.iter().map(|t| &t.key), self.tabs.active());
+            persist.arrangement(self.saved_arrangement());
             persist.files(&self.open_files());
             persist.views(&self.open_views());
             persist.terminals(
@@ -1741,6 +1746,7 @@ impl App for Desk {
                 why = Some(name);
             }
         };
+        note(self.again, "changed");
         note(expanded, "expanded-diagram");
         note(self.directory_wants_frame(), "directory");
         note(self.notices.stale(), "notices");

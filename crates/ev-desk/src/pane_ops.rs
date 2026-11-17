@@ -74,7 +74,7 @@ impl Desk {
             .and_then(|resource| self.resource_owner(resource))
             .and_then(|owner| self.tabs.find(owner));
         self.tabs.derive_active(owner);
-        self.views.shown = match selected {
+        self.views.shown = match selected.filter(|_| !self.covered()) {
             Some(Resource::View(serial)) => Some(serial),
             _ => None,
         };
@@ -101,6 +101,7 @@ impl Desk {
                 .find(|resource| self.resource_owner(*resource) == Some(&view.owner))
         });
         self.panes.insert_after(pane, resource, after);
+        self.claim_resource(resource);
     }
 
     /// Registry removals have already passed their close guards.
@@ -205,6 +206,18 @@ impl Desk {
             PaneAction::MovePrevious => {
                 if let Some(resource) = selected {
                     self.panes.move_tab(resource, Direction::Previous);
+                }
+            }
+            PaneAction::ReorderPrevious | PaneAction::ReorderNext => {
+                if let Some(resource) = selected {
+                    self.panes.reorder(
+                        resource,
+                        if action == PaneAction::ReorderPrevious {
+                            Direction::Previous
+                        } else {
+                            Direction::Next
+                        },
+                    );
                 }
             }
             PaneAction::Merge => {
@@ -337,13 +350,18 @@ impl Desk {
         {
             Self::press_on_bar(cx, pointer);
             cx.handled();
+            return;
         }
         if pointer && self.panes.command() != pane {
             self.panes.focus(pane);
             self.tabs_changed();
             cx.request_frame();
-        } else if keyboard && target != self.focused.at && self.follow_focus(cx.geometry(), target)
-        {
+        }
+        if pointer {
+            self.workbench
+                .acknowledge_pointer(self.panes.command(), self.command_resource());
+        }
+        if keyboard && target != self.focused.at && self.follow_focus(cx.geometry(), target) {
             cx.request_frame();
         }
     }

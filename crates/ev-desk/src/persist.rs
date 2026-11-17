@@ -12,9 +12,8 @@
 //!
 //! Compatibility with the old viewer: `view-layout.json` and the
 //! workbench keep their shapes, and fields this version does not know
-//! survive a rewrite. All session tabs are restored in column order; they
-//! are written back into the first column, with the non-session tabs
-//! (terminals, files) that column had.
+//! survive a rewrite. Native column placement is resolved after resources
+//! register. Legacy flat setters remain available for older callers.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +68,8 @@ pub struct Restored {
     pub terminals: Vec<(SessionKey, String)>,
     /// The index in `terminals` of the one that was on screen.
     pub terminal_active: Option<usize>,
+    /// Native column placement, resolved after resources register.
+    pub workbench: workbench::Workbench,
     /// Whether activity groups start collapsed in every session.
     pub compact: Compact,
     /// When the reader last saw each session.
@@ -89,6 +90,7 @@ impl Restored {
             views: Vec::new(),
             terminals: Vec::new(),
             terminal_active: None,
+            workbench: workbench::Workbench::default(),
             compact: layout.compact,
             seen: Seen::new(chrono::Utc::now().fixed_offset()),
             sessions: FxHashMap::default(),
@@ -131,6 +133,8 @@ struct Model {
     seen: Seen,
     seen_dirty: bool,
     file: WorkbenchFile,
+    placement: Option<workbench::Workbench>,
+    claimed: Vec<Tab>,
     /// The workbench file could not be read as ours: move it aside before
     /// the first write.
     set_aside: bool,
@@ -266,6 +270,8 @@ impl Persist {
             seen,
             seen_dirty: false,
             file,
+            placement: None,
+            claimed: Vec::new(),
             set_aside,
             tabs: restored.tabs.clone(),
             active: restored.active,
@@ -361,6 +367,23 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         if model.files != files {
             model.files = files.to_vec();
+            self.touch(model);
+        }
+    }
+
+    /// A successfully registered reference stays claimed after it closes.
+    pub(crate) fn claim(&self, tab: Tab) {
+        let mut model = lock(&self.shared.model);
+        if !model.claimed.iter().any(|one| one.same_resource(&tab)) {
+            model.claimed.push(tab);
+        }
+    }
+
+    /// Projects live placement once per arrangement change, never per frame.
+    pub(crate) fn arrangement(&self, placement: workbench::Workbench) {
+        let mut model = lock(&self.shared.model);
+        if model.placement.as_ref() != Some(&placement) {
+            model.placement = Some(placement);
             self.touch(model);
         }
     }
@@ -482,7 +505,19 @@ impl Persist {
         write_now(&self.shared, &self.recorder, &self.records);
         #[cfg(test)]
         self.shared.gate.placed();
-        self.recorder.flush()
+        let result = self.recorder.flush();
+        if lock(&self.shared.model).set_aside {
+            let mut error = result.err().unwrap_or(crate::record::FlushError {
+                failures: Vec::new(),
+                timed_out: false,
+            });
+            error.failures.push(crate::record::Failure {
+                path: self.records.workbench(),
+                error: std::io::Error::other("workbench backup failed; original retained"),
+            });
+            return Err(error);
+        }
+        result
     }
 
     /// Whether a write ever failed to encode (too large).
@@ -552,7 +587,7 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
                 None
             }
         };
-        let aside = std::mem::take(&mut model.set_aside);
+        let aside = model.set_aside;
         let seen = std::mem::take(&mut model.seen_dirty)
             .then(|| serde_json::to_vec(&model.seen).ok())
             .flatten();
@@ -560,13 +595,22 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
     };
     #[cfg(test)]
     shared.gate.pass();
-    if set_aside {
-        let _ = workbench::set_aside(&records.workbench());
-    }
+    let replace = !set_aside
+        || match workbench::set_aside(&records.workbench()) {
+            Ok(()) => {
+                lock(&shared.model).set_aside = false;
+                true
+            }
+            Err(error) => {
+                shared.failed.store(true, Ordering::Relaxed);
+                eprintln!("ev-view: cannot preserve workbench: {error}");
+                false
+            }
+        };
     if let Some(bytes) = layout {
         let _ = recorder.put(&records.layout(), bytes);
     }
-    if let Some(bytes) = workbench {
+    if replace && let Some(bytes) = workbench {
         let _ = recorder.put(&records.workbench(), bytes);
     }
     if let Some(bytes) = seen {
@@ -578,6 +622,77 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
 fn merged(model: &Model) -> WorkbenchFile {
     let mut file = model.file.clone();
     let state = &mut file.content.state;
+    state.files = model
+        .files
+        .iter()
+        .cloned()
+        .map(|mut file| {
+            if let Some(old) = model
+                .file
+                .content
+                .state
+                .files
+                .iter()
+                .find(|old| file_identity(old).same_resource(&file_identity(&file)))
+            {
+                file.extra.clone_from(&old.extra);
+            }
+            file
+        })
+        .collect();
+    state.views = model
+        .views
+        .iter()
+        .cloned()
+        .map(|mut view| {
+            if let Some(old) = model
+                .file
+                .content
+                .state
+                .views
+                .iter()
+                .find(|old| view_identity(old) == view_identity(&view))
+            {
+                view.extra.clone_from(&old.extra);
+            }
+            view
+        })
+        .collect();
+    if let Some(placement) = &model.placement {
+        state.workbench = merge_placement(
+            &model.file.content.state.workbench,
+            placement,
+            &model.claimed,
+        );
+    } else {
+        merge_legacy_placement(model, &mut state.workbench);
+    }
+    for (key, entry) in &model.sessions {
+        let state: &mut SessionState = state.sessions.entry(&record_key(key));
+        state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
+        state.tail = entry.anchor.is_none();
+        state.folds.expanded = entry.expanded.iter().copied().collect::<BTreeSet<u64>>();
+        state.folds.collapsed = entry.collapsed.iter().copied().collect::<BTreeSet<u64>>();
+        state.compact = entry.compact;
+        if let Some(chips) = &entry.chips {
+            state.attachments.clone_from(chips);
+        }
+        if let Some(text) = &entry.draft {
+            let name = record_key(key).name();
+            if text.is_empty() {
+                file.content.drafts.remove(&name);
+            } else {
+                file.content
+                    .drafts
+                    .insert(name, Draft::Inline(text.clone()));
+            }
+        }
+    }
+    file
+}
+
+// compatibility for callers that still submit the old flat session API.
+fn merge_legacy_placement(model: &Model, bench: &mut workbench::Workbench) {
     let tabs: Vec<Tab> = model
         .tabs
         .iter()
@@ -592,15 +707,12 @@ fn merged(model: &Model) -> WorkbenchFile {
         .active
         .and_then(|at| model.tabs.get(at))
         .map(|key| Tab::Session(record_key(key)));
-    state.files.clone_from(&model.files);
-    state.views.clone_from(&model.views);
     // a terminal on screen is the focused tab, as the old viewer's is
     let active = model
         .terminal_active
         .and_then(|at| model.terminals.get(at))
         .map(terminal_tab)
         .or(session_active);
-    let bench = &mut state.workbench;
     if let Some(column) = bench.columns.first_mut() {
         {
             let others: Vec<Tab> = column
@@ -638,28 +750,129 @@ fn merged(model: &Model) -> WorkbenchFile {
         }
     }
     bench.focused = active;
-    for (key, entry) in &model.sessions {
-        let state: &mut SessionState = state.sessions.entry(&record_key(key));
-        state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
-        state.tail = entry.anchor.is_none();
-        state.folds.expanded = entry.expanded.iter().copied().collect::<BTreeSet<u64>>();
-        state.folds.collapsed = entry.collapsed.iter().copied().collect::<BTreeSet<u64>>();
-        state.compact = entry.compact;
-        if let Some(chips) = &entry.chips {
-            state.attachments.clone_from(chips);
-        }
-        if let Some(text) = &entry.draft {
-            let name = record_key(key).name();
-            if text.is_empty() {
-                file.content.drafts.remove(&name);
+}
+
+fn file_identity(file: &OpenFile) -> Tab {
+    Tab::FileReference {
+        file: workbench::FileReference {
+            machine: file.session.0.clone(),
+            root: if file.path.starts_with('/') {
+                String::new()
             } else {
-                file.content
-                    .drafts
-                    .insert(name, Draft::Inline(text.clone()));
+                file.root.clone()
+            },
+            path: crate::file_tabs::normalized(&file.path),
+            extra: std::collections::BTreeMap::default(),
+        },
+        extra: std::collections::BTreeMap::default(),
+    }
+}
+
+fn view_identity(view: &OpenView) -> (&str, &str, &str) {
+    (
+        &view.kind,
+        &view.session.0,
+        if view.kind == "files" {
+            &view.root
+        } else {
+            &view.session.1
+        },
+    )
+}
+
+fn merge_placement(
+    original: &workbench::Workbench,
+    live: &workbench::Workbench,
+    claimed: &[Tab],
+) -> workbench::Workbench {
+    let mut bench = live.clone();
+    bench.extra.clone_from(&original.extra);
+    bench.groups.clone_from(&original.groups);
+    let emitted = |tab: &Tab| {
+        live.columns
+            .iter()
+            .any(|column| column.tabs.iter().any(|one| one.same_resource(tab)))
+    };
+    for column in &mut bench.columns {
+        if let Some(old) = original.columns.iter().find(|old| old.id == column.id) {
+            column.extra.clone_from(&old.extra);
+        }
+        for tab in &mut column.tabs {
+            if let Some(old) = original
+                .columns
+                .iter()
+                .flat_map(|column| &column.tabs)
+                .find(|old| old.same_resource(tab))
+            {
+                match (tab, old) {
+                    (
+                        Tab::FileReference { file, extra },
+                        Tab::FileReference {
+                            file: old,
+                            extra: outer,
+                        },
+                    ) => {
+                        file.extra.clone_from(&old.extra);
+                        extra.clone_from(outer);
+                    }
+                    (
+                        Tab::ViewReference { view, extra },
+                        Tab::ViewReference {
+                            view: old,
+                            extra: outer,
+                        },
+                    ) => {
+                        extra.clone_from(outer);
+                        match (view, old) {
+                            (
+                                workbench::ViewReference::Details { extra, .. },
+                                workbench::ViewReference::Details { extra: old, .. },
+                            )
+                            | (
+                                workbench::ViewReference::Timeline { extra, .. },
+                                workbench::ViewReference::Timeline { extra: old, .. },
+                            )
+                            | (
+                                workbench::ViewReference::Files { extra, .. },
+                                workbench::ViewReference::Files { extra: old, .. },
+                            ) => extra.clone_from(old),
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
+        if let Some(active) = &column.active {
+            column.active = column
+                .tabs
+                .iter()
+                .find(|tab| tab.same_resource(active))
+                .cloned();
+        }
     }
-    file
+    for (at, old) in original.columns.iter().enumerate() {
+        let opaque: Vec<_> = old
+            .tabs
+            .iter()
+            .filter(|tab| !emitted(tab) && !claimed.iter().any(|one| one.same_resource(tab)))
+            .cloned()
+            .collect();
+        if opaque.is_empty() {
+            continue;
+        }
+        if let Some(column) = bench.columns.iter_mut().find(|column| column.id == old.id) {
+            column.tabs.extend(opaque);
+        } else {
+            let mut column = old.clone();
+            column.tabs = opaque;
+            column.active = column
+                .active
+                .filter(|active| column.tabs.iter().any(|tab| tab.same_resource(active)));
+            bench.columns.insert(at.min(bench.columns.len()), column);
+        }
+    }
+    bench
 }
 
 /// What the records say, as the window wants it.
@@ -737,6 +950,7 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
         views: state.views.clone(),
         terminals,
         terminal_active,
+        workbench: state.workbench.clone(),
         compact: layout.compact,
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
         sessions,
@@ -1051,9 +1265,24 @@ mod tests {
         let records = Records::new(dir.path());
         std::fs::create_dir_all(records.workbench_directory()).expect("dir");
         std::fs::write(records.workbench(), r#"{"version":9}"#).expect("write");
+        let blocked_aside = records
+            .workbench_directory()
+            .join("workbench.json.unusable");
+        std::fs::create_dir(&blocked_aside).expect("block backup");
         let (persist, restored) = Persist::open(records.clone()).expect("open");
         assert_eq!(restored.tabs, []);
         persist.tabs([key(1)].iter(), Some(0));
+        assert!(
+            persist.flush().is_err(),
+            "a failed backup refuses replacement"
+        );
+        assert!(persist.failed());
+        assert_eq!(
+            std::fs::read_to_string(records.workbench()).unwrap(),
+            r#"{"version":9}"#
+        );
+        std::fs::remove_dir(blocked_aside).expect("unblock backup");
+        persist.tabs([key(1), key(2)].iter(), Some(1));
         persist.flush().expect("flush");
         let aside = records
             .workbench_directory()
