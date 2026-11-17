@@ -729,6 +729,15 @@ fn overview(
 
 /// The title, which a click turns into its editor, and its origin.
 fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, out: &mut Out) {
+    if !details.edit.is(Field::Title) {
+        // keep the clicked identity when it becomes a field so already-routed
+        // keyboard and text input reach the editor in this release frame.
+        ui.scope(Id::new("editor"), |ui| {
+            if ui.response(Id::new("field")).clicked() {
+                details.edit.start(Field::Title, snap.display_title());
+            }
+        });
+    }
     if details.edit.is(Field::Title) {
         edit_box(ui, look, &mut details.edit, "Name this session", out);
         return;
@@ -736,21 +745,16 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
     let outer = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(2.0, 0.0));
-    ui.container(Id::new("title-row"), &outer, |ui| {
+    ui.container(Id::new("editor"), &outer, |ui| {
         let style = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges::xy(6.0, 2.0))
             .radius(6.0)
             .cursor(ev_host::Cursor::IBeam);
         let title = snap.display_title();
-        let clicked = ui
-            .clickable(Id::new("title"), Role::Button, title, &style, |ui, _| {
-                ui.label_truncated(Id::new("t"), title, &look.text);
-            })
-            .clicked();
-        if clicked {
-            details.edit.start(Field::Title, title);
-        }
+        ui.clickable(Id::new("field"), Role::Button, title, &style, |ui, _| {
+            ui.label_truncated(Id::new("t"), title, &look.text);
+        });
     });
     let inset = Style::row()
         .size(Sizing::GROW, Sizing::FIT)

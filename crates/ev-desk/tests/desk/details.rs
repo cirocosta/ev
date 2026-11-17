@@ -565,3 +565,112 @@ fn the_focused_inline_editor_keeps_its_edge_width_when_a_save_fails() {
         editor_edges(&rig)
     );
 }
+
+fn replace_title_events(rig: &mut Rig) {
+    use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('a'))
+            .with_modifiers(Modifiers::META)
+            .with_code(code::A),
+    ));
+    rig.send(Event::Text(
+        TextEvent::Commit("replacement".into()),
+        Time::default(),
+    ));
+}
+
+#[test]
+fn initial_title_click_accepts_replacement_at_each_release_boundary() {
+    use ev_host::{Button, Event, Modifiers, Pointer, PointerKind, Time};
+    let mut outcomes = Vec::new();
+    for frames in [0, 1, 2] {
+        let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+        let title = node_from(&rig, "hi", 272.0).expect("title");
+        let pointer = |kind| {
+            Event::Pointer(Pointer {
+                kind,
+                position: (title.x + title.w / 2.0, title.y + title.h / 2.0),
+                button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: Time::default(),
+            })
+        };
+        rig.send(pointer(PointerKind::Down));
+        rig.pump();
+        rig.send(pointer(PointerKind::Up));
+        for _ in 0..frames {
+            rig.script.frame(rig.window);
+        }
+        replace_title_events(&mut rig);
+        rig.pump();
+        assert!(bus.sent().is_empty(), "opening must not save");
+        rig.enter(false);
+        settled(&mut rig);
+        outcomes.push((frames, metas(&bus)));
+    }
+    assert_eq!(
+        outcomes,
+        vec![
+            (0, vec!["replacement".to_owned()]),
+            (1, vec!["replacement".to_owned()]),
+            (2, vec!["replacement".to_owned()])
+        ]
+    );
+}
+
+#[test]
+fn settled_title_replacement_and_cancel_reopen_keep_the_published_title() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+    let title = node_from(&rig, "hi", 272.0).unwrap();
+    click_at(&mut rig, title);
+    replace_title_events(&mut rig);
+    rig.pump();
+    escape(&mut rig);
+    assert_eq!(bus.sent(), []);
+    let title = node_from(&rig, "hi", 272.0).unwrap();
+    click_at(&mut rig, title);
+    rig.cmd('a', ev_host::code::A);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("hi"));
+    replace_title_events(&mut rig);
+    rig.pump();
+    rig.enter(false);
+    settled(&mut rig);
+    assert_eq!(metas(&bus), ["replacement"]);
+}
+
+#[test]
+fn keyboard_title_activation_opens_without_submitting() {
+    use ev_host::{Key, Modifiers, code};
+    for (key, code) in [(Key::Enter, code::RETURN), (Key::Space, code::SPACE)] {
+        let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+        let title = node_from(&rig, "hi", 272.0).unwrap();
+        // pressing focuses the title; releasing outside cancels its click.
+        for (kind, position) in [
+            (
+                ev_host::PointerKind::Down,
+                (title.x + title.w / 2.0, title.y + title.h / 2.0),
+            ),
+            (ev_host::PointerKind::Up, (0.0, 0.0)),
+        ] {
+            rig.send(ev_host::Event::Pointer(ev_host::Pointer {
+                kind,
+                position,
+                button: Some(ev_host::Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            }));
+            rig.pump();
+        }
+        rig.key(key, Modifiers::NONE, code);
+        assert!(labelled(&rig, HINT));
+        assert!(bus.sent().is_empty(), "activation must not submit");
+        replace_title_events(&mut rig);
+        rig.pump();
+        rig.enter(false);
+        settled(&mut rig);
+        assert_eq!(metas(&bus), ["replacement"]);
+    }
+}
