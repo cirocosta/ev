@@ -558,7 +558,7 @@ impl Desk {
             opened = tab.data.search_step(out.next, ui);
         }
         if opened {
-            self.remember_folds();
+            self.remember_folds_at(tab_index);
         }
         if out.close {
             self.close_search_at(tab_index, ui);
@@ -619,7 +619,7 @@ impl Desk {
             }
         }
         if opened {
-            self.remember_folds();
+            self.remember_folds_at(tab_index);
         }
         if close {
             self.close_search_at(tab_index, ui);
@@ -682,10 +682,10 @@ impl Desk {
         })
     }
 
-    /// Hands the records the folds of the active session.
-    pub(crate) fn remember_folds(&mut self) {
+    /// Hands the records the folds of the session whose input changed them.
+    pub(crate) fn remember_folds_at(&mut self, tab_index: usize) {
         let compact = self.compact.on();
-        if let (Some(persist), Some(tab)) = (&self.persist, self.tabs.active_tab()) {
+        if let (Some(persist), Some(tab)) = (&self.persist, self.tabs.get(tab_index)) {
             persist.folds(&tab.key, &tab.data.folds(), compact);
         }
     }
