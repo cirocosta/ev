@@ -567,8 +567,6 @@ pub(super) struct Look {
     pub(super) small: TextStyle,
     /// 12 points, medium, muted: a section's title.
     pub(super) head: TextStyle,
-    /// 13 points, faint.
-    pub(super) faint13: TextStyle,
     /// 12 points, monospace and muted: a shell call's line.
     pub(super) mono: TextStyle,
     /// The label of a button: the `ui` role, regular and medium.
@@ -591,7 +589,6 @@ impl Look {
                 font: styles.turn_title.font,
                 ..styles.label
             },
-            faint13: ink(&text, slots::FAINT),
             mono: styles.mono_dim,
             button: (styles.row_title, styles.row_title_new),
         }
@@ -623,10 +620,9 @@ fn tone_slots(tone: Tone) -> (Option<u8>, u8) {
     match tone {
         Tone::Running => (Some(slot::TEXT_DIM), slot::TEXT),
         Tone::Waiting => (Some(slots::QUESTION), slots::QUESTION),
-        Tone::Idle => (None, slot::TEXT_DIM),
+        Tone::Idle | Tone::Closed => (None, slot::TEXT_DIM),
         Tone::Blocked => (Some(slots::FAILED), slot::TEXT_DIM),
         Tone::Failed => (Some(slots::FAILED), slots::FAILED),
-        Tone::Closed => (None, slots::FAINT),
     }
 }
 

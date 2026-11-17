@@ -198,3 +198,98 @@ fn details_edit_instructions_have_readable_contrast() {
     assert_readable_in_both_themes(&mut rig, "Reset to auto", role::BG);
     assert_readable_in_both_themes(&mut rig, "Set a goal", role::BG);
 }
+
+fn sections_with_completed_work() -> Rig {
+    use serde_json::json;
+    let mut lines = vec![
+        json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
+        "session": {"id": "fixture", "cwd": "/w"}}),
+    ];
+    let mut push = |kind: &str, body: serde_json::Value| {
+        let seq = lines.len() + 1;
+        lines.push(
+            json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind,
+            kind.replace('.', "_"): body}),
+        );
+    };
+    push("turn.start", json!({"id": "t"}));
+    push(
+        "message",
+        json!({"role": "assistant", "tool_calls": [
+        {"id": "p", "name": "plan", "arguments": {"title": "Delivery"}}]}),
+    );
+    push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "p", "text": "ok", "facts": {
+        "plan": {"title": "Delivery", "goal": "Keep completed work readable", "steps": [
+            {"text": "Completed setup", "status": "done"},
+            {"text": "Check delivery", "status": "pending"}]}}}),
+    );
+    for (id, path) in [
+        ("a", "/w/client/main.rs"),
+        ("b", "/w/server/main.rs"),
+        ("c", "/w/other.rs"),
+    ] {
+        push(
+            "message",
+            json!({"role": "assistant", "tool_calls": [
+            {"id": id, "name": "read_file", "arguments": {"path": path}}]}),
+        );
+        push(
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": "ok"}),
+        );
+    }
+    push("turn.end", json!({"id": "t", "status": "done"}));
+    push(
+        "goal",
+        json!({"id": "g1", "action": "set", "objective": "Reach reviewed delivery"}),
+    );
+    let journal = lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut rig = Rig::with_journal(&journal);
+    rig.resize(1400.0, 1200.0);
+    rig.desk().show_details();
+    rig.nudge();
+    rig
+}
+
+#[test]
+fn completed_plan_and_progress_have_readable_contrast() {
+    let mut rig = sections_with_completed_work();
+    for label in [
+        "Jev is checking",
+        "1/2",
+        "Completed setup",
+        "Keep completed work readable",
+    ] {
+        assert_readable_in_both_themes(&mut rig, label, role::BG);
+    }
+}
+
+#[test]
+fn folded_tool_counts_and_distinguishing_directories_have_readable_contrast() {
+    let mut rig = sections_with_completed_work();
+    rig.click_label("Tools");
+    assert_readable_in_both_themes(&mut rig, "3", role::BG);
+    rig.click_label("Files");
+    for label in ["./client/", "./server/"] {
+        assert_readable_in_both_themes(&mut rig, label, role::BG);
+    }
+}
+
+#[test]
+fn archived_session_status_has_readable_contrast() {
+    let closed = format!(
+        "{}\n{}",
+        journal(&[("hi", "hello")]),
+        serde_json::json!({"seq": 7, "time": "2026-10-18T10:07:00Z", "type": "close"})
+    );
+    let mut rig = Rig::with_journal(&closed);
+    rig.desk().show_details();
+    rig.nudge();
+    assert_readable_in_both_themes(&mut rig, "Archived", role::BG);
+}
