@@ -251,26 +251,29 @@ pub struct Described<'a> {
 }
 
 impl crate::SessionSnap {
-    /// The title to show: the one a person set, else the label's, the
-    /// first line of the first input, or the first 12 characters of the
-    /// id.
-    pub fn display_title(&self) -> &str {
+    /// The title supplied by the session: the one a person set, else the
+    /// label's or the first line of the first input.
+    pub fn resolved_title(&self) -> Option<&str> {
         let facts = &*self.facts;
         let person = facts.meta_title.as_deref();
         let label = facts.label.as_ref().map(|l| l.title.as_str());
-        let first = self.title.lines().next().unwrap_or_default();
-        [person, label, Some(first)]
+        [person, label]
             .into_iter()
             .flatten()
+            .chain(self.title.lines().take(1))
             .find(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| {
-                let end = self
-                    .id
-                    .char_indices()
-                    .nth(12)
-                    .map_or(self.id.len(), |(at, _)| at);
-                &self.id[..end]
-            })
+    }
+
+    /// The resolved title or the first 12 characters of the id.
+    pub fn display_title(&self) -> &str {
+        self.resolved_title().unwrap_or_else(|| {
+            let end = self
+                .id
+                .char_indices()
+                .nth(12)
+                .map_or(self.id.len(), |(at, _)| at);
+            &self.id[..end]
+        })
     }
 
     /// The description to show: the one a person set, else the label's,

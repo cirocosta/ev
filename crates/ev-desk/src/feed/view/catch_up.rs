@@ -342,12 +342,8 @@ impl FeedTab {
         self.judged.clear();
         self.track_latest();
         let next = caught.next;
-        self.glance_title = Arc::clone(&next.title);
-        self.glance_dot = crate::chrome::snapshot_dot(&next);
-        self.glance_settled = super::settled(&next);
-        self.glance_seen = caught.generation;
+        self.update_glance(&next, caught.generation);
         self.seen = caught.generation;
-        self.retitle();
         self.search_stale();
         let shown = std::mem::replace(&mut self.snap, next);
         // the old rows and list are dropped on the worker; the snapshot

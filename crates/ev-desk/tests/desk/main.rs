@@ -201,6 +201,7 @@ mod strip_resize;
 mod table_cut;
 mod tabs;
 mod tabs_mixed;
+mod tabs_title;
 mod terminal_cost;
 mod terminal_grid;
 mod terminal_queue;
