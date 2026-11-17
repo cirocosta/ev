@@ -817,7 +817,7 @@ fn assert_ordinary_composer(rig: &mut Rig, draft: &str) {
     let feed = rig.desk().feed().expect("feed");
     assert!(!feed.snapshot().closed);
     assert_eq!(feed.composer.field.text(), draft);
-    assert_chrome_painted(rig, "Send");
+    assert_chrome_painted(rig, "Send a message, or / for commands");
     assert!(rig.center_of(ev_desk::chrome::composer::CLOSED).is_none());
 }
 

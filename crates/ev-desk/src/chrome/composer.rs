@@ -1,12 +1,12 @@
-//! The composer at the bottom of the feed: a multi-line text field, the
-//! stop button, and what the session waits for (an approval, a question).
+//! The composer at the bottom of the feed: a multi-line text field
+//! and what the session waits for (an approval, a question).
 //!
 //! Follows `docs/ev-view/composer.md` for what exists today: Enter sends,
 //! and during a turn steers it; Cmd-Enter queues the message for the next
 //! turn; Shift-Enter inserts a newline; the field grows to ten lines and
 //! then scrolls; the draft belongs to the session and survives switching
 //! tabs and relaunching; Esc stops a running turn (and otherwise returns
-//! focus to the feed); a running turn shows Stop.
+//! focus to the feed).
 //!
 //! **Sending.** [`Composer::submit`] sends through the hub with a fresh
 //! input id and keeps the text in the field. The field clears only when
@@ -29,11 +29,11 @@
 //!
 //! **Control.** When another client controls the session, the first
 //! Enter asks to confirm and the second takes control (`Command::Claim`)
-//! and then sends; the button "Take control and send" does it on the first
-//! click; Stop, approvals and answers take control on their first action.
+//! and then sends. Escape, approvals and answers take control on their
+//! first action.
 //! [`classify`] is the one place that tells a refusal for control
 //! (`RequestError::NotController`, which names the controller) from a
-//! closed session from any other failure. The footer and the takeover
+//! closed session from any other failure. The status line and takeover
 //! prompt name the controller in the product's words ([`who`]).
 //!
 //! **Questions.** A pending question takes the box's place with the
@@ -55,7 +55,6 @@
 //! the draft editor, and voice.
 
 pub(crate) mod decision;
-mod footer;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -75,7 +74,7 @@ use crate::chrome::attach::Attachments;
 use crate::chrome::controls::{self, Button, Kind, button};
 use crate::chrome::metrics;
 use crate::chrome::pending;
-use crate::chrome::picker::{self, Staged, Which};
+use crate::chrome::picker::{self, Staged};
 use crate::icons::{Icon, Mark};
 use crate::keys::{ComposerAction, Keys};
 use crate::record::workbench::SavedChip;
@@ -289,7 +288,7 @@ pub struct Composer {
     other: Option<String>,
     /// The controller a refusal named, for when the snapshot has not.
     refused_by: Option<String>,
-    /// The footer that says so.
+    /// The status line that says so.
     control_text: String,
     /// The first Enter asked to take control; the next one does.
     confirm: Option<Send>,
@@ -307,18 +306,16 @@ pub struct Composer {
     pub staged: Staged,
     /// The models and efforts the server offers; none until it answers.
     pub models: Option<Arc<Models>>,
-    /// The picker that is open.
-    pub open: Option<Which>,
     /// When the lists were last asked for.
     pub models_asked: Option<Time>,
     /// The session's own model and effort, from its snapshot.
     now: (String, String),
-    /// The stop request that is on its way: the button says "Stopping".
+    /// The authoritative provider from the session facts; empty records mean Codex.
+    provider: String,
+    /// The stop request that is on its way: its status says "Stopping".
     stopping: Option<RequestId>,
     /// Focus the field in the next frame.
     focus: bool,
-    /// Focus this picker's button in the next frame.
-    pub focus_picker: Option<Which>,
     /// The revision of the field the records last saw.
     saved: u64,
     /// The node of the field in the last frame that declared it.
@@ -347,7 +344,7 @@ pub enum Action {
 
 /// What the box is for, as the session's modes say
 /// (`144c5067:crates/ev-view/src/composer.rs:60`): Plan mode wins over a
-/// goal, which colors the box and names itself in the footer.
+/// goal, which colors the box and names itself above the input.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -389,7 +386,7 @@ impl Mode {
         }
     }
 
-    /// The footer's words, and the palette slot of the mode's color.
+    /// The status words and the palette slot of the mode's color.
     fn look(self) -> Option<(&'static str, u8)> {
         match self {
             Self::Compose => None,
@@ -402,7 +399,7 @@ impl Mode {
 
 /// What the composer shows besides its field.
 pub struct View<'a> {
-    /// Plan mode or a goal colors the box and says so in the footer.
+    /// Plan mode or a goal colors the box and names its mode above it.
     pub mode: Mode,
     /// The question that waits for an answer.
     pub question: Option<&'a Question>,
@@ -601,7 +598,7 @@ impl Composer {
     }
 
     /// Takes the controller from the session's snapshot: the text of the
-    /// footer is made when it changes, not every frame.
+    /// control notice is made when it changes, not every frame.
     pub fn set_controller(&mut self, client: &str, ours: bool) {
         let other = (!client.is_empty() && !ours).then_some(client);
         if self.other.as_deref() != other {
@@ -651,12 +648,6 @@ impl Composer {
         true
     }
 
-    /// Takes control and sends: the button's first click.
-    pub fn take_control_and_send(&mut self, hub: &Hub, session: &SessionKey, mode: Send) -> bool {
-        self.confirm = Some(mode);
-        self.submit(hub, session, (mode, false))
-    }
-
     fn send(
         &mut self,
         hub: &Hub,
@@ -675,8 +666,12 @@ impl Composer {
         self.claim_if_needed(hub, session);
         let text_sent = text.clone();
         // a pick goes first, and the message only when it is accepted
-        let provider = picker::provider_of(self.models.as_deref(), &self.now.0);
-        let configure = picker::change(&self.staged, &provider, &self.now.0, &self.now.1);
+        let configure = picker::change(
+            &self.staged,
+            self.current_provider(),
+            &self.now.0,
+            &self.now.1,
+        );
         let configuring = configure.is_some();
         let request = hub.request(
             session,
@@ -697,10 +692,24 @@ impl Composer {
     }
 
     /// Takes the session's own model and effort from its snapshot.
-    pub fn set_settings(&mut self, model: &str, effort: &str) {
-        if self.now.0 != model || self.now.1 != effort {
+    pub fn set_settings(&mut self, provider: &str, model: &str, effort: &str) {
+        let provider = if provider.is_empty() {
+            "codex"
+        } else {
+            provider
+        };
+        if self.provider != provider || self.now.0 != model || self.now.1 != effort {
+            provider.clone_into(&mut self.provider);
             self.now = (model.to_owned(), effort.to_owned());
             self.slash.dirty = true;
+        }
+    }
+
+    fn current_provider(&self) -> &str {
+        if self.provider.is_empty() {
+            "codex"
+        } else {
+            &self.provider
         }
     }
 
@@ -710,7 +719,7 @@ impl Composer {
         let or = |staged: &str, now: &str| if staged.is_empty() { now } else { staged }.to_owned();
         let model = or(&self.staged.model, &self.now.0);
         let provider = if self.staged.provider.is_empty() {
-            picker::provider_of(self.models.as_deref(), &model)
+            self.current_provider().to_owned()
         } else {
             self.staged.provider.clone()
         };
@@ -739,14 +748,53 @@ impl Composer {
         let (provider, model, effort) = self.picked();
         let lists = self.models.as_deref();
         let none: &[String] = &[];
+        let qualified: Vec<_> = lists
+            .map(|lists| {
+                lists
+                    .providers
+                    .iter()
+                    .flat_map(|p| {
+                        p.models.iter().map(|model| slash::ModelChoice {
+                            provider: if p.name.is_empty() {
+                                "codex".into()
+                            } else {
+                                p.name.clone()
+                            },
+                            model: model.clone(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let labels: Vec<_> = qualified
+            .iter()
+            .map(|m| format!("{} / {}", m.provider, m.model))
+            .collect();
         let choices = Choices {
-            models: lists.map_or(none, |m| m.of(&provider)),
+            models: if labels.is_empty() {
+                lists.map_or(none, |m| m.of(&provider))
+            } else {
+                &labels
+            },
             efforts: lists.map_or(none, |m| m.efforts_of(&provider)),
             model: &model,
             effort: &effort,
             goal: stand,
         };
-        self.slash.items = slash::suggest(self.field.text(), &choices);
+        self.slash.items = if let Some(typed) = self
+            .field
+            .text()
+            .strip_prefix("/model ")
+            .filter(|_| !qualified.is_empty() && !self.field.text().contains('\n'))
+        {
+            Some(slash::suggest_models(
+                &qualified,
+                typed,
+                (&provider, &model),
+            ))
+        } else {
+            slash::suggest(self.field.text(), &choices)
+        };
         if typed {
             self.slash.at = 0;
         }
@@ -807,7 +855,32 @@ impl Composer {
                 None
             }
             Pick::Run(command) => Some((command, None)),
+            Pick::With(Slashed::Model, model) => {
+                let (provider, ..) = self.picked();
+                self.clear_box();
+                self.apply_pick(picker::Out {
+                    model: Some((provider, model)),
+                    ..picker::Out::default()
+                });
+                None
+            }
+            Pick::With(Slashed::Effort, effort) => {
+                self.clear_box();
+                self.apply_pick(picker::Out {
+                    effort: Some(effort),
+                    ..picker::Out::default()
+                });
+                None
+            }
             Pick::With(command, value) => Some((command, Some(value))),
+            Pick::Model { provider, model } => {
+                self.clear_box();
+                self.apply_pick(picker::Out {
+                    model: Some((provider, model)),
+                    ..picker::Out::default()
+                });
+                None
+            }
         }
     }
 
@@ -852,6 +925,7 @@ impl Composer {
 
     /// Applies what the reader picked: staged, nothing is sent.
     pub fn apply_pick(&mut self, pick: picker::Out) {
+        let changed = pick.model.is_some() || pick.effort.is_some();
         if let Some((provider, model)) = pick.model
             && let Some(models) = self.models.clone()
         {
@@ -862,6 +936,13 @@ impl Composer {
         if let Some(effort) = pick.effort {
             self.staged.effort = effort;
             self.slash.dirty = true;
+        }
+        if changed {
+            self.focus = true;
+            let (provider, model, effort) = self.picked();
+            self.say(format!(
+                "Next message uses {provider} / {model} / {effort}."
+            ));
         }
     }
 
@@ -974,7 +1055,7 @@ impl Composer {
         self.deciding = Some(decision::Pending::sent(id));
     }
 
-    /// Whether a stop is on its way: the button reads "Stopping".
+    /// Whether a stop is on its way: the status reads "Stopping".
     pub fn is_stopping(&self) -> bool {
         self.stopping.is_some()
     }
@@ -984,7 +1065,7 @@ impl Composer {
         self.deciding.is_some()
     }
 
-    /// Records the stop that was sent: the button reads "Stopping" until
+    /// Records the stop that was sent: the status reads "Stopping" until
     /// it finishes. Only `stopping` follows it, so one branch owns its
     /// outcome: a refusal is told, and the id is acknowledged once.
     pub fn stop_sent(&mut self, id: RequestId) {
@@ -1167,7 +1248,7 @@ impl Composer {
         }
     }
 
-    /// Follows the stop that was sent: the button reads "Stopping" until
+    /// Follows the stop that was sent: the status reads "Stopping" until
     /// its outcome is read or was dropped.
     fn observe_stop(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
         let Some(id) = self.stopping else {
@@ -1282,23 +1363,14 @@ pub struct Outcome {
     pub action: Option<Action>,
     /// Enter (or Cmd-Enter, `true`) was pressed with text in the field.
     pub submitted: Option<bool>,
-    /// "Take control and send" was clicked.
-    pub take_control: bool,
     /// What the reader did in the question panel.
     pub answer: answer::Out,
     /// The remove button of a pending input was clicked.
     pub discard: Option<String>,
     /// Escape was pressed in the field.
     pub escape: bool,
-    /// A model or an effort was picked.
-    pub pick: picker::Out,
-    /// The pencil was clicked.
-    pub canvas: bool,
     /// "Resume answering" was clicked.
     pub resume: bool,
-    /// The key of Stop Turn is not Esc, and Esc was pressed: the keyboard
-    /// returns to the feed and nothing stops.
-    pub leave: bool,
     /// Edit Message in Editor was pressed.
     pub edit: bool,
     /// A slash command the reader took, and its choice: the window runs
@@ -1358,7 +1430,7 @@ pub fn show(
         paint: Paint::indexed(role::ACCENT),
         ..caption
     };
-    let informs = caption;
+    let informs = styles.label;
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
@@ -1456,6 +1528,34 @@ pub fn show(
                 bottom: metrics::STACK_GAP,
             };
             let line = Style::row().size(Sizing::GROW, Sizing::FIT).padding(notice);
+            if let Some((text, slot)) = view.mode.typed(composer.field.text()).look() {
+                ui.container(Id::new("mode-box"), &line, |ui| {
+                    ui.label(
+                        Id::new("mode"),
+                        text,
+                        &TextStyle {
+                            paint: Paint::indexed(slot),
+                            ..styles.label
+                        },
+                        false,
+                    );
+                });
+            }
+            if composer.confirm.is_none() && !composer.control_text.is_empty() {
+                ui.container(Id::new("controller-box"), &line, |ui| {
+                    ui.label(
+                        Id::new("controller"),
+                        &composer.control_text,
+                        &informs,
+                        true,
+                    );
+                });
+            }
+            if composer.stopping.is_some() {
+                ui.container(Id::new("stopping-box"), &line, |ui| {
+                    ui.label(Id::new("stopping"), "Stopping…", &informs, false);
+                });
+            }
             if let Some(error) = &composer.error {
                 ui.container(Id::new("error-box"), &line, |ui| {
                     ui.label(Id::new("error"), error, &failed, true);
@@ -1494,9 +1594,9 @@ pub fn show(
                 ui.focus(Id::new("field"));
             }
             let placeholder = if view.running {
-                "Steer the running turn"
+                "Steer the running turn, or / for commands"
             } else {
-                "Send a message"
+                "Send a message, or / for commands"
             };
             let field_id = ui.scoped(Id::new("field"));
             composer.field_id = Some(field_id);
@@ -1535,14 +1635,13 @@ pub fn show(
                     composer.refresh_slash(view.stand);
                 }
             }
-            // Enter sends while it is the key of Send Message; with any
-            // other key the field must not take Enter for a send
+            // slash choices own Enter before it can submit the field.
             let mut style = field_style;
             style.wants_tabs = slash_on;
-            style.submit = if view.keys.composer_rules().send_is_enter && !slash_on {
-                Submit::Enter
-            } else {
+            style.submit = if slash_on {
                 Submit::Never
+            } else {
+                Submit::Enter
             };
             let field = ui.text_field(Id::new("field"), &mut composer.field, placeholder, &style);
             // images alone are a message too
@@ -1560,49 +1659,26 @@ pub fn show(
             if ui.focused() == Some(field_id) {
                 out.pasted = ui.take_pasted_image();
             }
-            if asked.newline && !view.keys.composer_rules().newline_is_native {
-                composer.field.insert("\n");
-            }
             if field.changed {
                 composer.confirm = None;
                 composer.notice = None;
                 composer.armed = None;
-                // the chips follow what was just typed: another frame
-                // shows them
                 composer.refresh_slash(view.stand);
                 out.redraw = true;
             }
-            // while a command shows, Esc clears the box instead
-            if slash_on || composer.eaten {
-            } else if view.keys.composer_rules().stop_is_escape {
+            if !slash_on && !composer.eaten {
                 out.escape = field.escaped;
-            } else {
-                // another key stops the turn; Esc only leaves the box
-                out.leave = field.escaped;
-                if asked.interrupt && view.running {
-                    out.action = Some(Action::Stop);
-                }
             }
             out.edit = asked.edit;
-            footer::show(ui, styles, composer, view, marks, &mut out);
-            if composer.slash.items.is_some()
-                && (out.submitted.take().is_some() || out.take_control)
+            if let Some(detail) = composer
+                .slash
+                .items
+                .as_ref()
+                .and_then(|items| items.get(composer.slash.at))
             {
-                let clear = clear_hint(view.keys);
-                // Send takes the highlighted chip, as Enter does; the
-                // button that takes control confirms the command
-                if std::mem::take(&mut out.take_control)
-                    && let Some(Pick::Run(command)) = composer
-                        .slash
-                        .items
-                        .as_ref()
-                        .and_then(|i| i.get(composer.slash.at))
-                        .map(|s| s.pick.clone())
-                {
-                    composer.armed = Some((command, None));
-                }
-                out.command = composer.pick_slash(composer.slash.at, clear);
-                out.redraw = true;
+                ui.container(Id::new("command-detail"), &line, |ui| {
+                    ui.label(Id::new("detail"), &detail.detail, &informs, true);
+                });
             }
         });
     });
@@ -1610,7 +1686,7 @@ pub fn show(
 }
 
 /// How the box says to clear it while commands show.
-fn clear_hint(keys: &Keys) -> &str {
+fn clear_hint(keys: &Keys) -> &'static str {
     keys.clear_hint()
 }
 
@@ -1688,17 +1764,17 @@ fn chips(
     // more chips than fit: the row scrolls, and the highlighted chip is
     // brought into view when the highlight moves (the old viewer clipped
     // the row and left the rest out of reach)
-    let view = ui.rect(Id::new("chips"));
+    let view = ui.rect(Id::new("slash-chips"));
     let memory = ui.state::<ChipsView>(Id::new("chips-view"));
     let moved = memory.at != composer.slash.at;
     memory.at = composer.slash.at;
     // the offset worked out in the last frame is set before the row is
     // declared: a scroll container reads its offset when it opens
     if let Some(to) = memory.to.take() {
-        ui.set_scroll_offset(Id::new("chips"), to);
+        ui.set_scroll_offset(Id::new("slash-chips"), to);
     }
     let mut bring = None;
-    ui.scroll(Id::new("chips"), &row, |ui| {
+    ui.scroll(Id::new("slash-chips"), &row, |ui| {
         if items.is_empty() {
             let none = Style::row()
                 .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
@@ -1738,7 +1814,7 @@ fn chips(
         }
     });
     if moved {
-        let offset = ui.scroll_offset_of(Id::new("chips"));
+        let offset = ui.scroll_offset_of(Id::new("slash-chips"));
         let to = if composer.slash.at == 0 {
             0.0
         } else {
@@ -1752,37 +1828,6 @@ fn chips(
     clicked
 }
 
-/// The pencil: "Draw a canvas", the icon button of the system.
-fn pencil(ui: &mut Ui, marks: &mut Vec<Mark>) -> bool {
-    controls::icon_button(
-        ui,
-        marks,
-        Id::new("pencil"),
-        "Draw a canvas",
-        Icon::Pencil,
-        controls::IconButton::CONTROL,
-    )
-}
-
-/// The Stop button: a danger button with a square and the word.
-fn stop(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
-    let spec = Button::new(Kind::Danger, label)
-        .icon(Icon::Square)
-        .truncate()
-        .enabled(enabled);
-    button(ui, styles, Some(marks), Id::new("stop"), spec)
-}
-
-/// The Send button: the primary (ink) button when it can send, the
-/// disabled one when it cannot.
-fn send(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
-    let spec = Button::new(Kind::Primary, label)
-        .icon_after(Icon::ArrowUp)
-        .truncate()
-        .enabled(enabled);
-    button(ui, styles, Some(marks), Id::new("send"), spec)
-}
-
 /// What the box's keys asked in this frame.
 // independent facts of one frame, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -1790,8 +1835,6 @@ fn send(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Ve
 struct Asked {
     send: bool,
     queue: bool,
-    newline: bool,
-    interrupt: bool,
     edit: bool,
 }
 
@@ -1808,10 +1851,8 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
         match keys.composer_action(key) {
             Some(ComposerAction::Send) => asked.send = true,
             Some(ComposerAction::Queue) => asked.queue = true,
-            Some(ComposerAction::Newline) => asked.newline = true,
-            Some(ComposerAction::Interrupt) => asked.interrupt = true,
             Some(ComposerAction::Edit) => asked.edit = true,
-            None => {}
+            Some(ComposerAction::Newline | ComposerAction::Interrupt) | None => {}
         }
     }
     asked

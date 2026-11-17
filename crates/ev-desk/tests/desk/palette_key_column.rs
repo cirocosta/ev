@@ -38,11 +38,11 @@ fn paused_world() -> (Rig, Notifications) {
 #[test]
 fn an_actions_key_is_never_marked() {
     let (mut rig, notifications) = paused_world();
-    // leave room below the viewport so preparing a neighboring row
-    // cannot clamp the deliberate scroll back to the end
+    // leave more than the later alignment delta below the viewport;
+    // a taller feed must not clamp the glyph alignment at its end.
     let feed = rig.desk().feed().expect("feed");
     feed.reader_scrolled();
-    feed.view().surface_mut().scroll_by(-100.0);
+    feed.view().surface_mut().scroll_by(-400.0);
     rig.nudge();
     rig.cmd('k', code::K);
     rig.type_text("tog ch");

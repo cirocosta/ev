@@ -50,7 +50,7 @@ fn find_field(rig: &Rig) -> Option<Rect> {
 }
 
 fn composer_field(rig: &Rig) -> Rect {
-    node(rig, Role::TextField, "Send a message").expect("the composer's field")
+    node(rig, Role::TextField, "Send a message, or / for commands").expect("the composer's field")
 }
 
 fn search_for(rig: &mut Rig, text: &str) {

@@ -64,7 +64,7 @@ fn a_slash_shows_the_commands_as_chips_and_typing_filters_them() {
     let mut rig = Rig::with_journal(&calm());
     typed(&mut rig, "/");
     let all = labels(&mut rig);
-    assert_eq!(all.len(), 18, "every command is on offer");
+    assert_eq!(all.len(), 19, "every command is on offer");
     assert_eq!(&all[..3], ["/new", "/model", "/effort"]);
     // the row draws the first 12 of them: /changes is the twelfth
     assert!(rig.center_of("/stop").is_some());
@@ -171,9 +171,12 @@ fn tab_shows_a_commands_choices_and_picking_one_stages_it_for_the_next_message()
     // the lists come from the server when `/model` needs them
     rig.settle("the models are listed", |desk| {
         desk.feed()
-            .is_some_and(|f| f.composer.slash_items().is_some_and(|i| i.len() == 2))
+            .is_some_and(|f| f.composer.slash_items().is_some_and(|i| i.len() == 3))
     });
-    assert_eq!(labels(&mut rig), ["gpt-a", "gpt-b"]);
+    assert_eq!(
+        labels(&mut rig),
+        ["codex / gpt-a", "codex / gpt-b", "claude / opus"]
+    );
     press(&mut rig, Key::Down, code::ARROW_DOWN);
     press(&mut rig, Key::Tab, code::TAB);
     assert_eq!(text(&mut rig), "", "a local command clears the box");
@@ -323,7 +326,7 @@ fn local_commands_run_and_clear_the_box() {
     typed(&mut rig, "/hel");
     rig.enter(false);
     assert_eq!(text(&mut rig), "/");
-    assert_eq!(labels(&mut rig).len(), 18);
+    assert_eq!(labels(&mut rig).len(), 19);
 }
 
 #[test]
@@ -345,7 +348,7 @@ fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
     );
     // Send takes the highlighted chip as Enter does
     typed(&mut rig, "/compact");
-    rig.click_label("Send");
+    rig.enter(false);
     assert_eq!(
         composer(&mut rig).notice(),
         Some("Compacting a conversation is not built yet")
@@ -362,4 +365,108 @@ fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
     assert!(matches!(&bus.sent()[0], Command::Submit { .. }));
+}
+
+#[test]
+fn a_multiline_model_draft_is_a_message() {
+    use std::sync::Arc;
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    composer(&mut rig).models = Some(Arc::new(ev_live::Models {
+        models: vec![],
+        efforts: vec!["high".into()],
+        providers: vec![ev_live::Provider {
+            name: "codex".into(),
+            models: vec!["next".into()],
+            efforts: None,
+        }],
+    }));
+    typed(&mut rig, "/model next");
+    rig.enter(true);
+    rig.type_text("explain this syntax");
+    assert!(composer(&mut rig).slash_items().is_none());
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. }
+        if text == "/model next\nexplain this syntax"));
+}
+
+#[test]
+fn duplicate_model_names_keep_the_actual_provider_when_switching() {
+    use std::sync::Arc;
+    let mut lines: Vec<serde_json::Value> = calm()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    lines[0]["session"]["settings"]["provider"] = "claude".into();
+    lines[0]["session"]["settings"]["model"] = "shared".into();
+    let journal = lines
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    composer(&mut rig).models = Some(Arc::new(ev_live::Models {
+        models: vec![],
+        efforts: vec!["high".into()],
+        providers: ["codex", "claude"]
+            .map(|name| ev_live::Provider {
+                name: name.into(),
+                models: vec!["shared".into()],
+                efforts: None,
+            })
+            .to_vec(),
+    }));
+    typed(&mut rig, "/model ");
+    let items = composer(&mut rig).slash_items().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|item| item.label == "claude / shared" && item.current)
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.label == "codex / shared" && !item.current)
+    );
+    rig.click_label("codex / shared");
+    rig.type_text("use the other provider");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert!(
+        matches!(&bus.sent()[0], Command::Configure { provider, model, .. } if provider == "codex" && model == "shared")
+    );
+    assert!(
+        matches!(&bus.sent()[1], Command::Submit { text, .. } if text == "use the other provider")
+    );
+}
+
+#[test]
+fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
+    use ev_host::{Event, KeyEvent, KeyState, TextEvent, Time};
+    use std::sync::Arc;
+    for command in ["/model next", "/effort high"] {
+        let (mut rig, bus) = Rig::with_bus(&calm());
+        composer(&mut rig).models = Some(Arc::new(ev_live::Models {
+            models: vec!["next".into()],
+            efforts: vec!["high".into()],
+            providers: vec![],
+        }));
+        typed(&mut rig, command);
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+        ));
+        rig.send(Event::Text(
+            TextEvent::Commit("first line".into()),
+            Time::default(),
+        ));
+        rig.pump();
+        assert_eq!(text(&mut rig), "first line", "{command}");
+        rig.enter(true);
+        rig.type_text("second line");
+        assert_eq!(text(&mut rig), "first line\nsecond line");
+        assert!(
+            bus.sent().is_empty(),
+            "a pick does not send the following draft"
+        );
+    }
 }

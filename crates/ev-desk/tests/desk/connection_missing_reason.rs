@@ -117,7 +117,7 @@ fn recovery_and_reset_clear_the_reason_without_changing_open_or_closed_history()
                     h.rig.desk().feed().expect("feed").composer.field.text(),
                     "retained missing draft"
                 );
-                assert!(painted(&h.rig, "Send"));
+                assert!(painted(&h.rig, "Send a message, or / for commands"));
             }
             h.rig.desk().show_details();
             h.rig.nudge();
@@ -140,7 +140,7 @@ fn recovery_and_reset_clear_the_reason_without_changing_open_or_closed_history()
                 h.rig.desk().feed().expect("feed").composer.field.text(),
                 "retained missing draft"
             );
-            assert!(painted(&h.rig, "Send"));
+            assert!(painted(&h.rig, "Send a message, or / for commands"));
         }
         assert_rests(&mut h.rig, "missing transitions retain draft and closure");
     }

@@ -2741,14 +2741,11 @@ impl Auto {
                 }
             }
             Pose::ModelMenu | Pose::EffortMenu => {
-                if let Some(feed) = desk.feed() {
-                    use crate::chrome::picker::Which;
-                    feed.composer.open = Some(if matches!(pose, Pose::ModelMenu) {
-                        Which::Model
-                    } else {
-                        Which::Effort
-                    });
-                }
+                desk.focus_picker(if matches!(pose, Pose::ModelMenu) {
+                    crate::chrome::picker::Which::Model
+                } else {
+                    crate::chrome::picker::Which::Effort
+                });
             }
             Pose::Approval | Pose::Question => Self::show(desk, |rows| {
                 // the request that waits, a few rows below the top

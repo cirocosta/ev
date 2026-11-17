@@ -331,12 +331,9 @@ impl Desk {
                 Send::Queue
             }
         };
-        let mut sent = out
+        let sent = out
             .submitted
             .is_some_and(|queue| composer.submit(hub, &key, (mode(queue), snap.closed)));
-        if out.take_control {
-            sent |= composer.take_control_and_send(hub, &key, mode(false));
-        }
         if let Some(question) = question {
             let at = composer.form.step();
             if let (Some(index), Some(query)) = (out.answer.option, question.questions.get(at)) {
@@ -354,9 +351,6 @@ impl Desk {
         }
         if out.resume {
             composer.form.message_mode = false;
-        }
-        if out.pick != crate::chrome::picker::Out::default() {
-            composer.apply_pick(out.pick.clone());
         }
         if let Some(input) = &out.discard {
             let recorded: Vec<&str> = snap
@@ -400,14 +394,8 @@ impl Desk {
         if sent {
             tab.data.follow_latest();
         }
-        if out.leave && command {
-            self.focus_feed = true;
-        }
         if out.edit {
             self.open_draft_at(tab_index);
-        }
-        if out.canvas {
-            self.notify("Drawing a canvas is not built yet".to_owned());
         }
         self.chips_outcome_at(tab_index, out);
         if let Some((command, value)) = out.command.clone() {
@@ -713,10 +701,15 @@ impl Desk {
         }
     }
 
-    /// Moves the keyboard to a picker's button under the box.
+    /// Opens model or effort choices through the input's slash commands.
     pub fn focus_picker(&mut self, which: crate::chrome::picker::Which) {
         if let Some(tab) = self.tabs.active_tab_mut() {
-            tab.data.composer.focus_picker = Some(which);
+            tab.data.composer.set_box(match which {
+                crate::chrome::picker::Which::Model => "/model ",
+                crate::chrome::picker::Which::Effort => "/effort ",
+                crate::chrome::picker::Which::Permission => return,
+            });
+            tab.data.composer.focus();
             self.again = true;
         }
     }

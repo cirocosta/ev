@@ -880,7 +880,7 @@ impl Desk {
         // asked when the reader opens a picker, not for every composer
         // that is shown: an idle window has no use for the lists
         // a picker is open, or `/model` and `/effort` list the values
-        let wanted = composer.open.is_some() || composer.slash_items().is_some();
+        let wanted = composer.slash_items().is_some();
         if composer.models.is_some() || !wanted || !due {
             return;
         }

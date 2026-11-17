@@ -476,9 +476,10 @@ fn find_bar() -> Rig {
     rig
 }
 
-fn model_picker() -> Rig {
+fn effort_choices() -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
-    rig.click_label("Default effort");
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("/effort ");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
     });
@@ -1141,8 +1142,9 @@ fn narrow_credentials(compact: bool) -> Rig {
     rig
 }
 
-fn narrow_footer(running: bool) -> Rig {
-    let (mut rig, _, _) = common::footer::rig(running, true);
+fn narrow_composer(running: bool) -> Rig {
+    let journal = head("idle", if running { 4 } else { 10 });
+    let mut rig = warmed(Rig::with_journal_at(&journal, NOW_MS));
     rig.resize(640.0, 800.0);
     rig
 }
@@ -1163,12 +1165,12 @@ states! {
     an_uncertain_approval_awaiting_journal_allocates_nothing => common::approval_waits::journal_wait(true);
     missing_key_prompt_with_footer_allocates_nothing => narrow_credentials(false);
     missing_key_compaction_with_footer_allocates_nothing => narrow_credentials(true);
-    a_stacked_running_footer_allocates_nothing => narrow_footer(true);
-    a_stacked_idle_footer_allocates_nothing => narrow_footer(false);
+    a_narrow_running_composer_allocates_nothing => narrow_composer(true);
+    a_narrow_idle_composer_allocates_nothing => narrow_composer(false);
     the_view_menu_open_allocates_nothing => view_menu_open();
     the_slash_menu_on_a_slash_allocates_nothing => slash("/");
     a_slash_query_with_no_match_allocates_nothing => slash("/zzzz");
-    the_model_picker_open_allocates_nothing => model_picker();
+    the_effort_choices_open_allocate_nothing => effort_choices();
     pending_inputs_listed_allocate_nothing => pending_inputs();
     attachment_chips_allocate_nothing => chips();
     the_details_tab_with_sections_open_allocates_nothing => details_open();

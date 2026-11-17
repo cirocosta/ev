@@ -13,7 +13,6 @@ pub mod details_view;
 pub mod events;
 pub mod feed_mcp;
 pub mod feed_wait_states;
-pub mod footer;
 pub mod held_catalog;
 pub mod ink;
 pub mod listed;

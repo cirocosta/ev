@@ -451,7 +451,8 @@ fn the_chips_of_a_send_in_flight_cannot_be_removed_or_retried() {
     settle_chips(&mut rig, "the image is ready", all_ready);
     // a staged pick makes a Configure go first, so the Submit is built
     // later from what the send captured
-    rig.click_label("Default effort");
+    rig.cmd('l', code::L);
+    rig.type_text("/effort ");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
     });

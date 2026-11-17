@@ -37,7 +37,12 @@ fn error_shown(rig: &mut Rig) -> String {
 fn a_stop_cut_off_is_not_told_as_a_refusal() {
     let (mut rig, bus) = Rig::with_bus(&head(4));
     bus.fail(cut());
-    rig.click_label("Stop");
+    rig.cmd('l', ev_host::code::L);
+    rig.key(
+        ev_host::Key::Escape,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ESCAPE,
+    );
     let error = error_shown(&mut rig);
     assert!(error.contains("may have been applied"), "{error}");
     assert!(!error.contains("Could not stop"), "{error}");

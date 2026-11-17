@@ -40,10 +40,6 @@ const DOCUMENTED: &[(&str, &str)] = &[
     // the desk's own too: the old title bar's timeline button
     ("app.timeline", ""),
     ("app.focus_composer", ""),
-    ("composer.send", "Enter"),
-    ("composer.queue", "Cmd-Enter"),
-    ("composer.newline", "Shift-Enter"),
-    ("composer.interrupt", "Esc"),
     ("composer.edit", "Ctrl-G"),
 ];
 
@@ -114,7 +110,7 @@ fn scope_decides_where_a_key_applies() {
             .lookup(&press(text), Focus { composer, terminal })
             .map(|e| e.id)
     };
-    assert_eq!(id("enter", true, false), Some("composer.send"));
+    assert_eq!(id("enter", true, false), None);
     assert_eq!(id("enter", false, false), None);
     assert_eq!(id("escape", false, false), None);
     // Cmd-Shift-C copies in a terminal, so the command stays out of it.
@@ -259,34 +255,27 @@ fn the_documented_refusals_use_the_documented_words() {
 }
 
 #[test]
-fn composer_commands_may_use_keys_the_app_cannot() {
-    let keymap = Keymap::defaults();
-    // Enter and Esc stand alone in a message box.
-    let refused = keymap
-        .with("composer.send", Some(chord("tab")))
-        .unwrap_err();
+fn basic_composer_keys_are_fixed_and_old_overrides_are_retired() {
+    let keymap = Keymap::decode(Some(br#"{"composer.send":null,"composer.queue":"cmd-j","composer.newline":"ctrl-enter","composer.interrupt":"f5","app.sidebar":"cmd-o"}"#)).unwrap();
     assert_eq!(
-        refused.to_string(),
-        "That shortcut is reserved for text editing, file editing, or tab navigation."
+        keymap.binding("app.sidebar").unwrap().chord,
+        Some(chord("cmd-o"))
     );
-    let keymap = Keymap::defaults()
-        .with("composer.interrupt", Some(chord("f5")))
-        .unwrap();
     assert_eq!(
-        keymap.lookup(&press("f5"), ALL).map(|e| e.id),
-        Some("composer.interrupt")
+        serde_json::from_slice::<serde_json::Value>(&keymap.encode()).unwrap(),
+        serde_json::json!({"app.sidebar":"cmd-o"})
     );
-    // while the app's commands cannot take them.
-    assert!(
-        Keymap::defaults()
-            .with("app.quit", Some(chord("escape")))
-            .is_err()
-    );
-    // a composer key conflicts with every other command all the same.
-    assert_eq!(
-        error_of(Keymap::defaults().with("composer.edit", Some(chord("cmd-q")))),
-        "Edit Message in Editor conflicts with Quit."
-    );
+    for id in [
+        "composer.send",
+        "composer.queue",
+        "composer.newline",
+        "composer.interrupt",
+    ] {
+        assert!(keymap.binding(id).is_none());
+        assert!(keymap.with(id, None).is_err());
+    }
+    assert!(keymap.with("composer.edit", Some(chord("enter"))).is_err());
+    assert!(keymap.with("composer.edit", Some(chord("cmd-g"))).is_ok());
 }
 
 #[test]

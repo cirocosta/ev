@@ -150,10 +150,10 @@ fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
 }
 
 #[test]
-fn a_running_turn_shows_stop_and_enter_steers_and_cmd_enter_queues() {
+fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
     let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
     assert!(rig.desk().feed().expect("feed").snapshot().running);
-    assert!(rig.center_of("Stop").is_some());
+    assert!(rig.center_of("Stop").is_none());
     type_and_send(&mut rig, "change course");
     settle_sent(&mut rig, &bus, 1);
     rig.settle("the first was accepted", |desk| {
@@ -165,7 +165,8 @@ fn a_running_turn_shows_stop_and_enter_steers_and_cmd_enter_queues() {
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
-    rig.click_label("Stop");
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     settle_sent(&mut rig, &bus, 3);
     let sent = bus.sent();
     assert!(
@@ -464,7 +465,7 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
     type_and_send(&mut rig, "take it");
     // the first Enter only asks
     assert!(rig.desk().feed().expect("feed").composer.confirming());
-    assert!(rig.center_of("Take control and send").is_some());
+    assert!(rig.desk().feed().unwrap().composer.confirming());
     // the prompt names the controller as the product does, not by its id
     assert!(
         rig.center_of(
@@ -482,7 +483,7 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
 }
 
 #[test]
-fn the_take_control_button_claims_on_the_first_click_and_stop_claims_too() {
+fn sending_confirms_control_and_escape_claims_before_stopping() {
     let (mut rig, bus) = Rig::with_control(&head("idle", 4), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
@@ -490,13 +491,15 @@ fn the_take_control_button_claims_on_the_first_click_and_stop_claims_too() {
     });
     rig.cmd('l', code::L);
     rig.type_text("now");
-    rig.click_label("Take control and send");
+    rig.enter(false);
+    rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
     assert_eq!(bus.sent()[0], Command::Claim);
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
-    rig.click_label("Take control and stop");
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     settle_sent(&mut rig, &bus, 4);
     assert_eq!(bus.sent()[2], Command::Claim);
     assert!(matches!(bus.sent()[3], Command::Interrupt { .. }));
@@ -539,7 +542,10 @@ fn a_closed_session_says_so_in_place_of_the_composer_and_sends_nothing() {
         rig.center_of("This session is closed").is_some(),
         "the line takes the composer's place"
     );
-    assert!(rig.center_of("Send a message").is_none(), "no field");
+    assert!(
+        rig.center_of("Send a message, or / for commands").is_none(),
+        "no field"
+    );
     // typing goes nowhere and Enter sends nothing
     type_and_send(&mut rig, "hello");
     for _ in 0..20 {
@@ -683,7 +689,8 @@ fn two_failed_commands_finishing_before_the_ui_looks_do_not_clear_the_draft() {
     bus.refuse("boom two");
     type_and_send(&mut rig, "important");
     await_sending_label(&mut rig);
-    rig.click_label("Stop");
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     // both commands finish while the window does not run a frame
     bus.hold(false);
     let started = std::time::Instant::now();
@@ -713,7 +720,8 @@ fn a_successful_send_does_not_wait_for_an_unrelated_command_that_is_pending() {
     bus.hold(true);
     type_and_send(&mut rig, "go on");
     await_sending_label(&mut rig);
-    rig.click_label("Stop");
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     // the send gets through; the stop stays pending
     bus.stall_stops(true);
     bus.hold(false);
@@ -935,7 +943,8 @@ fn staged(rig: &mut Rig) -> ev_desk::chrome::picker::Staged {
 
 fn pick_effort(rig: &mut Rig, effort: &str) {
     // opening the picker asks for the lists; the menu shows when they come
-    rig.click_label("Default effort");
+    rig.cmd('l', code::L);
+    rig.type_text("/effort ");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
     });
@@ -950,8 +959,9 @@ fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
     pick_effort(&mut rig, "high");
     assert_eq!(staged(&mut rig).effort, "high");
     assert!(
-        rig.center_of("high").is_some(),
-        "the picker shows the pick at once"
+        rig.center_of("Next message uses codex / m / high.")
+            .is_some(),
+        "the input confirms the next message's choice"
     );
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert_eq!(bus.sent(), [], "a pick sends nothing");
@@ -982,12 +992,13 @@ fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
 #[test]
 fn a_model_pick_names_its_provider_and_fixes_an_effort_it_lacks() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
-    rig.click_label("m");
+    rig.cmd('l', code::L);
+    rig.type_text("/model ");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
     });
     rig.pump();
-    rig.click_label("opus");
+    rig.click_label("claude / opus");
     rig.pump();
     let pick = staged(&mut rig);
     assert_eq!(
@@ -1042,38 +1053,32 @@ fn a_failed_configure_does_not_submit_and_keeps_the_draft_and_the_pick() {
 }
 
 #[test]
-fn stop_sits_left_of_send_and_send_stays_while_a_turn_runs() {
-    let (rig, _bus) = Rig::with_bus(&head("idle", 4));
-    let stop = rig.center_of("Stop").expect("Stop");
-    let send = rig.center_of("Send").expect("Send stays beside Stop");
-    assert!(stop.x < send.x, "Stop {stop:?} is left of Send {send:?}");
-    assert!((stop.y - send.y).abs() < 2.0, "on one row");
-    // with no turn there is no Stop, and Send is where it was
-    let (calm, _bus) = Rig::with_bus(&calm_session());
-    assert!(calm.center_of("Stop").is_none());
-    assert!(calm.center_of("Send").is_some());
-}
-
-#[test]
-fn the_send_button_is_off_without_text_and_sends_with_it() {
+fn enter_without_text_sends_nothing_and_a_draft_can_be_sent() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     // empty: a click on Send asks nothing
-    rig.click_label("Send");
+    rig.cmd('l', code::L);
+    rig.enter(false);
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert_eq!(bus.sent(), []);
     rig.cmd('l', code::L);
     rig.type_text("by button");
     rig.pump();
-    rig.click_label("Send");
+    rig.cmd('l', code::L);
+    rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
     assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "by button"));
 }
 
 #[test]
-fn the_pencil_says_the_canvas_is_not_built_and_sends_nothing() {
+fn draw_says_the_canvas_is_not_built_and_sends_nothing() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
-    rig.click_label("Draw a canvas");
-    rig.settle("the notice shows", |desk| desk.notice().is_some());
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    rig.settle("the notice shows", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.composer.notice() == Some("Drawing a canvas is not built yet"))
+    });
     assert_eq!(bus.sent(), []);
 }
 
@@ -1092,7 +1097,7 @@ fn the_closed_line_starts_at_the_reading_column_with_no_bar() {
     let (shut, _bus) = Rig::with_bus(&format!("{}\n{closed}", calm_session()));
     let (open, _bus) = Rig::with_bus(&calm_session());
     let line = left_of(&shut, "This session is closed").expect("the line");
-    let column = left_of(&open, "Send a message").expect("the box");
+    let column = left_of(&open, "Send a message, or / for commands").expect("the box");
     // the box hangs one reading bleed outside the column; the line is
     // text, on the column's edge
     assert!(

@@ -76,15 +76,18 @@ Three toggles act on the session in focus:
 
 ## Message box shortcuts
 
-These apply only while the message box of a session has focus. You can
-change them too. [Composer](composer.md) explains sending and queueing.
+These apply only while the message box of a session has focus.
+[Composer](composer.md) explains sending and queueing. The four basic
+message keys are fixed; only Edit Message in Editor can be rebound.
+Overrides saved for the retired basic-message IDs are ignored on load and
+omitted on the next save, like other retired shortcut IDs.
 
-| Action | Default | ID |
+| Action | Key | Configurable ID |
 | --- | --- | --- |
-| Send Message | Enter | `composer.send` |
-| Queue Message | Cmd-Enter | `composer.queue` |
-| Insert Newline | Shift-Enter | `composer.newline` |
-| Stop Turn | Esc | `composer.interrupt` |
+| Send Message | Enter | fixed |
+| Queue Message | Cmd-Enter | fixed |
+| Insert Newline | Shift-Enter | fixed |
+| Stop Turn | Esc | fixed |
 | Edit Message in Editor | Ctrl-G | `composer.edit` |
 
 ## Fixed keys
