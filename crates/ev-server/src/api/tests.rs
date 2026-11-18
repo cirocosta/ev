@@ -7,6 +7,75 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads() {
+    let (root, app) = fixture(true);
+    let bytes = b"\x89PNG\r\n\x1a\nfixture";
+    let workspace = root.path().join("workspace");
+    let alias = root.path().join("workspace-alias");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(workspace.join("docs")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(workspace.join("image.png"), bytes).unwrap();
+    std::fs::write(outside.join("image.png"), bytes).unwrap();
+    std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+    std::os::unix::fs::symlink(&outside, workspace.join("docs/linked")).unwrap();
+    let id = "a".repeat(32);
+    let created = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"cwd":alias}).to_string(),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let legacy_route = format!("/v1/sessions/{id}/image?path=image.png");
+    let legacy = request(app.clone(), "GET", &legacy_route, "").await;
+    assert_eq!(legacy.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(legacy.into_body(), 1024).await.unwrap().as_ref(),
+        bytes
+    );
+
+    let cwd = app.sessions.get(&id).unwrap().cwd();
+    assert_eq!(std::path::Path::new(&cwd), alias.as_path());
+    let route = format!("/v1/sessions/{id}/document/image?path=image.png");
+    let unscoped = request(app.clone(), "GET", &route, "").await;
+    assert_eq!(unscoped.status(), StatusCode::CONFLICT);
+    let checked = request(
+        app.clone(),
+        "GET",
+        &format!("{route}&expected_root={cwd}"),
+        "",
+    )
+    .await;
+    assert_eq!(checked.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(checked.into_body(), 1024).await.unwrap().as_ref(),
+        bytes
+    );
+
+    let changed = request(
+        app.clone(),
+        "GET",
+        &format!("{route}&expected_root=/wrong-workspace"),
+        "",
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::CONFLICT);
+    assert_eq!(value(changed).await["error"], "The image workspace changed");
+
+    let linked = request(
+        app.clone(),
+        "GET",
+        &format!("/v1/sessions/{id}/document/image?expected_root={cwd}&path=docs/linked/image.png"),
+        "",
+    )
+    .await;
+    assert!(!linked.status().is_success());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn info_resolves_journal_for_regular_file_access() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
