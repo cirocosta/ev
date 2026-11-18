@@ -1511,6 +1511,34 @@ pub(crate) mod tests {
         assert!(server.join().unwrap()[1].0.contains("events?after=0"));
     }
     #[test]
+    fn a_failed_dispatch_claim_sends_no_request() {
+        let (handle, events) = running_child();
+        let description = json!({"id":handle.session,"parent":events[0]["session"]["parent"]});
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let pool = pool(format!("http://{}", listener.local_addr().unwrap()));
+        let cancel = AtomicBool::new(false);
+        let launch = pool
+            .prepare_launch(&handle.machine, description, input, &cancel)
+            .unwrap();
+        let error = launch(&cancel, &|| {
+            Err(SessionError::unavailable("claim sync failed"))
+        })
+        .unwrap_err();
+        assert_eq!(error.message, "claim sync failed");
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn stop_after_create_declines_submission_even_if_the_create_reply_was_lost() {
         let (handle, events) = running_child();
         let parent = &events[0]["session"]["parent"];
