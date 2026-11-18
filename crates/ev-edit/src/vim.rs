@@ -482,7 +482,7 @@ impl Document {
                 if i + 1 < n {
                     return None;
                 }
-                if forward {
+                if forward && !empty(line) {
                     to = self.clamp_line_end(self.buf.line_end(line));
                     extent = Extent::Inclusive;
                 }
