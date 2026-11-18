@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::ptr::{self, NonNull};
 
 use objc2_core_foundation::{
-    CFAttributedString, CFDictionary, CFIndex, CFMutableAttributedString, CFRange, CFRetained,
-    CFString, CFStringBuiltInEncodings, CGPoint, CGSize,
+    CFAttributedString, CFIndex, CFMutableAttributedString, CFRange, CFRetained, CFString,
+    CFStringBuiltInEncodings, CGPoint, CGSize,
 };
 use objc2_core_text::{CTFont, CTLine, CTRun, kCTFontAttributeName};
 
@@ -219,7 +219,7 @@ fn emit_run(
     if len == 0 {
         return;
     }
-    let font = run_font(run).map_or(FontId(0), |font| fonts.identify(&font));
+    let font = run_font_id(fonts, run);
     let all = CFRange::new(0, 0);
 
     // SAFETY: each accessor returns a pointer to `len` values owned by the
@@ -302,21 +302,18 @@ fn emit_run(
     }
 }
 
-/// The font attribute of a run: the font CoreText used, which differs
+/// The id of the font CoreText used, which differs
 /// from the requested one when it fell back.
-fn run_font(run: &CTRun) -> Option<CFRetained<CTFont>> {
+fn run_font_id(fonts: &Fonts, run: &CTRun) -> FontId {
     // SAFETY: `run` is live; the key is CoreText's constant.
     let (attributes, key) = unsafe { (run.attributes(), kCTFontAttributeName) };
-    font_in(&attributes, key)
-}
-
-fn font_in(attributes: &CFDictionary, key: &CFString) -> Option<CFRetained<CTFont>> {
-    // SAFETY: CoreText stores a CTFont under its font attribute key; the
-    // pointer stays valid while `attributes` is alive, and it is retained
-    // here before that ends.
-    unsafe {
-        let value = attributes.value(ptr::from_ref(key).cast());
-        let font = NonNull::new(value.cast_mut().cast::<CTFont>())?;
-        Some(CFRetained::retain(font))
-    }
+    // SAFETY: the retained run attributes keep the CTFont under CoreText's
+    // font key alive. The borrow stays within identification.
+    let font = unsafe {
+        attributes
+            .value(ptr::from_ref(key).cast())
+            .cast::<CTFont>()
+            .as_ref()
+    };
+    font.map_or(FontId(0), |font| fonts.identify(font))
 }
