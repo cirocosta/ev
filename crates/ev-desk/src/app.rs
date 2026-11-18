@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use ev_draw::image::ImageStore;
 use ev_host::{Command, Event, Time};
-use ev_live::{Config, DirectorySnap, Firehose, Hub, Requests, SessionKey, Source};
+use ev_live::{Config, DirectorySnap, Fate, Firehose, Hub, Requests, SessionKey, Source};
 use ev_ui::surface::Anchor;
 use ev_ui::{App, Capture, Context, EventCx, Id, PaintCx, Theme, Ui};
 
@@ -1036,6 +1036,7 @@ impl Desk {
         self.apply_tab_actions();
         self.apply_toolbar_acts();
         self.apply_inbox();
+        self.settle_details_saves();
     }
 
     /// Brings every snapshot the window shows up to date.
@@ -1476,13 +1477,20 @@ impl Desk {
             return false;
         }
         self.requests_checked = generation;
-        let Some(tab) = self.tabs.active_tab().filter(|_| !self.covered()) else {
-            return false;
-        };
         let next = self.wiring.requests().load();
-        // a send waits for the word that it was accepted, which changes
-        // nothing a comparison sees
-        tab.data.composer.awaits() || next.session(&tab.key) != self.requests.session(&tab.key)
+        self.details_saves
+            .iter()
+            .any(|save| next.fate(&save.key, save.request) != Fate::Waiting)
+            || self
+                .tabs
+                .active_tab()
+                .filter(|_| !self.covered())
+                .is_some_and(|tab| {
+                    // a send waits for acceptance, which can leave the
+                    // compared session facts the same
+                    tab.data.composer.awaits()
+                        || next.session(&tab.key) != self.requests.session(&tab.key)
+                })
     }
 }
 
