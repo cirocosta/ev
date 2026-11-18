@@ -75,7 +75,7 @@ impl Desk {
                 || !self.resource_visible(crate::panes::Resource::View(owner))
                 || !self.views.file(owner).is_some_and(|tab| {
                     tab.serial == owner
-                        && tab.previewing
+                        && tab.mode.shows_preview()
                         && tab.preview.as_ref().is_some_and(|p| p.expanded.is_some())
                 }))
         {
@@ -104,7 +104,7 @@ impl Desk {
                 .then_some(view.serial)
                 .filter(|serial| {
                     self.views.file(*serial).is_some_and(|tab| {
-                        tab.previewing
+                        tab.mode.shows_preview()
                             && tab.preview.as_ref().is_some_and(|preview| {
                                 target.is_some() && target == preview.presented_node
                             })
@@ -145,7 +145,7 @@ impl Desk {
         let Some(preview) = self
             .views
             .file_mut(serial)
-            .filter(|tab| tab.previewing)
+            .filter(|tab| tab.mode.shows_preview())
             .and_then(|tab| tab.preview.as_mut())
         else {
             return false;
@@ -248,7 +248,7 @@ impl Desk {
             && let Some(preview) = self
                 .views
                 .file(serial)
-                .filter(|tab| tab.previewing)
+                .filter(|tab| tab.mode.shows_preview())
                 .and_then(|tab| tab.preview.as_ref())
             && let Some(id) = preview.presented_node
         {

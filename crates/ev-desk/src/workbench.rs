@@ -333,10 +333,10 @@ impl Desk {
                             if let Some(resource) = selected.filter(|_| visible || focused) {
                                 ui.with_presentation_visible(visible, |ui| {
                                     if self.panes.command() == id {
-                                        self.resource_page(ui, resource);
+                                        self.resource_page(ui, resource, width);
                                     } else {
                                         ui.without_focus_requests(|ui| {
-                                            self.resource_page(ui, resource);
+                                            self.resource_page(ui, resource, width);
                                         });
                                     }
                                 });

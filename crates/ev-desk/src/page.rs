@@ -518,7 +518,7 @@ impl Desk {
         self.view_menu_out(picked);
     }
 
-    pub(crate) fn resource_page(&mut self, ui: &mut Ui, resource: Resource) {
+    pub(crate) fn resource_page(&mut self, ui: &mut Ui, resource: Resource, width: f32) {
         ui.absolute_scope(resource_scope(resource), |ui| {
             ui.control(
                 Id::new("resource-root"),
@@ -533,7 +533,7 @@ impl Desk {
                         }
                     }
                     Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
-                        Some(crate::views::Body::File(_)) => self.file_page(ui, serial),
+                        Some(crate::views::Body::File(_)) => self.file_page(ui, serial, width),
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
                         Some(_) => self.view_page(ui, serial),
                         None => {}

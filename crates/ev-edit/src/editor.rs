@@ -1306,7 +1306,8 @@ impl Editor {
 
     // --- the frame: declaration ---
 
-    fn open_find_bar(&mut self) {
+    /// Opens or refocuses Find in this editor.
+    pub fn open_find_bar(&mut self) {
         self.doc.open_find_bar();
         let q = self.doc.find().query().to_owned();
         self.find_field.set_text(&q);

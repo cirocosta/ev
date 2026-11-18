@@ -5,6 +5,7 @@
 use crate::common;
 
 use common::{Bus, Rig, journal_titled};
+use ev_desk::file_tabs::FileMode;
 use ev_desk::md_preview::{PREPARING, PreviewRow};
 use ev_host::{Key, KeyEvent, KeyState, Modifiers, TextEvent, code};
 use ev_live::RowBody;
@@ -328,6 +329,87 @@ fn the_preview_shows_unsaved_edits_and_follows_edits_made_while_it_shows() {
 }
 
 #[test]
+fn split_previews_real_unsaved_edits_and_routes_find_by_surface() {
+    let (mut rig, bus) = with_file("notes.md", "Original paragraph.\n\nSearch target.\n");
+    rig.resize(1400.0, 800.0);
+    rig.click_label("Split");
+    shown(&mut rig);
+    let wide = rig
+        .desk()
+        .shown_preview()
+        .unwrap()
+        .view
+        .surface()
+        .shown_viewport();
+    assert_eq!(
+        rig.desk().file_tabs().shown_tab().unwrap().mode,
+        FileMode::Split
+    );
+
+    rig.type_text("Unsaved paragraph.\n\n");
+    shown(&mut rig);
+    assert!(
+        painted(&mut rig)
+            .iter()
+            .any(|line| line == "Unsaved paragraph.")
+    );
+    assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
+    assert_eq!(bus.file_calls().len(), 1, "only the initial file read");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.key(Key::char('u'), Modifiers::NONE, code::U);
+    shown(&mut rig);
+    assert_eq!(painted(&mut rig), ["Original paragraph.", "Search target."]);
+
+    // The focused editor uses Find, including when its Find field has the keyboard.
+    rig.cmd('f', code::F);
+    rig.cmd('f', code::F);
+    rig.type_text("Original");
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .document()
+            .find()
+            .query(),
+        "Original"
+    );
+    assert!(rig.desk().shown_preview_mut().unwrap().search().is_none());
+
+    rig.click(wide.x + wide.w / 2.0, wide.y + wide.h / 2.0);
+    rig.cmd('f', code::F);
+    rig.type_text("Search");
+    // Cmd-F also routes through the preview's floating Find field and selects its query.
+    rig.cmd('f', code::F);
+    rig.type_text("target");
+    let preview = rig.desk().shown_preview_mut().unwrap();
+    assert_eq!(preview.search().unwrap().query(), "target");
+    let document = std::sync::Arc::clone(preview.document());
+
+    rig.click_label("Preview");
+    shown(&mut rig);
+    let preview = rig.desk().shown_preview_mut().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&document, preview.document()));
+    assert_eq!(preview.search().unwrap().query(), "target");
+    rig.click_label("Split");
+    rig.resize(760.0, 700.0);
+    shown(&mut rig);
+    let narrow = rig
+        .desk()
+        .shown_preview()
+        .unwrap()
+        .view
+        .surface()
+        .shown_viewport();
+    assert!(
+        narrow.x < wide.x && narrow.y > wide.y,
+        "the narrow split stacks the surfaces"
+    );
+}
+
+#[test]
 fn an_answer_for_an_older_text_is_dropped_and_never_shown() {
     let (mut rig, _bus) = with_file("notes.md", "old words\n");
     // the derivation of the text as loaded waits at the gate while the
@@ -507,10 +589,7 @@ fn a_markdown_file_opens_as_a_preview_from_a_link_and_in_the_editor_otherwise() 
     shown(&mut rig);
     let tab = rig.desk().file_tabs().shown_tab().expect("the guide");
     assert_eq!(tab.identity.path, "docs/guide.md");
-    assert!(
-        tab.previewing,
-        "a Markdown file opens as a preview from a link"
-    );
+    assert_eq!(tab.mode, FileMode::Preview);
     // its line 3 (from 1) is the piece on top
     assert_eq!(
         rig.desk()
@@ -525,14 +604,22 @@ fn a_markdown_file_opens_as_a_preview_from_a_link_and_in_the_editor_otherwise() 
         rig.desk()
             .file_tabs()
             .shown_tab()
-            .is_some_and(|t| !t.previewing)
+            .is_some_and(|t| t.mode == FileMode::Edit)
     );
-    // the guide opened another way (the palette, the tree) is in the editor
-    rig.desk().open_file("docs/guide.md", 0);
+    // opening the guide in the editor moves the cursor without replacing
+    // the preview's handoff scroll when the requested line is already in view
+    rig.desk().open_file("docs/guide.md", 9);
     rig.pump();
     let tab = rig.desk().file_tabs().shown_tab().expect("the guide");
     assert_eq!(tab.identity.path, "docs/guide.md");
-    assert!(!tab.previewing, "opened another way, the editor shows");
+    assert_eq!(
+        tab.mode,
+        FileMode::Edit,
+        "opened another way, the editor shows"
+    );
+    let editor = tab.host.editor();
+    assert_eq!(editor.document().line(), 8);
+    assert_eq!(editor.visible_lines().start, 2);
 }
 
 #[test]
