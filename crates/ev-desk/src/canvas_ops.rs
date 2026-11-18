@@ -146,8 +146,8 @@ impl Desk {
             cx.request_frame();
         }
         // a drag or tool shortcut may follow this release before a build.
-        if let Some(tool) = cx.primary_click().and_then(|id| canvas.tool_at(id)) {
-            if canvas.choose_tool(tool) {
+        if let Some(changed) = cx.primary_click().and_then(|id| canvas.edit_click(id)) {
+            if changed {
                 cx.request_frame();
             }
             cx.handled();

@@ -201,6 +201,8 @@ pub(crate) struct Canvas {
     marks: Vec<Mark>,
     redo: Vec<Mark>,
     photo: Option<Photo>,
+    undo_button: Option<Id>,
+    redo_button: Option<Id>,
     cancel_button: Option<Id>,
     live: Option<Mark>,
     motion_pending: bool,
@@ -223,6 +225,8 @@ impl Canvas {
             redo: Vec::new(),
             cancel: false,
             photo: None,
+            undo_button: None,
+            redo_button: None,
             cancel_button: None,
             live: None,
             motion_pending: false,
@@ -345,10 +349,18 @@ impl Canvas {
                 .is_some_and(|id| ui.response_full(id).clicked())
     }
 
-    pub(crate) fn tool_at(&self, id: Id) -> Option<Tool> {
-        Tool::ALL
+    /// Takes an editing click in input order and says whether it changed the canvas.
+    pub(crate) fn edit_click(&mut self, id: Id) -> Option<bool> {
+        if self.undo_button == Some(id) {
+            return Some(self.undo());
+        }
+        if self.redo_button == Some(id) {
+            return Some(self.redo());
+        }
+        let tool = Tool::ALL
             .into_iter()
-            .find(|tool| self.tool_buttons[*tool as usize] == Some(id))
+            .find(|tool| self.tool_buttons[*tool as usize] == Some(id))?;
+        Some(self.choose_tool(tool))
     }
 
     pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
@@ -573,20 +585,24 @@ impl Canvas {
         let mut action = None;
         ui.container(Id::new("actions"), &row, |ui| {
             let can_edit = self.can_apply();
+            let undo = Id::new("undo");
+            self.undo_button = Some(ui.scoped(undo));
             if button(
                 ui,
                 styles,
                 None,
-                Id::new("undo"),
+                undo,
                 Button::new(Kind::Secondary, "Undo").enabled(can_edit),
             ) {
                 action = Some(Action::Undo);
             }
+            let redo = Id::new("redo");
+            self.redo_button = Some(ui.scoped(redo));
             if button(
                 ui,
                 styles,
                 None,
-                Id::new("redo"),
+                redo,
                 Button::new(Kind::Secondary, "Redo")
                     .enabled(self.can_change_marks() && !self.redo.is_empty()),
             ) {
