@@ -302,8 +302,12 @@ impl Desk {
         ui.absolute_scope(SCOPE, |ui| {
             ui.scroll(VIEWPORT, &Style::row().grow(), |ui| {
                 let mut blank = 0.0;
-                for at in 0..self.panes.panes().len() {
-                    let pane = &self.panes.panes()[at];
+                // a sidebar action may have changed the column count
+                // since preparation. new panes get widths next frame.
+                for at in 0..self.workbench.widths.len() {
+                    let Some(pane) = self.panes.panes().get(at) else {
+                        break;
+                    };
                     let id = pane.id();
                     let selected = pane.selected();
                     let width = self.workbench.widths[at];
@@ -434,7 +438,8 @@ impl Desk {
     pub(crate) fn declare_workbench_chrome(&mut self, ui: &mut Ui) {
         ui.absolute_scope(SCOPE, |ui| {
             let mut x = self.workbench.viewport.x - self.workbench.offset;
-            for at in 0..self.panes.panes().len().saturating_sub(1) {
+            let count = self.panes.panes().len().min(self.workbench.widths.len());
+            for at in 0..count.saturating_sub(1) {
                 x += self.workbench.widths[at];
                 if x < self.workbench.viewport.x
                     || x > self.workbench.viewport.x + self.workbench.viewport.w

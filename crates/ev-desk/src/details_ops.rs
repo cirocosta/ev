@@ -73,7 +73,7 @@ impl Desk {
         if self.covered() {
             self.open_session_in(origin, key);
         }
-        self.open_view_in(origin.0, key, 1);
+        self.open_rename_details(origin.0, key);
         let Some(serial) = self.views.find_details(key) else {
             return false;
         };

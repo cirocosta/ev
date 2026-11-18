@@ -55,11 +55,12 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Start or End Voice | none | `app.voice` |
 | Focus Message Box | none | `app.focus_composer` |
 
-Three toggles act on the session in focus:
+These toggles act on the session in focus:
 
-- **Toggle Files** opens the inspector on its **Files** tab, a tree of
-  the session's workspace, and moves focus there. When the inspector
-  already shows **Files**, it hides the inspector.
+- **Toggle Files** opens the workspace tree to the right of the
+  conversation. **Toggle Details** opens the session's Details there.
+  Each shortcut returns focus to the conversation when its view already
+  has focus.
 - **Toggle Changes** opens the session's Changes tab, which lists the
   files that the session and its subagents changed, or focuses it when it
   is open; `/changes` does the same. It does not close the tab. It does

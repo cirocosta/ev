@@ -4,9 +4,9 @@ A terminal tab is an interactive shell that opens next to a session in the
 ev viewer. Use it to look at the session's directory yourself: run a build,
 check `git status`, or try a command before you ask the agent to run it.
 
-With a session open, press `` ctrl-` ``. A terminal tab opens in the same
-column as the session, in the session's working directory, and takes the
-keyboard. Type `exit` to end the shell and close the tab.
+With a session open, press `` ctrl-` ``. A new terminal tab opens to the
+right of the conversation and takes the keyboard. Its shell starts in the
+session's working directory. Type `exit` to end the shell and close the tab.
 
 **The shell runs with the full access of the account that runs the ev
 server. It is not sandboxed, and it is not bound by the session's
@@ -63,8 +63,8 @@ in place of the directory until the server answers.
 
 | Action | Default key | Result |
 | --- | --- | --- |
-| Open Terminal | `` ctrl-` `` | Shows the live terminal of the focused column, or starts one when the column has none |
-| New Terminal | `cmd-t` | Starts another terminal in the same column |
+| Open Terminal | `` ctrl-` `` | Focuses the session's live terminal or starts one to the right of its conversation |
+| New Terminal | `cmd-t` | Starts another terminal in the column to the right of the conversation |
 
 Both are entries in the shortcut catalog; see [Commands](commands.md) to
 rebind them. A terminal belongs to a session, so with no session open the

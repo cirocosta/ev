@@ -12,9 +12,7 @@ impl Desk {
     fn terminal_owner(&mut self) -> Option<SessionKey> {
         let owner = self.active_key().cloned();
         if owner.is_none() {
-            self.notify(
-                "No session open: open a session first, a terminal starts in its column".to_owned(),
-            );
+            self.notify("No session open: open a session first to start its terminal".to_owned());
         }
         owner
     }
@@ -52,27 +50,14 @@ impl Desk {
         let Some(owner) = self.terminal_owner() else {
             return;
         };
-        // a terminal that cannot take input is not the one to show
-        let live = self
-            .terms()
-            .of(&owner)
-            .find(|tab| tab.snapshot().status.is_live())
-            .map(|tab| tab.serial);
-        match live {
-            Some(serial) => self.show_terminal(serial),
-            None => self.start_terminal(&owner),
-        }
+        self.open_terminal_in(self.panes.command(), &owner, false);
     }
 
     /// New Terminal: another shell for the session on screen.
     pub fn new_terminal(&mut self) {
         if let Some(owner) = self.terminal_owner() {
-            self.start_terminal(&owner);
+            self.open_terminal_in(self.panes.command(), &owner, true);
         }
-    }
-
-    fn start_terminal(&mut self, owner: &SessionKey) {
-        self.open_terminal_in(self.panes.command(), owner, true);
     }
 
     pub(crate) fn open_terminal_in(
@@ -103,7 +88,7 @@ impl Desk {
         let serial = self
             .views
             .open_term(self.wiring.hub(), &self.cx, owner, None, self.dark);
-        self.register_view_in(origin, serial);
+        self.place_new_companion(origin, serial);
         self.show_terminal(serial);
         self.terminals_changed();
     }
@@ -159,6 +144,7 @@ impl Desk {
         let serial = self
             .views
             .open_term(self.wiring.hub(), &self.cx, &owner, Some(id), self.dark);
+        self.place_new_companion(self.panes.command(), serial);
         self.show_terminal(serial);
         self.terminals_changed();
     }
