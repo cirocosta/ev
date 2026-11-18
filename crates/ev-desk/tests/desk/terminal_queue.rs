@@ -118,9 +118,16 @@ fn a_resize_the_queue_refused_is_sent_again_when_there_is_room() {
         desk.terms().shown_tab().is_some_and(|t| {
             let (cols, rows) = t.view().size_cells();
             let size = t.snapshot().size;
-            cols > 80 && (size.cols, size.rows) == (cols, rows)
+            size.cell_height > 0 && (size.cols, size.rows) == (cols, rows)
         })
     });
+    let before = rig
+        .desk()
+        .terms()
+        .shown_tab()
+        .expect("shown")
+        .view()
+        .size_cells();
     // The whole path, end to end. Whether the queue is still full when
     // the frame offers the new size is a race with the runtime, so this
     // test alone cannot prove the refusal: `Told` in term_tabs.rs has the
@@ -151,6 +158,7 @@ fn a_resize_the_queue_refused_is_sent_again_when_there_is_room() {
         .expect("shown")
         .view()
         .size_cells();
+    assert_ne!((cols, rows), before, "the window changed the grid's size");
     // once the shell has taken the queue, the size arrives without any
     // further resize of the window
     rig.settle("the shell has the new size", |desk| {

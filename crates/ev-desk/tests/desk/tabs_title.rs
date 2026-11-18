@@ -1,5 +1,6 @@
 use crate::common::{Rig, journal};
 
+use ev_desk::keys::{Action, PaneAction};
 use ev_ui::Role;
 use serde_json::{Value, json};
 
@@ -53,6 +54,7 @@ fn conversation_tab_follows_the_journals_title() {
     assert_title(&mut rig, 9, "Chosen title");
 
     rig.desk().open_files_view();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.nudge();
     bus.append(&edited(10, "").to_string());
     assert_title(&mut rig, 10, "New generated title");

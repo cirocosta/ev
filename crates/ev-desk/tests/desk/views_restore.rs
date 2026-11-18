@@ -93,17 +93,16 @@ fn a_kind_this_version_does_not_know_is_written_back() {
 
 #[test]
 fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close() {
+    use ev_desk::keys::{Action, PaneAction};
     use ev_desk::record::workbench::{Loaded, Tab, WorkbenchFile};
-    use ev_host::{Key, Modifiers, code};
     let dir = tempfile::tempdir().unwrap();
     let (mut rig, _bus): (Rig, Bus) = Rig::with_records(&journal(), dir.path());
     rig.desk().open_details_view();
     rig.nudge();
-    rig.key(
-        Key::Right,
-        Modifiers::META | Modifiers::ALT,
-        code::ARROW_RIGHT,
-    );
+    rig.desk().run(Action::Pane(PaneAction::Swap));
+    rig.nudge();
+    rig.desk().run(Action::Pane(PaneAction::Widen));
+    rig.nudge();
     assert_eq!(rig.desk().panes().panes().len(), 2);
     let selected: Vec<_> = rig
         .desk()
@@ -141,6 +140,10 @@ fn native_columns_keep_selections_widths_and_opaque_records_after_a_known_close(
         Body::Details
     ));
     let details = rig.desk().views().shown.unwrap();
+    rig.desk().activate_tab(0);
+    rig.desk().open_details_view();
+    assert_eq!(rig.desk().views().shown, Some(details));
+    assert_eq!(rig.desk().panes().command(), selected[0].0);
     rig.desk().close_view(details);
     rig.nudge();
     rig.desk().shutdown();

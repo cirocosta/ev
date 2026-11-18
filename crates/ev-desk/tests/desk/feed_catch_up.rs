@@ -168,8 +168,10 @@ fn the_reading_position_holds_when_a_tab_catches_up() {
 
 #[test]
 fn an_older_row_build_keeps_newer_title_and_owner_facts() {
-    use serde_json::json;
     use std::time::{Duration, Instant};
+
+    use ev_desk::keys::{Action, PaneAction};
+    use serde_json::json;
 
     let (mut rig, bus, _, _) = moved_on_while_hidden();
     let older = 1 + 5 * 120;
@@ -185,6 +187,7 @@ fn an_older_row_build_keeps_newer_title_and_owner_facts() {
     assert!(rig.desk().feed().expect("a tab").catching());
 
     rig.desk().open_files_view();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.nudge();
     let time = "2026-10-18T10:01:00Z";
     let title = json!({

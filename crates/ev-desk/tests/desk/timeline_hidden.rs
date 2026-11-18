@@ -6,7 +6,7 @@ use crate::timeline_view::fixture;
 use ev_desk::app::Desk;
 use ev_desk::keys::Action;
 
-type Destination = (&'static str, fn(&mut Desk));
+type Destination = (&'static str, fn(&mut Desk), bool);
 
 #[test]
 fn an_append_while_suspended_costs_no_timeline_work_or_frame() {
@@ -92,17 +92,21 @@ fn an_append_while_suspended_costs_no_timeline_work_or_frame() {
 }
 
 #[test]
-fn every_navigation_away_unregisters_the_timeline_slot() {
+fn only_hiding_the_timeline_unregisters_its_slot() {
     let mut rig = TimelineRig::new(&fixture("timed"));
     let owner = rig.desk().active_key().expect("session").clone();
     let destinations: [Destination; 5] = [
-        ("conversation", |desk| desk.run(Action::ToggleTimeline)),
-        ("Files", |desk| desk.show_files(&[])),
-        ("Details", Desk::show_details),
-        ("Settings", |desk| desk.run(Action::Settings)),
-        ("Home", Desk::open_home),
+        (
+            "conversation",
+            |desk| desk.run(Action::ToggleTimeline),
+            false,
+        ),
+        ("Files", |desk| desk.show_files(&[]), true),
+        ("Details", Desk::show_details, true),
+        ("Settings", |desk| desk.run(Action::Settings), false),
+        ("Home", Desk::open_home, false),
     ];
-    for (name, leave) in destinations {
+    for (name, leave, beside) in destinations {
         rig.desk().open_session(&owner);
         rig.desk().open_timeline_view();
         rig.nudge();
@@ -117,6 +121,13 @@ fn every_navigation_away_unregisters_the_timeline_slot() {
         );
         leave(rig.desk());
         rig.nudge();
+        if beside {
+            let view = rig.desk().views().timeline(serial).expect("timeline");
+            assert!(view.is_watched(), "{name} leaves the timeline visible");
+            rig.desk().open_timeline_view();
+            rig.desk().run(Action::ToggleTimeline);
+            rig.nudge();
+        }
         let view = rig.desk().views().timeline(serial).expect("timeline");
         let probe = view.watch_probe();
         let revision = view.watch_revision();

@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use ev_desk::app::Setup;
+use ev_desk::keys::{Action, PaneAction};
 use ev_live::{BoxFuture, MemoryAnswer, MemoryList, MemoryRequest, RequestError, Source};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -163,6 +164,7 @@ pub fn details_held() -> (Rig, Server, Listing) {
     rig.desk().hub().close(&key);
     rig.nudge();
     rig.desk().show_details();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.nudge();
     let server = Server {
         listings: lists,

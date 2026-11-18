@@ -79,12 +79,15 @@ fn a_view_sits_after_its_conversation_and_a_live_shell_blocks_its_close() {
 
 #[test]
 fn the_tab_keys_walk_the_strip_views_included() {
+    use ev_desk::keys::{Action, PaneAction};
+
     let (mut rig, _source) = rig();
     let (one, two) = (key_of(&rig, 0), key_of(&rig, 1));
     rig.desk().open_session(&one);
     rig.desk().new_terminal();
     live(&mut rig);
     let term = rig.desk().terms().shown.expect("a terminal");
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.desk().open_session(&two);
     // strip: conversation one, its terminal, conversation two (active)
     let shown = |rig: &mut Rig| match rig.desk().views().shown {
@@ -154,8 +157,9 @@ fn split_panes_keep_a_selected_details_owner_while_other_tabs_are_evicted() {
     rig.desk().open_details_view();
     rig.nudge();
     let details = rig.desk().views().shown.unwrap();
-    let origin = rig.desk().panes().command();
-    rig.desk().open_session_beside(origin, &keys[1]);
+    // replace the conversation's selection while Details remains visible
+    rig.desk().activate_tab(0);
+    rig.desk().open_session(&keys[1]);
     rig.nudge();
     rig.ready();
     for key in &keys[2..] {

@@ -1,6 +1,7 @@
 //! Two fixed memory endpoints remain alive across explicit discovery.
 
 use super::{Rig, memory_cache};
+use ev_desk::keys::{Action, PaneAction};
 use ev_live::{
     BoxFuture, MemoryAnswer, MemoryConnection, MemoryList, MemoryRequest, RequestError, Source,
 };
@@ -275,6 +276,7 @@ pub fn details() -> (Rig, Server) {
     rig.desk().hub().close(&key);
     rig.nudge();
     rig.desk().show_details();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.nudge();
     (rig, server)
 }

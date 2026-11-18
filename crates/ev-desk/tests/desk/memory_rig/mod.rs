@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ev_desk::app::Setup;
+use ev_desk::keys::{Action, PaneAction};
 use ev_live::{
     DirectoryUpdate, Fact, Firehose, MemoryAnswer, MemoryList, MemoryRequest, Params, Proposal,
     RequestError, SessionKey, Source, Status,
@@ -475,6 +476,7 @@ pub fn details(store: Store) -> (Rig, Server) {
 pub fn details_with(store: Store, journal: &str) -> (Rig, Server) {
     let (mut rig, server) = rig_with(store, journal);
     rig.desk().show_details();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.nudge();
     rig.settle("the panel is listed", |desk| desk.memory_listed());
     rig.pump();
