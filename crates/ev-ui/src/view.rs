@@ -332,7 +332,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                 || ui.pressed() != Some(self.full)
                 || !selection.can_extend(&self.surface))
         {
-            selection.tracking = false;
+            selection.stop_drag();
         }
         self.selection_pointer = response
             .drag()
