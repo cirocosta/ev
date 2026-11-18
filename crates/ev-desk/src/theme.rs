@@ -52,6 +52,8 @@ pub mod slots {
     pub const MATCH: u8 = 29;
     /// The search match the reader is on.
     pub const MATCH_CURRENT: u8 = 30;
+    /// The text on the current match in a preview code fence.
+    pub const MATCH_CURRENT_TEXT: u8 = 31;
     /// The text on the notification count's accent badge: the label of an
     /// accent fill.
     pub const ON_ATTENTION: u8 = ON_ACCENT;
@@ -157,6 +159,8 @@ pub mod role {
     pub const FIND: u8 = slots::MATCH;
     /// The search match the reader is on.
     pub const FIND_CURRENT: u8 = slots::MATCH_CURRENT;
+    /// The text on the current match in a preview code fence.
+    pub const FIND_CURRENT_TEXT: u8 = slots::MATCH_CURRENT_TEXT;
     /// The activity bar's model stretches.
     pub const CHART_1: u8 = slots::MODEL;
     /// The activity bar's tool stretches.
@@ -196,6 +200,7 @@ const COLORS: &[(u8, u32, u32)] = &[
     (slots::REMOVED, 0xee8f_8617, 0xb843_3a17),
     (slots::MATCH, 0xdca5_5c59, 0xe3b8_4f8c),
     (slots::MATCH_CURRENT, 0xdca5_5cd9, 0xf0a0_2ae0),
+    (slots::MATCH_CURRENT_TEXT, 0x1b1a_19ff, 0x2a29_26ff),
     (slots::LINE_STRONG, 0x3d3b_37ff, 0xd6d2_c9ff),
     (slots::ADDED_WORD, 0x86c7_9a40, 0x287a_4540),
     (slots::REMOVED_WORD, 0xee8f_8640, 0xb843_3a40),
@@ -1037,12 +1042,18 @@ mod tests {
             let p = palette(dark);
             let at = |slot: u8| p.get(PaletteIndex(slot));
             let body = at(edit::BODY);
+            let code = over(at(slots::CODE_BG), at(role::BG));
+            let code_find = over(at(role::FIND), code);
+            let code_current = over(at(role::FIND_CURRENT), code);
+            assert!(contrast(at(slots::CODE_TEXT), code_find) >= 4.5);
+            assert!(contrast(at(role::FIND_CURRENT_TEXT), code_current) >= 4.5);
             let find = over(at(edit::FIND_MATCH), body);
             let selected = over(at(edit::SELECTION), body);
             let both = over(at(edit::SELECTION), find);
             let mut misses = Vec::new();
             for role in Role::ALL {
                 let ink = at(role_slot(role));
+                assert!(contrast(ink, code) >= 4.5, "code: {role:?} dark={dark}");
                 for (name, ground) in [("find", find), ("selection", selected), ("both", both)] {
                     let ratio = contrast(ink, ground);
                     if ratio < 3.0 {

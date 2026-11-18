@@ -79,7 +79,7 @@ fn assert_match(rig: &mut Rig, number: usize, feed_index: usize) {
             .any(|row| row.id == found.row && row.chunk.is_some()),
         "the selected body's piece is visible and prepared"
     );
-    let Some(PreviewRow::Feed(row)) = preview.list().get(piece) else {
+    let Some(PreviewRow::Feed(row, _)) = preview.list().get(piece) else {
         panic!("body row")
     };
     assert!(

@@ -28,10 +28,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ev_draw::chunk::Chunk;
 use ev_draw::geom::{Point, Size};
 use ev_draw::text::TextStyle;
+use ev_edit::highlight::Span;
 use ev_live::row::document::{self, Document, Field, Piece};
 use ev_live::{Hub, SessionKey, Tree};
 use ev_ui::surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView};
+use rustc_hash::FxHashMap;
 
 use crate::feed::FeedPrepare;
 use crate::feed::model::{FeedList, FeedRow, Folds};
@@ -87,8 +89,8 @@ pub fn text_of(snapshot: &ev_edit::buffer::Snapshot) -> String {
 /// A row of the preview's surface.
 #[derive(Clone)]
 pub enum PreviewRow {
-    /// A row of the feed's Markdown.
-    Feed(FeedRow),
+    /// A row of the feed's Markdown, with prepared syntax on a code fence.
+    Feed(FeedRow, Option<Arc<[Span]>>),
     /// A field of the front matter; `first` when no field is above it.
     Field {
         id: u64,
@@ -102,14 +104,18 @@ pub enum PreviewRow {
 impl Row for PreviewRow {
     fn id(&self) -> u64 {
         match self {
-            PreviewRow::Feed(row) => row.id(),
+            PreviewRow::Feed(row, _) => row.id(),
             PreviewRow::Field { id, .. } | PreviewRow::Notice { id, .. } => *id,
         }
     }
 
     fn rev(&self) -> u32 {
         match self {
-            PreviewRow::Feed(row) => row.rev(),
+            PreviewRow::Feed(row, syntax) => {
+                // the bytes are already in the row id. budget or continuation
+                // changes can change whether those bytes draw with syntax.
+                row.rev() ^ (u32::from(syntax.as_ref().is_some_and(|s| !s.is_empty())) << 31)
+            }
             // the id is made from the content; the gap is all that moves
             PreviewRow::Field { first, .. } => 1 + u32::from(*first),
             PreviewRow::Notice { .. } => 1,
@@ -118,22 +124,29 @@ impl Row for PreviewRow {
 
     fn depth(&self) -> u8 {
         match self {
-            PreviewRow::Feed(row) => row.depth(),
+            PreviewRow::Feed(row, _) => row.depth(),
             _ => 0,
         }
     }
 }
+
+type CodeSyntax = FxHashMap<u64, Arc<[Span]>>;
 
 /// The pieces of a document over the feed's list of its rows.
 #[derive(Clone)]
 pub struct PreviewList {
     doc: Arc<Document>,
     feed: FeedList,
+    syntax: Option<Arc<CodeSyntax>>,
 }
 
 impl PreviewList {
     fn new(doc: Arc<Document>, feed: FeedList) -> Self {
-        Self { doc, feed }
+        Self {
+            doc,
+            feed,
+            syntax: None,
+        }
     }
 
     /// The feed's list of the rows.
@@ -183,7 +196,13 @@ impl RowList for PreviewList {
             // before it in the document
             Piece::Row(at) => {
                 let at = *at as usize;
-                PreviewRow::Feed(self.feed.get_at(at, at.checked_sub(1))?)
+                let row = self.feed.get_at(at, at.checked_sub(1))?;
+                let syntax = self
+                    .syntax
+                    .as_ref()
+                    .and_then(|syntax| syntax.get(&id))
+                    .cloned();
+                PreviewRow::Feed(row, syntax)
             }
             Piece::Field(field) => PreviewRow::Field {
                 id,
@@ -234,7 +253,7 @@ impl Prepare for PreviewPrepare {
 
     fn estimate(&self, row: &PreviewRow, width: f32) -> f32 {
         match row {
-            PreviewRow::Feed(row) => self.feed.estimate(row, width),
+            PreviewRow::Feed(row, _) => self.feed.estimate(row, width),
             PreviewRow::Field { first, .. } => Self::field_gap(*first) + Type::UI.line,
             PreviewRow::Notice { .. } => space::S4 + Type::CAPTION.line,
         }
@@ -244,7 +263,10 @@ impl Prepare for PreviewPrepare {
         let (left, w) = self.feed.column(cx.width);
         let shapes = &self.feed.shapes;
         match row {
-            PreviewRow::Feed(row) => self.feed.prepare(row, cx),
+            PreviewRow::Feed(row, syntax) => {
+                self.feed
+                    .prepare_with_syntax(row, syntax.as_deref().unwrap_or_default(), cx)
+            }
             PreviewRow::Field { field, first, .. } => {
                 let top = Self::field_gap(*first);
                 // one line: the key in the label role on the ui role's line,
@@ -824,7 +846,7 @@ impl MdPreview {
     /// Shows the same pieces over `feed`, with the pieces at `indices`
     /// prepared again.
     fn refresh(&mut self, feed: FeedList, indices: &[usize]) {
-        self.list = PreviewList::new(Arc::clone(self.list.document()), feed);
+        self.list.feed = feed;
         let mut sorted = indices.to_vec();
         sorted.sort_unstable();
         sorted.dedup();

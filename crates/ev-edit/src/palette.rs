@@ -59,7 +59,7 @@ pub mod slot {
 
 /// `(slot, dark rgba, light rgba)` for each syntax role and chrome slot.
 const COLORS: &[(u8, u32, u32)] = &[
-    (role_slot(Role::Comment), 0x9d99_90ff, 0x726f_68ff),
+    (role_slot(Role::Comment), 0x9d99_90ff, 0x6b68_61ff),
     (role_slot(Role::String), 0x98c5_9fff, 0x386b_43ff),
     (role_slot(Role::Keyword), 0xc6a0_deff, 0x7841_8cff),
     (role_slot(Role::Number), 0xdcaa_78ff, 0x945b_20ff),

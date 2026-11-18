@@ -96,7 +96,7 @@ fn toggle_file_preview_renders_the_editors_text_with_the_feeds_rows() {
     let kinds: Vec<String> = (0..preview.list().len())
         .filter_map(|at| preview.list().get(at))
         .map(|row| match row {
-            PreviewRow::Feed(row) => match row.body() {
+            PreviewRow::Feed(row, _) => match row.body() {
                 RowBody::Text(block) => match block.kind {
                     BlockKind::Heading(n) => format!("h{n}"),
                     BlockKind::Paragraph => "p".into(),
@@ -118,6 +118,71 @@ fn toggle_file_preview_renders_the_editors_text_with_the_feeds_rows() {
     assert!(rig.desk().shown_preview().is_none());
     let tab = rig.desk().file_tabs().shown_tab().expect("a file tab");
     assert!(!tab.dirty(), "a preview changes nothing");
+}
+
+#[test]
+fn fenced_code_uses_the_editor_syntax_palette() {
+    use ev_desk::theme::{role, slots::CODE_TEXT};
+    use ev_draw::color::Paint;
+    use ev_edit::{highlight::Role, palette::role_slot};
+
+    let source = "```rust\nfn example() -> u32 { 42 }\n```\n\n\
+                  ```other\nfn example() -> u32 { 42 }\n```\n";
+    let (mut rig, _) = with_file("example.md", source);
+    toggle(&mut rig);
+    shown(&mut rig);
+
+    let preview = rig.desk().shown_preview().unwrap();
+    let leading_ink: Vec<_> = preview
+        .view
+        .surface()
+        .shown_rows()
+        .map(|row| {
+            let shaped = &row.chunk.unwrap().texts()[0].shaped;
+            let glyph = shaped.glyphs().first().unwrap();
+            assert_eq!(glyph.glyph, u32::from('f'));
+            shaped.style(glyph.run).paint
+        })
+        .collect();
+    assert_eq!(
+        leading_ink,
+        [
+            Paint::indexed(role_slot(Role::Keyword)),
+            Paint::indexed(CODE_TEXT)
+        ]
+    );
+
+    let query = "fn example";
+    rig.cmd('f', code::F);
+    rig.type_text(query);
+    rig.settle("both fenced-code matches are painted", |desk| {
+        desk.shown_preview_mut()
+            .and_then(|preview| preview.search())
+            .is_some_and(|search| {
+                !search.scanning() && !search.is_stale() && search.set().len() == 2
+            })
+    });
+    rig.pump();
+
+    let preview = rig.desk().shown_preview().unwrap();
+    let mut rows = preview.view.surface().shown_rows();
+    for (fill, ink) in [
+        (role::FIND_CURRENT, role::FIND_CURRENT_TEXT),
+        (role::FIND, CODE_TEXT),
+    ] {
+        let row = rows.next().expect("both fences are visible");
+        let shaped = &row.chunk.unwrap().texts()[0].shaped;
+        for glyph in shaped.glyphs() {
+            let style = shaped.style(glyph.run);
+            if (glyph.cluster as usize) < query.len() {
+                assert_eq!(style.background, Some(Paint::indexed(fill)));
+                assert_eq!(style.paint, Paint::indexed(ink));
+            } else {
+                assert_eq!(style.background, None);
+            }
+        }
+    }
+    assert!(rows.next().is_none());
 }
 
 #[test]

@@ -52,6 +52,7 @@ use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Align, Lines, ShapeCache, Shaped, StyleRun, TextStyle};
+use ev_edit::highlight::Span;
 use ev_live::row::model::BlockKind;
 use ev_live::{RowBody, SessionKey};
 use ev_ui::slot;
@@ -662,16 +663,25 @@ impl Prepare for FeedPrepare {
     }
 
     fn prepare(&self, row: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
-        let gap = gap_above(row);
-        // the row paints below its gap
-        cx.builder.shift(gap);
-        let mut c = Canvas::new(self, cx, row);
-        let height = Self::paint(&mut c, row);
-        c.finish(gap + height)
+        self.prepare_with_syntax(row, &[], cx)
     }
 }
 
 impl FeedPrepare {
+    pub(crate) fn prepare_with_syntax(
+        &self,
+        row: &FeedRow,
+        syntax: &[Span],
+        cx: &mut PrepareCx<'_>,
+    ) -> Prepared {
+        let gap = gap_above(row);
+        // the row paints below its gap
+        cx.builder.shift(gap);
+        let mut c = Canvas::new(self, cx, row);
+        let height = Self::paint(&mut c, row, syntax);
+        c.finish(gap + height)
+    }
+
     /// The height of the row's content, without the gap above it.
     fn estimate_content(&self, row: &FeedRow, width: f32) -> f32 {
         let (_, col_w) = self.column(width);
@@ -702,11 +712,11 @@ impl FeedPrepare {
 
     /// Paints the row's content from its top, which is below the gap
     /// above it; returns the content's height.
-    fn paint(c: &mut Canvas<'_, '_>, row: &FeedRow) -> f32 {
+    fn paint(c: &mut Canvas<'_, '_>, row: &FeedRow, syntax: &[Span]) -> f32 {
         match row.body() {
             RowBody::Turn(head) => turn::turn(c, head),
             RowBody::TurnEnd(end) => turn::end(c, end),
-            RowBody::Text(block) => text::block(c, block),
+            RowBody::Text(block) => text::block(c, block, syntax),
             RowBody::Tool(line) => tool::tool(c, line),
             RowBody::Child(child) => tool::child(c, child),
             RowBody::Output(chunk) => detail::output(c, chunk),
