@@ -393,6 +393,44 @@ fn double_click_selects_the_word_and_dragging_keeps_whole_words() {
 }
 
 #[test]
+fn consecutive_clicks_preserve_links_and_copy_unicode_and_code_identifiers() {
+    let url = "https://example.com/selection";
+    let link = "e\u{301} tail";
+    let prose = "👩‍💻 writes Rust";
+    let answer = format!("[{link}]({url})\n\n{prose}\n\n```rust\nlet snake_case = 1;\n```");
+    let mut rig = Rig::with_journal(&journal(&[("prompt", &answer)]));
+    let ids = text_rows(&mut rig, Role::Answer);
+    let (link_at, prose_at, code_at) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let point = |row: usize, byte| {
+            let row = surface.shown_rows().find(|r| r.id == ids[row].1).unwrap();
+            common::text_point(row, byte)
+        };
+        (point(0, 0), point(1, 0), point(2, 7))
+    };
+    for (point, word, line) in [(link_at, "e\u{301}", link), (prose_at, "👩‍💻", prose)] {
+        for clicks in [1, 2, 3] {
+            selection_pointer(&mut rig, PointerKind::Down, point, clicks);
+            selection_pointer(&mut rig, PointerKind::Up, point, clicks);
+            if clicks >= 2 {
+                rig.cmd('c', ev_host::code::C);
+                let want = if clicks == 2 { word } else { line };
+                assert_eq!(rig.script.host().clipboard.as_deref(), Some(want));
+            }
+            assert_eq!(
+                rig.opened(),
+                [url],
+                "only the original click opens the link"
+            );
+        }
+    }
+    selection_pointer(&mut rig, PointerKind::Down, code_at, 2);
+    selection_pointer(&mut rig, PointerKind::Up, code_at, 2);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("snake_case"));
+}
+
+#[test]
 fn triple_click_keeps_wrapped_and_blank_code_lines_at_a_chunk_boundary() {
     let prefix = "line\n".repeat(39);
     let wrapped = format!("  {}tail", "chunk ".repeat(72));
