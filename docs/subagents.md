@@ -340,10 +340,18 @@ run with more access. That holds at creation only; see
 [Read-only sessions](tools.md#read-only-sessions) for a server that is
 downgraded later.
 
-While the other server cannot be reached, the delegation's status is
-`unreachable`. The local server retries the launch with a growing delay,
-under the same child ID, and keeps observing a child that already
+If ev cannot resolve the target before admission, the delegation fails
+without taking a slot. After admission, contact failures give the
+delegation status `unreachable`. The local server retries the launch with
+a growing delay, under the same child ID, and observes work that already
 started.
+
+Both remote stop modes try to record the request before contacting the child.
+A recorded stop prevents new create and task submission attempts, even
+after reconnect or restart. An attempt already in flight may still reach
+the child. An existing slot stays occupied while that outcome is uncertain. If
+the stop could not reach the child, retry it through the immediate parent
+once the original server is reachable.
 
 ## Session tools and peer mail
 

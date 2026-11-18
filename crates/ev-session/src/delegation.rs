@@ -255,7 +255,7 @@ impl Session {
         // read before the request is sent: whoever sees the request knows
         // the grace has begun.
         let until = clock() + STOP_GRACE;
-        let (place, machine, recorded) = {
+        let (place, machine, record_error) = {
             let mut owner = lock(&self.inner);
             let delegations = &owner.state.view.delegations;
             let place = delegations
@@ -284,22 +284,25 @@ impl Session {
                 return Ok(delegation_result(child, TURN_INTERRUPTED, message));
             }
             let machine = delegation.machine.clone();
-            // recorded before the request is sent: a restart ends this call,
-            // and the parent that loads again interrupts the child once, see
-            // `follow_remote`. it repeats the status and text, which an
-            // older reader keeps.
-            let update = json!({"action":"update","child":child,"status":delegation.status,"text":delegation.text,"stop":true});
-            let recorded = now
-                || self
-                    .append(
-                        &mut owner,
-                        "delegation",
-                        "delegation",
-                        update,
-                        AppendClass::Normal,
-                    )
-                    .is_ok();
-            (place, machine, recorded)
+            let record = if machine.is_empty() {
+                !now
+            } else {
+                !delegation.stop_requested
+            };
+            let error = if record {
+                let update = json!({"action":"update","child":child,"status":delegation.status,"text":delegation.text,"stop":true});
+                self.append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    update,
+                    AppendClass::Normal,
+                )
+                .err()
+            } else {
+                None
+            };
+            (place, machine, error)
         };
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
@@ -309,7 +312,12 @@ impl Session {
             self.interrupt_child(&machine, child, lasting)?;
             Ok(delegation_result(child, "interrupted", how))
         };
-        if now || !recorded {
+        if let Some(error) = record_error.as_ref().filter(|_| !machine.is_empty()) {
+            return interrupted(&format!(
+                "interrupted at once; unable to record the stop for reconnect: {error}"
+            ));
+        }
+        if now || record_error.is_some() {
             return interrupted("interrupted at once");
         }
         let asked = self.ask_to_stop(&machine, child, cancel);
@@ -437,34 +445,29 @@ impl Session {
     }
     pub(crate) fn resume_delegations(self: &Arc<Self>) {
         let mut intents = Vec::new();
-        // children this session asked to stop: a restart may have cut the
-        // stop short.
-        let mut stopped = Vec::new();
         {
             let owner = lock(&self.inner);
             if owner.ending() {
                 return;
             }
-            let unfinished = |child: &str| {
-                let delegations = &owner.state.view.delegations;
-                delegations
-                    .iter()
-                    .any(|d| d.child == child && !d.terminal())
-            };
             for record in owner.journal.mentioning("\"delegation\"") {
-                let delegation = &record["delegation"];
-                if text(&record, "type") != "delegation" || !unfinished(text(delegation, "child")) {
+                let intent = &record["delegation"];
+                if text(&record, "type") != "delegation" || text(intent, "action") != "start" {
                     continue;
                 }
-                if text(delegation, "action") == "start" {
-                    intents.push(delegation.clone());
-                } else if delegation["stop"] == true {
-                    stopped.push(text(delegation, "child").to_owned());
+                let child = text(intent, "child");
+                if let Some(delegation) = owner
+                    .state
+                    .view
+                    .delegations
+                    .iter()
+                    .find(|d| d.child == child && !d.terminal())
+                {
+                    intents.push((intent.clone(), delegation.stop_requested));
                 }
             }
         }
-        for intent in intents {
-            let stop = stopped.iter().any(|child| child == text(&intent, "child"));
+        for (intent, stop) in intents {
             self.follow_delegation(intent, stop);
         }
     }
@@ -480,19 +483,28 @@ impl Session {
         }
     }
     fn update_delegation(self: &Arc<Self>, id: &str, status: &str, body: &str) {
+        self.update_delegation_if(id, status, body, |_| true);
+    }
+    fn update_delegation_if(
+        self: &Arc<Self>,
+        id: &str,
+        status: &str,
+        body: &str,
+        allowed: impl FnOnce(&ev_protocol::DelegationState) -> bool,
+    ) -> bool {
         let mut owner = lock(&self.inner);
+        if owner.stopping || owner.state.closed || owner.broken.is_some() {
+            return false;
+        }
+        let Some(delegation) = owner.state.view.delegations.iter().find(|d| d.child == id) else {
+            return false;
+        };
+        if delegation.terminal() || !allowed(delegation) {
+            return false;
+        }
         let body = ev_tools::cap_at(body, REPORT_CAP);
-        if owner.stopping
-            || owner.state.closed
-            || owner.broken.is_some()
-            || owner
-                .state
-                .view
-                .delegations
-                .iter()
-                .any(|d| d.child == id && (d.terminal() || d.status == status && d.text == body))
-        {
-            return;
+        if delegation.status == status && delegation.text == body {
+            return true;
         }
         if self
             .append(
@@ -504,10 +516,11 @@ impl Session {
             )
             .is_err()
         {
-            return;
+            return false;
         }
         drop(owner);
         self.start_turn();
+        true
     }
     /// Forward the approval `child` waits for in the task's turn, or
     /// withdraw one it no longer waits for.
@@ -769,7 +782,8 @@ impl Session {
             };
             drop(session);
             let mut attempts = 0_u32;
-            let handle = loop {
+            let target = text(&intent, "machine");
+            let (handle, observe_stopped) = loop {
                 if cancel.is_set() {
                     return;
                 }
@@ -783,14 +797,25 @@ impl Session {
                     else {
                         return;
                     };
-                    if owner.ending() || delegation.terminal() {
+                    if owner.ending() || owner.unloaded || delegation.terminal() {
                         return;
+                    }
+                    if owner.broken.is_some() {
+                        drop(owner);
+                        drop(session);
+                        if cancel.wait(REMOTE_OBSERVE_EVERY) {
+                            return;
+                        }
+                        continue;
+                    }
+                    if delegation.stop_requested {
+                        break (remote_handle(target, &id), true);
                     }
                     delegation.remote_launch == Some(RemoteLaunch::Pending)
                 };
                 let prepared = if pending {
                     let launch = remote.prepare_launch(
-                        text(&intent, "machine"),
+                        target,
                         description.clone(),
                         input.clone(),
                         cancel.flag(),
@@ -813,7 +838,7 @@ impl Session {
                 let reservation = session.reserve_subagent_intent(
                     ev_protocol::peer::PeerAddress {
                         session: id.clone(),
-                        machine: text(&intent, "machine").into(),
+                        machine: target.into(),
                     },
                     text(&intent, "call"),
                     cancel.flag(),
@@ -841,12 +866,12 @@ impl Session {
                     session.update_delegation(&id, "error", "shared tree capacity reached; wait for or stop an owned child, then start a new task or raise max_active_subagents");
                     return;
                 }
-                drop(session);
                 if reservation.is_released() {
+                    drop(session);
                     // a released retry may observe existing accepted work, but
                     // must never create a child or submit another input.
                     match remote.coordinate(
-                        text(&intent, "machine"),
+                        target,
                         &id,
                         &ev_protocol::coordination::CoordinationRequest::Task {
                             task: input.text.clone(),
@@ -857,7 +882,7 @@ impl Session {
                         Ok(ev_protocol::coordination::CoordinationResponse::Task(task))
                             if task.accepted =>
                         {
-                            break remote_handle(text(&intent, "machine"), &id);
+                            break (remote_handle(target, &id), false);
                         }
                         _ => {
                             if let Some(session) = weak.upgrade() {
@@ -867,17 +892,35 @@ impl Session {
                         }
                     }
                 }
-                let launched = match prepared {
-                    Some(launch) => launch(cancel.flag()),
-                    None => remote.launch(
-                        text(&intent, "machine"),
+                let prepared = match prepared {
+                    Some(launch) => Ok(launch),
+                    None => remote.prepare_launch(
+                        target,
                         description.clone(),
                         input.clone(),
                         cancel.flag(),
                     ),
                 };
+                drop(session);
+                // claim each outbound mutation under the same lock as Stop.
+                // one already claimed may have been sent when Stop wins.
+                let claim = || {
+                    weak.upgrade().is_some_and(|session| {
+                        let owner = lock(&session.inner);
+                        !owner.ending()
+                            && crate::check_loaded(&owner).is_ok()
+                            && owner
+                                .state
+                                .view
+                                .delegations
+                                .iter()
+                                .any(|d| d.child == id && !d.terminal() && !d.stop_requested)
+                    })
+                };
+                let launched = prepared.and_then(|launch| launch(cancel.flag(), &claim));
                 match launched {
-                    Ok(handle) => break handle,
+                    Ok(Some(handle)) => break (handle, false),
+                    Ok(None) => {}
                     Err(error) => {
                         attempts = attempts.saturating_add(1);
                         let fatal = matches!(
@@ -887,31 +930,46 @@ impl Session {
                                 | ErrorCode::Forbidden
                                 | ErrorCode::Closed
                         );
-                        if let Some(session) = weak.upgrade() {
-                            session.update_delegation(
-                                &id,
-                                if fatal { TURN_FAILED } else { "unreachable" },
-                                &error.to_string(),
-                            );
-                        }
-                        if fatal {
+                        let Some(session) = weak.upgrade() else {
+                            return;
+                        };
+                        let recorded = session.update_delegation_if(
+                            &id,
+                            if fatal { TURN_FAILED } else { "unreachable" },
+                            &error.to_string(),
+                            |d| !d.stop_requested,
+                        );
+                        drop(session);
+                        if fatal && recorded {
                             return;
                         }
-                        let backoff = Duration::from_secs(1) * 2_u32.pow(attempts.min(5));
+                        let backoff = if recorded {
+                            Duration::from_secs(1) * 2_u32.pow(attempts.min(5))
+                        } else {
+                            REMOTE_OBSERVE_EVERY
+                        };
                         if cancel.wait(backoff) {
                             return;
                         }
                     }
                 }
             };
-            // a stop cut short by a restart ended with the parent's turn; the
-            // child it asked is interrupted once, now that it is reached. a
-            // local child needs none: the restart ended its turn.
-            if stopped && let Err(error) = remote.stop(&handle, cancel.flag()) {
-                eprintln!("ev subagents: cannot stop child {id} after a restart: {error}");
-            }
+            // only replay can finish a stop automatically. a live graceful
+            // stop still owns its report window in `stop_child`.
+            let mut finish_stop = stopped;
             while !cancel.is_set() {
-                match remote.observe(&handle, cancel.flag()) {
+                let observed = if observe_stopped {
+                    remote.observe_stopped(
+                        &handle,
+                        &description["parent"],
+                        &input,
+                        finish_stop,
+                        cancel.flag(),
+                    )
+                } else {
+                    remote.observe(&handle, cancel.flag())
+                };
+                match observed {
                     Ok(info) => {
                         let Some(session) = weak.upgrade() else {
                             return;
@@ -946,17 +1004,22 @@ impl Session {
                             );
                             return;
                         }
-                        let needs_update = {
-                            let owner = lock(&session.inner);
-                            owner
-                                .state
-                                .view
-                                .delegations
-                                .iter()
-                                .any(|d| d.child == id && d.status != "running")
-                        };
-                        if needs_update {
-                            session.update_delegation(&id, "running", "");
+                        if observe_stopped && info["turn"].as_str().is_none() {
+                            session.update_delegation(&id, "unreachable", "stop recorded; the remote task has no confirmed turn or outcome yet");
+                        } else {
+                            finish_stop = false;
+                            let needs_update = {
+                                let owner = lock(&session.inner);
+                                owner
+                                    .state
+                                    .view
+                                    .delegations
+                                    .iter()
+                                    .any(|d| d.child == id && d.status != "running")
+                            };
+                            if needs_update {
+                                session.update_delegation(&id, "running", "");
+                            }
                         }
                     }
                     Err(error) => {

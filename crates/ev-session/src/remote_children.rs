@@ -32,7 +32,10 @@ pub(crate) fn parent_client(session: &str) -> String {
     format!("ev-parent-{session}")
 }
 
-pub type PreparedLaunch<'a> = Box<dyn FnOnce(&AtomicBool) -> Result<RemoteHandle> + 'a>;
+/// Claims outbound mutations through the parent before sending them.
+/// A declined claim returns no handle.
+pub type PreparedLaunch<'a> =
+    Box<dyn FnOnce(&AtomicBool, &dyn Fn() -> bool) -> Result<Option<RemoteHandle>> + 'a>;
 
 pub trait RemoteChildren: Send + Sync {
     /// Account-trusted validated tree coordination; unavailable on older servers.
@@ -63,8 +66,11 @@ pub trait RemoteChildren: Send + Sync {
         _cancel: &AtomicBool,
     ) -> Result<PreparedLaunch<'_>> {
         let machine = machine.to_owned();
-        Ok(Box::new(move |cancel| {
-            self.launch(&machine, description, input, cancel)
+        Ok(Box::new(move |cancel, claim| {
+            if !claim() {
+                return Ok(None);
+            }
+            self.launch(&machine, description, input, cancel).map(Some)
         }))
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value>;
@@ -561,7 +567,8 @@ impl RemoteChildren for RemotePool {
         input: Input,
         cancel: &AtomicBool,
     ) -> Result<RemoteHandle> {
-        self.prepare_launch(machine, description, input, cancel)?(cancel)
+        self.prepare_launch(machine, description, input, cancel)?(cancel, &|| true)?
+            .ok_or_else(|| SessionError::unavailable("remote launch was cancelled"))
     }
     fn prepare_launch(
         &self,
@@ -595,13 +602,19 @@ impl RemoteChildren for RemotePool {
             session,
         };
         let client = self.client(&handle, cancel)?;
-        Ok(Box::new(move |cancel| {
+        Ok(Box::new(move |cancel, claim| {
             check(cancel)?;
             self.expect_task(&handle, &description["parent"], &input)?;
+            if !claim() {
+                return Ok(None);
+            }
             self.ensure_created(&client, &handle, &description, cancel)?;
+            if !claim() {
+                return Ok(None);
+            }
             self.ensure_submitted(&client, &handle, &input, cancel)?;
             check(cancel)?;
-            Ok(handle)
+            Ok(Some(handle))
         }))
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value> {
@@ -619,8 +632,14 @@ impl RemoteChildren for RemotePool {
         let client = self.client(handle, cancel)?;
         self.expect_task(handle, parent, input)?;
         let snapshot = self.observe_on(&client, handle, cancel)?;
-        if finish_stop && snapshot["turn"].is_string() {
-            self.stop_observed(&client, handle, &snapshot, cancel)?;
+        if finish_stop
+            && snapshot["turn"].is_string()
+            && let Err(error) = self.stop_observed(&client, handle, &snapshot, cancel)
+        {
+            eprintln!(
+                "ev subagents: cannot stop child {} after a restart: {error}",
+                handle.session
+            );
         }
         Ok(snapshot)
     }
@@ -779,7 +798,7 @@ fn remote_error(error: &ev_client::Error) -> SessionError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
@@ -815,7 +834,7 @@ mod tests {
         assert_eq!(error.message, "remote child: connection lost");
     }
 
-    fn request(stream: &mut TcpStream) -> (String, Value) {
+    pub(crate) fn request(stream: &mut TcpStream) -> (String, Value) {
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -1464,6 +1483,44 @@ mod tests {
             "remote child already accepted a different task"
         );
         assert!(server.join().unwrap()[1].0.contains("events?after=0"));
+    }
+    #[test]
+    fn stop_after_create_declines_submission_even_if_the_create_reply_was_lost() {
+        let (handle, events) = running_child();
+        let parent = &events[0]["session"]["parent"];
+        let description = json!({"id":handle.session,"parent":parent});
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        for replies in [
+            vec![(200, description.to_string())],
+            vec![(503, "{}".into()), (200, stream(vec![events[0].clone()]))],
+        ] {
+            let expected_requests = replies.len();
+            let (endpoint, server) = serve(replies);
+            let pool = pool(endpoint);
+            let cancel = AtomicBool::new(false);
+            let launch = pool
+                .prepare_launch(&handle.machine, description.clone(), input.clone(), &cancel)
+                .unwrap();
+            let claims = std::cell::Cell::new(0);
+            let handle = launch(&cancel, &|| {
+                claims.set(claims.get() + 1);
+                claims.get() == 1
+            })
+            .unwrap();
+            assert!(handle.is_none());
+            assert_eq!(claims.get(), 2);
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), expected_requests);
+            assert!(requests[0].0.starts_with("POST /v1/sessions "));
+            if expected_requests == 2 {
+                assert!(requests[1].0.starts_with("GET "));
+            }
+        }
     }
     #[test]
     fn a_stop_that_finds_the_task_ended_meanwhile_stops_nothing() {
