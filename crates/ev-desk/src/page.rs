@@ -715,9 +715,9 @@ impl Desk {
                 styles,
                 search,
                 marks,
-                area,
-                Id::new("feed"),
+                (Id::new("feed"), area.w),
                 area.y - top,
+                "Search this chat",
             );
         });
         if out != search_bar::Outcome::default() {
