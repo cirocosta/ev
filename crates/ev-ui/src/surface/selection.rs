@@ -40,11 +40,11 @@ enum Unit {
     Line,
 }
 
-#[derive(Clone, Copy)]
 struct UnitDrag {
     unit: Unit,
     start: TextPoint,
     end: TextPoint,
+    words: text_boundaries::WordLine,
 }
 
 #[derive(Clone, Copy)]
@@ -72,14 +72,23 @@ impl TextHit<'_> {
         self.at(self.text.lines.index_at(&self.text.shaped, local).0)
     }
 
-    fn unit(self, unit: Unit) -> Option<(TextPoint, TextPoint)> {
+    fn unit(
+        self,
+        unit: Unit,
+        words: Option<&mut text_boundaries::WordLine>,
+    ) -> Option<(TextPoint, TextPoint)> {
         let shaped = &self.text.shaped;
-        let source = shaped.source()?;
         let bytes = match unit {
             Unit::Word => {
-                text_boundaries::word(source, self.line.grapheme_at(shaped, self.x) as usize)
+                let at = self.line.grapheme_at(shaped, self.x) as usize;
+                if let Some(words) = words {
+                    words.at(shaped, at)?
+                } else {
+                    text_boundaries::word(shaped.source()?, at)
+                }
             }
             Unit::Line => {
+                let source = shaped.source()?;
                 let at = self.line.bytes.start as usize;
                 text_boundaries::line_start(source, at)..text_boundaries::line_end(source, at)
             }
@@ -140,9 +149,15 @@ impl<L: RowList> TextSelection<L> {
     pub(crate) fn clear<P: Prepare<Row = L::Row>>(&mut self, surface: &mut Surface<L, P>) {
         self.focus = None;
         self.baseline = None;
-        self.unit_drag = None;
+        self.stop_drag();
         self.reset_anchor(None);
         surface.selection_rows = None;
+    }
+
+    pub(crate) fn stop_drag(&mut self) {
+        self.tracking = false;
+        self.unit_drag = None;
+        self.edge_at = None;
     }
 
     fn reset_anchor(&mut self, anchor: Option<TextPoint>) {
@@ -164,9 +179,8 @@ impl<L: RowList> TextSelection<L> {
         owner: crate::id::Id,
     ) -> bool {
         if self.press_epoch != event.press_epoch() || event.press_owner() != Some(owner) {
-            self.tracking = false;
+            self.stop_drag();
             self.suppress_click = false;
-            self.unit_drag = None;
         }
         self.press_epoch = event.press_epoch();
         let before = (self.anchor, self.focus);
@@ -183,7 +197,7 @@ impl<L: RowList> TextSelection<L> {
             if self.can_extend(surface) {
                 self.drag_to(surface, point);
             } else {
-                self.tracking = false;
+                self.stop_drag();
             }
         }
         if before != (self.anchor, self.focus) || starts_drag && self.unit_drag.is_some() {
@@ -194,8 +208,7 @@ impl<L: RowList> TextSelection<L> {
             }
         }
         if pointer.kind == PointerKind::Up && primary {
-            self.tracking = false;
-            self.unit_drag = None;
+            self.stop_drag();
             return std::mem::take(&mut self.suppress_click);
         }
         false
@@ -216,11 +229,16 @@ impl<L: RowList> TextSelection<L> {
         };
         self.unit_drag = None;
         if let Some(unit) = unit
-            && let Some((start, end)) = hit.and_then(|hit| hit.unit(unit))
+            && let Some((start, end)) = hit.and_then(|hit| hit.unit(unit, None))
         {
             self.reset_anchor(Some(start));
             self.focus = Some(end);
-            self.unit_drag = Some(UnitDrag { unit, start, end });
+            self.unit_drag = Some(UnitDrag {
+                unit,
+                start,
+                end,
+                words: text_boundaries::WordLine::default(),
+            });
             self.suppress_click = true;
         } else {
             self.focus = hit.map(TextHit::caret);
@@ -236,14 +254,16 @@ impl<L: RowList> TextSelection<L> {
         let Some(hit) = surface.text_hit(point, self.clip, true) else {
             return;
         };
-        let Some(origin) = self.unit_drag else {
+        let Some(origin) = &mut self.unit_drag else {
             self.focus = Some(hit.caret());
             return;
         };
-        let (start, end) = hit.unit(origin.unit).unwrap_or_else(|| {
-            let caret = hit.caret();
-            (caret, caret)
-        });
+        let (start, end) = hit
+            .unit(origin.unit, Some(&mut origin.words))
+            .unwrap_or_else(|| {
+                let caret = hit.caret();
+                (caret, caret)
+            });
         let order = if start.row == origin.start.row && start.rev == origin.start.rev {
             Some(start.byte.cmp(&origin.start.byte))
         } else {
@@ -253,7 +273,7 @@ impl<L: RowList> TextSelection<L> {
                 .map(|(row, _)| hit.index.cmp(&row))
         };
         let Some(order) = order else {
-            self.tracking = false;
+            self.stop_drag();
             return;
         };
         let (anchor, focus) = match order {
@@ -273,11 +293,11 @@ impl<L: RowList> TextSelection<L> {
         now: Time,
     ) -> Option<Point> {
         // a caller may publish rows between declaration and paint
-        if !self.can_extend(surface) {
-            self.edge_at = None;
+        if !self.tracking || !self.can_extend(surface) {
+            self.stop_drag();
             return None;
         }
-        let last = std::mem::replace(&mut self.edge_at, self.tracking.then_some(now));
+        let last = self.edge_at.replace(now);
         let elapsed = last.map_or(0.0, |at| now.since(at).as_secs_f32().min(0.032));
         let clip = self.clip;
         let point =
