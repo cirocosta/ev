@@ -79,6 +79,7 @@ impl<L: RowList> TextSelection<L> {
     ) -> bool {
         if self.press_epoch != event.press_epoch() || event.press_owner() != Some(owner) {
             self.tracking = false;
+            self.extending = false;
         }
         self.press_epoch = event.press_epoch();
         let before = (self.anchor, self.focus);
@@ -86,11 +87,9 @@ impl<L: RowList> TextSelection<L> {
         let point = Point::new(pointer.position.0, pointer.position.1);
         if pointer.kind == PointerKind::Down && primary && event.target == Some(owner) {
             self.focus = surface.text_point(point, self.clip, false);
-            self.extending = pointer.modifiers.shift()
-                && self.anchor.is_some()
-                && self.focus.is_some()
-                && self.can_extend(surface);
-            if !self.extending {
+            self.extending =
+                pointer.modifiers.shift() && self.anchor.is_some() && self.focus.is_some();
+            if !self.extending || !self.can_extend(surface) {
                 self.anchor = self.focus;
             }
             self.tracking = self.focus.is_some();
@@ -107,10 +106,11 @@ impl<L: RowList> TextSelection<L> {
         if before != (self.anchor, self.focus) {
             self.remember(surface);
         }
-        pointer.kind == PointerKind::Up
-            && primary
-            && std::mem::take(&mut self.tracking)
-            && self.extending
+        if pointer.kind == PointerKind::Up && primary {
+            self.tracking = false;
+            return std::mem::take(&mut self.extending);
+        }
+        false
     }
 
     /// Scrolls once before layout. The caller extends against the new rows.
@@ -120,15 +120,16 @@ impl<L: RowList> TextSelection<L> {
         pointer: Option<Point>,
         now: Time,
     ) -> Option<Point> {
+        // a caller may publish rows between declaration and paint
+        if !self.can_extend(surface) {
+            self.edge_at = None;
+            return None;
+        }
         let last = std::mem::replace(&mut self.edge_at, self.tracking.then_some(now));
         let elapsed = last.map_or(0.0, |at| now.since(at).as_secs_f32().min(0.032));
         let clip = self.clip;
-        let point = pointer.filter(|p| {
-            !clip.is_empty()
-                && p.x >= clip.x
-                && p.x < clip.x + clip.w
-                && (p.y < clip.y || p.y > clip.y + clip.h)
-        })?;
+        let point =
+            pointer.filter(|p| !clip.is_empty() && (p.y < clip.y || p.y > clip.y + clip.h))?;
         let distance = point.y - point.y.clamp(clip.y, clip.y + clip.h);
         // match text fields: accelerate with distance, cap fast drags
         let rate = (200.0 + 20.0 * distance.abs()).min(3000.0);
@@ -217,6 +218,9 @@ impl<L: RowList> TextSelection<L> {
         surface: &Surface<L, P>,
         frame: &mut Frame,
     ) {
+        if !self.can_extend(surface) {
+            return;
+        }
         let Some(((first, start), (last, end))) = self.range(surface) else {
             return;
         };

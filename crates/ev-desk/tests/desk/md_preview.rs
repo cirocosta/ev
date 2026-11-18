@@ -141,7 +141,8 @@ fn a_held_preview_drag_scrolls_and_copies_beyond_the_viewport() {
         writeln!(source, "Paragraph {n:02}.\n").unwrap();
     }
     let (mut rig, _) = with_file("README.md", &source);
-    toggle(&mut rig);
+    rig.resize(1400.0, common::HEIGHT);
+    rig.click_label("Split");
     shown(&mut rig);
     let (start, last_visible) = {
         let preview = rig.desk().shown_preview().unwrap();
@@ -150,7 +151,7 @@ fn a_held_preview_drag_scrolls_and_copies_beyond_the_viewport() {
         let start = common::text_point(rows.next().unwrap(), 0);
         (start, rows.last().unwrap().index)
     };
-    let below = (start.x + 250.0, common::HEIGHT + 85.0);
+    let below = (1420.0, common::HEIGHT + 85.0);
     rig.send(Event::Pointer(Pointer::new(
         PointerKind::Down,
         (start.x, start.y),
