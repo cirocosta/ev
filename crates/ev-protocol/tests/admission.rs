@@ -1,4 +1,4 @@
-use ev_protocol::{Event, State, authority::AuthoritativeState, child_id};
+use ev_protocol::{Event, RemoteLaunch, State, authority::AuthoritativeState, child_id};
 use serde_json::{Value, json};
 fn event(seq: u64, kind: &str, payload: Value) -> Event {
     let mut value = json!({"seq":seq,"time":"2026-10-23T12:00:00Z","type":kind});
@@ -69,6 +69,62 @@ fn states() -> Vec<State> {
     all.push(delegated);
     all
 }
+
+#[test]
+fn remote_reservation_proof_requires_a_pending_root_and_ends_at_dispatch() {
+    let child = child_id("s", "call");
+    let start = json!({"action":"start","child":child,"call":"call","task":"inspect","machine":"far","permissions":"ask","status":"starting","tree_budget":true,"remote_launch":"pending"});
+    let ready = json!({"action":"update","child":child,"status":"starting","remote_reservation_ready":true});
+    let claim =
+        json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"});
+    let reject = |state: &mut State, change| {
+        assert!(
+            state
+                .apply(&event(state.last_seq + 1, "delegation", change))
+                .is_err()
+        );
+    };
+
+    let mut root = State::default();
+    apply(&mut root, "session", json!({"id":"s","cwd":"/tmp"}));
+    apply(&mut root, "delegation", start.clone());
+    let mut combined = ready.clone();
+    combined["remote_launch"] = json!("admitting");
+    reject(&mut root, combined);
+    apply(&mut root, "delegation", ready.clone());
+    assert!(root.delegations[0].remote_reservation_ready);
+    reject(&mut root, ready.clone());
+
+    let mut stopped = root.clone();
+    apply(
+        &mut stopped,
+        "delegation",
+        json!({"action":"update","child":child,"status":"interrupted"}),
+    );
+    reject(
+        &mut stopped,
+        json!({"action":"update","child":child,"status":"interrupted","remote_launch":"admitting"}),
+    );
+    assert!(stopped.delegations[0].remote_reservation_ready);
+
+    apply(&mut root, "delegation", claim);
+    assert_eq!(
+        root.delegations[0].remote_launch,
+        Some(RemoteLaunch::Admitting)
+    );
+    assert!(!root.delegations[0].remote_reservation_ready);
+    reject(&mut root, ready.clone());
+
+    let mut nested = State::default();
+    apply(
+        &mut nested,
+        "session",
+        json!({"id":"s","cwd":"/tmp","parent":{"session":"b".repeat(32),"call":"nested","machine":"near"}}),
+    );
+    apply(&mut nested, "delegation", start);
+    reject(&mut nested, ready);
+}
+
 #[test]
 fn borrowed_admission_matches_fold_and_never_changes_rejected_state() {
     let cases = vec![
