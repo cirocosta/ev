@@ -95,6 +95,35 @@ Preview clicks require the presented row's ID to remain at its index.
 `md_preview_presented_input.rs` holds a press across one adoption frame and
 releases before repaint, covering removed/moved links and diagram Source/Pan.
 
+An overtaken build can advance the visible preview within the same file
+load. The queued build must still match the preview's geometry and reader
+state. Empty or refused drafts and new raster reads require the current
+revision. The Split input test holds four consecutive builds through more
+typing, verifies each captured paragraph paints, and checks the final edit.
+In native light Split at 640x600, Find highlighted an unsaved addition in
+the preview, then reported no match after Undo in the editor.
+
+Four optimized native runs per build used dark Split at 1200x760 points on
+an M2 MacBook Air (Mac14,2, 8 GB, macOS 15.6.1, built-in 60 Hz display).
+Each run committed 240 synthetic unsaved replacements in the same visible
+paragraph of a 200 KiB Markdown file over two seconds. The probe joined the
+painted marker in the preview to its Metal drawable's presentation time.
+The measurement begins at buffer commit and excludes OS keyboard and remote
+file delivery.
+
+| Metric across runs | Split `a95c72db` | Advancing preview `b77c59a9` |
+| --- | ---: | ---: |
+| Distinct edits presented, out of 240 | 32–61 | 61–71 |
+| Longest gap between distinct edits | 33.33–1,000 ms | 33.33–50.00 ms |
+| Displayed edit age, p95 | 88.25–954.46 ms | 87.87–105.34 ms |
+| Displayed edit age, p99 | 88.92–1,037.79 ms | 88.54–106.45 ms |
+| Final commit to matching presentation | 71.27–72.72 ms | 71.09–82.16 ms |
+| Drawable gap, p95 and p99 | 16.67 ms | 16.67 ms |
+
+All eight runs presented the final edit, and each lacked one drawable
+timestamp. Between observed drawables, two candidate runs had one
+estimated empty refresh slot each. The other six had zero.
+
 Workspace PNG, JPEG, GIF and WebP images resolve relative to the
 document's folder. A parent segment can stay within the workspace. The
 server compares the captured workspace path with the session's current
