@@ -196,21 +196,21 @@ pub fn suggest_models(
     typed: &str,
     current: (&str, &str),
 ) -> Vec<Suggestion> {
-    let labeled: Vec<_> = options
+    let labeled = options
         .iter()
-        .map(|choice| (format!("{} / {}", choice.provider, choice.model), choice))
-        .collect();
-    ranked(labeled.iter(), typed.trim(), |(label, _)| label)
+        .map(|choice| (format!("{} / {}", choice.provider, choice.model), choice));
+    ranked(labeled, typed.trim(), |(label, _)| label)
         .into_iter()
         .map(|(label, choice)| {
             let in_use = (choice.provider, choice.model) == current;
+            let detail = if in_use {
+                "In use now".into()
+            } else {
+                format!("Use {label} from the next message")
+            };
             Suggestion {
-                label: label.clone(),
-                detail: if in_use {
-                    "In use now".into()
-                } else {
-                    format!("Use {label} from the next message")
-                },
+                label,
+                detail,
                 pick: Pick::Model {
                     provider: choice.provider.to_owned(),
                     model: choice.model.to_owned(),
@@ -460,11 +460,7 @@ fn with_values(command: Command, detail: &str, choices: &Choices) -> String {
 
 /// The items whose key starts with `typed`, then those that hold it,
 /// each group in list order; case does not matter.
-fn ranked<T: Copy>(
-    items: impl Iterator<Item = T>,
-    typed: &str,
-    key: impl Fn(&T) -> &str,
-) -> Vec<T> {
+fn ranked<T>(items: impl Iterator<Item = T>, typed: &str, key: impl Fn(&T) -> &str) -> Vec<T> {
     let typed = typed.to_lowercase();
     let (mut first, mut then) = (Vec::new(), Vec::new());
     for item in items {
