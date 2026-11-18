@@ -461,16 +461,19 @@ fn position_children(t: &mut Table, i: usize, scale: f32) {
     let (at, clip) = (t.pos[i], t.clip[i]);
     let scrolls = t.hot[i].flags & flag::SCROLL != 0;
 
-    let (mut total, mut count) = (0.0f32, 0u32);
-    let mut kids = Kids::of(t, i);
-    while let Some(k) = kids.advance(t) {
-        total += t.size[k][m];
-        count += 1;
-    }
-    #[allow(clippy::cast_precision_loss)] // child counts are small
-    {
-        total += gap * count.saturating_sub(1) as f32;
-    }
+    let total = if scrolls || align_m != Align::Start {
+        let (mut total, mut count) = (0.0f32, 0u32);
+        let mut kids = Kids::of(t, i);
+        while let Some(k) = kids.advance(t) {
+            total += t.size[k][m];
+            count += 1;
+        }
+        #[allow(clippy::cast_precision_loss)] // child counts are small
+        let gaps = gap * count.saturating_sub(1) as f32;
+        total + gaps
+    } else {
+        0.0
+    };
     let start = if scrolls {
         let requested = t.scroll_of(i).map_or(0.0, |s| s.offset);
         let offset = px(clamp(requested, 0.0, (total - avail_m).max(0.0)), scale);
