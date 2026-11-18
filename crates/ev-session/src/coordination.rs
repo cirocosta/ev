@@ -234,6 +234,11 @@ impl<'a> Coordinator<'a> {
         resume: bool,
     ) -> Result<DelegationBinding> {
         let binding = self.binding(&request.parent, &request.child, &request.call, resume)?;
+        if binding.child.remote_launch == Some(ev_protocol::RemoteLaunch::Pending) {
+            return Err(SessionError::conflict(
+                "remote delegation has not reached admission",
+            ));
+        }
         let limit = match binding.intent.get("max_active_subagents") {
             None | Some(serde_json::Value::Null) => None,
             Some(value) => Some(
