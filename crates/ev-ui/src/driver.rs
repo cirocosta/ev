@@ -725,18 +725,14 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     .inter
                     .pointer(&core.prev, &mut core.input, p, threshold);
                 let at = core.input.pointer;
-                let target = at.and_then(|at| Interaction::target(&core.prev, at));
+                let hit = at.and_then(|at| core.prev.hit(at));
                 let hover_changed = hover != core.inter.hover;
                 // a press may close a menu: with floats about, someone
                 // may want to know even when nothing under it changed
                 let outside = p.kind == ev_host::PointerKind::Down && !core.prev.floats.is_empty();
                 // a reserved node (a surface) tracks the pointer: the
                 // application shows hover and cursor from it
-                let tracked = at.is_some_and(|at| {
-                    core.prev
-                        .hit(at)
-                        .is_some_and(|i| core.prev.has(i, crate::node::flag::WHEEL))
-                });
+                let tracked = hit.is_some_and(|i| core.prev.has(i, flag::WHEEL));
                 // every button down and up is listed, whoever uses it: a
                 // middle click or a press on nothing is the application's
                 let edge = matches!(
@@ -752,8 +748,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 // the primary press or release an interactive node took
                 // is in its response already
                 // a modal float swallows what lands outside it
-                let blocked = core.prev.modal_root().is_some()
-                    && at.is_some_and(|at| core.prev.hit(at).is_none());
+                let blocked = at.is_some() && hit.is_none() && core.prev.modal_root().is_some();
                 let used = edge && (blocked || primary && press_owner.is_some());
                 // a primary press or release on nothing is queued for the
                 // next frame without asking for one (an idle window stays
@@ -762,6 +757,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 let urgent = changed || outside || tracked || (edge && !primary);
                 if edge || urgent {
                     // moves that change nothing are not worth queueing
+                    let target = hit.and_then(|i| Interaction::target_for_hit(&core.prev, i));
                     let epoch = core.press_epoch;
                     let queued = self.queue(event, target, used);
                     queued.pointer_press = press_owner;

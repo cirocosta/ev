@@ -170,7 +170,11 @@ impl Interaction {
 
     /// The `HIT` node under `at`, if the topmost thing there is one.
     pub fn target(table: &Table, at: Point) -> Option<Id> {
-        let i = table.hit(at)?;
+        Self::target_for_hit(table, table.hit(at)?)
+    }
+
+    /// The actionable id of a node already found by `Table::hit`.
+    pub fn target_for_hit(table: &Table, i: usize) -> Option<Id> {
         table.has(i, flag::HIT).then(|| table.id(i))
     }
 
