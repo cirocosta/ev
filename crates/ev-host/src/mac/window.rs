@@ -388,6 +388,11 @@ impl MacWindow {
     pub fn metal_layer(&self) -> Retained<CAMetalLayer> {
         self.shared.layer.clone()
     }
+
+    #[cfg(feature = "native-measure")]
+    pub(super) fn window_number(&self) -> isize {
+        self.window.windowNumber()
+    }
 }
 
 /// The Metal layer of a window from the host, if it is a macOS window.
