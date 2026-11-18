@@ -643,7 +643,7 @@ impl Buffer {
             removed,
             inserted: text.to_owned(),
         };
-        self.apply(&edit);
+        self.apply(edit.at, edit.removed.len(), &edit.inserted);
         if let Some(step) = self.open.as_mut() {
             step.push(edit);
         } else {
@@ -659,10 +659,9 @@ impl Buffer {
         true
     }
 
-    /// Applies an edit to the rope and logs it; no history.
-    fn apply(&mut self, edit: &Edit) {
-        let start = edit.at;
-        let old_end = start + edit.removed.len();
+    /// Applies a byte-range replacement to the rope and logs it; no history.
+    fn apply(&mut self, start: usize, removed_bytes: usize, inserted: &str) {
+        let old_end = start + removed_bytes;
         let line = self.line_of(start);
         let line_start = self.line_start(line);
         let end_line = self.line_of(old_end);
@@ -671,28 +670,28 @@ impl Buffer {
             column: old_end - self.line_start(end_line),
         };
         let removed_lines = end_line - line;
-        let inserted_lines = edit.inserted.bytes().filter(|&b| b == b'\n').count();
+        let inserted_lines = inserted.bytes().filter(|&b| b == b'\n').count();
         let start_point = Point {
             row: line,
             column: start - line_start,
         };
-        let new_end = match edit.inserted.rfind('\n') {
+        let new_end = match inserted.rfind('\n') {
             Some(i) => Point {
                 row: line + inserted_lines,
-                column: edit.inserted.len() - i - 1,
+                column: inserted.len() - i - 1,
             },
             None => Point {
                 row: line,
-                column: start_point.column + edit.inserted.len(),
+                column: start_point.column + inserted.len(),
             },
         };
         let from = self.rope.byte_to_char(start);
-        if !edit.removed.is_empty() {
+        if removed_bytes != 0 {
             let to = self.rope.byte_to_char(old_end);
             self.rope.remove(from..to);
         }
-        if !edit.inserted.is_empty() {
-            self.rope.insert(from, &edit.inserted);
+        if !inserted.is_empty() {
+            self.rope.insert(from, inserted);
         }
         self.revision += 1;
         if self.log.len() == LOG {
@@ -701,8 +700,8 @@ impl Buffer {
         self.log.push_back(Change {
             revision: self.revision,
             start,
-            removed: edit.removed.len(),
-            inserted: edit.inserted.len(),
+            removed: removed_bytes,
+            inserted: inserted.len(),
             line,
             removed_lines,
             inserted_lines,
@@ -785,11 +784,7 @@ impl Buffer {
         let step = self.undo.pop_back()?;
         let from = self.states.pop().unwrap_or(0);
         for e in step.edits.iter().rev() {
-            self.apply(&Edit {
-                at: e.at,
-                removed: e.inserted.clone(),
-                inserted: e.removed.clone(),
-            });
+            self.apply(e.at, e.inserted.len(), &e.removed);
         }
         let to = step.before;
         self.redo_states.push(self.state);
@@ -803,7 +798,7 @@ impl Buffer {
         self.close_step(cursor);
         let step = self.redo.pop()?;
         for e in &step.edits {
-            self.apply(e);
+            self.apply(e.at, e.removed.len(), &e.inserted);
         }
         let to = step.after;
         let state = self.redo_states.pop().unwrap_or(self.state);
