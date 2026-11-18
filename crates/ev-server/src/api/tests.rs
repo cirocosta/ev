@@ -786,6 +786,7 @@ async fn a_guarded_title_save_returns_the_edit_it_committed() {
     assert_eq!(accepted.status(), StatusCode::OK);
     let accepted = value(accepted).await;
     let title = &accepted["title_edit"]["title"];
+    assert_eq!(accepted["title_edit"]["seq"], accepted["seq"]);
     assert_eq!(title["text"], "First");
     assert_eq!(title["client"], "test");
     assert!(!title["time"].is_null());
@@ -798,7 +799,11 @@ async fn a_guarded_title_save_returns_the_edit_it_committed() {
 
     let reset = save(json!({"type":"meta.change","title":"","expect":{"title":title}})).await;
     assert_eq!(reset.status(), StatusCode::OK);
-    assert_eq!(value(reset).await["title_edit"], json!({"title":null}));
+    let reset = value(reset).await;
+    assert_eq!(
+        reset["title_edit"],
+        json!({"seq":reset["seq"], "title":null})
+    );
     app.sessions.shutdown().unwrap();
 }
 

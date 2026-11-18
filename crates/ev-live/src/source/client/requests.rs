@@ -34,7 +34,7 @@ pub(super) async fn run(
     inner: Arc<Inner>,
     session: SessionKey,
     command: Command,
-) -> Result<(), RequestError> {
+) -> Result<Option<command::TitleEdit>, RequestError> {
     let transport = transport_of(&inner, &session.machine).await?;
     let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
     let result = send(&transport, &session.id, command).await;
@@ -77,7 +77,12 @@ fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
 /// Sends `command`, moving its text and lists into the wire value: the
 /// transport borrows that value for delivery, and for a retry, so
 /// nothing is copied on the way.
-async fn send(transport: &Transport, session: &str, command: Command) -> Result<(), Error> {
+async fn send(
+    transport: &Transport,
+    session: &str,
+    command: Command,
+) -> Result<Option<command::TitleEdit>, Error> {
+    let guarded_title = command.guarded_title();
     match command {
         Command::Submit {
             text,
@@ -137,8 +142,14 @@ async fn send(transport: &Transport, session: &str, command: Command) -> Result<
             let meta = command::Meta {
                 title,
                 description,
-                expect: expect_title.map(|title| command::ExpectTitle { title: Some(title) }),
+                expect: expect_title,
             };
+            if guarded_title {
+                return transport
+                    .command(session, &Wire::Meta(meta))
+                    .await
+                    .map(|accepted| accepted.title_edit);
+            }
             transport.set_meta(session, &meta).await
         }
         Command::Goal(goal) => transport
@@ -164,6 +175,7 @@ async fn send(transport: &Transport, session: &str, command: Command) -> Result<
             transport.submit(session, &input).await
         }
     }
+    .map(|()| None)
 }
 
 /// The wire form of a goal change.

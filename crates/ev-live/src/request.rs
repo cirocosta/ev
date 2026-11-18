@@ -27,6 +27,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use ev_protocol::Reply;
+use ev_protocol::command::{ExpectTitle, TitleEdit};
 use rustc_hash::FxHashMap;
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -103,7 +104,7 @@ pub enum Command {
     SetMeta {
         title: Option<String>,
         description: Option<String>,
-        expect_title: Option<ev_protocol::Edited>,
+        expect_title: Option<ExpectTitle>,
     },
     /// Changes the session's goal; see [`GoalCommand`]. The goal shows in
     /// the snapshot's facts when the server's event arrives.
@@ -135,17 +136,29 @@ pub enum Command {
 }
 
 impl Command {
+    pub(crate) fn guarded_title(&self) -> bool {
+        matches!(
+            self,
+            Self::SetMeta {
+                title: Some(_),
+                expect_title: Some(_),
+                ..
+            }
+        )
+    }
+
     /// Whether a failure that can only arise after the request left
     /// (a cut connection, a body that could not be read, a proxy's
     /// answer) leaves the outcome open: the server may have acted.
     pub(crate) fn may_act_unseen(&self) -> bool {
-        matches!(
-            self,
-            Self::Planning { .. }
-                | Self::ImplementPlan { .. }
-                | Self::Goal(_)
-                | Self::Interrupt { .. }
-        )
+        self.guarded_title()
+            || matches!(
+                self,
+                Self::Planning { .. }
+                    | Self::ImplementPlan { .. }
+                    | Self::Goal(_)
+                    | Self::Interrupt { .. }
+            )
     }
 
     /// Whether the server's own `unavailable` also leaves it open. The
@@ -396,6 +409,8 @@ pub enum Outcome {
     /// The server accepted it. That is all `Accepted` says: what the
     /// command did shows in the events of the follow.
     Accepted,
+    /// A guarded title save was accepted and wrote this exact version.
+    TitleSaved(Arc<TitleEdit>),
     /// It failed, or was refused, with this error.
     Failed(RequestError),
 }
@@ -562,7 +577,7 @@ impl Requests {
     /// answers [`Fate::Unknown`].
     pub fn fate(&self, session: &SessionKey, id: RequestId) -> Fate<'_> {
         match self.outcome(session, id) {
-            Some(Outcome::Accepted) => Fate::Accepted,
+            Some(Outcome::Accepted | Outcome::TitleSaved(_)) => Fate::Accepted,
             Some(Outcome::Failed(error)) => Fate::Failed(error),
             None if self.evicted(session, id) => Fate::Unknown,
             // pending, or not published yet: both wait
@@ -581,7 +596,7 @@ pub(crate) enum Note {
     /// A command was queued: it waits.
     Queued(SessionKey, RequestId),
     /// A queued command was sent and the source accepted it.
-    Done(SessionKey, RequestId),
+    Done(SessionKey, RequestId, Outcome),
     /// The UI has acted on the outcome of a command.
     Acknowledged(SessionKey, RequestId),
     /// A command failed. `counted` says it had been queued, so it no
@@ -627,7 +642,7 @@ pub(crate) async fn publish(
 
 fn apply(state: &mut FxHashMap<SessionKey, SessionRequests>, note: Note) {
     let session = match &note {
-        Note::Queued(session, _) | Note::Done(session, _) | Note::Acknowledged(session, _) => {
+        Note::Queued(session, _) | Note::Done(session, _, _) | Note::Acknowledged(session, _) => {
             session
         }
         Note::Failed { session, .. } => session,
@@ -643,9 +658,9 @@ fn apply(state: &mut FxHashMap<SessionKey, SessionRequests>, note: Note) {
             entry.pending = pending(entry, 1);
             entry.record(id, Outcome::Pending, true);
         }
-        Note::Done(_, id) => {
+        Note::Done(_, id, outcome) => {
             entry.pending = pending(entry, -1);
-            entry.record(id, Outcome::Accepted, false);
+            entry.record(id, outcome, false);
         }
         Note::Failed {
             id, error, counted, ..
@@ -739,9 +754,21 @@ pub(crate) async fn worker(
         // the cancelled follow ends a request that may have left: for a
         // command that acts without being seen, that is not a refusal
         let open = command.may_act_unseen();
+        let send = async {
+            if command.guarded_title() {
+                source
+                    .request_with_title_receipt(session.clone(), command)
+                    .await
+            } else {
+                source
+                    .request(session.clone(), command)
+                    .await
+                    .map(|()| None)
+            }
+        };
         let outcome = tokio::select! {
             () = cancel.cancelled() => Err(if open { cut() } else { closed() }),
-            outcome = source.request(session.clone(), command) => outcome,
+            outcome = send => outcome,
         };
         if let Err(error) = &outcome {
             // the follow shows no input that the server does not hold; an
@@ -755,7 +782,12 @@ pub(crate) async fn worker(
             }
         }
         let note = match outcome {
-            Ok(()) => Note::Done(session.clone(), id),
+            Ok(title) => {
+                let outcome = title.map_or(Outcome::Accepted, |title| {
+                    Outcome::TitleSaved(Arc::new(title))
+                });
+                Note::Done(session.clone(), id, outcome)
+            }
             Err(error) => Note::Failed {
                 session: session.clone(),
                 id,

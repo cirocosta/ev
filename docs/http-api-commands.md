@@ -244,6 +244,7 @@ over a limit answers `400` with `session metadata is too long`.
 An accepted guarded title save includes `title_edit.title` with the exact
 custom title version written by that command, or `null` for a reset. Use
 that value as the precondition for a follow-up edit of the same title.
+The receipt's `title_edit.seq` identifies the title's journal record.
 
 ### `planning.set`
 
