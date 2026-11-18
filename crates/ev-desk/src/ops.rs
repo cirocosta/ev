@@ -736,6 +736,16 @@ impl Desk {
                 Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
                 Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
+                Mail::MdPreviewImage(serial, answer) => {
+                    if let Some(preview) = self
+                        .views
+                        .file_mut(serial)
+                        .and_then(|tab| tab.preview.as_mut())
+                        && preview.image_answer(answer)
+                    {
+                        ui.request_frame();
+                    }
+                }
                 Mail::TimelineLabels(hint) => {
                     self.labels_mail_remaining -= 1;
                     let _ = hint.dispatch();

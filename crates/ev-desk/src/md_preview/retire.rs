@@ -67,6 +67,7 @@ impl Retirement {
     }
 
     pub(crate) fn retire(&self, hub: &Hub, mut preview: Box<MdPreview>) {
+        preview.retire_images(None);
         if let Some(expanded) = &mut preview.expanded {
             expanded.close();
         }

@@ -75,6 +75,7 @@ impl Built {
         prepare: Arc<PreviewPrepare>,
         pool: &ev_ui::surface::Pool,
         width: f32,
+        image_source: Option<&super::images::Source>,
     ) -> Self {
         let doc = result.as_ref().map_or_else(
             |_| Arc::new(Document::default()),
@@ -97,6 +98,9 @@ impl Built {
         };
         let mut list = PreviewList::new(Arc::clone(&doc), base.feed.with_rows(doc.rows.clone()));
         list.syntax = code_syntax(&doc, base.syntax.as_deref());
+        if let Some(source) = image_source {
+            list.images = Arc::new(super::images::Assets::derive(&doc, source, &base.images));
+        }
         let mut surface = Surface::new(prepare, pool);
         surface.fill(list.clone(), [], width);
         let diagram_keys = Arc::new(DiagramKeys::new(&doc));
@@ -390,6 +394,7 @@ impl MdPreview {
             || asked.geometry != geometry
             || !Arc::ptr_eq(&built.base.doc.ids, &self.list.doc.ids)
             || !built.base.feed.same_reader_state(&self.list.feed)
+            || !Arc::ptr_eq(&built.base.images, &self.list.images)
         {
             answer.retire_taken(Some(built), hub, retirement);
             return;
@@ -398,6 +403,7 @@ impl MdPreview {
             retirement.expanded(hub, expanded);
         }
         let previous = Arc::clone(self.document());
+        self.retire_images(Some(&built.list.images));
         self.view
             .surface_mut()
             .adopt(&mut built.surface, &built.changes);
@@ -450,6 +456,7 @@ impl MdPreview {
         let (generation, ticket) = (self.generation, self.ticket);
         let snapshot = snapshot.clone();
         let base = self.list.clone();
+        let image_source = self.image_source.clone();
         let limits = self.limits.clone();
         let settings = settings.map(std::path::Path::to_path_buf);
         let (prepare, pool) = (Arc::clone(&self.prepare), Arc::clone(&self.pool));
@@ -480,6 +487,7 @@ impl MdPreview {
                     prepare,
                     &pool,
                     f32::from_bits(geometry.width),
+                    image_source.as_ref(),
                 );
                 #[cfg(feature = "probe")]
                 {

@@ -22,7 +22,7 @@
 //! chunk holds the draw, which shows the picture as soon as the renderer
 //! finds it ready.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -82,10 +82,29 @@ pub struct Pictures {
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
     dark: AtomicBool,
+    document_bytes: Arc<AtomicUsize>,
+    document_rows: Mutex<FxHashMap<ImageKey, SessionKey>>,
     /// The diagrams laid out so far, by the key of their source.
     layouts: Arc<Mutex<Layouts>>,
     /// A laid-out diagram in the colors of one theme (`true`: dark).
     themed: Mutex<FxHashMap<(ImageKey, bool), Arc<Themed>>>,
+}
+
+struct DocumentBytes {
+    bytes: Arc<[u8]>,
+    used: Arc<AtomicUsize>,
+}
+
+impl DocumentBytes {
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for DocumentBytes {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+    }
 }
 
 /// The diagrams laid out so far, by the key of their source.
@@ -112,6 +131,8 @@ impl Pictures {
             fetch: Mutex::new(fetch),
             rows: Mutex::new(FxHashMap::default()),
             dark: AtomicBool::new(true),
+            document_bytes: Arc::default(),
+            document_rows: Mutex::default(),
             layouts: Arc::default(),
             themed: Mutex::new(FxHashMap::default()),
         }
@@ -216,6 +237,50 @@ impl Pictures {
             let _ = source.set(raster);
             Ok(pixels)
         });
+    }
+
+    /// Queues decode after the asynchronous workspace read has returned.
+    pub(crate) fn document_raster(
+        &self,
+        key: ImageKey,
+        bytes: Arc<[u8]>,
+        preview: &SessionKey,
+    ) -> Result<(), &'static str> {
+        // decoded and texture budgets do not include the encoded data
+        // a reloadable loader holds.
+        const MAX_ENCODED: usize = 32 << 20;
+        let len = bytes.len();
+        let limits = decode::Limits::default();
+        if len > limits.max_bytes {
+            return Err("The image exceeds 8 MiB");
+        }
+        self.document_bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (len <= MAX_ENCODED - used).then_some(used + len)
+            })
+            .map_err(|_| "The preview image cache is full")?;
+        let encoded = DocumentBytes {
+            bytes,
+            used: Arc::clone(&self.document_bytes),
+        };
+        self.store.register(key, None, move |_| {
+            let raster = decode::decode(
+                encoded.bytes(),
+                &limits,
+                decode::Target::default(),
+                |_, _| {},
+            )?;
+            pixels_of(raster)
+        });
+        self.document_rows.lock().insert(key, preview.clone());
+        self.store.watch(key);
+        self.store.demand(key);
+        Ok(())
+    }
+
+    pub(crate) fn forget_document_raster(&self, key: ImageKey) {
+        self.store.remove(key);
+        self.document_rows.lock().remove(&key);
     }
 
     // previews cache the same source identity on their document worker.
@@ -390,10 +455,17 @@ impl Pictures {
             return Vec::new();
         }
         let mut rows = self.rows.lock();
-        let mut out: Vec<(SessionKey, u64)> = keys
-            .iter()
-            .flat_map(|key| rows.remove(key).unwrap_or_default())
-            .collect();
+        let document_rows = self.document_rows.lock();
+        let mut out = Vec::new();
+        for key in keys {
+            if let Some(preview) = document_rows.get(&key) {
+                // document rasters remain reloadable after a successful decode.
+                self.store.watch(key);
+                out.push((preview.clone(), key.0));
+            } else if let Some(watched) = rows.remove(&key) {
+                out.extend(watched);
+            }
+        }
         out.sort_unstable_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
         out.dedup();
         out

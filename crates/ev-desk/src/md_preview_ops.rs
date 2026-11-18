@@ -157,16 +157,24 @@ pub(crate) fn page(
         // belongs to that presented row, not its replacement at index
         && click.hit.present
         && preview.document().ids.get(click.hit.index) == Some(&click.hit.id)
-        && let Some(hit) = click.hit.hit.and_then(Hit::decode)
+        && let Some(hit) = click.hit.hit
     {
         let index = click.hit.index;
-        match hit {
-            Hit::Link(span) => out.link = preview.link_at(index, span as usize),
-            Hit::Source => preview.toggle_source(index),
-            Hit::Pan(right) => preview.pan(index, if right { PAN_STEP } else { -PAN_STEP }),
-            _ => {}
+        if hit == crate::md_preview::images::RETRY {
+            if preview.view.surface().hit_is_current(&click.hit)
+                && preview.retry_image(click.hit.id)
+            {
+                ui.request_frame();
+            }
+        } else if let Some(hit) = Hit::decode(hit) {
+            match hit {
+                Hit::Link(span) => out.link = preview.link_at(index, span as usize),
+                Hit::Source => preview.toggle_source(index),
+                Hit::Pan(right) => preview.pan(index, if right { PAN_STEP } else { -PAN_STEP }),
+                _ => {}
+            }
+            ui.request_frame();
         }
-        ui.request_frame();
     }
     out
 }
@@ -261,6 +269,7 @@ impl Desk {
             {
                 preview.gate = self.md_gate.clone();
             }
+            preview.set_image_source(&tab.session, &tab.identity.root, &tab.identity.path);
             tab.preview = Some(Box::new(preview));
         }
     }
