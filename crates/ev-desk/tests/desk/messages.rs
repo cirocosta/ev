@@ -410,33 +410,102 @@ fn code_copy_uses_the_whole_fence_and_stops_before_the_next_fence() {
     }
 }
 
-#[test]
-fn the_last_code_copy_in_an_input_batch_wins() {
+fn code_buttons(rig: &Rig) -> Vec<ev_draw::geom::Point> {
     use ev_draw::geom::Point;
-    use ev_host::{Event, Pointer, PointerKind};
-    let mut rig = Rig::with_journal(&journal(&[(
-        "copy this",
-        "```text\nfirst\n```\n```text\nsecond\n```",
-    )]));
+
     let geometry = rig.script.handler().geometry();
-    let mut buttons: Vec<_> = (0..geometry.len())
+    (0..geometry.len())
         .filter_map(|i| geometry.node(i))
         .filter(|node| node.role() == ev_ui::Role::Button && node.label() == "Copy code")
         .map(|node| {
             let rect = node.rect();
             Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
         })
-        .collect();
+        .collect()
+}
+
+fn queue_click(rig: &mut Rig, point: ev_draw::geom::Point) {
+    use ev_host::{Event, Pointer, PointerKind};
+
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+    }
+}
+
+#[test]
+fn the_last_code_copy_in_an_input_batch_wins() {
+    let mut rig = Rig::with_journal(&journal(&[(
+        "copy this",
+        "```text\nfirst\n```\n```text\nsecond\n```",
+    )]));
+    let mut buttons = code_buttons(&rig);
     assert_eq!(buttons.len(), 2);
     buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
-    for point in buttons.into_iter().rev() {
-        for kind in [PointerKind::Down, PointerKind::Up] {
-            rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
-        }
-    }
+    queue_click(&mut rig, buttons[1]);
+    queue_click(&mut rig, buttons[0]);
     rig.pump();
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("first"));
     assert_eq!(rig.pump(), 0, "the code controls leave the feed at rest");
+}
+
+#[test]
+fn code_copy_follows_input_order_across_split_feeds() {
+    let left = journal(&[("copy this", "```text\nleft\n```")]);
+    let right = journal(&[("copy this", "```text\nright\n```")]);
+    let (mut rig, _) = Rig::with_children(&left, "", &[("neighbor", &right)]);
+    let pane = rig.desk().panes().command();
+    let neighbor = ev_live::SessionKey::new("alpha", "neighbor");
+    rig.resize(2200.0, 700.0);
+    rig.desk().open_session_beside(pane, &neighbor);
+    rig.nudge();
+    rig.settle("both feeds are in view", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot().status == ev_live::Status::Live
+                && feed
+                    .view()
+                    .layout()
+                    .is_some_and(|layout| !layout.needs_frame)
+        })
+    });
+    let mut buttons = code_buttons(&rig);
+    assert_eq!(buttons.len(), 2);
+    buttons.sort_by(|a, b| a.x.total_cmp(&b.x));
+    queue_click(&mut rig, buttons[1]);
+    queue_click(&mut rig, buttons[0]);
+    rig.pump();
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("left"));
+}
+
+#[test]
+fn message_and_code_copy_follow_input_order() {
+    use ev_host::{Event, Pointer, PointerKind};
+
+    let answer = "An example:\n\n```text\nfirst\n```";
+    let mut rig = Rig::with_journal(&journal(&[("copy this", answer)]));
+    let user = text_rows(&mut rig, Role::User)[0].1;
+    let intro = text_rows(&mut rig, Role::Answer)[0].1;
+    for whole_last in [false, true] {
+        // Reset the hover to present this message's controls before queuing clicks.
+        hover_row(&mut rig, user);
+        hover_row(&mut rig, intro);
+        let whole = rig.center_of("Copy answer").expect("answer copy control");
+        let code = rig.center_of("Copy code").expect("code copy control");
+        let (buttons, expected) = if whole_last {
+            ([code, whole], answer)
+        } else {
+            ([whole, code], "first")
+        };
+        for point in buttons {
+            queue_click(&mut rig, point);
+        }
+        // Later motion over the whole-answer control is not another copy.
+        rig.send(Event::Pointer(Pointer::new(
+            PointerKind::Moved,
+            (whole.x, whole.y),
+        )));
+        rig.pump();
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+    }
 }
 
 #[test]

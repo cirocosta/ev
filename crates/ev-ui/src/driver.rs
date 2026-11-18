@@ -75,6 +75,10 @@ pub const FRAME_TIMER: u64 = u64::MAX;
 /// hidden, say): the oldest go first.
 const EVENT_LIMIT: usize = 4096;
 
+fn next_event_order(events: &[UiEvent]) -> usize {
+    events.last().map_or(0, |event| event.order + 1)
+}
+
 /// What the application implements.
 pub trait App {
     /// Declares this frame's chrome. [`Ui::window`] names the window.
@@ -647,10 +651,11 @@ impl<A: App, P: Presenter> Driver<A, P> {
 
     fn queue(&mut self, event: &Event, target: Option<Id>, consumed: bool) -> &mut UiEvent {
         let events = &mut self.core.events;
+        let order = next_event_order(events);
         if events.len() >= EVENT_LIMIT {
             events.remove(0);
         }
-        events.push(UiEvent::new(event.clone(), target, consumed));
+        events.push(UiEvent::new(event.clone(), order, target, consumed));
         events.last_mut().expect("queued event")
     }
 
@@ -720,6 +725,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
     fn input(&mut self, host: &mut dyn Host, event: &Event) {
         let started = Instant::now();
         let core = &mut self.core;
+        let order = next_event_order(&core.events);
         // whether this event asks for a frame: only then is its time the
         // start of an input-to-present measurement
         let mut wanted = false;
@@ -730,7 +736,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 let threshold = core.theme.drag_threshold;
                 let changed = core
                     .inter
-                    .pointer(&core.prev, &mut core.input, p, threshold);
+                    .pointer(&core.prev, &mut core.input, p, threshold, order);
                 let at = core.input.pointer;
                 let hit = at.and_then(|at| core.prev.hit(at));
                 let hover_changed = hover != core.inter.hover;
@@ -814,7 +820,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                         _ => None,
                     };
                 }
-                let routed = core.inter.key(&core.prev, &mut core.input, k);
+                let routed = core.inter.key(&core.prev, &mut core.input, k, order);
                 match routed {
                     Routed::Consumed { changed } => {
                         let focus = self.core.inter.focus;

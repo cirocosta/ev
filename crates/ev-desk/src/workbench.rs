@@ -10,6 +10,7 @@ use ev_ui::{Align, Anchor, EventCx, Id, PaintCx, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
 use crate::chrome::controls::{IconButton, icon_button};
+use crate::feed::copy::{FeedClipboard, FeedCopy};
 use crate::icons::Icon;
 use crate::pane_ops::{pane_node, pane_scope};
 use crate::panes::{MAX_WIDTH, MIN_WIDTH, PaneId, Resource};
@@ -299,6 +300,7 @@ impl Desk {
     }
 
     pub(crate) fn declare_panes(&mut self, ui: &mut Ui) {
+        let mut clipboard = FeedClipboard::default();
         ui.absolute_scope(SCOPE, |ui| {
             ui.scroll(VIEWPORT, &Style::row().grow(), |ui| {
                 let mut blank = 0.0;
@@ -337,10 +339,10 @@ impl Desk {
                             if let Some(resource) = selected.filter(|_| visible || focused) {
                                 ui.with_presentation_visible(visible, |ui| {
                                     if self.panes.command() == id {
-                                        self.resource_page(ui, resource, width);
+                                        self.resource_page(ui, resource, width, &mut clipboard);
                                     } else {
                                         ui.without_focus_requests(|ui| {
-                                            self.resource_page(ui, resource, width);
+                                            self.resource_page(ui, resource, width, &mut clipboard);
                                         });
                                     }
                                 });
@@ -353,6 +355,11 @@ impl Desk {
                 }
             });
         });
+        match clipboard.latest() {
+            Some(FeedCopy::Text(text)) => ui.clipboard_set(&text),
+            Some(FeedCopy::Shell { key, row }) => self.request_shell_copy(&key, row),
+            None => {}
+        }
         if self.workbench.overflow {
             ui.absolute_scope(SCOPE, |ui| {
                 ui.drag_handle(

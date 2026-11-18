@@ -10,15 +10,17 @@
 use ev_draw::geom::{Point, Rect};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Style, Ui};
 
-/// What the user did in the controls.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Outcome {
-    /// Copy was clicked.
-    pub copy: bool,
-}
-
 /// The id of the floating controls.
 const CONTROLS: &str = "message-controls";
+
+fn copy_id(head: u64) -> Id {
+    Id::new("copy").with(head)
+}
+
+/// Activation of the copy button for the message on screen.
+pub fn copy_order(ui: &Ui, head: u64) -> Option<usize> {
+    ui.last_click_order(Id::within(ui.scoped(Id::new(CONTROLS)), copy_id(head)))
+}
 
 /// Whether the pointer is on the controls of the frame on screen: the
 /// message stays hovered while the pointer moves from it to them.
@@ -40,7 +42,7 @@ const AIR: f32 = 8.0;
 /// where its gap above begins (or the feed's, while the message is
 /// scrolled under it) and `right` the window x of the column's right
 /// edge; `feed` is the node that clips them.
-pub fn controls(ui: &mut Ui, feed: Id, (right, top): (f32, f32), answer: bool) -> Outcome {
+pub fn controls(ui: &mut Ui, feed: Id, (right, top): (f32, f32), head: u64, answer: bool) {
     let t = ui.theme();
     let (raised, border, caption) = (t.raised, t.border, t.caption);
     let dim = ev_draw::text::TextStyle {
@@ -48,7 +50,7 @@ pub fn controls(ui: &mut Ui, feed: Id, (right, top): (f32, f32), answer: bool) -
         ..caption
     };
     let Some(area) = ui.rect(feed) else {
-        return Outcome::default();
+        return;
     };
     let room = area.x + area.w - right;
     let corner = if room >= WIDTH + 2.0 * AIR {
@@ -74,14 +76,13 @@ pub fn controls(ui: &mut Ui, feed: Id, (right, top): (f32, f32), answer: bool) -
         .fill(raised)
         .border(1.0, border)
         .align(Align::Center, Align::Center);
-    let mut out = Outcome::default();
     ui.floating_clipped(Id::new(CONTROLS), corner, feed, &style, |ui| {
         let button = Style::row()
             .padding(Edges::xy(4.0, 0.0))
             .radius(4.0)
             .align(Align::Center, Align::Center);
-        let copy = ui.clickable(
-            Id::new("copy"),
+        ui.clickable(
+            copy_id(head),
             Role::Button,
             if answer {
                 "Copy answer"
@@ -91,11 +92,9 @@ pub fn controls(ui: &mut Ui, feed: Id, (right, top): (f32, f32), answer: bool) -
             &button,
             |ui, _| ui.label(Id::new("l"), "Copy", &caption, false),
         );
-        out.copy = copy.clicked();
         // forks do not exist yet: the control is there and dim
         ui.container(Id::new("fork"), &button, |ui| {
             ui.label(Id::new("l"), "Fork", &dim, false);
         });
     });
-    out
 }

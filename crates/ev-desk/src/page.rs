@@ -32,7 +32,7 @@ use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, side, toolbar};
-use crate::feed::copy::row_text;
+use crate::feed::copy::{FeedClipboard, FeedCopy, row_text};
 use crate::icons::{FloatMarks, Icon, Mark};
 use crate::pane_ops::{pane_scope, resource_scope};
 use crate::panes::{PaneId, Resource};
@@ -518,7 +518,13 @@ impl Desk {
         self.view_menu_out(picked);
     }
 
-    pub(crate) fn resource_page(&mut self, ui: &mut Ui, resource: Resource, width: f32) {
+    pub(crate) fn resource_page(
+        &mut self,
+        ui: &mut Ui,
+        resource: Resource,
+        width: f32,
+        clipboard: &mut FeedClipboard,
+    ) {
         ui.absolute_scope(resource_scope(resource), |ui| {
             ui.control(
                 Id::new("resource-root"),
@@ -529,7 +535,7 @@ impl Desk {
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             self.find_bar(ui, index);
-                            self.feed_page(ui, index);
+                            self.feed_page(ui, index, clipboard);
                         }
                     }
                     Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
@@ -545,13 +551,12 @@ impl Desk {
 
     /// The active tab: the feed and the composer.
     #[allow(clippy::too_many_lines)] // one resource declaration
-    fn feed_page(&mut self, ui: &mut Ui, index: usize) {
+    fn feed_page(&mut self, ui: &mut Ui, index: usize, clipboard: &mut FeedClipboard) {
         let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
             return;
         };
-        let (mut click, mut jump, mut copy) = (None, false, None);
+        let (mut click, mut jump) = (None, false);
         let mut feed_node = None;
-        let mut shell_copy = None;
         let mut keys = FeedKeys::default();
         let command = self
             .tabs
@@ -598,6 +603,16 @@ impl Desk {
                 if keys.moved {
                     tab.data.reader_scrolled();
                 }
+                // a click belongs to the message that owned the control
+                // on screen, even if later input moved the pointer away
+                if let Some(head) = tab.data.hovered_message()
+                    && let Some(order) = message::copy_order(ui, head)
+                    && let Some(at) = tab.data.view().surface().row_index(head)
+                    && let Some((range, role)) = tab.data.message(at)
+                    && range.start == at
+                {
+                    clipboard.offer(order, FeedCopy::Text(tab.data.message_source(range, role)));
+                }
                 // the message under the pointer shows its controls
                 let over = response
                     .hover
@@ -612,33 +627,30 @@ impl Desk {
                 {
                     let (left, width) = crate::feed::paint::column(rect.w);
                     let at = (rect.x + left + width, rect.y.max(area.y));
-                    let out = message::controls(
+                    message::controls(
                         ui,
                         Id::new("feed"),
                         at,
+                        hovered.head,
                         hovered.role == ev_live::row::model::Role::Answer,
                     );
-                    if out.copy
-                        && let Some((range, role)) = tab.data.message(hovered.at)
-                    {
-                        copy = Some(tab.data.message_source(range, role));
-                    }
                 }
-                if keys.copy
+                if let Some(order) = keys.copy
                     && let Some(hover) = &response.hover
+                    && let Some(row) = tab.data.row(hover.index).filter(|row| row.id.0 == hover.id)
                 {
-                    let hovered = tab.data.row(hover.index).filter(|row| row.id.0 == hover.id);
                     // a shell call copies its whole transcript, which the
                     // data plane builds: the rows only hold a cut of it
-                    if hovered.as_ref().is_some_and(|row| {
-                        matches!(&*row.body, ev_live::RowBody::Tool(l) if &*l.name == "shell")
-                    }) {
-                        shell_copy = Some(hover.index);
+                    let copy = if matches!(&*row.body, ev_live::RowBody::Tool(l) if &*l.name == "shell") {
+                        FeedCopy::Shell { key: tab.key.clone(), row: row.id }
                     } else {
-                        copy = hovered.map(|row| row_text(&row.body));
-                    }
+                        FeedCopy::Text(row_text(&row.body))
+                    };
+                    clipboard.offer(order, copy);
                 }
-                tab.data.copy_code_controls(ui, &self.styles);
+                if let Some((order, text)) = tab.data.copy_code_controls(ui, &self.styles) {
+                    clipboard.offer(order, FeedCopy::Text(text));
+                }
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
@@ -647,12 +659,6 @@ impl Desk {
                     tab.data.find_area = Some(area);
                 }
             });
-        }
-        if let Some(text) = copy {
-            ui.clipboard_set(&text);
-        }
-        if let Some(row) = shell_copy {
-            self.copy_shell_at(index, row);
         }
         if jump && let Some(tab) = self.tabs.get_mut(index) {
             tab.data.jump_to_latest(ui);
@@ -1038,8 +1044,8 @@ fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) -> bo
 pub(crate) struct FeedKeys {
     /// A wheel step or a scrolling key.
     pub(crate) moved: bool,
-    /// Cmd-C.
-    pub(crate) copy: bool,
+    /// The order of the latest Cmd-C.
+    pub(crate) copy: Option<usize>,
     /// `/`: search, or edit the query.
     pub(crate) slash: bool,
     /// `n`.
@@ -1067,7 +1073,7 @@ fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
                     }
                     Key::Escape => keys.escape = true,
                     Key::Char { base: 'c', .. } if k.modifiers.contains(Modifiers::META) => {
-                        keys.copy = true;
+                        keys.copy = Some(e.order);
                     }
                     Key::Char { typed: '/', .. } if plain => keys.slash = true,
                     Key::Char { typed: 'n', .. } if plain => keys.next = true,

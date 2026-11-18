@@ -39,6 +39,8 @@ pub struct KeyPress {
 pub struct UiEvent {
     /// The host's event.
     pub event: Event,
+    /// Arrival order within the frame, also used by control activations.
+    pub order: usize,
     /// The node under the pointer, or holding focus for keys and text.
     pub target: Option<Id>,
     // only for pointer events: the primary press owner when routed, before Up
@@ -64,9 +66,10 @@ impl UiEvent {
         self.pointer_epoch
     }
 
-    pub(crate) fn new(event: Event, target: Option<Id>, consumed: bool) -> Self {
+    pub(crate) fn new(event: Event, order: usize, target: Option<Id>, consumed: bool) -> Self {
         Self {
             event,
+            order,
             target,
             pointer_press: None,
             pointer_epoch: 0,
