@@ -198,11 +198,8 @@ fn normalize(paragraph: &str, glyphs: &mut [ShapedGlyph]) {
             paragraph.len()
         );
         if !ok {
-            let mut at = at.min(paragraph.len().saturating_sub(1));
-            while !paragraph.is_char_boundary(at) {
-                at -= 1;
-            }
-            glyph.cluster = at as u32;
+            let at = at.min(paragraph.len().saturating_sub(1));
+            glyph.cluster = paragraph.floor_char_boundary(at) as u32;
         }
     }
 }

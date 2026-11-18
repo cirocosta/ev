@@ -331,10 +331,8 @@ fn a_release_build_moves_a_bad_cluster_to_its_character() {
     // and the offset past the end is the last character's
     let text = "a\u{e9}\u{6f22}";
     let s = shape_bad(text);
-    for g in s.glyphs() {
-        assert!(text.is_char_boundary(g.cluster as usize));
-        assert!((g.cluster as usize) < text.len());
-    }
+    let clusters: Vec<_> = s.glyphs().iter().map(|g| g.cluster).collect();
+    assert_eq!(clusters, [0, 1, 1, 3, 3, 3, 3]);
     // layout does not panic on it, nor on the out of range run index
     for width in [None, Some(6.0)] {
         let lines = wrap(&s, width);
