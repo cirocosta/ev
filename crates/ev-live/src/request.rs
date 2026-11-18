@@ -161,11 +161,10 @@ impl Command {
             )
     }
 
-    /// Whether the server's own `unavailable` also leaves it open. The
-    /// plan handoff answers so while it cannot tell whether it recorded
-    /// the input: "retry the exact input after storage settles".
+    /// Whether a server `unavailable` may leave a journal write pending
+    /// for recovery.
     pub(crate) fn unavailable_is_open(&self) -> bool {
-        matches!(self, Self::Planning { .. } | Self::ImplementPlan { .. })
+        self.guarded_title() || matches!(self, Self::Planning { .. } | Self::ImplementPlan { .. })
     }
 }
 

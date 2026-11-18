@@ -147,6 +147,26 @@ fn a_first_title_edit_carries_its_receipt_to_its_request() {
 }
 
 #[test]
+fn unavailable_can_hide_a_guarded_title_save() {
+    let (server, hub, key) = rig();
+    server.fault([Fault::Refuse(503, "unavailable")]);
+    let id = hub.request(
+        &key,
+        Command::SetMeta {
+            title: Some("New".into()),
+            description: None,
+            expect_title: Some(ExpectTitle { title: None }),
+        },
+    );
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("the result was uncertain");
+    };
+    assert!(error.is_uncertain(), "{error}");
+    assert_eq!(server.commands("s1").len(), 1);
+    hub.shutdown();
+}
+
+#[test]
 fn every_goal_change_is_its_own_command() {
     let (server, hub, key) = rig();
     let set = GoalCommand::set("ship it", 4);
