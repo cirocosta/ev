@@ -32,6 +32,7 @@ use ev_ui::{Align, Geometry, Id, Sizing, Style, Ui};
 use crate::app::Desk;
 use crate::document::{Answered, Host, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
+use crate::md_preview::adopt::FileRevision;
 use crate::panes::Resource;
 use crate::record::workbench::{FileReference, OpenFile};
 use crate::theme::role;
@@ -696,7 +697,7 @@ impl Desk {
             if tab.mode.shows_preview()
                 && let Some(preview) = tab.preview.as_mut()
             {
-                let revision = tab.host.editor().document().buffer().revision();
+                let revision = FileRevision::of(tab.host.editor());
                 let hub = self.wiring.hub();
                 geometry = preview.paint(cx, revision, hub, &self.md_retirement);
                 if geometry.is_some() {
@@ -718,7 +719,7 @@ impl Desk {
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
-        let revision = tab.host.editor().document().buffer().revision();
+        let revision = FileRevision::of(tab.host.editor());
         let geometry = tab.preview.as_mut().and_then(|preview| {
             preview.finalize_expansion(cx, revision, self.wiring.hub(), &self.md_retirement)
         });
@@ -734,8 +735,9 @@ impl Desk {
         let Some(preview) = tab.preview.as_mut() else {
             return;
         };
-        let buffer = tab.host.editor().document().buffer();
-        let (snapshot, revision) = (buffer.snapshot(), buffer.revision());
+        let editor = tab.host.editor();
+        let snapshot = editor.document().buffer().snapshot();
+        let revision = FileRevision::of(editor);
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         preview.sync(
             self.wiring.hub(),
