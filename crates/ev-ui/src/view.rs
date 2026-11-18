@@ -119,6 +119,8 @@ pub struct ViewResponse {
     pub click: Option<Click>,
     /// The arrival order and plain text of a selected-text copy request.
     pub selection_copy: Option<(usize, String)>,
+    /// Selectable text owns a live drag.
+    pub selection_dragging: bool,
 }
 
 /// A surface in a reserved node. See the module documentation.
@@ -138,6 +140,7 @@ pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
     /// Names a row for the layout dump.
     describe: Option<fn(&L::Row) -> String>,
     selection: Option<TextSelection<L>>,
+    selection_pointer: Option<Point>,
 }
 
 /// The inline budget for a frame: at most `max`, and at most what is left
@@ -163,6 +166,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             last: None,
             describe: None,
             selection: None,
+            selection_pointer: None,
         }
     }
 
@@ -290,6 +294,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         {
             selection.tracking = false;
         }
+        self.selection_pointer = response
+            .drag()
+            .filter(|drag| !drag.ended && self.selection.as_ref().is_some_and(|s| s.tracking))
+            .and(ui.input().pointer);
+        if self.selection_pointer.is_some() {
+            self.surface.hold_tail();
+        }
         self.pointer = if response.hovered() {
             ui.input().pointer
         } else {
@@ -324,6 +335,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             hover: self.hover.clone(),
             click,
             selection_copy,
+            selection_dragging: self.selection_pointer.is_some(),
         }
     }
 
@@ -406,8 +418,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             return;
         };
         let clip = rect.intersect(cx.clip(self.full).unwrap_or_default());
+        let mut edge = None;
         if let Some(selection) = &mut self.selection {
             selection.clip = clip;
+            edge = selection.scroll_edge(&mut self.surface, self.selection_pointer, cx.now());
         }
         if clip.is_empty() {
             self.hover = None;
@@ -421,6 +435,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
         self.surface.paint_clipped(cx.frame(), clip);
         if let Some(selection) = &mut self.selection {
+            if let Some((point, more)) = edge {
+                selection.update_edge(&self.surface, point);
+                if more {
+                    cx.request_frame();
+                }
+            }
             selection.paint(&self.surface, cx.frame());
         }
         if let Some(trace) = cx.trace() {

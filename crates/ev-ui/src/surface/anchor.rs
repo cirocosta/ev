@@ -76,6 +76,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.set_scroll(scroll + f64::from(dy));
     }
 
+    /// Holds the reader's position at the tail while they select text.
+    pub(crate) fn hold_tail(&mut self) {
+        if self.anchor == Anchor::Tail {
+            self.set_external_offset(self.resolve_scroll());
+        }
+    }
+
     /// Sets how much of the viewport's top a floating bar covers (a find
     /// bar over a feed): [`Surface::reveal`] shows a row below it. Zero
     /// for none.
