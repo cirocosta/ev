@@ -82,6 +82,9 @@ pub struct ShownRow<'a> {
     pub rect: ev_draw::geom::Rect,
     /// `None` for a row that was a placeholder.
     pub chunk: Option<&'a Chunk>,
+    /// The prepared revision that the layout showed.
+    #[cfg(feature = "native-measure")]
+    pub prepared_revision: Option<u32>,
 }
 
 /// A row as the surface sees it. Cheap to clone: the application's row

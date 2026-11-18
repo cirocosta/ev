@@ -188,6 +188,17 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
 /// `showcase`: the window on the firehose, or its scripted run.
 #[cfg(target_os = "macos")]
 fn showcase_command(args: &cli::Showcase) -> u8 {
+    #[cfg(feature = "native-measure")]
+    if let Ok(capture) = std::env::var("EV_DESK_SELECTION_MEASURE") {
+        return match capture.as_str() {
+            "on" => crate::selection_run::run(args, true),
+            "off" => crate::selection_run::run(args, false),
+            _ => {
+                eprintln!("EV_DESK_SELECTION_MEASURE expects on or off");
+                2
+            }
+        };
+    }
     if args.auto {
         return crate::auto::run(args);
     }
