@@ -445,9 +445,10 @@ measurement. Set `EV_DESK_SELECTION_MEASURE_STAY=1` to leave the window open
 after the report for a visual check.
 
 The trace also shows time spent acquiring a drawable, creating the command
-buffer, encoding, and calling commit. Atlas lock wait is part of atlas time.
-For a resize transaction, the wait for scheduling is measured separately.
-Commit entry to reported display includes GPU execution and display scheduling.
+buffer, encoding commands, and calling commit. Waiting for the atlas batch
+lock is part of atlas time. For a resize transaction, the wait for scheduling
+is measured separately. Commit entry to reported display includes GPU
+execution and display scheduling.
 
 ## Measuring layout
 
