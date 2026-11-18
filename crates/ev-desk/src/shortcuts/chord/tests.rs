@@ -133,6 +133,7 @@ fn mods(cmd: bool, shift: bool) -> Modifiers {
 
 #[test]
 fn candidates_cover_layouts_and_shift_folding() {
+    let candidates = |event: KeyEvent| event.candidates().into_iter().flatten().collect::<Vec<_>>();
     // a Cyrillic layout: Cmd-K types 'к' but the key is physical K.
     let cyrillic = KeyEvent {
         modifiers: mods(true, false),
@@ -140,16 +141,18 @@ fn candidates_cover_layouts_and_shift_folding() {
         physical: Physical::from_code("KeyK"),
         ..KeyEvent::default()
     };
-    let chords = cyrillic.candidates();
-    assert_eq!(chords[0], Chord::char(mods(true, false), 'к'));
-    assert!(chords.contains(&parse("cmd-k")));
+    assert_eq!(
+        candidates(cyrillic),
+        [Chord::char(mods(true, false), 'к'), parse("cmd-k")]
+    );
     // upper case from caps lock still finds the lowercase binding.
     let caps = KeyEvent {
         modifiers: mods(true, false),
         character: Some('K'),
+        physical: Physical::from_code("KeyK"),
         ..KeyEvent::default()
     };
-    assert_eq!(caps.candidates(), [parse("cmd-k")]);
+    assert_eq!(candidates(caps), [parse("cmd-k")]);
     // Cmd-Shift-] types '}' on a US layout.
     let brace = KeyEvent {
         modifiers: mods(true, true),
@@ -157,22 +160,21 @@ fn candidates_cover_layouts_and_shift_folding() {
         physical: Physical::from_code("BracketRight"),
         ..KeyEvent::default()
     };
-    let chords = brace.candidates();
-    assert!(chords.contains(&parse("cmd-shift-}")));
-    assert!(chords.contains(&parse("cmd-shift-]")));
-    assert!(chords.contains(&parse("cmd-}")));
-    assert!(!chords.contains(&parse("cmd-]")));
+    let symbols = [parse("cmd-shift-}"), parse("cmd-shift-]"), parse("cmd-}")];
+    assert_eq!(candidates(brace), symbols);
+    let named = KeyEvent {
+        named: Some(Named::Enter),
+        ..brace
+    };
+    assert_eq!(
+        candidates(named),
+        [parse("cmd-shift-enter"), symbols[0], symbols[1], symbols[2]]
+    );
     // shift stays for letters: Cmd-Shift-K is not Cmd-K.
     let shifted = KeyEvent {
         modifiers: mods(true, true),
         character: Some('K'),
         ..KeyEvent::default()
     };
-    assert_eq!(shifted.candidates(), [parse("cmd-shift-k")]);
-    let enter = KeyEvent {
-        modifiers: mods(true, false),
-        named: Some(Named::Enter),
-        ..KeyEvent::default()
-    };
-    assert_eq!(enter.candidates(), [parse("cmd-enter")]);
+    assert_eq!(candidates(shifted), [parse("cmd-shift-k")]);
 }
