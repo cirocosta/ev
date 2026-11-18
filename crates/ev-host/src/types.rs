@@ -196,6 +196,8 @@ pub enum Cursor {
     Arrow,
     /// Text insertion.
     IBeam,
+    /// Drawing or selecting a point.
+    Crosshair,
     /// A link.
     PointingHand,
     /// Resize left and right.

@@ -851,9 +851,9 @@ impl Composer {
                 self.set_box("/");
                 None
             }
-            Pick::Run(Slashed::Rename) => {
+            Pick::Run(command @ (Slashed::Rename | Slashed::Draw)) => {
                 self.clear_box();
-                Some((Slashed::Rename, None))
+                Some((command, None))
             }
             Pick::Run(command) => Some((command, None)),
             Pick::With(Slashed::Model, model) => {
@@ -1677,8 +1677,8 @@ pub fn show(
                 let mut field = std::mem::take(&mut composer.field);
                 let response =
                     ui.text_field_with_key(id, &mut field, placeholder, &style, at, |field| {
-                        // A full Rename can arrive before its chips are ever shown.
-                        if !slash_on && slash::rename_title(field.text()).is_none() {
+                        // An editor command can arrive before its chips are shown.
+                        if !slash_on && !slash::opens_editor(field.text()) {
                             return false;
                         }
                         picked = true;
@@ -1711,7 +1711,7 @@ pub fn show(
                 && !picked
                 && has_text
                 && (send || asked.queue)
-                && slash::rename_title(composer.field.text()).is_none()
+                && !slash::opens_editor(composer.field.text())
             {
                 out.submitted = Some(!send);
             }
@@ -1727,8 +1727,12 @@ pub fn show(
             if field.changed {
                 composer.refresh_slash(view.stand);
             }
-            if !slash_on && !composer.eaten {
-                out.escape = field.escaped;
+            if field.escaped && !composer.eaten {
+                if matches!(out.command, Some((Slashed::Draw, _))) {
+                    out.command = None;
+                } else if !slash_on && !picked {
+                    out.escape = true;
+                }
             }
             out.edit = asked.edit;
             if let Some(detail) = composer

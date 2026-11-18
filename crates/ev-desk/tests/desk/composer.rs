@@ -1106,19 +1106,6 @@ fn enter_without_text_sends_nothing_and_a_draft_can_be_sent() {
     assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "by button"));
 }
 
-#[test]
-fn draw_says_the_canvas_is_not_built_and_sends_nothing() {
-    let (mut rig, bus) = Rig::with_bus(&calm_session());
-    rig.cmd('l', code::L);
-    rig.type_text("/draw");
-    rig.enter(false);
-    rig.settle("the notice shows", |desk| {
-        desk.feed()
-            .is_some_and(|feed| feed.composer.notice() == Some("Drawing a canvas is not built yet"))
-    });
-    assert_eq!(bus.sent(), []);
-}
-
 /// The left edge of the node with this label, from the frame on screen.
 fn left_of(rig: &Rig, label: &str) -> Option<f32> {
     let geometry = rig.script.handler().geometry();

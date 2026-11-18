@@ -162,6 +162,11 @@ impl Attachments {
         self.saved_revision
     }
 
+    pub(crate) fn ready_drawing(&mut self, attachment: Attachment) {
+        let name = attachment.name.clone();
+        self.stage(&name, State::Ready(attachment), false);
+    }
+
     /// Adds a chip in `state` with no work behind it: a pose of the
     /// showcase, and a steady state for the allocation test.
     pub fn stage(&mut self, name: &str, state: State, icon: bool) -> u64 {

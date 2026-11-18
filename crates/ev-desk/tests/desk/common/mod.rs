@@ -549,7 +549,7 @@ pub struct Fixture {
     /// `Bus::answer_read` or `Bus::answer_save`.
     pub files: Files,
     /// The images the source took: name, content type, length.
-    pub uploaded: Arc<std::sync::Mutex<Vec<(String, String, usize)>>>,
+    pub uploaded: Arc<std::sync::Mutex<Vec<(SessionKey, ev_live::Image)>>>,
     /// How many uploads reached the source, held ones included.
     pub upload_entered: Arc<std::sync::atomic::AtomicUsize>,
     /// While set, an upload has sent half of its bytes and waits.
@@ -690,7 +690,7 @@ impl ev_live::Source for Fixture {
     /// `blob-N`.
     fn upload(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         image: ev_live::Image,
         progress: Arc<dyn Fn(usize) + Send + Sync>,
     ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, ev_live::UploadError>> {
@@ -716,15 +716,16 @@ impl ev_live::Source for Fixture {
             }
             progress(image.bytes.len());
             let mut kept = uploaded.lock().expect("uploaded");
-            kept.push((image.name.clone(), image.mime.clone(), image.bytes.len()));
-            Ok(ev_protocol::Attachment {
-                reference: format!("blob-{}", kept.len()),
+            let attachment = ev_protocol::Attachment {
+                reference: format!("blob-{}", kept.len() + 1),
                 name: String::new(),
-                mime: image.mime,
+                mime: image.mime.clone(),
                 size: image.bytes.len() as u64,
                 width: 0,
                 height: 0,
-            })
+            };
+            kept.push((session, image));
+            Ok(attachment)
         })
     }
 
@@ -955,7 +956,7 @@ pub struct Bus {
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
     pub files: Files,
-    pub uploaded: Arc<std::sync::Mutex<Vec<(String, String, usize)>>>,
+    pub uploaded: Arc<std::sync::Mutex<Vec<(SessionKey, ev_live::Image)>>>,
     pub upload_entered: Arc<std::sync::atomic::AtomicUsize>,
     pub upload_hold: Arc<std::sync::atomic::AtomicBool>,
     pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
@@ -1015,7 +1016,16 @@ impl Bus {
 
     /// The images the source took, in order: name, content type, length.
     pub fn uploads(&self) -> Vec<(String, String, usize)> {
-        self.uploaded.lock().expect("uploaded").clone()
+        self.uploaded
+            .lock()
+            .expect("uploaded")
+            .iter()
+            .map(|(_, image)| (image.name.clone(), image.mime.clone(), image.bytes.len()))
+            .collect()
+    }
+
+    pub fn last_upload(&self) -> Option<(SessionKey, ev_live::Image)> {
+        self.uploaded.lock().expect("uploaded").last().cloned()
     }
 
     /// Makes uploads wait (`true`) after half their bytes, or finish.

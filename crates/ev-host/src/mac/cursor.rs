@@ -19,6 +19,7 @@ pub(super) fn ns_cursor(cursor: Cursor) -> Retained<NSCursor> {
     match cursor {
         Cursor::Arrow | Cursor::Hidden => NSCursor::arrowCursor(),
         Cursor::IBeam => NSCursor::IBeamCursor(),
+        Cursor::Crosshair => NSCursor::crosshairCursor(),
         Cursor::PointingHand => NSCursor::pointingHandCursor(),
         Cursor::ResizeHorizontal => NSCursor::resizeLeftRightCursor(),
         Cursor::ResizeVertical => NSCursor::resizeUpDownCursor(),
