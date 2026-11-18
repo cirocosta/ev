@@ -184,6 +184,8 @@ fn inline_in(
         };
     }
     let placed = c.put_runs((text, &runs), at, Some(wrap), Some(align));
+    c.cx.builder
+        .select_last_text(u32::try_from(range.start).unwrap_or(u32::MAX));
     let mut rects = Vec::new();
     for (index, span) in block.spans.iter().enumerate() {
         if span.style.has(SpanStyle::CODE) {
@@ -360,7 +362,6 @@ pub fn estimate(
     row: &FeedRow,
     b: &TextBlock,
     width: f32,
-    document: bool,
 ) -> f32 {
     let user = b.role == Role::User;
     let w = (if user {
@@ -394,7 +395,7 @@ pub fn estimate(
         }
         BlockKind::Code { first_line, .. } => {
             let lines = lines_guess(&b.text, w - CODE_PAD_X, 7.2);
-            let copy = if !document && code_head(row.body()) {
+            let copy = if code_head(row.body()) {
                 height::CONTROL
             } else {
                 0.0
@@ -451,6 +452,79 @@ fn shown_end(row: &FeedRow, b: &TextBlock) -> usize {
         },
         _ => b.text.len(),
     }
+}
+
+/// The same logical text and byte coordinates used by the selectable painter.
+pub(crate) fn append_selected(
+    row: &FeedRow,
+    previous: Option<&FeedRow>,
+    bytes: Range<u32>,
+    out: &mut String,
+) -> bool {
+    if let Some(previous) = previous {
+        // a process preview can end in the middle of a line
+        let joined_output = matches!((previous.body(), row.body()),
+            (RowBody::Output(a), RowBody::Output(b))
+                if a.range.end == b.range.start && std::sync::Arc::ptr_eq(&a.source, &b.source));
+        if !joined_output {
+            out.push('\n');
+        }
+    }
+    let text = match row.body() {
+        RowBody::Output(chunk)
+            if !matches!(
+                chunk.kind,
+                ev_live::row::OutputKind::Omitted | ev_live::row::OutputKind::Truncated
+            ) =>
+        {
+            chunk.text()
+        }
+        RowBody::Text(block) => match &block.kind {
+            BlockKind::Paragraph => {
+                let text = &block.text[..shown_end(row, block)];
+                if block.role == Role::User
+                    && let Some(ticks) = Ticks::new(text)
+                {
+                    return append_slice(&ticks.text, bytes, out);
+                }
+                text
+            }
+            BlockKind::Heading(_) | BlockKind::ListItem { .. } | BlockKind::Quote { .. } => {
+                &block.text
+            }
+            BlockKind::Code { lang, first_line }
+                if !visual::is_svg(lang) || *first_line > 1 || row.next() == Next::CodeMore =>
+            {
+                block.text.trim_end_matches('\n')
+            }
+            BlockKind::TableRow { cells, .. } => {
+                let mut first = true;
+                for cell in cells.iter() {
+                    let range = bytes.start.max(cell.start)..bytes.end.min(cell.end);
+                    if !range.is_empty() {
+                        if !first {
+                            out.push('\t');
+                        }
+                        append_slice(&block.text, range, out);
+                        first = false;
+                    }
+                }
+                return true;
+            }
+            _ => return false,
+        },
+        _ => return false,
+    };
+    append_slice(text, bytes, out)
+}
+
+fn append_slice(text: &str, bytes: Range<u32>, out: &mut String) -> bool {
+    let range = bytes.start as usize..(bytes.end as usize).min(text.len());
+    let Some(selected) = text.get(range) else {
+        return false;
+    };
+    out.push_str(selected);
+    true
 }
 
 /// The words of the control a row of a cut message carries, if it does:
@@ -669,7 +743,7 @@ fn code(
     let last = c.row.next() != Next::CodeMore;
     let tinted = !body.bubble;
     let top_margin = 0.0;
-    let copy = !c.document && code_head(c.row.body());
+    let copy = code_head(c.row.body());
     if copy {
         c.cx.builder.hit(
             Rect::new(
@@ -702,6 +776,7 @@ fn code(
         }
     }
     let placed = c.put_runs((text, &runs), origin, Some(body.w - CODE_PAD_X), None);
+    c.cx.builder.select_last_text(0);
     let h = placed.height;
     let bottom_pad = if last { CODE_PAD_Y } else { 0.0 };
     let box_h = header + h + bottom_pad;

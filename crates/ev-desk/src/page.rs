@@ -539,7 +539,9 @@ impl Desk {
                         }
                     }
                     Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
-                        Some(crate::views::Body::File(_)) => self.file_page(ui, serial, width),
+                        Some(crate::views::Body::File(_)) => {
+                            self.file_page(ui, serial, width, clipboard)
+                        }
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
                         Some(_) => self.view_page(ui, serial),
                         None => {}
@@ -570,6 +572,9 @@ impl Desk {
                     ui.focus(Id::new("feed"));
                 }
                 let response = tab.data.view().declare(ui);
+                if let Some((order, text)) = response.selection_copy {
+                    clipboard.offer(order, FeedCopy::Text(text));
+                }
                 feed_node = Some(response.response.id());
                 // a shell reference under the pointer shows its call's card
                 let cited = response
@@ -1072,7 +1077,9 @@ fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
                         keys.moved = true;
                     }
                     Key::Escape => keys.escape = true,
-                    Key::Char { base: 'c', .. } if k.modifiers.contains(Modifiers::META) => {
+                    Key::Char { base: 'c', .. }
+                        if k.modifiers.contains(Modifiers::META) && !e.consumed() =>
+                    {
                         keys.copy = Some(e.order);
                     }
                     Key::Char { typed: '/', .. } if plain => keys.slash = true,

@@ -117,15 +117,22 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
         thousands(chunk.remaining, &mut count);
         let line = format!("\u{2026} {count} more characters not shown");
         c.put(&line, style, origin, Some(room))
+    } else if chunk.text().is_empty() {
+        0.0
     } else {
         let text = chunk.text();
-        match c.row.found() {
-            Some(found) => {
-                let runs = super::mark(vec![crate::text::run(text, style)], 0, found);
-                c.put_runs((text, &runs), origin, Some(room), None).height
-            }
-            None => c.put(text, style, origin, Some(room)),
-        }
+        let run = crate::text::run(text, style);
+        let runs = c.row.found().map(|found| super::mark(vec![run], 0, found));
+        let height = c
+            .put_runs(
+                (text, runs.as_deref().unwrap_or(&[run])),
+                origin,
+                Some(room),
+                None,
+            )
+            .height;
+        c.cx.builder.select_last_text(0);
+        height
     };
     let mut height = text_h;
     if let Some(text) = footer {

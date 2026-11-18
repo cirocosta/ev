@@ -29,17 +29,16 @@
 
 use std::sync::Arc;
 
-use ev_draw::geom::{Point, Rect};
+use ev_draw::color::Paint;
 use ev_live::row::model::Role;
 use ev_live::{Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
-use ev_ui::surface::{Anchor, Change, Surface, SurfaceHit};
-use ev_ui::{Align, Context, FrameRequest, Id, Sizing, Style, SurfaceView, Ui};
+use ev_ui::surface::{Anchor, Change, Surface};
+use ev_ui::{Context, FrameRequest, Id, SurfaceView, Ui};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::model::{FeedList, Folds, Waits, convert, one};
 use super::{copy, paint::FeedPrepare};
 use crate::chrome::composer::Composer;
-use crate::chrome::controls::{self, Button, Kind};
 use crate::chrome::snapshot_dot;
 use crate::pictures::Pictures;
 use crate::theme::Styles;
@@ -69,27 +68,6 @@ pub struct Restore {
     pub compact: bool,
     /// The images that were above the box.
     pub attachments: Vec<crate::record::workbench::SavedChip>,
-}
-
-struct CodeHeader {
-    id: u64,
-    index: usize,
-    local: Rect,
-    declared: Option<Rect>,
-}
-
-impl CodeHeader {
-    /// The header's float rectangle relative to the feed, when fully visible.
-    fn position(&self, row: Rect, area: Rect) -> Option<Rect> {
-        let x = row.x - area.x + self.local.x;
-        let y = row.y - area.y + self.local.y;
-        (x >= 0.0
-            && y >= 0.0
-            && x + self.local.w <= area.w
-            && y + self.local.h <= area.h
-            && row.h >= self.local.y + self.local.h)
-            .then_some(Rect::new(x, y, self.local.w, self.local.h))
-    }
 }
 
 /// One session open in a tab.
@@ -147,7 +125,7 @@ pub struct FeedTab {
     /// The end of the feed is below the view.
     end_below: bool,
     /// The code headers whose chunks the visible surface presented.
-    code_headers: Vec<CodeHeader>,
+    code_headers: copy::CodeHeaders,
     /// The reader sent a message and has not scrolled away since: the
     /// surface stays on its `Tail` anchor.
     following: bool,
@@ -253,6 +231,10 @@ impl FeedTab {
             }],
         );
         let mut view = SurfaceView::new(Id::new("feed"), surface);
+        view.enable_selection(
+            Paint::indexed(ev_edit::palette::slot::SELECTION),
+            crate::feed::paint::text::append_selected,
+        );
         view.set_describe(describe);
         let mut tab = Self {
             key: key.clone(),
@@ -283,7 +265,7 @@ impl FeedTab {
             place_reads: 0,
             reveal: None,
             end_below: false,
-            code_headers: Vec::new(),
+            code_headers: copy::CodeHeaders::default(),
             following: false,
             hovered: None,
             search: None,
@@ -671,43 +653,8 @@ impl FeedTab {
             }
         }
         // answers that were laid out may be taller than their preview
-        let headers_changed = self.track_code_headers();
+        let headers_changed = self.code_headers.track(self.view.surface());
         self.judge_answers(view.w) || changed || headers_changed
-    }
-
-    fn track_code_headers(&mut self) -> bool {
-        let surface = self.view.surface();
-        let area = surface.shown_viewport();
-        let visible = surface.shown_rows().filter_map(|shown| {
-            let header = CodeHeader {
-                id: shown.id,
-                index: shown.index,
-                local: shown.chunk?.hit_rect(copy::CODE_HEADER)?,
-                declared: None,
-            };
-            let position = header.position(shown.rect, area);
-            Some((header, position))
-        });
-        let mut count = 0;
-        let mut changed = false;
-        for (mut header, position) in visible {
-            if let Some(previous) = self.code_headers.get_mut(count) {
-                changed |= previous.id != header.id
-                    || previous.local != header.local
-                    || previous.declared != position;
-                if previous.id == header.id {
-                    header.declared = previous.declared;
-                }
-                *previous = header;
-            } else {
-                self.code_headers.push(header);
-                changed = true;
-            }
-            count += 1;
-        }
-        changed |= self.code_headers.len() != count;
-        self.code_headers.truncate(count);
-        changed
     }
 
     /// Declares code headers and returns the latest block copy request.
@@ -716,59 +663,17 @@ impl FeedTab {
         ui: &mut Ui,
         styles: &Styles,
     ) -> Option<(usize, String)> {
-        let feed = Id::new("feed");
-        let area = ui.rect(feed)?;
-        let surface = self.view.surface();
         let rows = self.list.rows();
-        let mut copy_at: Option<(usize, usize)> = None;
-        for header in &mut self.code_headers {
-            let id = header.id;
-            header.declared = None;
-            if surface.row_content_top(id).is_none() {
-                continue;
-            }
-            let Some((at, row_rect)) = surface.row_index(id).zip(surface.row_rect(id)) else {
-                continue;
-            };
-            if !rows
-                .get(at)
-                .is_some_and(|row| row.id.0 == id && copy::code_head(&row.body))
-            {
-                continue;
-            }
-            let Some(rect) = header.position(row_rect, area) else {
-                continue;
-            };
-            header.declared = Some(rect);
-            let anchor = ev_ui::Anchor::Inside {
-                id: feed,
-                x: Align::Start,
-                y: Align::Start,
-                offset: Point::new(rect.x, rect.y),
-            };
-            let style = Style::row().size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h));
-            ui.floating_control(Id::new("code-copy").with(id), anchor, feed, &style, |ui| {
-                let button = Button {
-                    truncate: true,
-                    ..Button::new(Kind::Ghost, "Copy code")
-                };
-                let control = Id::new("copy");
-                if controls::button(ui, styles, None, control, button)
-                    && let Some(order) = ui.last_click_order(ui.scoped(control))
-                    && copy_at.is_none_or(|(last, _)| order > last)
-                    && surface.hit_is_current(&SurfaceHit {
-                        index: header.index,
-                        id,
-                        present: true,
-                        hit: Some(copy::CODE_HEADER),
-                        local: Point::default(),
-                    })
-                {
-                    copy_at = Some((order, at));
-                }
-            });
-        }
-        let (order, at) = copy_at?;
+        let (order, at) = self.code_headers.declare(
+            ui,
+            styles,
+            self.view.surface(),
+            Id::new("feed"),
+            |at, id| {
+                rows.get(at)
+                    .is_some_and(|row| row.id.0 == id && copy::code_head(&row.body))
+            },
+        )?;
         Some((order, copy::code_text(rows, at)?))
     }
 

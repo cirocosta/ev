@@ -1,8 +1,14 @@
 //! The text of a row, for copying. Cmd-C with the feed focused copies the
 //! hovered row's text; selecting text across rows is a later task.
 
+use ev_draw::geom::{Point, Rect};
 use ev_live::row::model::BlockKind;
 use ev_live::{Row, RowBody, RowId, SessionKey, Tree};
+use ev_ui::surface::{Prepare, RowList, Surface, SurfaceHit};
+use ev_ui::{Align, Id, Sizing, Style, Ui};
+
+use crate::chrome::controls::{self, Button, Kind};
+use crate::theme::Styles;
 
 pub(crate) enum FeedCopy {
     Text(String),
@@ -25,18 +31,139 @@ impl FeedClipboard {
     }
 }
 
+struct CodeHeader {
+    id: u64,
+    index: usize,
+    local: Rect,
+    declared: Option<Rect>,
+}
+
+impl CodeHeader {
+    /// The header's float rectangle relative to the surface, when fully visible.
+    fn position(&self, row: Rect, area: Rect) -> Option<Rect> {
+        let x = row.x - area.x + self.local.x;
+        let y = row.y - area.y + self.local.y;
+        (x >= 0.0
+            && y >= 0.0
+            && x + self.local.w <= area.w
+            && y + self.local.h <= area.h
+            && row.h >= self.local.y + self.local.h)
+            .then_some(Rect::new(x, y, self.local.w, self.local.h))
+    }
+}
+
+/// Tracks header positions from the chunks that actually painted.
+#[derive(Default)]
+pub(crate) struct CodeHeaders(Vec<CodeHeader>);
+
+impl CodeHeaders {
+    pub(crate) fn track<L: RowList, P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &Surface<L, P>,
+    ) -> bool {
+        let area = surface.shown_viewport();
+        let visible = surface.shown_rows().filter_map(|shown| {
+            let header = CodeHeader {
+                id: shown.id,
+                index: shown.index,
+                local: shown.chunk?.hit_rect(CODE_HEADER)?,
+                declared: None,
+            };
+            let position = header.position(shown.rect, area);
+            Some((header, position))
+        });
+        let mut count = 0;
+        let mut changed = false;
+        for (mut header, position) in visible {
+            if let Some(previous) = self.0.get_mut(count) {
+                changed |= previous.id != header.id
+                    || previous.local != header.local
+                    || previous.declared != position;
+                if previous.id == header.id {
+                    header.declared = previous.declared;
+                }
+                *previous = header;
+            } else {
+                self.0.push(header);
+                changed = true;
+            }
+            count += 1;
+        }
+        changed |= self.0.len() != count;
+        self.0.truncate(count);
+        changed
+    }
+
+    pub(crate) fn declare<L: RowList, P: Prepare<Row = L::Row>>(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        surface: &Surface<L, P>,
+        feed: Id,
+        is_code: impl Fn(usize, u64) -> bool,
+    ) -> Option<(usize, usize)> {
+        let area = ui.rect(feed)?;
+        let mut copy_at: Option<(usize, usize)> = None;
+        for header in &mut self.0 {
+            let id = header.id;
+            header.declared = None;
+            if surface.row_content_top(id).is_none() {
+                continue;
+            }
+            let Some((at, row_rect)) = surface.row_index(id).zip(surface.row_rect(id)) else {
+                continue;
+            };
+            if !is_code(at, id) {
+                continue;
+            }
+            let Some(rect) = header.position(row_rect, area) else {
+                continue;
+            };
+            header.declared = Some(rect);
+            let anchor = ev_ui::Anchor::Inside {
+                id: feed,
+                x: Align::Start,
+                y: Align::Start,
+                offset: Point::new(rect.x, rect.y),
+            };
+            let style = Style::row().size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h));
+            ui.floating_control(Id::new("code-copy").with(id), anchor, feed, &style, |ui| {
+                let button = Button {
+                    truncate: true,
+                    ..Button::new(Kind::Ghost, "Copy code")
+                };
+                let control = Id::new("copy");
+                if controls::button(ui, styles, None, control, button)
+                    && let Some(order) = ui.last_click_order(ui.scoped(control))
+                    && copy_at.is_none_or(|(last, _)| order > last)
+                    && surface.hit_is_current(&SurfaceHit {
+                        index: header.index,
+                        id,
+                        present: true,
+                        hit: Some(CODE_HEADER),
+                        local: Point::default(),
+                    })
+                {
+                    copy_at = Some((order, at));
+                }
+            });
+        }
+        copy_at
+    }
+}
+
 /// The reserved position of the live control in a prepared code chunk.
 pub(super) const CODE_HEADER: u64 = 1;
 
 /// The first row of a fenced code block that uses the ordinary code painter.
-pub(super) fn code_head(body: &RowBody) -> bool {
+pub(crate) fn code_head(body: &RowBody) -> bool {
     matches!(body, RowBody::Text(t)
         if matches!(&t.kind, BlockKind::Code { lang, first_line: 1 }
             if !lang.eq_ignore_ascii_case("svg")))
 }
 
 /// The logical code payload, with one LF at each render-chunk seam.
-pub(super) fn code_text(rows: &Tree<Row>, at: usize) -> Option<String> {
+pub(crate) fn code_text(rows: &Tree<Row>, at: usize) -> Option<String> {
     let head = rows.get(at)?;
     if !code_head(&head.body) {
         return None;

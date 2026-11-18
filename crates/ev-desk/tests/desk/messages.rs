@@ -324,6 +324,33 @@ fn hover_row(rig: &mut Rig, id: u64) {
 const MARKDOWN: &str = "# Title\n\nSome **bold**, *slanted*, `code` and a [link](https://example.com/x).\n\n- one\n- two\n  - nested\n\n> quoted\n\n```rust\nfn main() {}\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |";
 
 #[test]
+fn drag_selects_rendered_text_across_prose_and_code_in_both_directions() {
+    let answer = "ev is an **AI coding** agent.\n\n```text\n  café\n  next\n```";
+    let mut rig = Rig::with_journal(&journal(&[("describe ev", answer)]));
+    let ids = text_rows(&mut rig, Role::Answer);
+    let (prose, code) = {
+        let feed = rig.desk().feed().expect("feed");
+        let surface = feed.view().surface();
+        let point = |index: usize, byte| {
+            let row = surface
+                .shown_rows()
+                .find(|row| row.id == ids[index].1)
+                .unwrap();
+            common::text_point(row, byte)
+        };
+        (point(0, 9), point(1, 8))
+    };
+    for (start, end) in [(prose, code), (code, prose)] {
+        rig.drag_text(start, end);
+        rig.cmd('c', ev_host::code::C);
+        assert_eq!(
+            rig.script.host().clipboard.as_deref(),
+            Some("AI coding agent.\n  café\n"),
+        );
+    }
+}
+
+#[test]
 fn hovering_a_message_shows_copy_and_a_dim_fork_and_copy_puts_its_source_on_the_clipboard() {
     let mut rig = Rig::with_journal(&journal(&[("  the prompt  ", MARKDOWN)]));
     // nothing hovered: no controls
