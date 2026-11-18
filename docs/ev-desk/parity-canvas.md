@@ -68,6 +68,13 @@ cache uses tiny-skia antialiasing and admits up to three million backing
 pixels. The driver regression covers vector fallback and retiring the
 image on backing-scale changes and close.
 
+Build `a1f04328` repeated the 255-mark workload with Blue and Thick
+selected through their presented controls. The two warm runs and one
+cold run all held 60.00 fps with 16.667 ms p95 and p99 drawable gaps
+and zero missed slots. Oldest queued move to presentation was
+52.19–52.35 ms at p95 and 52.85–52.93 ms at p99. All three runs had
+complete presentation timestamps.
+
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Clicking an unsent chip, or an image in the transcript, opens the canvas with the Arrow tool, red ink and the medium stroke | [Canvas: Tools](../ev-view/canvas.md#tools) | Implemented through the chip pencil and transcript preview’s Annotate | `annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry`, `a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent` | Native dark at 780x700 and light at 640x600 | In-place edits accept still PNG and JPEG |
