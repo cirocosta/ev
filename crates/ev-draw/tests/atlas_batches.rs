@@ -124,10 +124,11 @@ fn batches_apply_in_order_and_cover_each_slot_once() {
 
 #[test]
 fn a_new_epoch_drops_the_batches_not_yet_taken() {
-    // one page of 16: each 10x10 fills it, so each glyph starts an epoch
-    let atlas = Atlas::with_page_limit(16, 1);
-    atlas.glyph(key(1), &mut filled(10, 10, 1));
-    let last = atlas.glyph(key(2), &mut filled(10, 10, 2));
+    // a full 256px mask stages 64 KiB and seals the batch. The next mask
+    // cannot fit on the page, so it starts an epoch with that batch queued.
+    let atlas = Atlas::with_page_limit(256, 1);
+    atlas.glyph(key(1), &mut filled(256, 256, 1));
+    let last = atlas.glyph(key(2), &mut filled(256, 256, 2));
     assert_eq!(atlas.epoch(), 1);
     let got = take(&atlas, 0, usize::MAX);
     // the old epoch's pixels never reach a renderer; the new one resets it

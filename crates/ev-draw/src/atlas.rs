@@ -549,7 +549,7 @@ impl Atlas {
 
     /// Takes back batches a renderer applied, keeping their buffers.
     pub fn recycle(&self, batches: &mut Vec<UploadBatch>) {
-        self.inner.recycle(batches);
+        self.inner.recycle(batches.drain(..));
     }
 
     /// Moves everything a renderer must upload into `out` (clearing it
@@ -668,9 +668,9 @@ impl Inner {
 }
 
 impl Inner {
-    fn recycle(&self, batches: &mut Vec<UploadBatch>) {
+    fn recycle(&self, batches: impl Iterator<Item = UploadBatch>) {
         let mut spent = self.spent.lock();
-        for mut batch in batches.drain(..) {
+        for mut batch in batches {
             if spent.len() < SPENT_BATCHES {
                 batch.clear();
                 spent.push(batch);
@@ -722,7 +722,6 @@ impl Inner {
         core.pages.clear();
         // nothing of the old epoch reaches a renderer any more: the next
         // batch tells it to start over
-        let mut spent: Vec<UploadBatch> = core.sealed.drain(..).collect();
         let mut open = std::mem::take(&mut core.open);
         open.clear();
         core.epoch += 1;
@@ -731,7 +730,7 @@ impl Inner {
         open.slot_base = core.base;
         open.first_slot = core.base;
         core.open = open;
-        self.recycle(&mut spent);
+        self.recycle(core.sealed.drain(..));
         self.epoch.store(core.epoch, Ordering::Release);
     }
 }
