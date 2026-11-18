@@ -339,65 +339,60 @@ fn turn_spans(
         graph: graph::GraphMeta::Span,
     });
     let model: Arc<str> = t.turn_model(entry).unwrap_or("model").into();
-    let made: Vec<Node> = steps
-        .iter()
-        .map(|step| {
-            let stop = ms(step.end);
-            let ended = ended(turn, step);
-            let mut node = Node {
-                span: Span {
-                    start: ms(step.start),
-                    end: stop,
-                    open: !ended && open(stop),
-                    kind: Kind::Model,
-                    label: Arc::clone(&model),
-                    target: Some(RowId::of(row::Kind::TurnStart, key)),
-                    nested: false,
-                },
-                depth: 1,
-                child: None,
-                graph: graph::GraphMeta::Span,
-            };
-            match step.kind {
-                StepKind::Model => {}
-                StepKind::Compact => {
-                    node.span.kind = Kind::Compact;
-                    node.span.label = "compaction".into();
-                }
-                StepKind::Approval => {
-                    node.span.kind = Kind::Approval;
-                    node.span.label = "approval".into();
-                    if let Some(Item::Approval { approval, .. }) =
-                        step.item.and_then(|i| turn.items.get(i))
-                    {
-                        node.span.target = Some(tool_id(key, &approval.call_id));
-                    }
-                }
-                StepKind::Queued | StepKind::Tool => {
-                    if let Some(tool) = tool_at(turn, step.item) {
-                        (node.span.label, node.graph) =
-                            tool_label(tool, cwd, step.kind == StepKind::Tool);
-                        node.span.target = Some(tool_id(key, &tool.call.id));
-                        node.span.kind = if step.kind == StepKind::Queued {
-                            Kind::Queued
-                        } else if let Some(child) = &tool.child {
-                            node.child = Some((
-                                child.machine.as_str().into(),
-                                child.session.as_str().into(),
-                            ));
-                            Kind::Subagent
-                        } else if tool.call.name == "shell" {
-                            Kind::Shell
-                        } else {
-                            Kind::Tool
-                        };
-                    }
+    let made = steps.iter().map(|step| {
+        let stop = ms(step.end);
+        let ended = ended(turn, step);
+        let mut node = Node {
+            span: Span {
+                start: ms(step.start),
+                end: stop,
+                open: !ended && open(stop),
+                kind: Kind::Model,
+                label: Arc::clone(&model),
+                target: Some(RowId::of(row::Kind::TurnStart, key)),
+                nested: false,
+            },
+            depth: 1,
+            child: None,
+            graph: graph::GraphMeta::Span,
+        };
+        match step.kind {
+            StepKind::Model => {}
+            StepKind::Compact => {
+                node.span.kind = Kind::Compact;
+                node.span.label = "compaction".into();
+            }
+            StepKind::Approval => {
+                node.span.kind = Kind::Approval;
+                node.span.label = "approval".into();
+                if let Some(Item::Approval { approval, .. }) =
+                    step.item.and_then(|i| turn.items.get(i))
+                {
+                    node.span.target = Some(tool_id(key, &approval.call_id));
                 }
             }
-            node
-        })
-        .collect();
-    nodes.extend(nest(t, turn, entry, &steps, made));
+            StepKind::Queued | StepKind::Tool => {
+                if let Some(tool) = tool_at(turn, step.item) {
+                    (node.span.label, node.graph) =
+                        tool_label(tool, cwd, step.kind == StepKind::Tool);
+                    node.span.target = Some(tool_id(key, &tool.call.id));
+                    node.span.kind = if step.kind == StepKind::Queued {
+                        Kind::Queued
+                    } else if let Some(child) = &tool.child {
+                        node.child =
+                            Some((child.machine.as_str().into(), child.session.as_str().into()));
+                        Kind::Subagent
+                    } else if tool.call.name == "shell" {
+                        Kind::Shell
+                    } else {
+                        Kind::Tool
+                    };
+                }
+            }
+        }
+        node
+    });
+    append_steps(t, turn, entry, &steps, made, &mut nodes);
     let busy = busy(turn, &steps);
     let bounds = merge(nodes.iter().map(|n| (n.span.start, n.span.end)).collect());
     TurnSpans {
@@ -409,24 +404,25 @@ fn turn_spans(
     }
 }
 
-/// The steps' nodes in pre-order: a call that code mode made sits under
-/// the code-mode run that made it, one level deeper, and that run's label
-/// counts them.
-fn nest(
+/// Appends the steps' nodes in pre-order. Code-mode calls sit one level
+/// under the run that made them, and the run's label counts them.
+fn append_steps(
     t: &Transcript,
     turn: &Turn,
     entry: usize,
     steps: &[ev_protocol::TurnStep],
-    mut made: Vec<Node>,
-) -> Vec<Node> {
-    // most turns contain no code-mode children
-    let any = steps.iter().any(|step| {
+    made: impl Iterator<Item = Node>,
+    out: &mut Vec<Node>,
+) {
+    let nested = steps.iter().any(|step| {
         step.item
             .is_some_and(|item| t.parent(entry, item).is_some())
     });
-    if !any {
-        return made;
+    if !nested {
+        out.extend(made);
+        return;
     }
+    let mut made: Vec<_> = made.collect();
     let calls: FxHashMap<&str, usize> = turn
         .items
         .iter()
@@ -486,7 +482,6 @@ fn nest(
             made[i].span.label = format!("codemode \u{b7} {count} nested calls").into();
         }
     }
-    let mut out = Vec::with_capacity(made.len());
     let mut taken: Vec<Option<Node>> = made.into_iter().map(Some).collect();
     for i in 0..steps.len() {
         if parent[i].is_some() {
@@ -502,7 +497,6 @@ fn nest(
             }
         }
     }
-    out
 }
 
 /// Whether something ended the step: a model call recorded, a result, a
