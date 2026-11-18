@@ -135,26 +135,55 @@ fn vim_viewport_scroll_keeps_a_wrapped_cursor_on_screen() {
 
 #[test]
 fn vim_viewport_scroll_follows_an_earlier_motion_in_the_same_frame() {
+    use ev_host::{Scroll, ScrollUnit};
+
     let text = rust_file(100);
-    let mut sequential = Rig::new("a.txt", &text, 800.0, 300.0);
-    sequential.press('G');
-    sequential.key(Key::char('y'), Modifiers::CTRL);
-    let mut batched = Rig::new("a.txt", &text, 800.0, 300.0);
-    for (key, modifiers) in [('G', Modifiers::SHIFT), ('y', Modifiers::CTRL)] {
-        batched.script.send(
-            batched.window,
-            Event::Key(KeyEvent::new(KeyState::Down, Key::char(key)).with_modifiers(modifiers)),
+    let scroll_up = || {
+        Event::Key(KeyEvent::new(KeyState::Down, Key::char('y')).with_modifiers(Modifiers::CTRL))
+    };
+    let go_to_end = Event::Key(KeyEvent::new(KeyState::Down, Key::char('G')));
+    let wheel_to_end = Event::Scroll(
+        Scroll::new((0.0, -10_000.0), ScrollUnit::Pixels).with_position((200.0, 100.0)),
+    );
+    for first in [go_to_end, wheel_to_end] {
+        let mut sequential = Rig::new("a.txt", &text, 800.0, 300.0);
+        sequential.send(first.clone());
+        sequential.send(scroll_up());
+        let mut batched = Rig::new("a.txt", &text, 800.0, 300.0);
+        batched.script.send(batched.window, first);
+        batched.script.send(batched.window, scroll_up());
+        batched.settle();
+        assert_eq!(
+            batched.editor().visible_lines(),
+            sequential.editor().visible_lines()
+        );
+        assert_eq!(
+            batched.editor().document().cursor(),
+            sequential.editor().document().cursor()
         );
     }
-    batched.settle();
-    assert_eq!(
-        batched.editor().visible_lines(),
-        sequential.editor().visible_lines()
+}
+
+#[test]
+fn vim_viewport_scroll_keeps_the_cursor_below_a_just_opened_find_bar() {
+    let mut rig = Rig::new("a.txt", &rust_file(100), 800.0, 300.0);
+    for key in "/fn f0".chars() {
+        rig.press(key);
+    }
+    rig.nudge();
+    assert_eq!(rig.editor().document().line(), 0);
+    rig.script.send(
+        rig.window,
+        Event::Key(KeyEvent::new(KeyState::Down, Key::Enter)),
     );
-    assert_eq!(
-        batched.editor().document().cursor(),
-        sequential.editor().document().cursor()
+    rig.script.send(
+        rig.window,
+        Event::Key(KeyEvent::new(KeyState::Down, Key::char('e')).with_modifiers(Modifiers::CTRL)),
     );
+    rig.settle();
+    let top = rig.editor().visible_lines().start;
+    assert_eq!(top, 1);
+    assert!(rig.editor().document().line() > top);
 }
 
 #[test]

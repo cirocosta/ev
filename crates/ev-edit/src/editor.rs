@@ -771,13 +771,7 @@ impl Editor {
         self.sync();
         let find_inputs = self.input(ui, focused);
         self.sync();
-        // a reveal shows the cursor below the bar that floats over the top
-        self.view.top_inset = if self.doc.find().bar_open() {
-            let look = self.look(ui);
-            look.margin + look.height() + look.gap
-        } else {
-            0.0
-        };
+        self.view.top_inset = self.find_inset(ui);
         if self.presentation_visible {
             self.layout_and_reveal(rect, metrics);
             self.workers();
@@ -851,14 +845,7 @@ impl Editor {
                 continue;
             }
             let wants_find_focus = self.want_find_focus;
-            if self.handle(
-                &e.event,
-                mine,
-                focused,
-                &cx,
-                ui.input(),
-                Some(e.press_epoch()),
-            ) {
+            if self.handle(&e.event, mine, focused, &cx, ui, Some(e.press_epoch())) {
                 e.consume();
                 if !wants_find_focus
                     && self.want_find_focus
@@ -872,7 +859,7 @@ impl Editor {
         // preserve earlier moves, then stop capture before layout/edge scrolling.
         self.reconcile_capture(ui.press_epoch(), ui.pressed());
         while let Some(event) = self.injected.pop_front() {
-            self.handle(&event, true, true, &cx, ui.input(), None);
+            self.handle(&event, true, true, &cx, ui, None);
         }
         find_inputs
     }
@@ -941,16 +928,16 @@ impl Editor {
         mine: bool,
         focused: bool,
         cx: &Cx,
-        input: &Input,
+        ui: &Ui,
         press_epoch: Option<u64>,
     ) -> bool {
         match event {
-            Event::Key(k) if k.state == KeyState::Down && focused && mine => self.key(k, cx),
+            Event::Key(k) if k.state == KeyState::Down && focused && mine => self.key(k, cx, ui),
             Event::Text(t, time) if focused && mine => {
                 self.text_input(t, *time, cx);
                 true
             }
-            Event::Pointer(p) => self.pointer(p, mine, input, press_epoch),
+            Event::Pointer(p) => self.pointer(p, mine, ui.input(), press_epoch),
             Event::Scroll(s) if mine => {
                 self.scroll(s);
                 true
@@ -959,7 +946,7 @@ impl Editor {
         }
     }
 
-    fn key(&mut self, k: &KeyEvent, cx: &Cx) -> bool {
+    fn key(&mut self, k: &KeyEvent, cx: &Cx, ui: &Ui) -> bool {
         let m = k.modifiers;
         // Cmd-F opens the find bar
         if m.meta()
@@ -976,6 +963,7 @@ impl Editor {
         self.doc.wrap = self.view.wrap;
         self.doc.page_rows = self.page_rows();
         if let Some(lines) = self.doc.vim_scroll(k) {
+            self.view.top_inset = self.find_inset(ui);
             self.scroll_vim(lines);
             return true;
         }
@@ -986,12 +974,21 @@ impl Editor {
         if !self.view.ready() {
             return;
         }
+        // earlier edits or wheel events can change the anchor before layout
+        let relayout = self.seen != self.doc.buf.revision()
+            || self.view.vis.first().is_none_or(|v| {
+                v.line != self.view.top_line || v.y.to_bits() != (-self.view.top_px).to_bits()
+            });
         self.sync();
         let rect = self.view.rect;
         let metrics = Metrics {
             cw: self.view.cw,
             lh: self.view.lh,
         };
+        if relayout {
+            self.view
+                .layout(&self.doc.buf, rect, self.style.wrap, metrics);
+        }
         // input in this frame may have moved the cursor before the scroll key
         if std::mem::take(&mut self.doc.reveal) {
             self.view.reveal(&self.doc.buf, self.doc.cursor());
@@ -1422,6 +1419,16 @@ impl Editor {
     fn look(&self, ui: &Ui) -> FindLook {
         self.find_look
             .unwrap_or_else(|| FindLook::from_theme(ui.theme()))
+    }
+
+    /// Keeps revealed cursors below the find bar that floats over the text.
+    fn find_inset(&self, ui: &Ui) -> f32 {
+        if self.doc.find().bar_open() {
+            let look = self.look(ui);
+            look.margin + look.height() + look.gap
+        } else {
+            0.0
+        }
     }
 
     /// The find bar: a float at the top right of the text area, 8 inside
