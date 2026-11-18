@@ -212,7 +212,6 @@ impl Observation {
             }
             let event = Event::deserialize(&raw)
                 .map_err(|e| SessionError::invalid(format!("invalid remote child event: {e}")))?;
-            let turn = candidate.state.turn.clone();
             if event.kind == "input"
                 && raw["input"]["id"] == candidate.task
                 && candidate.expected_text.as_ref().is_some_and(|expected| {
@@ -245,26 +244,31 @@ impl Observation {
                     ));
                 }
             }
-            if event.kind == "message" && raw["message"]["input"] == candidate.task {
-                candidate.task_turn.clone_from(&candidate.state.turn);
+            if event.kind == "message" {
+                // folding a message leaves the active turn unchanged.
+                let message = &raw["message"];
+                if message["input"] == candidate.task {
+                    candidate.task_turn.clone_from(&candidate.state.turn);
+                }
+                if candidate.task_turn.is_some() && candidate.state.turn == candidate.task_turn {
+                    candidate.activity(handle, message);
+                    if message["role"] == "assistant"
+                        && message["tool_calls"].as_array().is_none_or(Vec::is_empty)
+                    {
+                        candidate.text = ev_tools::cap_at(
+                            message["text"].as_str().unwrap_or_default(),
+                            TEXT_LIMIT,
+                        );
+                    }
+                }
             }
-            if event.kind == "message" && turn.is_some() && turn == candidate.task_turn {
-                candidate.activity(handle, &raw["message"]);
-            }
-            if event.kind == "message"
-                && turn.is_some()
-                && turn == candidate.task_turn
-                && raw["message"]["role"] == "assistant"
-                && raw["message"]["tool_calls"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
+            // the fold verifies the end names the active turn before clearing it.
+            if event.kind == "turn.end"
+                && event
+                    .turn_end
+                    .as_ref()
+                    .is_some_and(|end| candidate.task_turn.as_deref() == Some(end.id.as_str()))
             {
-                candidate.text = ev_tools::cap_at(
-                    raw["message"]["text"].as_str().unwrap_or_default(),
-                    TEXT_LIMIT,
-                );
-            }
-            if event.kind == "turn.end" && turn.is_some() && turn == candidate.task_turn {
                 candidate.ended = raw["turn_end"].clone();
             }
             if event.kind == "discard" && raw["discard"]["input"] == candidate.task {
@@ -1606,6 +1610,21 @@ pub(crate) mod tests {
         assert_eq!(info["current_turn"], "human-turn");
         assert_eq!(info["activities"].as_array().unwrap().len(), 2);
         assert_eq!(observation.snapshot(&handle)["activities"], json!([]));
+        observation
+            .apply(
+                &handle,
+                vec![event(
+                    17,
+                    "turn.end",
+                    "turn_end",
+                    json!({"id":"human-turn","status":"done"}),
+                )],
+            )
+            .unwrap();
+        let info = observation.snapshot(&handle);
+        assert!(info["current_turn"].is_null());
+        assert_eq!(info["ended"]["id"], "turn");
+        assert_eq!(info["text"], "finished");
     }
     #[test]
     fn discarded_task_reports_interruption_instead_of_waiting_forever() {
