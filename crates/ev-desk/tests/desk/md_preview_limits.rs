@@ -90,6 +90,19 @@ fn a_diagram_refused_by_the_preview_budget_copies_its_complete_source() {
 }
 
 #[test]
+fn a_bounded_diagram_fallback_keeps_an_authored_final_blank_line() {
+    let payload = format!("flowchart LR\n%% {}\n", ";".repeat(769));
+    let file = format!("```mermaid\n{payload}\n```\n");
+    let doc = derive(&file, Arc::from([])).unwrap().doc;
+    let row = doc.rows.get(0).unwrap();
+    let RowBody::Text(block) = &*row.body else {
+        panic!("expected literal code")
+    };
+    assert!(matches!(block.kind, BlockKind::Code { .. }));
+    assert_eq!(block.text.as_ref(), payload);
+}
+
+#[test]
 fn a_preview_refusal_offers_edit_and_preserves_the_draft() {
     let text = "- item\n".repeat(129);
     let (mut rig, _bus) = with_file("README.md", &text);
