@@ -394,6 +394,7 @@ impl TextFieldState {
 
     /// Undoes the newest step.
     pub(super) fn undo(&mut self, now: Time) {
+        self.end_composition(now);
         let Some(e) = self.history.undo() else {
             return;
         };
@@ -404,6 +405,7 @@ impl TextFieldState {
 
     /// Does the step again that was undone last.
     pub(super) fn redo(&mut self, now: Time) {
+        self.end_composition(now);
         let Some(e) = self.history.redo() else {
             return;
         };

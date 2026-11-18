@@ -101,6 +101,47 @@ fn composing_over_a_selection_replaces_it() {
 }
 
 #[test]
+fn undo_during_preedit_restores_the_original_selection_and_ends_the_native_mark() {
+    let mut f = field("", 0, 0);
+    f.type_text("a");
+    f.key_with(Key::Left, SHIFT);
+    f.send(compose("界", (1, 1), None));
+    assert_eq!(f.state.borrow().composition(), Some((0, 3)));
+    let composition_ends = |f: &Field| {
+        f.rig
+            .script
+            .window(f.rig.window)
+            .expect("window")
+            .composition_ends()
+    };
+    let before = composition_ends(&f);
+
+    f.shortcut('z', META);
+    assert_eq!(f.text(), "a");
+    assert_eq!(f.selection(), (1, 0));
+    assert_eq!(f.state.borrow().composition(), None);
+    assert_eq!(composition_ends(&f), before + 1);
+    assert!(f.text_input().is_some());
+
+    f.shortcut('z', META | SHIFT);
+    assert_eq!(f.text(), "界");
+    assert_eq!(f.selection(), (3, 3));
+    assert_eq!(f.state.borrow().composition(), None);
+    assert_eq!(composition_ends(&f), before + 1);
+
+    f.shortcut('z', META);
+    f.send(compose("字", (1, 1), None));
+    f.shortcut('z', META | SHIFT);
+    assert_eq!(
+        f.text(),
+        "字",
+        "the new composition replaces the redo branch"
+    );
+    assert_eq!(f.state.borrow().composition(), None);
+    assert_eq!(composition_ends(&f), before + 2);
+}
+
+#[test]
 fn cancel_after_a_selection_keeps_it_deleted() {
     let mut f = field("abcdef", 1, 4);
     f.send(compose("x", (1, 1), None));
