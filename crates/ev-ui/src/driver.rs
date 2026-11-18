@@ -49,7 +49,7 @@ use ev_draw::geom::{Point, Scale, Size};
 use ev_draw::render::RenderStats;
 use ev_draw::text::{Lines, Shaped, Shaper};
 use ev_host::{
-    Command, Cursor, Event, FrameTime, Handler, Host, PointerKind, Time, Window, WindowId,
+    Button, Command, Cursor, Event, FrameTime, Handler, Host, PointerKind, Time, Window, WindowId,
     WindowOptions,
 };
 
@@ -173,12 +173,18 @@ pub struct EventCx<'a> {
     theme: Option<Theme>,
     focus: Option<Id>,
     geometry: Geometry<'a>,
+    primary_click: Option<Id>,
 }
 
 impl EventCx<'_> {
     /// The last presented tree, including actual layout ancestry.
     pub fn geometry(&self) -> Geometry<'_> {
         self.geometry
+    }
+
+    /// The target a primary release would click if `pre_input` lets it through.
+    pub fn primary_click(&self) -> Option<Id> {
+        self.primary_click
     }
     /// The host, for the clipboard, timers, menus and the like.
     pub fn host(&mut self) -> &mut dyn Host {
@@ -573,6 +579,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             theme: None,
             focus: None,
             geometry: Geometry::new(&self.core.prev),
+            primary_click: None,
         };
         call(&mut self.app, &mut cx);
         let EventCx {
@@ -842,7 +849,20 @@ impl<A: App, P: Presenter> Driver<A, P> {
         };
         let mut requested = false;
         let mut disposition = InputDisposition::Unhandled;
+        let primary_click = match event {
+            Event::Pointer(p)
+                if p.kind == PointerKind::Up && p.button.is_none_or(|b| b == Button::Left) =>
+            {
+                self.core.inter.primary_click(
+                    target,
+                    position(p.position),
+                    self.core.theme.drag_threshold,
+                )
+            }
+            _ => None,
+        };
         let handled = self.with_cx(host, (window, "pre_input"), false, |app, cx| {
+            cx.primary_click = primary_click;
             app.pre_input(cx, target, event);
             disposition = cx.disposition;
             requested = cx.request || cx.request_at.is_some_and(|(at, _)| at <= cx.now());
