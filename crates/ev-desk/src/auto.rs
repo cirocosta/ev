@@ -2079,6 +2079,13 @@ static SHOTS: &[Shot] = &[
         NARROW,
     ),
     sized(
+        "395-plan-draft-missing-narrow-dark",
+        PLANNING,
+        true,
+        Pose::PlanMissing,
+        NARROW,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
