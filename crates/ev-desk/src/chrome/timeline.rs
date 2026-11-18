@@ -13,12 +13,12 @@
 //! zoom, then to the conversation.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers, PointerKind, ScrollUnit};
 use ev_live::RowId;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 
 use super::controls::{Button, Kind, button};
+use super::page_shell::typed;
 use crate::icons::Mark;
 use crate::theme::{Styles, Type, height, radius, role, space};
 use crate::timeline::{DRAG, EDGE, Mode, TimelineView};
@@ -38,16 +38,6 @@ pub struct Out {
     pub leave: bool,
     /// The first mark the page declared and the node that clips them.
     pub marks: Option<(usize, Id)>,
-}
-
-fn style(kind: Type, slot: u8, styles: &Styles) -> TextStyle {
-    TextStyle {
-        font: styles.fonts.regular,
-        size: kind.size,
-        line_height: kind.line,
-        paint: Paint::indexed(slot),
-        ..styles.row_title
-    }
 }
 
 /// Declares the page of `view`, `width` wide; `grab` gives the chart the
@@ -108,7 +98,7 @@ fn calm(ui: &mut Ui, styles: &Styles, words: &str) {
         ui.label(
             Id::new("timeline-calm-words"),
             words,
-            &style(Type::UI, role::TEXT_3, styles),
+            &typed(styles, Type::UI, role::TEXT_3),
             false,
         );
     });
@@ -224,7 +214,7 @@ fn segments(ui: &mut Ui, styles: &Styles, view: &mut TimelineView) {
             } else if hovered {
                 look = look.fill(Paint::indexed(role::FILL_1));
             }
-            let text = style(Type::UI, if on { role::TEXT } else { role::TEXT_2 }, styles);
+            let text = typed(styles, Type::UI, if on { role::TEXT } else { role::TEXT_2 });
             let clicked = ui
                 .control(Id::new(label), Role::Button, label, &look, |ui, _| {
                     ui.label(Id::new("l"), label, &text, false);
@@ -422,13 +412,13 @@ fn strip(
             ui.label_truncating(
                 Id::new("label"),
                 label,
-                &style(Type::UI, role::TEXT, styles),
+                &typed(styles, Type::UI, role::TEXT),
                 Truncate::End,
             );
             ui.label_truncating(
                 Id::new("meta"),
                 meta,
-                &style(Type::LABEL, role::TEXT_2, styles),
+                &typed(styles, Type::LABEL, role::TEXT_2),
                 Truncate::End,
             );
         });
