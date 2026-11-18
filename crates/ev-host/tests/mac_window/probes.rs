@@ -556,6 +556,32 @@ pub fn pending_wheel_then_hide_during_live_resize(env: &Env) {
     env.view.setHidden(false);
 }
 
+/// Called inside wheel delivery, so the resize and fallback share the inbox.
+pub fn queue_resize_then_wheel_fallback() {
+    let Some(env) = Env::new() else {
+        fail("no primary window for the queued resize".into());
+        return;
+    };
+    env.view.viewWillStartLiveResize();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(405.0, 305.0));
+    env.view.viewDidEndLiveResize();
+    env.view.setHidden(true);
+}
+
+pub fn stale_wheel_fallback(env: &Env) {
+    let stamp = CACurrentMediaTime() - 1.0;
+    wheel(env, (0, 3), CGScrollPhase::Began, stamp);
+    let mark = log_len();
+    wheel(env, (0, 7), CGScrollPhase::Changed, stamp + 0.001);
+    let frames = frames_since(mark);
+    check(
+        frames.len() == 1 && frames[0].kind == FrameKind::Resize,
+        || format!("queued wheel fallback after resize: {frames:?}"),
+    );
+    env.view.setHidden(false);
+}
+
 /// Without a link, external resize retains its transactional fallback.
 pub fn no_clock_resize(env: &Env) {
     check(ev_host::mac::remove_frame_clock(&env.window), || {

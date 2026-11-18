@@ -134,6 +134,7 @@ mod window_test {
         WheelScope,
         WheelQuiet,
         WheelHide,
+        WheelStale,
         Probing,
     }
 
@@ -241,6 +242,48 @@ mod window_test {
             }
         }
 
+        fn wheel_event(&self, host: &mut dyn Host, window: WindowId, event: &Event) -> bool {
+            match event {
+                Event::Scroll(_) if self.phase == Phase::WheelScope => {
+                    if let Some(peer) = self.wheel_peer.and_then(|id| host.window(id)) {
+                        peer.request_frame();
+                    }
+                    if self.window == Some(window) {
+                        self.request(host);
+                    }
+                }
+                Event::Scroll(_) if matches!(self.phase, Phase::Wheel | Phase::WheelHide) => {
+                    self.request(host);
+                }
+                Event::Scroll(scroll) if self.phase == Phase::WheelStale => {
+                    self.request(host);
+                    if scroll.phase == ev_host::ScrollPhase::Changed {
+                        probes::queue_resize_then_wheel_fallback();
+                    }
+                }
+                Event::Frame(frame)
+                    if self.phase == Phase::WheelStale && frame.kind == FrameKind::Resize =>
+                {
+                    // the obsolete callback must not consume this fresh demand.
+                    self.request(host);
+                }
+                _ => return self.wheel_peer == Some(window),
+            }
+            true
+        }
+
+        fn open_wheel_peer(&mut self, host: &mut dyn Host) {
+            let peer = host.open_window(WindowOptions {
+                title: WHEEL_PEER_TITLE.into(),
+                size: (240.0, 160.0),
+                ..WindowOptions::default()
+            });
+            self.wheel_peer = Some(peer);
+            if let Some(window) = host.window(peer) {
+                window.request_frame();
+            }
+        }
+
         /// Size, scale and the layer's drawable size must agree.
         fn check_sizes(&self, host: &mut dyn Host, event_size: (f32, f32), event_scale: f32) {
             let Some(window) = self.window.and_then(|id| host.window(id)) else {
@@ -320,6 +363,27 @@ mod window_test {
         fn wait(&mut self, host: &mut dyn Host) {
             self.polls = 0;
             host.set_timer(host.now() + POLL, 100);
+        }
+
+        fn awaiting_wheel_frame(&mut self, host: &mut dyn Host, ready: bool) -> bool {
+            if ready || self.polls >= MAX_POLLS {
+                return false;
+            }
+            self.polls += 1;
+            host.set_timer(host.now() + POLL, 100);
+            true
+        }
+
+        fn wheel_frames_arrived(&mut self, host: &mut dyn Host, want: &[FrameKind]) -> bool {
+            let frames = frames_since(self.log_mark);
+            if self.awaiting_wheel_frame(host, frames.len() >= want.len()) {
+                return false;
+            }
+            check(
+                frames.iter().map(|f| f.kind).eq(want.iter().copied()),
+                || format!("wheel frames: {frames:?}, wanted {want:?}"),
+            );
+            true
         }
 
         /// Runs `probe` from the main queue, outside any callback, then
@@ -801,17 +865,6 @@ mod window_test {
         });
     }
 
-    impl Test {
-        fn awaiting_wheel_frame(&mut self, host: &mut dyn Host, ready: bool) -> bool {
-            if ready || self.polls >= MAX_POLLS {
-                return false;
-            }
-            self.polls += 1;
-            host.set_timer(host.now() + POLL, 100);
-            true
-        }
-    }
-
     impl Handler for Test {
         fn start(&mut self, host: &mut dyn Host) {
             let id = host.open_window(WindowOptions {
@@ -884,16 +937,7 @@ mod window_test {
                 self.react(host);
             }
             record_event(host, window, &event);
-            if self.phase == Phase::WheelScope && matches!(event, Event::Scroll(_)) {
-                if let Some(peer) = self.wheel_peer.and_then(|id| host.window(id)) {
-                    peer.request_frame();
-                }
-                if self.window == Some(window) {
-                    self.request(host);
-                }
-                return;
-            }
-            if self.wheel_peer == Some(window) {
+            if self.wheel_event(host, window, &event) {
                 return;
             }
             if self.phase == Phase::Probing
@@ -903,9 +947,6 @@ mod window_test {
                 self.check_sizes(host, size, scale);
             }
             match event {
-                Event::Scroll(_) if matches!(self.phase, Phase::Wheel | Phase::WheelHide) => {
-                    self.request(host);
-                }
                 Event::Resized { size, scale } => {
                     self.last_resize = Some((size, scale));
                     if !self.sizes_checked {
@@ -953,17 +994,9 @@ mod window_test {
                     Self::probe(host, probes::overdue_wheel_burst);
                 }
                 Phase::Wheel => {
-                    let frames = frames_since(self.log_mark);
-                    if self.awaiting_wheel_frame(host, frames.len() >= 2) {
+                    if !self.wheel_frames_arrived(host, &[FrameKind::Immediate, FrameKind::Clock]) {
                         return;
                     }
-                    check(
-                        frames
-                            .iter()
-                            .map(|f| f.kind)
-                            .eq([FrameKind::Immediate, FrameKind::Clock]),
-                        || format!("overdue wheel burst frames: {frames:?}"),
-                    );
                     self.phase = Phase::WheelIdle;
                     self.log_mark = log_len();
                     host.set_timer(host.now() + IDLE, 100);
@@ -974,17 +1007,8 @@ mod window_test {
                     });
                     self.phase = Phase::WheelPeerOpening;
                     self.log_mark = log_len();
-                    self.polls = 0;
-                    let peer = host.open_window(WindowOptions {
-                        title: WHEEL_PEER_TITLE.into(),
-                        size: (240.0, 160.0),
-                        ..WindowOptions::default()
-                    });
-                    self.wheel_peer = Some(peer);
-                    if let Some(window) = host.window(peer) {
-                        window.request_frame();
-                    }
-                    host.set_timer(host.now() + POLL, 100);
+                    self.open_wheel_peer(host);
+                    self.wait(host);
                 }
                 Phase::WheelPeerOpening => {
                     let primary = self.window.expect("the primary window");
@@ -1036,6 +1060,16 @@ mod window_test {
                     Self::probe(host, probes::pending_wheel_then_hide_during_live_resize);
                 }
                 Phase::WheelHide => {
+                    self.phase = Phase::WheelStale;
+                    self.log_mark = log_len();
+                    self.polls = 0;
+                    Self::probe(host, probes::stale_wheel_fallback);
+                }
+                Phase::WheelStale => {
+                    let want = [FrameKind::Immediate, FrameKind::Resize, FrameKind::Clock];
+                    if !self.wheel_frames_arrived(host, &want) {
+                        return;
+                    }
                     self.phase = Phase::Probing;
                     self.step(host);
                 }
