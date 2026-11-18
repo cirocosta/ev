@@ -4,8 +4,10 @@ Drawing on images before you send them, and dictation into any app. How
 to read the columns is in [Parity](parity.md). Paths are relative to
 `crates/`.
 
-Canvas annotation tools are missing. Dictation's retained `ev-dictation`
-and `ev-voice` core includes the native capsule. `ev-view dictation-preview`
+`/draw` opens a blank arrow canvas in an established session. Attach
+drawing adds a PNG to that session's composer after upload. Dictation's
+retained `ev-dictation` and `ev-voice` core includes the native capsule.
+`ev-view dictation-preview`
 now runs its synthetic states without activation, microphone, credentials,
 hotkeys or typing. The ordinary viewer now installs the retained service and
 applies successful settings reads and saves. Live microphone, permission and
@@ -16,27 +18,27 @@ external-app typing checks remain outstanding.
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Clicking an unsent chip, or an image in the transcript, opens the canvas with the Arrow tool, red ink and the medium stroke | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
-| The pencil "Draw a canvas" in the composer footer opens a blank white sheet | [Canvas](../ev-view/canvas.md) | Missing | None | None | |
-| A blank sheet is two pixels per point of the space left, between 640 and 2048 pixels per side | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| The pencil "Draw a canvas" in the composer footer opens a blank white sheet | [Canvas](../ev-view/canvas.md) | Implemented through `/draw` (`canvas.rs`, `canvas_ops.rs`) | `undo_and_escape_keep_an_unapplied_drawing_out_of_the_composer` | Native dark at 700x720 | The command opens a modal with shared Undo, Cancel and Attach drawing buttons |
+| A blank sheet is two pixels per point of the space left, between 640 and 2048 pixels per side | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | In progress | `a_drawing_retries_upload_and_preserves_the_next_composer_draft` | Native dark at 700x720 | The sheet exports at 1024x640 and fits the window independently |
 | Apply on an unsent chip replaces its image; Cancel leaves it | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
 | Apply on a transcript image adds a new chip with the marked copy under the same name; Cancel adds nothing; the original is never changed | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
-| Apply on a blank sheet turns the `Canvas N` chip into the drawing; Cancel removes the chip | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
-| Apply flattens the marks and uploads the image to the session's server; no file is written on the Mac | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| Apply on a blank sheet turns the `Canvas N` chip into the drawing; Cancel removes the chip | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented through Attach drawing | `a_drawing_retries_upload_and_preserves_the_next_composer_draft`, `cancellation_wins_over_a_queued_upload_acknowledgment` | Native dark upload and retry | The ready `Drawing.png` chip appears after server acknowledgment. Cancel leaves the composer draft intact |
+| Apply flattens the marks and uploads the image to the session's server; no file is written on the Mac | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented for blank drawings | Driver decodes the uploaded PNG and checks its stroke and background pixels | Native blob download verified against the session's stored SHA-256 | Export runs on the Hub worker. The viewer uploads the PNG bytes from memory |
 | While composing a new session's first message the image stays in the viewer and uploads on send | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
-| Apply needs at least one mark; with none it closes like Cancel | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
-| If the upload fails the canvas stays open with `Could not save the annotation: ...` and Apply can be clicked again | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| Apply needs at least one mark; with none it closes like Cancel | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented as a disabled Attach drawing button | `undo_and_escape_keep_an_unapplied_drawing_out_of_the_composer` | Native blank and post-undo states | |
+| If the upload fails the canvas stays open with `Could not save the annotation: ...` and Apply can be clicked again | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented | `a_drawing_retries_upload_and_preserves_the_next_composer_draft` | Native server refusal followed by Retry | The arrow stays visible and Retry uses the same PNG |
 | The Select tool (`v`) selects, moves and resizes a mark by its corner handles | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
-| Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | In progress | Metal pixel checks cover a segment in both directions at 1x and 2x | Native forward and reverse arrow drags | The blank sheet has one red arrow tool and keeps up to 256 arrows |
 | Freehand (`p`) draws a stroke by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Text (`t`) places a label where you click, then you type | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
 | Colors are red, blue, yellow, green, black; choosing a color or weight with a mark selected restyles it | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Stroke weights Thin (`1`), Medium (`2`), Thick (`3`) are 2, 4, 8 image pixels wide and give labels of 16, 32, 64 | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Enter or Esc finishes a label; Backspace removes a character; an empty label leaves no mark; letter keys are text while typing | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
 | A label is one line of at most 512 bytes; the Select tool moves and resizes it | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
-| Cmd-Z or Ctrl-Z undoes; Cmd-Shift-Z or Ctrl-Shift-Z redoes; 512 undo steps are kept | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| Cmd-Z or Ctrl-Z undoes; Cmd-Shift-Z or Ctrl-Shift-Z redoes; 512 undo steps are kept | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | In progress | `undo_and_escape_keep_an_unapplied_drawing_out_of_the_composer` | Native Cmd-Z | Undo removes the last arrow |
 | Delete or Backspace removes the selected mark | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
 | The wheel or trackpad zooms around the pointer from 0.25x to 8x; Space and drag pans; `0` or `f` fits | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
-| Esc backs out one level: finishes a label, else abandons a stroke, else clears the selection, else closes the canvas | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| Esc backs out one level: finishes a label, else abandons a stroke, else clears the selection, else closes the canvas | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | In progress | `a_batched_draw_and_escape_do_not_interrupt_the_turn`, `cancellation_wins_over_a_queued_upload_acknowledgment` | None | Escape cancels a live stroke first, then closes the sheet on a separate press |
 | The canvas takes every key while open, so viewer shortcuts do not fire behind it | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
 | Limits: source image 8 MiB and 16 million pixels; longest side 2048 pixels, larger images scaled down first; exported PNG 8 MiB | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
 | Limits: 256 marks per image, 1024 points per freehand stroke, 24,000 drawn segments, smallest resized box 8 pixels | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
