@@ -97,7 +97,7 @@ mod window_test {
         })
     }
 
-    fn frames_since(mark: usize) -> Vec<FrameTime> {
+    pub fn frames_since(mark: usize) -> Vec<FrameTime> {
         since(mark)
             .into_iter()
             .filter_map(|e| match e {
@@ -113,6 +113,8 @@ mod window_test {
         Idle,
         OneFrame,
         Waking,
+        Wheel,
+        WheelHide,
         Probing,
     }
 
@@ -849,6 +851,9 @@ mod window_test {
                 self.check_sizes(host, size, scale);
             }
             match event {
+                Event::Scroll(_) if matches!(self.phase, Phase::Wheel | Phase::WheelHide) => {
+                    self.request(host);
+                }
                 Event::Resized { size, scale } => {
                     self.last_resize = Some((size, scale));
                     if !self.sizes_checked {
@@ -889,6 +894,30 @@ mod window_test {
         fn wake(&mut self, host: &mut dyn Host) {
             match self.phase {
                 Phase::Waking => {
+                    self.phase = Phase::Wheel;
+                    self.polls = 0;
+                    RECORD.with(|record| record.set(true));
+                    self.log_mark = log_len();
+                    Self::probe(host, probes::overdue_wheel_burst);
+                }
+                Phase::Wheel => {
+                    let frames = frames_since(self.log_mark);
+                    if frames.len() < 2 && self.polls < MAX_POLLS {
+                        self.polls += 1;
+                        host.set_timer(host.now() + POLL, 100);
+                        return;
+                    }
+                    check(
+                        frames
+                            .iter()
+                            .map(|f| f.kind)
+                            .eq([FrameKind::Immediate, FrameKind::Clock]),
+                        || format!("overdue wheel burst frames: {frames:?}"),
+                    );
+                    self.phase = Phase::WheelHide;
+                    Self::probe(host, probes::pending_wheel_then_hide_during_live_resize);
+                }
+                Phase::WheelHide => {
                     self.phase = Phase::Probing;
                     self.step(host);
                 }
@@ -974,6 +1003,7 @@ mod window_test {
                     let waker = host.waker();
                     thread::spawn(move || waker.wake());
                 }
+                100 if self.phase == Phase::Wheel => self.wake(host),
                 100 => self.step(host),
                 99 => {
                     check(false, || format!("timed out in phase {}", self.phase as u8));
