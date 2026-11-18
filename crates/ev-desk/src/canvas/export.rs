@@ -4,12 +4,12 @@ use ev_live::Image;
 use ev_raster::Raster;
 use tiny_skia::{Color, LineCap, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::{Arrow, Exported, HEIGHT, INK, STROKE, WIDTH};
+use super::{Exported, HEIGHT, INK, Mark, STROKE, WIDTH};
 
 pub(super) fn png(
     name: String,
     source: Option<&Raster>,
-    arrows: &[Arrow],
+    marks: &[Mark],
     thumbnail: bool,
 ) -> Result<Exported, String> {
     let (width, height) = source.map_or((WIDTH, HEIGHT), |raster| (raster.width, raster.height));
@@ -18,7 +18,7 @@ pub(super) fn png(
     if source.is_none() {
         layer.fill(Color::WHITE);
     }
-    stroke_arrows(&mut layer, arrows);
+    stroke_marks(&mut layer, marks);
     let merged = source.map(|raster| {
         debug_assert!(!raster.premultiplied);
         let mut rgba = raster.rgba.clone();
@@ -50,7 +50,7 @@ pub(super) fn png(
     })
 }
 
-fn stroke_arrows(layer: &mut Pixmap, arrows: &[Arrow]) {
+fn stroke_marks(layer: &mut Pixmap, marks: &[Mark]) {
     let mut paint = tiny_skia::Paint::default();
     paint.set_color_rgba8(INK.r, INK.g, INK.b, INK.a);
     let stroke = Stroke {
@@ -58,12 +58,9 @@ fn stroke_arrows(layer: &mut Pixmap, arrows: &[Arrow]) {
         line_cap: LineCap::Round,
         ..Stroke::default()
     };
-    for arrow in arrows {
-        let Some(segments) = arrow.segments() else {
-            continue;
-        };
+    for mark in marks {
         let mut path = PathBuilder::new();
-        for (from, to) in segments {
+        for (from, to) in mark.segments() {
             path.move_to(from.x, from.y);
             path.line_to(to.x, to.y);
         }
@@ -121,6 +118,7 @@ mod tests {
     use ev_raster::decode::{Limits, Target, decode};
 
     use super::*;
+    use crate::canvas::Tool;
 
     #[test]
     fn png_keeps_straight_source_pixels_and_paints_over_transparency() {
@@ -130,11 +128,12 @@ mod tests {
             rgba: [12, 34, 56, 64].repeat(64 * 32),
             premultiplied: false,
         };
-        let arrows = [Arrow {
+        let marks = [Mark {
+            tool: Tool::Arrow,
             from: Point::new(12.0, 12.0),
             to: Point::new(50.0, 12.0),
         }];
-        let export = png("Test-annotated.png".into(), Some(&source), &arrows, false).unwrap();
+        let export = png("Test-annotated.png".into(), Some(&source), &marks, false).unwrap();
         let decoded = decode(
             &export.image.bytes,
             &Limits::default(),

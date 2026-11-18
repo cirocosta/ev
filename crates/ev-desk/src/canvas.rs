@@ -1,5 +1,5 @@
 //! The composer's drawing sheet. Preview and export use the same
-//! image-space arrow geometry.
+//! image-space mark geometry.
 
 mod export;
 
@@ -27,49 +27,102 @@ use crate::theme::{Styles, role, space};
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
-const MAX_ARROWS: usize = 256;
+const MAX_MARKS: usize = 256;
 const STROKE: f32 = 5.0;
 const INK: Rgba = Rgba::new(239, 68, 68, 255);
 const PAPER: Paint = Paint::Literal(Rgba::new(255, 255, 255, 255));
 const SHEET: Id = Id::new("drawing-sheet");
 const MODAL: Id = Id::new("drawing");
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Tool {
+    #[default]
+    Arrow,
+    Line,
+    Rectangle,
+}
+
+impl Tool {
+    const ALL: [Self; 3] = [Self::Arrow, Self::Line, Self::Rectangle];
+
+    pub(crate) fn from_key(key: char) -> Option<Self> {
+        match key.to_ascii_lowercase() {
+            'a' => Some(Self::Arrow),
+            'l' => Some(Self::Line),
+            'r' => Some(Self::Rectangle),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Arrow => "Arrow",
+            Self::Line => "Line",
+            Self::Rectangle => "Rectangle",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Arrow => "Drag to draw an arrow",
+            Self::Line => "Drag to draw a line",
+            Self::Rectangle => "Drag between opposite corners",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-struct Arrow {
+struct Mark {
+    tool: Tool,
     from: Point,
     to: Point,
 }
 
-impl Arrow {
-    fn segments(self) -> Option<[(Point, Point); 3]> {
+impl Mark {
+    fn segments(self) -> impl Iterator<Item = (Point, Point)> {
         let dx = self.to.x - self.from.x;
         let dy = self.to.y - self.from.y;
-        let length = dx.hypot(dy);
-        if length < STROKE || !length.is_finite() {
-            return None;
-        }
-        let (ux, uy) = (dx / length, dy / length);
-        let head = (length * 0.35).min(STROKE * 4.0);
-        let (back, side) = (head * 0.866_025_4, head * 0.5);
-        let wing = |sign| {
-            Point::new(
-                self.to.x - ux * back - sign * uy * side,
-                self.to.y - uy * back + sign * ux * side,
-            )
+        let mut edges = [(self.from, self.to); 4];
+        let count = match self.tool {
+            Tool::Rectangle => {
+                if dx.is_finite() && dy.is_finite() && dx.abs() >= 1.0 && dy.abs() >= 1.0 {
+                    let a = Point::new(self.to.x, self.from.y);
+                    let b = Point::new(self.from.x, self.to.y);
+                    edges = [(self.from, a), (a, self.to), (self.to, b), (b, self.from)];
+                    4
+                } else {
+                    0
+                }
+            }
+            Tool::Arrow | Tool::Line => {
+                let length = dx.hypot(dy);
+                if length < STROKE || !length.is_finite() {
+                    0
+                } else if self.tool == Tool::Arrow {
+                    let (ux, uy) = (dx / length, dy / length);
+                    let head = (length * 0.35).min(STROKE * 4.0);
+                    let (back, side) = (head * 0.866_025_4, head * 0.5);
+                    let wing = |sign| {
+                        Point::new(
+                            self.to.x - ux * back - sign * uy * side,
+                            self.to.y - uy * back + sign * ux * side,
+                        )
+                    };
+                    edges[1] = (self.to, wing(1.0));
+                    edges[2] = (self.to, wing(-1.0));
+                    3
+                } else {
+                    1
+                }
+            }
         };
-        Some([
-            (self.from, self.to),
-            (self.to, wing(1.0)),
-            (self.to, wing(-1.0)),
-        ])
+        edges.into_iter().take(count)
     }
 
     fn instances(self, scale: Size) -> impl Iterator<Item = Instance> {
         let scaled = move |p: Point| Point::new(p.x * scale.w, p.y * scale.h);
         let stroke = STROKE * scale.w.min(scale.h);
         self.segments()
-            .into_iter()
-            .flatten()
             .map(move |(from, to)| Instance::segment(scaled(from), scaled(to), stroke, INK.into()))
     }
 }
@@ -132,6 +185,7 @@ impl Save {
 pub(crate) enum Action {
     Undo,
     Redo,
+    Tool(Tool),
     Apply,
     RetryImage,
 }
@@ -142,11 +196,13 @@ pub(crate) struct Canvas {
     pub ticket: u64,
     pub save: Save,
     pub cancel: bool,
-    arrows: Vec<Arrow>,
-    redo: Vec<Arrow>,
+    tool: Tool,
+    tool_buttons: [Option<Id>; Tool::ALL.len()],
+    marks: Vec<Mark>,
+    redo: Vec<Mark>,
     photo: Option<Photo>,
     cancel_button: Option<Id>,
-    live: Option<Arrow>,
+    live: Option<Mark>,
     motion_pending: bool,
     sheet: Option<Id>,
     float: Option<Id>,
@@ -161,7 +217,9 @@ impl Canvas {
             key,
             ticket,
             save: Save::Idle,
-            arrows: Vec::new(),
+            tool: Tool::default(),
+            tool_buttons: [None; Tool::ALL.len()],
+            marks: Vec::new(),
             redo: Vec::new(),
             cancel: false,
             photo: None,
@@ -244,17 +302,17 @@ impl Canvas {
     }
 
     pub(crate) fn export_job(&self) -> impl FnOnce() -> Result<Exported, String> + use<> {
-        let arrows = self.arrows.clone();
+        let marks = self.marks.clone();
         let thumbnail = self.replacing().is_some();
         let source = self
             .photo
             .as_ref()
             .map(|photo| (photo.name.clone(), Arc::clone(&photo.raster)));
         move || match source {
-            None => export::png("Drawing.png".into(), None, &arrows, false),
+            None => export::png("Drawing.png".into(), None, &marks, false),
             Some((name, raster)) => {
                 let pixels = raster.get().ok_or("The image is still loading")?;
-                export::png(name, Some(pixels), &arrows, thumbnail)
+                export::png(name, Some(pixels), &marks, thumbnail)
             }
         }
     }
@@ -287,14 +345,28 @@ impl Canvas {
                 .is_some_and(|id| ui.response_full(id).clicked())
     }
 
+    pub(crate) fn tool_at(&self, id: Id) -> Option<Tool> {
+        Tool::ALL
+            .into_iter()
+            .find(|tool| self.tool_buttons[*tool as usize] == Some(id))
+    }
+
+    pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
+        if self.tool == tool || !self.can_change_marks() {
+            return false;
+        }
+        self.tool = tool;
+        true
+    }
+
     pub(crate) fn undo(&mut self) -> bool {
         if !self.can_change_marks() {
             return false;
         }
-        let Some(arrow) = self.arrows.pop() else {
+        let Some(mark) = self.marks.pop() else {
             return false;
         };
-        self.redo.push(arrow);
+        self.redo.push(mark);
         self.changed();
         true
     }
@@ -303,16 +375,16 @@ impl Canvas {
         if !self.can_change_marks() {
             return false;
         }
-        let Some(arrow) = self.redo.pop() else {
+        let Some(mark) = self.redo.pop() else {
             return false;
         };
-        self.arrows.push(arrow);
+        self.marks.push(mark);
         self.changed();
         true
     }
 
     pub(crate) fn can_apply(&self) -> bool {
-        self.can_change_marks() && !self.arrows.is_empty()
+        self.can_change_marks() && !self.marks.is_empty()
     }
 
     fn can_change_marks(&self) -> bool {
@@ -339,26 +411,30 @@ impl Canvas {
                 if target.is_none() || target != self.sheet || !rect.contains(local) {
                     return false;
                 }
-                if !self.save.busy() && self.arrows.len() < MAX_ARROWS {
-                    self.live = Some(Arrow { from: to, to });
+                if !self.save.busy() && self.marks.len() < MAX_MARKS {
+                    self.live = Some(Mark {
+                        tool: self.tool,
+                        from: to,
+                        to,
+                    });
                 }
             }
             PointerKind::Moved => {
-                let Some(arrow) = &mut self.live else {
+                let Some(mark) = &mut self.live else {
                     return false;
                 };
-                self.motion_pending |= arrow.to != to;
-                arrow.to = to;
+                self.motion_pending |= mark.to != to;
+                mark.to = to;
             }
             PointerKind::Up => {
                 self.motion_pending = false;
-                let Some(mut arrow) = self.live.take() else {
+                let Some(mut mark) = self.live.take() else {
                     return false;
                 };
-                arrow.to = to;
-                if arrow.segments().is_some() {
+                mark.to = to;
+                if mark.segments().next().is_some() {
                     self.redo.clear();
-                    self.arrows.push(arrow);
+                    self.marks.push(mark);
                     self.changed();
                 }
             }
@@ -399,29 +475,24 @@ impl Canvas {
                     .gap(space::S12)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("panel"), &panel, |ui| {
-                    let title = if self.photo.is_some() {
-                        "Annotate"
-                    } else {
-                        "Draw"
-                    };
-                    ui.label(Id::new("title"), title, &styles.row_title_new, false);
+                    let tool = self.tools(ui, styles);
                     let mut sheet = Style::column()
                         .size(Sizing::Fixed(paper.w), Sizing::Fixed(paper.h))
                         .align(Align::Center, Align::Center)
                         .fill(PAPER)
                         .border(1.0, Paint::indexed(role::LINE));
-                    if self.editable() && !self.save.busy() && self.arrows.len() < MAX_ARROWS {
+                    if self.editable() && !self.save.busy() && self.marks.len() < MAX_MARKS {
                         sheet = sheet.cursor(Cursor::Crosshair);
                     }
                     self.sheet = Some(
                         ui.control(SHEET, Role::Group, "Drawing surface", &sheet, |ui, _| {
-                            if self.photo.is_none() && self.arrows.is_empty() && self.live.is_none()
+                            if self.photo.is_none() && self.marks.is_empty() && self.live.is_none()
                             {
                                 let hint = ev_draw::text::TextStyle {
                                     paint: Rgba::new(92, 89, 82, 255).into(),
                                     ..styles.label
                                 };
-                                ui.label(Id::new("hint"), "Drag to draw an arrow", &hint, false);
+                                ui.label(Id::new("hint"), self.tool.hint(), &hint, false);
                             }
                         })
                         .id(),
@@ -433,10 +504,44 @@ impl Canvas {
                         };
                         ui.label(Id::new("status"), text, &style, true);
                     }
-                    action = self.actions(ui, styles);
+                    action = self.actions(ui, styles).or(tool);
                 });
             },
         );
+        action
+    }
+
+    fn tools(&mut self, ui: &mut Ui, styles: &Styles) -> Option<Action> {
+        let title = if self.photo.is_some() {
+            "Annotate"
+        } else {
+            "Draw"
+        };
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S4)
+            .align(Align::Start, Align::Center);
+        let mut action = None;
+        ui.container(Id::new("tools"), &row, |ui| {
+            ui.label(Id::new("title"), title, &styles.row_title_new, false);
+            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            for tool in Tool::ALL {
+                let label = tool.label();
+                let id = Id::new(label);
+                self.tool_buttons[tool as usize] = Some(ui.scoped(id));
+                if button(
+                    ui,
+                    styles,
+                    None,
+                    id,
+                    Button::new(Kind::Secondary, label)
+                        .on(self.tool == tool)
+                        .enabled(self.can_change_marks()),
+                ) {
+                    action = Some(Action::Tool(tool));
+                }
+            }
+        });
         action
     }
 
@@ -453,8 +558,8 @@ impl Canvas {
             Save::Exporting => Some(("Preparing drawing…", role::TEXT_2)),
             Save::Uploading(_) => Some(("Uploading drawing…", role::TEXT_2)),
             Save::Failed { why, .. } => Some((why, role::DANGER)),
-            Save::Idle if self.arrows.len() == MAX_ARROWS => {
-                Some(("Undo an arrow to draw another", role::TEXT_2))
+            Save::Idle if self.marks.len() == MAX_MARKS => {
+                Some(("Undo a mark to draw another", role::TEXT_2))
             }
             Save::Idle => None,
         }
@@ -564,15 +669,15 @@ impl Canvas {
         let slot = cx
             .frame()
             .slot(Slot::new(Point::new(rect.x, rect.y), clip, 1.0));
-        if !self.arrows.is_empty() {
+        if !self.marks.is_empty() {
             if self
                 .settled
                 .as_ref()
                 .is_none_or(|(key, _)| *key != scale_key)
             {
                 let mut builder = ChunkBuilder::new();
-                for arrow in &self.arrows {
-                    for instance in arrow.instances(scale) {
+                for mark in &self.marks {
+                    for instance in mark.instances(scale) {
                         builder.fore(instance);
                     }
                 }
@@ -582,8 +687,8 @@ impl Canvas {
                 cx.frame().draw(chunk, slot);
             }
         }
-        if let Some(arrow) = self.live {
-            for instance in arrow.instances(scale) {
+        if let Some(mark) = self.live {
+            for instance in mark.instances(scale) {
                 cx.frame().over(instance, slot);
             }
             if motion {
