@@ -678,10 +678,19 @@ fn code(
     let bottom_pad = if last { CODE_PAD_Y } else { 0.0 };
     let box_h = header + h + bottom_pad;
     if tinted {
-        // the box fits its longest line, up to the column
-        let w = (placed.lines.size.w + 2.0 * CODE_PAD_X).min(body.w + CODE_PAD_X);
+        let full = body.w + CODE_PAD_X;
+        let (w, fill) = if c.document && (!first || !last) {
+            // each chunk uses the same width and the cap's square part
+            // can overlap its rounded quad without darkening the fill.
+            (full, slots::PREVIEW_CODE_BG)
+        } else {
+            (
+                (placed.lines.size.w + 2.0 * CODE_PAD_X).min(full),
+                slots::CODE_BG,
+            )
+        };
         let rect = Rect::new(body.x - CODE_PAD_X, body.y + top_margin, w, box_h);
-        c.block_bg_under(mark, rect, slots::CODE_BG, 8.0, (first, last));
+        c.block_bg_under(mark, rect, fill, 8.0, (first, last));
     }
     top_margin + box_h
 }
