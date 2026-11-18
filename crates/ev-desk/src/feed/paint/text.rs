@@ -21,6 +21,7 @@ use std::ops::Range;
 use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::text::{Align as TextAlign, StyleRun, TextStyle};
+use ev_edit::{highlight::Span as SyntaxSpan, palette::role_slot};
 use ev_live::RowBody;
 use ev_live::row::model::{BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_ui::slot;
@@ -453,7 +454,7 @@ pub fn control(row: &FeedRow) -> Option<String> {
 }
 
 /// Paints one block; returns the row's height.
-pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
+pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32 {
     let st = c.st;
     let mark = c.mark();
     let bubble = b.role == Role::User;
@@ -493,7 +494,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         {
             visual::svg_picture(c, b, (body.x, body.y, body.w))
         }
-        BlockKind::Code { lang, first_line } => code(c, b, lang, *first_line, &mut body),
+        BlockKind::Code { first_line, .. } => code(c, b, *first_line, &mut body, syntax),
         BlockKind::ListItem {
             ordered,
             task,
@@ -618,7 +619,32 @@ fn heading(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut
     inline(c, b, style, 0..b.text.len(), at, body.w, TextAlign::Start)
 }
 
-fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut Body) -> f32 {
+fn code_runs(text: &str, style: TextStyle, syntax: &[SyntaxSpan]) -> Vec<StyleRun> {
+    let mut runs = Vec::with_capacity(2 * syntax.len() + 1);
+    let mut at = 0;
+    for span in syntax {
+        if at < span.range.start {
+            runs.push(run(&text[at..span.range.start], style));
+        }
+        runs.push(run(
+            &text[span.range.clone()],
+            tint(style, role_slot(span.role)),
+        ));
+        at = span.range.end;
+    }
+    if at < text.len() || runs.is_empty() {
+        runs.push(run(&text[at..], style));
+    }
+    runs
+}
+
+fn code(
+    c: &mut Canvas,
+    b: &TextBlock,
+    first_line: u32,
+    body: &mut Body,
+    syntax: &[SyntaxSpan],
+) -> f32 {
     let st = c.st;
     let mark = c.mark();
     let first = first_line <= 1;
@@ -631,10 +657,22 @@ fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut 
     let text = b.text.trim_end_matches('\n');
     let origin = Point::new(body.x, body.y + top_margin + header);
     let style = lined(tint(st.mono, slots::CODE_TEXT), CODE_LINE);
-    let runs = match c.row.found() {
-        Some(found) => super::mark(vec![run(text, style)], 0, found),
-        None => vec![run(text, style)],
-    };
+    let mut runs = code_runs(text, style, syntax);
+    if let Some(found) = c.row.found() {
+        runs = super::mark(runs, 0, found);
+        if c.document {
+            for run in &mut runs {
+                let ink = match run.style.background {
+                    Some(paint) if paint == Paint::indexed(role::FIND_CURRENT) => {
+                        role::FIND_CURRENT_TEXT
+                    }
+                    Some(paint) if paint == Paint::indexed(role::FIND) => slots::CODE_TEXT,
+                    _ => continue,
+                };
+                run.style.paint = Paint::indexed(ink);
+            }
+        }
+    }
     let placed = c.put_runs((text, &runs), origin, Some(body.w - CODE_PAD_X), None);
     let h = placed.height;
     let bottom_pad = if last { CODE_PAD_Y } else { 0.0 };

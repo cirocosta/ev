@@ -3,13 +3,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use ev_live::Hub;
+use ev_edit::highlight::{self, Language};
 use ev_live::row::document::{self, Document};
+use ev_live::row::model::BlockKind;
+use ev_live::{Hub, RowBody};
 use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Id, PaintCx};
 
 use super::{
-    Answer, Derived, DiagramKeys, MdPreview, PreviewList, PreviewPrepare, Retirement,
+    Answer, CodeSyntax, Derived, DiagramKeys, MdPreview, PreviewList, PreviewPrepare, Retirement,
     derive_with_limits, text_of,
 };
 
@@ -92,7 +94,8 @@ impl Built {
                 new: 0..0,
             }],
         };
-        let list = PreviewList::new(Arc::clone(&doc), base.feed.with_rows(doc.rows.clone()));
+        let mut list = PreviewList::new(Arc::clone(&doc), base.feed.with_rows(doc.rows.clone()));
+        list.syntax = code_syntax(&doc, base.syntax.as_deref());
         let mut surface = Surface::new(prepare, pool);
         surface.fill(list.clone(), [], width);
         let diagram_keys = Arc::new(DiagramKeys::new(&doc));
@@ -108,6 +111,51 @@ impl Built {
             drop_probe: BuildDrop(None),
         }
     }
+}
+
+/// Parses single-row known fences on the document worker. The document
+/// already bounds each block. The total keeps highlighting work bounded
+/// for large files, and equal rows reuse their spans across edits.
+fn code_syntax(doc: &Document, prior: Option<&CodeSyntax>) -> Option<Arc<CodeSyntax>> {
+    let mut room = 128 * 1024;
+    let mut syntax = CodeSyntax::default();
+    let mut rows = doc.rows.iter().peekable();
+    while let Some(row) = rows.next() {
+        if room == 0 {
+            break;
+        }
+        let RowBody::Text(block) = &*row.body else {
+            continue;
+        };
+        let BlockKind::Code {
+            lang,
+            first_line: 1,
+        } = &block.kind
+        else {
+            continue;
+        };
+        let text = block.text.trim_end_matches('\n');
+        if text.is_empty()
+            || text.len() > room
+            || rows.peek().is_some_and(|next| {
+                matches!(&*next.body, RowBody::Text(block)
+                    if matches!(block.kind, BlockKind::Code { first_line: 2.., .. }))
+            })
+        {
+            continue;
+        }
+        let Some(language) = Language::from_fence(lang) else {
+            continue;
+        };
+        room -= text.len();
+        let id = row.id.0;
+        let spans = prior
+            .and_then(|prior| prior.get(&id))
+            .cloned()
+            .unwrap_or_else(|| highlight::highlight_language(language, text).into());
+        syntax.insert(id, spans);
+    }
+    (!syntax.is_empty()).then(|| Arc::new(syntax))
 }
 
 pub(super) struct Candidate {
