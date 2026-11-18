@@ -44,6 +44,30 @@ complete presentation timestamps and zero missed refresh slots. At
 p95 / p99 for Arrow and 52.28 / 52.91 ms for Rectangle. The driver CPU
 p95 was 0.21 ms for each. The probe timed injected input from its queue.
 
+The same native workload used 255 large ellipses and a live ellipse.
+The 1100x760 point window ran at 2x on the same M2 and 60 Hz display.
+The overlapping fixture repeated 17 positions. The distributed fixture
+used 255 distinct positions. Both kept 16,320 settled segments and 64
+live segments before enabling the cache.
+
+| Build and workload | Drawable gaps p95 / p99 | Missed slots | Oldest queued move p95 / p99 |
+| --- | ---: | ---: | ---: |
+| Vector `b5a1cfa8`, overlapping | 16.667 / 33.333 ms | 6 | 68.98 / 84.56 ms |
+| Vector `b5a1cfa8`, distributed | 16.667 / 33.333 ms | 11 | 69.47 / 85.41 ms |
+| Warm cache `4b2826e6`, overlapping | 16.667 / 16.667 ms | 0 | 52.46 / 52.67 ms |
+| Warm cache `4b2826e6`, distributed | 16.667 / 16.667 ms | 0 | 52.07 / 52.74 ms |
+| Cold cache `4b2826e6`, overlapping | 16.667 / 16.667 ms | 0 | 68.87 / 69.45 ms |
+| Cold cache `4b2826e6`, distributed | 16.667 / 16.667 ms | 1 | 68.91 / 69.56 ms |
+
+The cold runs began moving on the first settled vector frame and first
+submitted the cache 234 and 250 ms after the seed events were dispatched.
+All six runs had complete presentation timestamps. The two warm runs
+held 60.00 fps. The cold runs reached 60.00 and 59.87 fps. Native
+captures showed the same outline placement and coverage by eye. The
+cache uses tiny-skia antialiasing and admits up to three million backing
+pixels. The driver regression covers vector fallback and retiring the
+image on backing-scale changes and close.
+
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Clicking an unsent chip, or an image in the transcript, opens the canvas with the Arrow tool, red ink and the medium stroke | [Canvas: Tools](../ev-view/canvas.md#tools) | Implemented through the chip pencil and transcript preview’s Annotate | `annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry`, `a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent` | Native dark at 780x700 and light at 640x600 | In-place edits accept still PNG and JPEG |
@@ -57,7 +81,7 @@ p95 was 0.21 ms for each. The probe timed injected input from its queue.
 | Apply needs at least one mark; with none it closes like Cancel | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented as a disabled Attach drawing button | `undo_and_escape_keep_an_unapplied_drawing_out_of_the_composer` | Native blank and post-undo states | |
 | If the upload fails the canvas stays open with `Could not save the annotation: ...` and Apply can be clicked again | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented | `a_drawing_retries_upload_and_preserves_the_next_composer_draft` | Native server refusal followed by Retry | The arrow stays visible and Retry uses the same PNG |
 | The Select tool (`v`) selects, moves and resizes a mark by its corner handles | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
-| Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Arrow, Line and Rectangle | `line_and_rectangle_use_the_same_geometry_in_preview_and_png` | Native light at 640x420 and dark shape replacement at 640x420 | The shared toolbar and bare keys select tools. Click and the next drag keep their order within one input frame. The sheet keeps up to 256 marks |
+| Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Implemented in the shared toolbar | `canvas_shapes_use_the_same_geometry_in_preview_and_png`, `cached_marks_follow_backing_scale_undo_and_close` | Native light at 640x420 and dark Ellipse replacement at 640x420 | Click and the next drag keep their order within one input frame. The sheet keeps up to 256 marks |
 | Freehand (`p`) draws a stroke by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Text (`t`) places a label where you click, then you type | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
 | Colors are red, blue, yellow, green, black; choosing a color or weight with a mark selected restyles it | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
