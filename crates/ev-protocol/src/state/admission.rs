@@ -307,7 +307,9 @@ impl State {
                     || change.task.is_empty()
                     || change.status != crate::DELEGATION_STARTING
                     || change.remote_launch.is_some_and(|phase| {
-                        change.machine.is_empty() || phase != crate::RemoteLaunch::Pending
+                        !change.tree_budget
+                            || change.machine.is_empty()
+                            || phase != crate::RemoteLaunch::Pending
                     })
                     || self
                         .delegations
