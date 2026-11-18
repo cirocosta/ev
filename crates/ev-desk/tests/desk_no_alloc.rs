@@ -442,6 +442,8 @@ fn chips() -> Rig {
     rig.cmd('l', ev_host::code::L);
     rig.type_text("what is this");
     let ready = ev_protocol::Attachment {
+        reference: "screenshot".into(),
+        mime: "image/png".into(),
         size: 84_213,
         ..ev_protocol::Attachment::default()
     };
@@ -451,6 +453,11 @@ fn chips() -> Rig {
         ("diagram.png", State::Preparing, false),
         ("broken.webp", State::Failed("not an image".into()), false),
     ]);
+    rig.nudge();
+    assert!(
+        rig.rect_of("Annotate").is_some(),
+        "ready PNG exposes Annotate"
+    );
     rig
 }
 

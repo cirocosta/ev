@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_host::{Button, Event, Key, KeyState};
-use ev_live::{Image, UploadError};
+use ev_live::UploadError;
 use ev_protocol::Attachment;
 use ev_ui::{EventCx, Id, Ui};
 
 use crate::app::Desk;
-use crate::canvas::{Action, Canvas, Save};
+use crate::attach_ops::icon_key;
+use crate::canvas::{Action, Canvas, Exported, Save};
+use crate::chrome::attach::ReadyImage;
 use crate::pane_ops::Origin;
 use crate::panes::Resource;
 use crate::preview::Preview;
@@ -19,7 +21,7 @@ static NEXT_CANVAS: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
-    Exported(Result<Image, String>),
+    Exported(Result<Exported, String>),
     Uploaded(Result<Attachment, UploadError>),
 }
 
@@ -53,16 +55,45 @@ impl Desk {
     }
 
     pub(crate) fn open_photo_canvas(&mut self, origin: Origin, photo: Preview) -> bool {
-        self.open_canvas_in(origin, Some(photo))
+        self.open_canvas_in(origin, Some((photo, None)))
     }
 
-    fn open_canvas_in(&mut self, origin: Origin, photo: Option<Preview>) -> bool {
+    pub(crate) fn begin_attachment_canvas(&mut self, tab_index: usize, chip: u64) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let composer = &tab.data.composer;
+        if composer.locked_chips().contains(&chip) {
+            return;
+        }
+        let Some((attachment, original)) = composer.attach.ready_image(chip) else {
+            return;
+        };
+        let Some(origin) = self.resource_origin(Resource::Session(tab.serial)) else {
+            return;
+        };
+        let photo = Preview {
+            session: tab.key.clone(),
+            blob: attachment.reference.as_str().into(),
+            name: attachment.name.as_str().into(),
+            size: attachment.size,
+            width: attachment.width,
+            height: attachment.height,
+        };
+        self.open_canvas_in(origin, Some((photo, Some(original))));
+    }
+
+    fn open_canvas_in(
+        &mut self,
+        origin: Origin,
+        photo: Option<(Preview, Option<ReadyImage>)>,
+    ) -> bool {
         let Some(key) = self.canvas_destination(origin).cloned() else {
             return false;
         };
         let mut canvas = Canvas::new(origin, key, NEXT_CANVAS.fetch_add(1, Ordering::Relaxed));
-        if let Some(photo) = photo {
-            canvas.load_photo(photo, &self.pictures);
+        if let Some((photo, replacing)) = photo {
+            canvas.load_photo(photo, replacing, &self.pictures);
         }
         self.canvas = Some(canvas);
         self.canvas_owned = true;
@@ -177,15 +208,19 @@ impl Desk {
             self.close_canvas();
             return;
         }
+        if !self.canvas_target_ready() {
+            return;
+        }
         let canvas = self.canvas.as_mut().expect("current drawing");
         if !canvas.can_apply() {
             return;
         }
         if let Save::Failed {
-            image: Some(image), ..
+            retry: Some(export),
+            ..
         } = std::mem::take(&mut canvas.save)
         {
-            self.upload_canvas(image);
+            self.upload_canvas(export);
             return;
         }
         canvas.save = Save::Exporting;
@@ -199,11 +234,12 @@ impl Desk {
         self.again = true;
     }
 
-    fn upload_canvas(&mut self, image: Image) {
+    fn upload_canvas(&mut self, export: Exported) {
         let Some(canvas) = &mut self.canvas else {
             return;
         };
-        canvas.save = Save::Uploading(image.clone());
+        let image = export.image.clone();
+        canvas.save = Save::Uploading(export);
         let ticket = canvas.ticket;
         let inbox = Arc::clone(&self.inbox);
         let waker = self.cx.waker.clone();
@@ -230,31 +266,85 @@ impl Desk {
             self.close_canvas();
             return;
         }
+        if !self.canvas_target_ready() {
+            return;
+        }
         let canvas = self.canvas.as_mut().expect("current drawing");
-        match (&canvas.save, answer) {
-            (Save::Exporting, Answer::Exported(Ok(image))) => self.upload_canvas(image),
-            (Save::Exporting, Answer::Exported(Err(why))) => {
-                canvas.save = Save::Failed { why, image: None };
-            }
-            (Save::Uploading(image), Answer::Uploaded(Err(error))) => {
-                canvas.save = Save::Failed {
-                    why: error.to_string(),
-                    image: Some(image.clone()),
+        match answer {
+            Answer::Exported(result) if matches!(canvas.save, Save::Exporting) => match result {
+                Ok(export) => self.upload_canvas(export),
+                Err(why) => canvas.save = Save::Failed { why, retry: None },
+            },
+            Answer::Uploaded(result) if matches!(canvas.save, Save::Uploading(_)) => {
+                let Save::Uploading(export) = std::mem::take(&mut canvas.save) else {
+                    unreachable!("the canvas is uploading")
                 };
-            }
-            (Save::Uploading(image), Answer::Uploaded(Ok(mut attachment))) => {
-                attachment.name.clone_from(&image.name);
-                if let Some(at) = self.tabs.find(&canvas.key)
-                    && let Some(tab) = self.tabs.get_mut(at)
-                    && canvas.origin.1 == Some(Resource::Session(tab.serial))
-                {
-                    tab.data.composer.attach.ready_drawing(attachment);
+                match result {
+                    Ok(attachment) => self.finish_canvas_upload(export, attachment),
+                    Err(error) => {
+                        canvas.save = Save::Failed {
+                            why: error.to_string(),
+                            retry: Some(export),
+                        };
+                    }
                 }
-                self.close_canvas();
             }
             _ => return,
         }
         self.again = true;
+    }
+
+    fn canvas_target_ready(&mut self) -> bool {
+        let Some(canvas) = &self.canvas else {
+            return false;
+        };
+        let Some(original) = canvas.replacing() else {
+            return true;
+        };
+        if let Some(at) = self.tabs.find(&canvas.key)
+            && let Some(tab) = self.tabs.get_mut(at)
+            && canvas.origin.1 == Some(Resource::Session(tab.serial))
+        {
+            let composer = &mut tab.data.composer;
+            if !composer.locked_chips().contains(&original.id)
+                && composer.attach.still_ready(original)
+            {
+                return true;
+            }
+            composer.say("This attachment changed while you were annotating it.");
+        }
+        self.close_canvas();
+        false
+    }
+
+    fn finish_canvas_upload(&mut self, export: Exported, mut attachment: Attachment) {
+        let Some(canvas) = &self.canvas else {
+            return;
+        };
+        attachment.name = export.image.name;
+        if let Some(at) = self.tabs.find(&canvas.key)
+            && let Some(tab) = self.tabs.get_mut(at)
+            && canvas.origin.1 == Some(Resource::Session(tab.serial))
+        {
+            let chips = &mut tab.data.composer.attach;
+            if let Some(original) = canvas.replacing() {
+                if let Some(chip) = chips.replace_image(original, attachment) {
+                    let key = icon_key(original.id);
+                    let pictures = self.pictures.store();
+                    chip.icon = export.icon.is_some_and(|icon| {
+                        pictures
+                            .insert_rgba(key, icon.width, icon.height, icon.rgba)
+                            .is_ok()
+                    });
+                    if !chip.icon {
+                        pictures.remove(key);
+                    }
+                }
+            } else {
+                chips.ready_drawing(attachment);
+            }
+        }
+        self.close_canvas();
     }
 
     fn canvas_is_live(&self, canvas: &Canvas) -> bool {

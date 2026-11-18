@@ -1,12 +1,16 @@
-//! A blank drawing through the composer's real keys, pointer and upload.
+//! Drawing and annotating through the composer's keys, pointer and upload.
 
-use crate::common::{Rig, journal_titled};
+use crate::common::{Bus, Rig, journal_titled, png};
 use ev_desk::chrome::attach::State;
+use ev_desk::chrome::composer::Outcome;
 use ev_draw::instance::SEGMENT;
 use ev_host::{
     Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, TextEvent, Time, code,
 };
 use ev_live::Command;
+
+const ORIGINAL: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const CHIP_NAME: &str = "Screenshot 1";
 
 pub(super) fn draw_arrow(rig: &mut Rig) {
     let (x, y, w, h) = rig
@@ -34,6 +38,160 @@ fn segments(rig: &Rig) -> usize {
         .resolved()
         .filter(|(instance, _)| instance.flags() & SEGMENT != 0)
         .count()
+}
+
+fn stage_ready_chip(rig: &mut Rig, bus: &Bus, bytes: Vec<u8>) -> u64 {
+    let owner = rig.desk().active_key().unwrap().clone();
+    let size = bytes.len() as u64;
+    bus.set_blob_for(owner, ORIGINAL, bytes);
+    rig.desk().stage_chips(&[(
+        CHIP_NAME,
+        State::Ready(ev_protocol::Attachment {
+            reference: ORIGINAL.into(),
+            name: CHIP_NAME.into(),
+            mime: "image/png".into(),
+            size,
+            width: 320,
+            height: 160,
+        }),
+        true,
+    )]);
+    rig.nudge();
+    rig.desk().feed().unwrap().composer.attach.chips()[0].id
+}
+
+fn annotate_ready_chip(rig: &mut Rig, bus: &Bus) -> u64 {
+    let id = stage_ready_chip(rig, bus, png(320, 160));
+    rig.click_label("Annotate");
+    let started = std::time::Instant::now();
+    while rig.center_of("Loading image…").is_some()
+        || !rig
+            .rect_of("Drawing surface")
+            .is_some_and(|(_, _, w, h)| (w - 2.0 * h).abs() < 1.0)
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "canvas loaded the original"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    draw_arrow(rig);
+    assert_eq!(segments(rig), 3);
+    id
+}
+
+#[test]
+fn annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    let chip = annotate_ready_chip(&mut rig, &bus);
+    let attach = &rig.desk().feed().unwrap().composer.attach;
+    let before = attach.saved_revision();
+    let ticket = attach.chips()[0].ticket();
+    bus.refuse_upload("temporary refusal");
+    rig.click_label("Replace attachment");
+    let started = std::time::Instant::now();
+    while rig.center_of("Retry").is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "can retry the replacement"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let attach = &rig.desk().feed().unwrap().composer.attach;
+    assert_eq!(attach.saved_revision(), before);
+    assert_eq!(
+        attach.saved()[0].attachment.as_ref().unwrap().reference,
+        ORIGINAL
+    );
+
+    rig.click_label("Retry");
+    rig.settle("the chip was replaced", |desk| {
+        let attach = &desk.feed().unwrap().composer.attach;
+        attach.saved_revision() > before
+    });
+    let attach = &rig.desk().feed().unwrap().composer.attach;
+    assert_eq!(attach.saved_revision(), before + 1);
+    let [now] = attach.chips() else {
+        panic!("one chip after replacement")
+    };
+    assert_eq!(now.id, chip);
+    assert_ne!(now.ticket(), ticket);
+    assert_eq!(now.name, CHIP_NAME);
+    assert!(now.icon);
+    let saved = attach.saved().pop().unwrap().attachment.unwrap();
+    assert_ne!(saved.reference, ORIGINAL);
+    assert_eq!(saved.name, "Screenshot 1.png");
+    assert_eq!(saved.mime, "image/png");
+    assert_eq!(bus.uploads_entered(), 2);
+}
+
+#[test]
+fn an_animated_png_cannot_be_replaced_with_one_frame() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 320, 160);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_animated(2, 0).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[255; 320 * 160]).unwrap();
+    writer.write_image_data(&[0; 320 * 160]).unwrap();
+    writer.finish().unwrap();
+    stage_ready_chip(&mut rig, &bus, bytes);
+
+    rig.click_label("Annotate");
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    assert!(rig.center_of("Animated images can’t be replaced").is_some());
+    rig.click_label("Cancel");
+    let saved = rig.desk().feed().unwrap().composer.attach.saved();
+    let [saved] = saved.as_slice() else {
+        panic!("one chip after cancel")
+    };
+    assert_eq!(saved.attachment.as_ref().unwrap().reference, ORIGINAL);
+    assert_eq!(bus.uploads_entered(), 0);
+}
+
+#[test]
+fn a_late_annotation_does_not_replace_the_attachment_a_send_locked() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    let chip = annotate_ready_chip(&mut rig, &bus);
+    bus.hold_uploads(true);
+    rig.click_label("Replace attachment");
+    rig.settle("the replacement upload waits for acknowledgment", |_| {
+        bus.uploads_entered() == 1
+    });
+
+    bus.hold(true);
+    // Simulate the send already going out when an upload acknowledgment arrives.
+    rig.desk().composer_outcome(&Outcome {
+        submitted: Some(false),
+        ..Outcome::default()
+    });
+    bus.await_entered(1);
+    assert_eq!(rig.desk().feed().unwrap().composer.locked_chips(), &[chip]);
+    bus.hold_uploads(false);
+    rig.settle("the late replacement was discarded", |desk| {
+        desk.feed().unwrap().composer.notice()
+            == Some("This attachment changed while you were annotating it.")
+    });
+    let attach = &rig.desk().feed().unwrap().composer.attach;
+    assert_eq!(attach.chips()[0].id, chip);
+    assert_eq!(
+        attach.saved()[0].attachment.as_ref().unwrap().reference,
+        ORIGINAL
+    );
+
+    bus.hold(false);
+    rig.settle("the original send was accepted", |desk| {
+        !desk.feed().unwrap().composer.sending()
+    });
+    assert!(matches!(
+        bus.sent().as_slice(),
+        [Command::Submit { attachments, .. }] if attachments.len() == 1 && attachments[0].reference == ORIGINAL
+    ));
+    assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
 }
 
 #[test]
