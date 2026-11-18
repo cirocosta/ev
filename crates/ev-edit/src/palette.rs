@@ -57,75 +57,41 @@ pub mod slot {
     pub const CARET_DIM: u8 = BASE + 29;
 }
 
-/// `(slot, rgba)` for the colors of a theme.
-fn colors(dark: bool) -> Vec<(u8, u32)> {
-    // roles in `Role::ALL` order, then the chrome
-    if dark {
-        vec![
-            (role_slot(Role::Comment), 0x9d99_90ff),
-            (role_slot(Role::String), 0x98c5_9fff),
-            (role_slot(Role::Keyword), 0xc6a0_deff),
-            (role_slot(Role::Number), 0xdcaa_78ff),
-            (role_slot(Role::Type), 0x82c6_c2ff),
-            (role_slot(Role::Function), 0x8ab4_f8ff),
-            (role_slot(Role::Constant), 0xdcaa_78ff),
-            (role_slot(Role::Property), 0xd8bd_86ff),
-            (role_slot(Role::Operator), 0xe6e8_ebff),
-            (role_slot(Role::Punctuation), 0xaeb3_baff),
-            (role_slot(Role::Heading), 0xc6a0_deff),
-            (role_slot(Role::Emphasis), 0xd8bd_86ff),
-            (role_slot(Role::Link), 0x8ab4_f8ff),
-            (slot::GUTTER_TEXT, 0x7a76_6fff),
-            (slot::GUTTER_ACTIVE, 0xe8e6_e1ff),
-            (slot::GUTTER_BG, 0x1b1a_19ff),
-            (slot::CURRENT_LINE, 0xffff_ff0d),
-            (slot::SELECTION, 0xdca5_5c29),
-            (slot::FIND_MATCH, 0xdca5_5c1f),
-            (slot::FIND_ACTIVE, 0xdca5_5cff),
-            (slot::CARET, 0xe8e6_e1ff),
-            (slot::GIT_ADDED, 0x4cc3_8aff),
-            (slot::GIT_MODIFIED, 0x8ab4_f8ff),
-            (slot::GIT_DELETED, 0xef6b_6bff),
-            (slot::THUMB, 0xffff_ff30),
-            (slot::BODY, 0x1b1a_19ff),
-            (slot::CARET_DIM, 0xe8e6_e170),
-        ]
-    } else {
-        vec![
-            (role_slot(Role::Comment), 0x726f_68ff),
-            (role_slot(Role::String), 0x386b_43ff),
-            (role_slot(Role::Keyword), 0x7841_8cff),
-            (role_slot(Role::Number), 0x945b_20ff),
-            (role_slot(Role::Type), 0x236e_72ff),
-            (role_slot(Role::Function), 0x3567_adff),
-            (role_slot(Role::Constant), 0x945b_20ff),
-            (role_slot(Role::Property), 0x805f_25ff),
-            (role_slot(Role::Operator), 0x1b1d_21ff),
-            (role_slot(Role::Punctuation), 0x4a50_58ff),
-            (role_slot(Role::Heading), 0x7841_8cff),
-            (role_slot(Role::Emphasis), 0x805f_25ff),
-            (role_slot(Role::Link), 0x3567_adff),
-            (slot::GUTTER_TEXT, 0x837f_78ff),
-            (slot::GUTTER_ACTIVE, 0x2a29_26ff),
-            (slot::GUTTER_BG, 0xf7f6_f2ff),
-            (slot::CURRENT_LINE, 0x0000_0009),
-            (slot::SELECTION, 0x975f_1729),
-            (slot::FIND_MATCH, 0x975f_171f),
-            (slot::FIND_ACTIVE, 0x975f_17ff),
-            (slot::CARET, 0x2a29_26ff),
-            (slot::GIT_ADDED, 0x1f9d_63ff),
-            (slot::GIT_MODIFIED, 0x3567_adff),
-            (slot::GIT_DELETED, 0xd33c_3cff),
-            (slot::THUMB, 0x0000_0030),
-            (slot::BODY, 0xf7f6_f2ff),
-            (slot::CARET_DIM, 0x2a29_2670),
-        ]
-    }
-}
+/// `(slot, dark rgba, light rgba)` for each syntax role and chrome slot.
+const COLORS: &[(u8, u32, u32)] = &[
+    (role_slot(Role::Comment), 0x9d99_90ff, 0x726f_68ff),
+    (role_slot(Role::String), 0x98c5_9fff, 0x386b_43ff),
+    (role_slot(Role::Keyword), 0xc6a0_deff, 0x7841_8cff),
+    (role_slot(Role::Number), 0xdcaa_78ff, 0x945b_20ff),
+    (role_slot(Role::Type), 0x82c6_c2ff, 0x236e_72ff),
+    (role_slot(Role::Function), 0x8ab4_f8ff, 0x3567_adff),
+    (role_slot(Role::Constant), 0xdcaa_78ff, 0x945b_20ff),
+    (role_slot(Role::Property), 0xd8bd_86ff, 0x805f_25ff),
+    (role_slot(Role::Operator), 0xe6e8_ebff, 0x1b1d_21ff),
+    (role_slot(Role::Punctuation), 0xaeb3_baff, 0x4a50_58ff),
+    (role_slot(Role::Heading), 0xc6a0_deff, 0x7841_8cff),
+    (role_slot(Role::Emphasis), 0xd8bd_86ff, 0x805f_25ff),
+    (role_slot(Role::Link), 0x8ab4_f8ff, 0x3567_adff),
+    (slot::GUTTER_TEXT, 0x7a76_6fff, 0x837f_78ff),
+    (slot::GUTTER_ACTIVE, 0xe8e6_e1ff, 0x2a29_26ff),
+    (slot::GUTTER_BG, 0x1b1a_19ff, 0xf7f6_f2ff),
+    (slot::CURRENT_LINE, 0xffff_ff0d, 0x0000_0009),
+    (slot::SELECTION, 0xdca5_5c29, 0x975f_1729),
+    (slot::FIND_MATCH, 0xdca5_5c1f, 0x975f_171f),
+    (slot::FIND_ACTIVE, 0xdca5_5cff, 0x975f_17ff),
+    (slot::CARET, 0xe8e6_e1ff, 0x2a29_26ff),
+    (slot::GIT_ADDED, 0x4cc3_8aff, 0x1f9d_63ff),
+    (slot::GIT_MODIFIED, 0x8ab4_f8ff, 0x3567_adff),
+    (slot::GIT_DELETED, 0xef6b_6bff, 0xd33c_3cff),
+    (slot::THUMB, 0xffff_ff30, 0x0000_0030),
+    (slot::BODY, 0x1b1a_19ff, 0xf7f6_f2ff),
+    (slot::CARET_DIM, 0xe8e6_e170, 0x2a29_2670),
+];
 
 /// Sets the editor's slots in `palette` for the dark or light theme.
 pub fn set_palette(palette: &mut Palette, dark: bool) {
-    for (slot, rgba) in colors(dark) {
+    for &(slot, dark_rgba, light_rgba) in COLORS {
+        let rgba = if dark { dark_rgba } else { light_rgba };
         palette.set(PaletteIndex(slot), Rgba::hex(rgba));
     }
 }
