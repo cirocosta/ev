@@ -27,6 +27,7 @@ use ev_ui::{
 
 use super::controls;
 use crate::icons::{Icon, Mark};
+use crate::pane_ops::Origin;
 use crate::theme::{Styles, bleed, radius, slots, space};
 
 /// The width of the reading column of the views: the feed's 720 points of
@@ -66,6 +67,15 @@ pub struct Edit {
     pub saving: bool,
     pub error: Option<String>,
     focus: bool,
+    rename_origin: Option<Origin>,
+    node: Option<Id>,
+}
+
+impl Edit {
+    pub(crate) fn rename_return(&self, focused: Option<Id>) -> Option<Origin> {
+        self.rename_origin
+            .filter(|_| self.node.is_some() && self.node == focused)
+    }
 }
 
 /// What the reader did in the tab.
@@ -78,6 +88,8 @@ pub struct Out {
     /// A field's new text to save (`""` resets it to automatic) and the
     /// generation of the editor that asked, 0 for a reset.
     pub save: Option<(Field, String, u64)>,
+    /// The composer to resume after canceling a focused rename.
+    pub(crate) rename_return: Option<Origin>,
     /// A change of the goal.
     pub goal: Option<GoalAct>,
     /// "Inspect loaded context and prompt" was chosen.
@@ -113,6 +125,8 @@ impl Editor {
             saving: false,
             error: None,
             focus: true,
+            rename_origin: None,
+            node: None,
         });
     }
 
@@ -136,6 +150,21 @@ pub struct Details {
 }
 
 impl Details {
+    /// Opens or refocuses the title editor without replacing a title draft.
+    pub(crate) fn rename(&mut self, title: &str, select: bool, origin: Origin) {
+        let opening = !self.edit.is(Field::Title);
+        if opening {
+            self.edit.start(Field::Title, title);
+        }
+        if let Some(edit) = self.edit.open.as_mut() {
+            if opening && select {
+                edit.state.select(0, title.len());
+            }
+            edit.focus = true;
+            edit.rename_origin = Some(origin);
+        }
+    }
+
     /// Stages the actual editor for an appearance capture.
     #[cfg(target_os = "macos")]
     pub(crate) fn pose_title_edit(&mut self, draft: &str, error: Option<&str>) {
@@ -657,6 +686,15 @@ pub fn show(
     let before = details.shape();
     let mut out = Out::default();
     let viewport = ui.scoped(Id::new("details"));
+    if ui.focus_requests_allowed()
+        && details
+            .edit
+            .open
+            .as_ref()
+            .is_some_and(|edit| edit.focus && edit.rename_origin.is_some())
+    {
+        ui.set_scroll_offset(Id::new("details"), 0.0);
+    }
     // the feed's column in the middle of a scroll area that has the
     // page's width
     let scroll = Style::column()
@@ -845,7 +883,8 @@ pub(super) fn edit_box(
         .gap(space::S4);
     let mut done = None;
     ui.container(Id::new("editor"), &column, |ui| {
-        if std::mem::take(&mut edit.focus) {
+        edit.node = Some(ui.scoped(Id::new("field")));
+        if ui.focus_requests_allowed() && std::mem::take(&mut edit.focus) {
             ui.focus(Id::new("field"));
         }
         let response = ui.text_field(Id::new("field"), &mut edit.state, placeholder, &field);
@@ -881,7 +920,10 @@ pub(super) fn edit_box(
                 edit.generation,
             ));
         }
-        Some(false) => editor.open = None,
+        Some(false) => {
+            out.rename_return = edit.rename_return(ui.focused());
+            editor.open = None;
+        }
         None => {}
     }
 }

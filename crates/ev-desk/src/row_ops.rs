@@ -51,6 +51,11 @@ impl Desk {
                     self.open_session_beside(origin, &state.key);
                 }
             }
+            Pick::Rename => {
+                if let Some(origin) = state.origin {
+                    self.begin_rename(origin, &state.key, None);
+                }
+            }
             Pick::CopyId => ui.clipboard_set(&state.key.id),
             Pick::CopyDirectory => ui.clipboard_set(&state.cwd),
             Pick::Archive => self.archive(&state.key),

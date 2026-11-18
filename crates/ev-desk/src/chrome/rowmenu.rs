@@ -1,13 +1,9 @@
 //! The context menu of a sidebar row: a right click opens it at the
 //! pointer.
 //!
-//! This is the part of the old menu that needs nothing but the row and
-//! the record of what was seen: Open, Copy Session ID, Copy Session
-//! Directory (dimmed when the session lists none), and Mark as Read or
-//! Mark as Unread for a session that is not a subagent and has a result
-//! to read or a finished turn to forget. Items that act on a session
-//! that is not open (Stop, Approve, Deny, Archive, Rename, Delete) are not
-//! built.
+//! Open, move, or rename the session and copy its ID or directory. The
+//! read action follows the session's unread state and whether it has a
+//! finished turn.
 
 use std::sync::Arc;
 
@@ -100,6 +96,7 @@ pub fn archive_label(summary: &ev_live::Summary) -> Option<&'static str> {
 pub enum Pick {
     Open,
     Beside,
+    Rename,
     CopyId,
     CopyDirectory,
     Toggle(Toggle),
@@ -150,6 +147,9 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
             state.origin.is_some(),
         ) {
             out.pick = Some(Pick::Beside);
+        }
+        if item(ui, styles, 6, "Rename\u{2026}", state.origin.is_some()) {
+            out.pick = Some(Pick::Rename);
         }
         if item(ui, styles, 1, "Copy Session ID", true) {
             out.pick = Some(Pick::CopyId);

@@ -209,6 +209,132 @@ fn session_with_title() -> String {
 }
 
 #[test]
+fn slash_rename_opens_the_title_editor_and_returns_to_the_composer() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    rig.type_text("/rename Project draft");
+    rig.enter(false);
+    assert!(labelled(&rig, "Name this session"));
+    assert!(bus.sent().is_empty(), "only the title editor opened");
+
+    rig.enter(false);
+    rig.settle("the title request arrives", |_| {
+        metas(&bus) == ["Project draft"]
+    });
+    settled(&mut rig);
+    assert_eq!(bus.sent().len(), 1, "rename sent only the title request");
+    assert!(!labelled(&rig, "Name this session"));
+
+    rig.type_text("next draft");
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("next draft")
+    );
+}
+
+#[test]
+fn a_batched_rename_never_submits_as_chat() {
+    use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
+
+    for (before, typed, paste, modifier) in [
+        ("", "/rename Private title", false, Modifiers::NONE),
+        ("/", "rename Private title", false, Modifiers::NONE),
+        ("", "/rename Private title", false, Modifiers::META),
+        ("/", "rename Private title", true, Modifiers::NONE),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&session_with_title());
+        if !before.is_empty() {
+            rig.type_text(before);
+        }
+        if paste {
+            rig.script.host_mut().clipboard = Some(typed.into());
+            rig.send(Event::Key(
+                KeyEvent::new(KeyState::Down, Key::char('v'))
+                    .with_modifiers(Modifiers::META)
+                    .with_code(code::V),
+            ));
+        } else {
+            rig.send(Event::Text(
+                TextEvent::Commit(typed.into()),
+                Time::default(),
+            ));
+        }
+        rig.key(Key::Enter, modifier, code::RETURN);
+        assert!(
+            labelled(&rig, "Name this session"),
+            "before: {before:?}, paste: {paste}, modifier: {modifier:?}"
+        );
+        assert_eq!(bus.sent(), [] as [Command; 0]);
+        assert_eq!(
+            rig.script
+                .window(rig.window)
+                .and_then(|window| window.text_input())
+                .map(|input| input.text.as_str()),
+            Some("Private title")
+        );
+    }
+}
+
+#[test]
+fn a_rename_reply_keeps_typing_queued_for_its_pane() {
+    let journal = session_with_title();
+    let neighbor = ev_live::SessionKey::new("alpha", "neighbor");
+    let (mut rig, bus) = Rig::with_children(&journal, "", &[("neighbor", &journal)]);
+    rig.desk().open_details_view();
+    rig.nudge();
+    let left = rig.desk().panes().command();
+    rig.desk().open_session_beside(left, &neighbor);
+    rig.nudge();
+    rig.settle("the neighbor is live", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().status == ev_live::Status::Live)
+    });
+    rig.type_text("/rename Project draft");
+    rig.enter(false);
+    assert!(labelled(&rig, "Name this session"));
+    bus.hold(true);
+    rig.enter(false);
+    bus.await_entered(1);
+
+    let requests = rig.desk().hub().requests();
+    bus.hold(false);
+    let began = std::time::Instant::now();
+    while requests.load().pending(&neighbor) > 0 {
+        assert!(began.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // the result and the new text wait in the same frame
+    rig.type_text("!");
+    assert!(labelled(&rig, "Name this session"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Project draft!")
+    );
+
+    bus.hold(true);
+    bus.refuse("title was refused");
+    rig.enter(false);
+    bus.await_entered(2);
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    bus.hold(false);
+    wait_for_text(&mut rig, "Could not save: title was refused");
+    rig.type_text("different draft");
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("different draft")
+    );
+}
+
+#[test]
 fn an_old_save_that_is_accepted_does_not_close_the_newer_edit() {
     let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
@@ -553,8 +679,7 @@ fn the_focused_inline_editor_keeps_its_edge_width_when_a_save_fails() {
     bus.refuse("the server is down");
     retitle(&mut rig, "Draft");
     rig.enter(false);
-    settled(&mut rig);
-    assert!(says(&rig, "the server is down"));
+    wait_for_text(&mut rig, "the server is down");
     let expected = (
         1.5,
         ev_draw::color::Paint::indexed(ev_desk::theme::slots::FAILED),

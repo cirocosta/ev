@@ -243,6 +243,17 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     if let Some(arg) = after(rest, "goal") {
         return Some(goal_suggestions(arg, choices.goal));
     }
+    if let Some(title) = rename_title(text) {
+        return Some(vec![Suggestion::new(
+            "/rename",
+            "Edit the session title",
+            if title.is_empty() {
+                Pick::Run(Command::Rename)
+            } else {
+                Pick::With(Command::Rename, title.to_owned())
+            },
+        )]);
+    }
     if rest.contains('\n') {
         return None;
     }
@@ -283,6 +294,11 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
 fn after<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
     let arg = rest.strip_prefix(word)?;
     arg.starts_with(char::is_whitespace).then(|| arg.trim())
+}
+
+pub(crate) fn rename_title(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("/rename")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
