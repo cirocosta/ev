@@ -169,110 +169,49 @@ pub mod role {
     pub const MODE_GOAL: u8 = slots::GOAL;
 }
 
-/// The colors of a palette: `(slot, 0xRRGGBBAA)`.
-fn colors(dark: bool) -> [(u8, u32); 15] {
-    use slot::{ACCENT, BACKGROUND, BORDER, FOCUS, HOVER, PRESS, RAISED, SURFACE, TEXT, TEXT_DIM};
-    if dark {
-        [
-            (BACKGROUND, 0x1b1a_19ff),
-            (SURFACE, 0x1615_14ff),
-            (RAISED, 0x2423_21ff),
-            (TEXT, 0xe8e6_e1ff),
-            (TEXT_DIM, 0xa6a2_99ff),
-            (ACCENT, 0xdca5_5cff),
-            (BORDER, 0x2f2d_2aff),
-            (HOVER, 0xe8e6_e112),
-            (PRESS, 0xe8e6_e129),
-            (FOCUS, 0x8ab4_f8ff),
-            (slots::FAINT, 0x7a76_6fff),
-            (slots::FILL_1, 0xe8e6_e112),
-            (slots::RUNNING, 0x86c7_9aff),
-            (slots::WAITING, 0xdca5_5cff),
-            (slots::FAILED, 0xee8f_86ff),
-        ]
-    } else {
-        [
-            (BACKGROUND, 0xf7f6_f2ff),
-            (SURFACE, 0xefee_e9ff),
-            (RAISED, 0xffff_ffff),
-            (TEXT, 0x2a29_26ff),
-            (TEXT_DIM, 0x5c59_52ff),
-            (ACCENT, 0x975f_17ff),
-            (BORDER, 0xe2df_d8ff),
-            (HOVER, 0x2a29_260f),
-            (PRESS, 0x2a29_2626),
-            (FOCUS, 0x3567_adff),
-            (slots::FAINT, 0x837f_78ff),
-            (slots::FILL_1, 0x2a29_260f),
-            (slots::RUNNING, 0x287a_45ff),
-            (slots::WAITING, 0x975f_17ff),
-            (slots::FAILED, 0xb843_3aff),
-        ]
-    }
-}
-
-/// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 13] {
-    if dark {
-        [
-            (slots::IDLE, 0x7a76_6fff),
-            (slots::FILL_2, 0xe8e6_e11c),
-            (slots::LINK, 0x8ab4_f8ff),
-            (slots::ON_ACCENT, 0x1b1a_19ff),
-            (slots::ADDED, 0x86c7_9a17),
-            (slots::REMOVED, 0xee8f_8617),
-            (slots::MATCH, 0xdca5_5c59),
-            (slots::MATCH_CURRENT, 0xdca5_5cd9),
-            (slots::LINE_STRONG, 0x3d3b_37ff),
-            (slots::ADDED_WORD, 0x86c7_9a40),
-            (slots::REMOVED_WORD, 0xee8f_8640),
-            (slots::MODEL, 0x5561_78ff),
-            (slots::TOOL, 0xc993_50ff),
-        ]
-    } else {
-        [
-            (slots::IDLE, 0x837f_78ff),
-            (slots::FILL_2, 0x2a29_261a),
-            (slots::LINK, 0x3567_adff),
-            (slots::ON_ACCENT, 0xffff_ffff),
-            (slots::ADDED, 0x287a_4517),
-            (slots::REMOVED, 0xb843_3a17),
-            (slots::MATCH, 0xe3b8_4f8c),
-            (slots::MATCH_CURRENT, 0xf0a0_2ae0),
-            (slots::LINE_STRONG, 0xd6d2_c9ff),
-            (slots::ADDED_WORD, 0x287a_4540),
-            (slots::REMOVED_WORD, 0xb843_3a40),
-            (slots::MODEL, 0xa9b3_c6ff),
-            (slots::TOOL, 0xddab_68ff),
-        ]
-    }
-}
-
-/// The slots of the modes (planning and goal) and the shadow.
-fn modes(dark: bool) -> [(u8, u32); 3] {
-    if dark {
-        [
-            (slots::PLANNING, 0xb39d_dbff),
-            (slots::GOAL, 0x5ed6_c0ff),
-            (slots::SHADOW, 0x0000_0073),
-        ]
-    } else {
-        [
-            (slots::PLANNING, 0x7050_a0ff),
-            (slots::GOAL, 0x0f76_6eff),
-            (slots::SHADOW, 0x0000_0024),
-        ]
-    }
-}
+/// `(slot, dark rgba, light rgba)` for the window and its controls.
+const COLORS: &[(u8, u32, u32)] = &[
+    // toolkit colors and status inks
+    (slot::BACKGROUND, 0x1b1a_19ff, 0xf7f6_f2ff),
+    (slot::SURFACE, 0x1615_14ff, 0xefee_e9ff),
+    (slot::RAISED, 0x2423_21ff, 0xffff_ffff),
+    (slot::TEXT, 0xe8e6_e1ff, 0x2a29_26ff),
+    (slot::TEXT_DIM, 0xa6a2_99ff, 0x5c59_52ff),
+    (slot::ACCENT, 0xdca5_5cff, 0x975f_17ff),
+    (slot::BORDER, 0x2f2d_2aff, 0xe2df_d8ff),
+    (slot::HOVER, 0xe8e6_e112, 0x2a29_260f),
+    (slot::PRESS, 0xe8e6_e129, 0x2a29_2626),
+    (slot::FOCUS, 0x8ab4_f8ff, 0x3567_adff),
+    (slots::FAINT, 0x7a76_6fff, 0x837f_78ff),
+    (slots::FILL_1, 0xe8e6_e112, 0x2a29_260f),
+    (slots::RUNNING, 0x86c7_9aff, 0x287a_45ff),
+    (slots::WAITING, 0xdca5_5cff, 0x975f_17ff),
+    (slots::FAILED, 0xee8f_86ff, 0xb843_3aff),
+    // states, selection and accents
+    (slots::IDLE, 0x7a76_6fff, 0x837f_78ff),
+    (slots::FILL_2, 0xe8e6_e11c, 0x2a29_261a),
+    (slots::LINK, 0x8ab4_f8ff, 0x3567_adff),
+    (slots::ON_ACCENT, 0x1b1a_19ff, 0xffff_ffff),
+    (slots::ADDED, 0x86c7_9a17, 0x287a_4517),
+    (slots::REMOVED, 0xee8f_8617, 0xb843_3a17),
+    (slots::MATCH, 0xdca5_5c59, 0xe3b8_4f8c),
+    (slots::MATCH_CURRENT, 0xdca5_5cd9, 0xf0a0_2ae0),
+    (slots::LINE_STRONG, 0x3d3b_37ff, 0xd6d2_c9ff),
+    (slots::ADDED_WORD, 0x86c7_9a40, 0x287a_4540),
+    (slots::REMOVED_WORD, 0xee8f_8640, 0xb843_3a40),
+    (slots::MODEL, 0x5561_78ff, 0xa9b3_c6ff),
+    (slots::TOOL, 0xc993_50ff, 0xddab_68ff),
+    // modes and shadow
+    (slots::PLANNING, 0xb39d_dbff, 0x7050_a0ff),
+    (slots::GOAL, 0x5ed6_c0ff, 0x0f76_6eff),
+    (slots::SHADOW, 0x0000_0073, 0x0000_0024),
+];
 
 /// The palette of light or dark: the toolkit's slots and the window's.
 pub fn palette(dark: bool) -> Palette {
     let mut palette = Palette::default();
-    for (slot, rgba) in colors(dark)
-        .into_iter()
-        .chain(more(dark))
-        .chain(modes(dark))
-    {
+    for &(slot, dark_rgba, light_rgba) in COLORS {
+        let rgba = if dark { dark_rgba } else { light_rgba };
         palette.set(PaletteIndex(slot), Rgba::hex(rgba));
     }
     palette.set(PaletteIndex(slots::PLACEHOLDER), Rgba::hex(0x8088_8f40));
