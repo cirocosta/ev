@@ -824,7 +824,11 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         ui.scope(Id::new("editor"), |ui| {
             if ui.response(Id::new("field")).clicked() {
                 let shown = &details.shown_title;
-                details.edit.start(Field::Title, &shown.text).title_base = shown.version.clone();
+                details
+                    .edit
+                    .start(Field::Title, &shown.text)
+                    .title_base
+                    .clone_from(&shown.version);
             }
         });
     }
@@ -940,7 +944,9 @@ fn title_conflict(
             for event in ui.events() {
                 if event.target == Some(button)
                     && !event.consumed()
-                    && matches!(&event.event, Event::Key(key) if key.state == KeyState::Down && key.key == ev_host::Key::Escape)
+                    && matches!(&event.event, Event::Key(key) if key.state == KeyState::Down
+                        && key.key == ev_host::Key::Escape
+                        && !(key.modifiers.meta() || key.modifiers.alt() || key.modifiers.ctrl()))
                 {
                     event.consume();
                     cancel = true;
