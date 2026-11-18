@@ -137,7 +137,7 @@ pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
     last: Option<SurfaceLayout>,
     /// Names a row for the layout dump.
     describe: Option<fn(&L::Row) -> String>,
-    selection: Option<TextSelection<L::Row>>,
+    selection: Option<TextSelection<L>>,
 }
 
 /// The inline budget for a frame: at most `max`, and at most what is left
@@ -253,6 +253,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                     {
                         if let Some(text) = selection.copy(&self.surface) {
                             selection_copy = Some((e.order, text));
+                        } else {
+                            selection.clear();
                         }
                         e.consume();
                     }
