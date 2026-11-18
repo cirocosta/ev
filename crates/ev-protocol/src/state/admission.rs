@@ -306,6 +306,7 @@ impl State {
                     || change.call.is_empty()
                     || change.task.is_empty()
                     || change.status != crate::DELEGATION_STARTING
+                    || change.remote_reservation_ready
                     || change.remote_launch.is_some_and(|phase| {
                         !change.tree_budget
                             || change.machine.is_empty()
@@ -340,13 +341,17 @@ impl State {
                     .ok_or("unknown delegation")?;
                 if old.terminal() {
                     Err("delegation already terminal".into())
-                } else if change.remote_launch.is_some_and(|phase| {
-                    phase != crate::RemoteLaunch::Admitting
-                        || old.remote_launch != Some(crate::RemoteLaunch::Pending)
+                } else if (change.remote_reservation_ready || change.remote_launch.is_some())
+                    && (old.remote_launch != Some(crate::RemoteLaunch::Pending)
+                        || (change.remote_reservation_ready
+                            && (old.remote_reservation_ready
+                                || change.remote_launch.is_some()
+                                || self.session.parent.is_some()))
+                        || change.remote_launch == Some(crate::RemoteLaunch::Pending)
                         || change.status != old.status
                         || change.text != old.text
-                        || !change.machine.is_empty()
-                }) {
+                        || !change.machine.is_empty())
+                {
                     Err("invalid remote admission transition".into())
                 } else {
                     Ok(())

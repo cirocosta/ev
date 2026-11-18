@@ -33,9 +33,9 @@ pub(crate) fn parent_client(session: &str) -> String {
 }
 
 /// Claims outbound mutations through the parent before sending them.
-/// A declined claim returns no handle.
+/// A declined claim returns no handle. A claim error prevents the send and propagates.
 pub type PreparedLaunch<'a> =
-    Box<dyn FnOnce(&AtomicBool, &dyn Fn() -> bool) -> Result<Option<RemoteHandle>> + 'a>;
+    Box<dyn FnOnce(&AtomicBool, &dyn Fn() -> Result<bool>) -> Result<Option<RemoteHandle>> + 'a>;
 
 pub trait RemoteChildren: Send + Sync {
     /// Account-trusted validated tree coordination; unavailable on older servers.
@@ -67,7 +67,7 @@ pub trait RemoteChildren: Send + Sync {
     ) -> Result<PreparedLaunch<'_>> {
         let machine = machine.to_owned();
         Ok(Box::new(move |cancel, claim| {
-            if !claim() {
+            if !claim()? {
                 return Ok(None);
             }
             self.launch(&machine, description, input, cancel).map(Some)
@@ -574,7 +574,7 @@ impl RemoteChildren for RemotePool {
         input: Input,
         cancel: &AtomicBool,
     ) -> Result<RemoteHandle> {
-        self.prepare_launch(machine, description, input, cancel)?(cancel, &|| true)?
+        self.prepare_launch(machine, description, input, cancel)?(cancel, &|| Ok(true))?
             .ok_or_else(|| SessionError::unavailable("remote launch was cancelled"))
     }
     fn prepare_launch(
@@ -612,11 +612,11 @@ impl RemoteChildren for RemotePool {
         Ok(Box::new(move |cancel, claim| {
             check(cancel)?;
             self.expect_task(&handle, &description["parent"], &input)?;
-            if !claim() {
+            if !claim()? {
                 return Ok(None);
             }
             self.ensure_created(&client, &handle, &description, cancel)?;
-            if !claim() {
+            if !claim()? {
                 return Ok(None);
             }
             self.ensure_submitted(&client, &handle, &input, cancel)?;
@@ -1535,7 +1535,7 @@ pub(crate) mod tests {
             let claims = std::cell::Cell::new(0);
             let handle = launch(&cancel, &|| {
                 claims.set(claims.get() + 1);
-                claims.get() == 1
+                Ok(claims.get() == 1)
             })
             .unwrap();
             assert!(handle.is_none());

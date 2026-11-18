@@ -346,12 +346,15 @@ delegation status `unreachable`. The local server retries the launch with
 a growing delay, under the same child ID, and observes work that already
 started.
 
-Both remote stop modes try to record the request before contacting the child.
-A recorded stop prevents new create and task submission attempts, even
-after reconnect or restart. An attempt already in flight may still reach
-the child. An existing slot stays occupied while that outcome is uncertain. If
-the stop could not reach the child, retry it through the immediate parent
-once the original server is reachable.
+Both remote stop modes can cancel before admission. The root can also cancel
+its own delegation after reserving a slot, up to the first dispatch claim.
+Tree reconciliation releases that slot locally. For an uncertain dispatch,
+the parent tries to record the stop before contacting the child. A recorded
+stop prevents new create and task submission attempts, even after reconnect
+or restart. An attempt already in flight may still reach the child. An
+existing slot stays occupied while that outcome is uncertain. If the stop
+could not reach the child, retry it through the immediate parent once the
+original server is reachable.
 
 ## Session tools and peer mail
 

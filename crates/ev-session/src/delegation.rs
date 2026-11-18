@@ -271,13 +271,17 @@ impl Session {
                 ));
             }
             if delegation.remote_launch == Some(RemoteLaunch::Pending) {
-                let message = "cancelled before remote admission";
+                let message = if delegation.remote_reservation_ready {
+                    "cancelled before remote dispatch"
+                } else {
+                    "cancelled before remote admission"
+                };
                 self.append(
                     &mut owner,
                     "delegation",
                     "delegation",
                     json!({"action":"update","child":child,"status":TURN_INTERRUPTED,"text":message}),
-                    AppendClass::Normal,
+                    AppendClass::Finalization,
                 )?;
                 drop(owner);
                 self.start_turn();
@@ -723,12 +727,18 @@ impl Session {
         if owner.ending() || delegation.terminal() {
             return Ok(false);
         }
-        if delegation.remote_launch != Some(RemoteLaunch::Pending) {
+        if delegation.remote_launch != Some(RemoteLaunch::Pending)
+            || delegation.remote_reservation_ready
+        {
             return Ok(true);
         }
         let update = if let Some(error) = preparation {
             let detail = ev_tools::cap_at(&error.to_string(), REPORT_CAP);
             json!({"action":"update","child":id,"status":TURN_FAILED,"text":detail})
+        } else if owner.state.view.session.parent.is_none() {
+            // root close and admission share this journal's lock. A nested parent
+            // can be deleted after a separate root validates a late reservation.
+            json!({"action":"update","child":id,"status":delegation.status,"text":delegation.text,"remote_reservation_ready":true})
         } else {
             json!({"action":"update","child":id,"status":delegation.status,"text":delegation.text,"remote_launch":RemoteLaunch::Admitting})
         };
@@ -744,6 +754,37 @@ impl Session {
             self.start_turn();
         }
         Ok(preparation.is_none())
+    }
+
+    /// Persist the first possible send under the same lock as Stop, then release it before I/O.
+    fn claim_remote_dispatch(&self, id: &str) -> Result<bool> {
+        let mut owner = lock(&self.inner);
+        if owner.ending() || crate::check_loaded(&owner).is_err() {
+            return Ok(false);
+        }
+        let Some(delegation) = owner
+            .state
+            .view
+            .delegations
+            .iter()
+            .find(|d| d.child == id && !d.terminal() && !d.stop_requested)
+        else {
+            return Ok(false);
+        };
+        if delegation.remote_launch == Some(RemoteLaunch::Pending) {
+            if !delegation.remote_reservation_ready {
+                return Ok(false);
+            }
+            let update = json!({"action":"update","child":id,"status":delegation.status,"text":delegation.text,"remote_launch":RemoteLaunch::Admitting});
+            self.append(
+                &mut owner,
+                "delegation",
+                "delegation",
+                update,
+                AppendClass::Normal,
+            )?;
+        }
+        Ok(true)
     }
 
     #[expect(
@@ -812,6 +853,7 @@ impl Session {
                         break (remote_handle(target, &id), true);
                     }
                     delegation.remote_launch == Some(RemoteLaunch::Pending)
+                        && !delegation.remote_reservation_ready
                 };
                 let prepared = if pending {
                     let launch = remote.prepare_launch(
@@ -905,17 +947,8 @@ impl Session {
                 // claim each outbound mutation under the same lock as Stop.
                 // one already claimed may have been sent when Stop wins.
                 let claim = || {
-                    weak.upgrade().is_some_and(|session| {
-                        let owner = lock(&session.inner);
-                        !owner.ending()
-                            && crate::check_loaded(&owner).is_ok()
-                            && owner
-                                .state
-                                .view
-                                .delegations
-                                .iter()
-                                .any(|d| d.child == id && !d.terminal() && !d.stop_requested)
-                    })
+                    weak.upgrade()
+                        .map_or(Ok(false), |session| session.claim_remote_dispatch(&id))
                 };
                 let launched = prepared.and_then(|launch| launch(cancel.flag(), &claim));
                 match launched {
