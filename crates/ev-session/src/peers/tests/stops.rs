@@ -584,7 +584,7 @@ fn stop_after_admission_requires_evidence_even_when_the_child_exists() {
         let (release, waiting) = std::sync::mpsc::channel();
         *lock(&machines.6) = Some(waiting);
         let fixture = TwoServers::launch(machines);
-        assert!(kinds(&fixture.child, "input").is_empty());
+        assert_eq!(kinds(&fixture.child, "input"), Vec::<Value>::new());
         let child = id_of(&fixture.child);
         let error = fixture
             .parent
@@ -628,6 +628,52 @@ fn a_failed_remote_stop_record_still_interrupts_the_running_task() {
     remote.close();
 }
 
+fn admitted_remote_fixture(parent: &Session, legacy: bool) -> String {
+    let child = ev_protocol::child_id(&id_of(parent), "worker");
+    {
+        let mut owner = lock(&parent.inner);
+        let mut intent = json!({"action":"start","child":child,"call":"worker","task":"wait","machine":"far","source_machine":"near","tree_budget":true,"permissions":"full-access","status":"starting"});
+        if !legacy {
+            intent["remote_launch"] = json!("pending");
+        }
+        parent
+            .append(
+                &mut owner,
+                "delegation",
+                "delegation",
+                intent,
+                AppendClass::Normal,
+            )
+            .unwrap();
+        if !legacy {
+            parent
+                .append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+    }
+    assert!(
+        parent
+            .reserve_subagent_intent(
+                PeerAddress {
+                    session: child.clone(),
+                    machine: "far".into()
+                },
+                "worker",
+                &AtomicBool::new(false)
+            )
+            .unwrap()
+            .unwrap()
+            .holds_slot()
+    );
+    child
+}
+
 #[test]
 fn an_offline_stop_only_observes_when_the_target_returns() {
     use std::io::Write;
@@ -655,49 +701,8 @@ fn an_offline_stop_only_observes_when_the_target_returns() {
         let fixture = Fixture::with(attach);
         let id = new_id();
         let parent = fixture.session("root", &id, None);
-        let child = ev_protocol::child_id(&id, "worker");
-        {
-            let mut owner = lock(&parent.inner);
-            let mut intent = json!({"action":"start","child":child,"call":"worker","task":"wait","machine":"far","source_machine":"near","tree_budget":true,"permissions":"full-access","status":"starting"});
-            if !restart {
-                intent["remote_launch"] = json!("pending");
-            }
-            parent
-                .append(
-                    &mut owner,
-                    "delegation",
-                    "delegation",
-                    intent,
-                    AppendClass::Normal,
-                )
-                .unwrap();
-            if !restart {
-                parent
-                    .append(
-                        &mut owner,
-                        "delegation",
-                        "delegation",
-                        json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"}),
-                        AppendClass::Normal,
-                    )
-                    .unwrap();
-            }
-        }
+        let child = admitted_remote_fixture(&parent, restart);
         let cancel = AtomicBool::new(false);
-        assert!(
-            parent
-                .reserve_subagent_intent(
-                    PeerAddress {
-                        session: child.clone(),
-                        machine: "far".into()
-                    },
-                    "worker",
-                    &cancel
-                )
-                .unwrap()
-                .unwrap()
-                .holds_slot()
-        );
         let next_request = || {
             let mut accepted = None;
             wait(|| match listener.accept() {
@@ -795,7 +800,7 @@ fn a_lost_launch_reply_can_resume_from_admitting_without_relaunching_the_task() 
     );
     wait(|| lock(&fixture.parent.inner).state.view.delegations[0].status == "running");
     assert_eq!(kinds(&fixture.child, "input"), input);
-    assert_eq!(*lock(&machines.2), [child.clone()]);
+    assert_eq!(lock(&machines.2).as_slice(), std::slice::from_ref(&child));
     fixture.worker().release.store(true, Ordering::Release);
     wait(|| delegation_terminal(&fixture.parent, &child));
     fixture.close();
