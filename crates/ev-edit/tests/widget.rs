@@ -116,6 +116,55 @@ fn vim_viewport_scroll_keeps_the_cursor_and_visual_anchor_when_possible() {
 }
 
 #[test]
+fn vim_half_page_moves_the_cursor_and_remembers_the_count_in_both_directions() {
+    let mut rig = Rig::new("a.txt", &"  row\n".repeat(100), 800.0, 300.0);
+    rig.key(Key::char('d'), Modifiers::CTRL);
+    let half = rig.editor().document().line();
+    assert!((6..=7).contains(&half));
+    assert_eq!(rig.editor().visible_lines().start, half);
+    assert_eq!(rig.editor().document().column(), 2);
+
+    let anchor = rig.editor().document().cursor();
+    rig.press('v');
+    rig.press('3');
+    rig.key(Key::char('d'), Modifiers::CTRL);
+    let doc = rig.editor().document();
+    assert_eq!((doc.line(), doc.column()), (half + 3, 2));
+    assert_eq!(doc.selection_ranges(), vec![anchor..doc.cursor() + 1]);
+    rig.key(Key::char('u'), Modifiers::CTRL);
+    assert_eq!(rig.editor().document().line(), half);
+    assert_eq!(rig.editor().visible_lines().start, half);
+
+    rig.key(Key::Escape, Modifiers::NONE);
+    rig.press('G');
+    rig.key(Key::char('d'), Modifiers::CTRL);
+    assert_eq!(rig.editor().document().line(), 99);
+    rig.key(Key::char('u'), Modifiers::CTRL);
+    assert_eq!(rig.editor().document().line(), 96);
+
+    rig.send(Event::Resized {
+        size: (800.0, 400.0),
+        scale: 2.0,
+    });
+    rig.key(Key::char('u'), Modifiers::CTRL);
+    assert!((86..=88).contains(&rig.editor().document().line()));
+}
+
+#[test]
+fn vim_half_page_moves_within_a_wrapped_line() {
+    let mut rig = Rig::new("a.txt", &"text ".repeat(2000), 400.0, 300.0);
+    rig.key(Key::char('d'), Modifiers::CTRL);
+    let doc = rig.editor().document();
+    assert_eq!(doc.line(), 0);
+    assert!(
+        doc.cursor() > 100,
+        "cursor stayed near the start of the line"
+    );
+    rig.key(Key::char('u'), Modifiers::CTRL);
+    assert_eq!(rig.editor().document().cursor(), 0);
+}
+
+#[test]
 fn vim_viewport_scroll_keeps_a_wrapped_cursor_on_screen() {
     let text = format!("top\n{}", "word ".repeat(1000));
     let mut rig = Rig::new("a.txt", &text, 400.0, 300.0);

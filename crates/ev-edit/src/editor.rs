@@ -61,6 +61,7 @@ use crate::highlight::{
 use crate::palette::{role_paint, slot as pslot};
 use crate::session::{Control, Dialog, FileState, Operation, Outcome, SaveRequest};
 use crate::view::{Metrics, View};
+use crate::vim::VimScroll;
 
 /// How long a caret is on, and off.
 const BLINK: Duration = Duration::from_millis(500);
@@ -314,6 +315,8 @@ pub struct Editor {
     pub(crate) laid: Option<Rect>,
     changed_now: bool,
     edge_scroll: Option<f32>,
+    /// Window height in rows and the count last given to Ctrl-D or Ctrl-U.
+    half_page_count: Option<(usize, usize)>,
     pub(crate) blink_on: bool,
     want_find_focus: bool,
     want_focus: bool,
@@ -397,6 +400,7 @@ impl Editor {
             laid: None,
             changed_now: false,
             edge_scroll: None,
+            half_page_count: None,
             blink_on: true,
             want_find_focus: false,
             want_focus: false,
@@ -456,6 +460,7 @@ impl Editor {
         path.clone_into(&mut self.path);
         self.doc.load(text, line);
         self.view = View::default();
+        self.half_page_count = None;
         self.spans = SpanStore::default();
         self.hl = None;
         self.hl_window = 0..0;
@@ -962,15 +967,15 @@ impl Editor {
         self.epoch = self.clock;
         self.doc.wrap = self.view.wrap;
         self.doc.page_rows = self.page_rows();
-        if let Some(lines) = self.doc.vim_scroll(k) {
+        if let Some(scroll) = self.doc.vim_scroll(k) {
             self.view.top_inset = self.find_inset(ui);
-            self.scroll_vim(lines);
+            self.scroll_vim(scroll);
             return true;
         }
         self.doc.key(k, cx)
     }
 
-    fn scroll_vim(&mut self, lines: isize) {
+    fn scroll_vim(&mut self, scroll: VimScroll) {
         if !self.view.ready() {
             return;
         }
@@ -995,18 +1000,53 @@ impl Editor {
             self.view
                 .layout(&self.doc.buf, rect, self.style.wrap, metrics);
         }
-        let top = self.view.top_line.saturating_add_signed(lines);
-        self.view.scroll_to_line(top);
+        let cursor = self.doc.cursor();
+        let target = match scroll {
+            VimScroll::Lines(lines) => {
+                let top = self.view.top_line.saturating_add_signed(lines);
+                self.view.scroll_to_line(top);
+                cursor
+            }
+            VimScroll::HalfPage { down, count } => {
+                let dy = self.half_page_pixels(down, count);
+                let target = self.view.cursor_after_scroll(&self.doc.buf, cursor, dy);
+                if target == cursor {
+                    return;
+                }
+                self.view.scroll_by(&self.doc.buf, dy);
+                target
+            }
+        };
         self.view
             .layout(&self.doc.buf, rect, self.style.wrap, metrics);
-        let cursor = self.doc.cursor();
-        let next = self.view.cursor_in_view(&self.doc.buf, cursor);
+        let next = self.view.cursor_in_view(&self.doc.buf, target);
         if cursor != next {
             self.doc.cursor = next;
             self.doc.goal = None;
             self.doc.goal_row = None;
             self.doc.clamp_normal();
         }
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn half_page_pixels(&mut self, down: bool, count: Option<usize>) -> f32 {
+        let height = self.view.rect.h - self.view.top_inset;
+        let rows = (height / self.view.lh).floor().max(1.0) as usize;
+        let step = count.map_or_else(
+            || {
+                self.half_page_count
+                    .filter(|&(height, _)| height == rows)
+                    .map_or((rows / 2).max(1), |(_, step)| step)
+            },
+            |count| count.min(rows),
+        );
+        self.half_page_count = Some((rows, step));
+        let dy = step as f32 * self.view.lh;
+        if down { dy } else { -dy }
     }
 
     fn page_rows(&self) -> usize {
