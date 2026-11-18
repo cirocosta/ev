@@ -86,7 +86,7 @@ the shell has since ended. Restoration never starts a replacement shell.
 
 ## Keys, selection, and scrolling
 
-Every key goes to the shell unless it uses Command. `ctrl-c` interrupts
+In live input, every key goes to the shell unless it uses Command. `ctrl-c` interrupts
 the program, `ctrl-w` deletes a word, and Option acts as Meta. The viewer
 sends key names, not bytes: the server encodes them for the mode the
 running program selected, such as application cursor keys.
@@ -97,7 +97,21 @@ running program selected, such as application cursor keys.
 | `cmd-v` | Paste the clipboard text |
 | Drag with the left button | Select text |
 | Scroll wheel or trackpad | Move through the scrollback |
-| Any key or typed text | Return to the live screen, then send the input |
+| `cmd-shift-y` | Toggle Browse Scrollback in the focused terminal |
+| Any key or typed text in live input | Return to the live screen, then send the input |
+
+Use **Browse Scrollback** in the terminal footer to read output with Vim
+motions. The footer displays `cmd-shift-y` when no other shortcut uses it.
+`Esc` returns to live input. Mouse selection and Command-copy work while you
+browse.
+
+| Browse key | Effect |
+| --- | --- |
+| `ctrl-y` / `ctrl-e` | Scroll one row toward older / newer output |
+| `ctrl-u` / `ctrl-d` | Scroll half a page toward older / newer output |
+| `ctrl-b` / `ctrl-f` | Scroll a page toward older / newer output |
+| `gg` / `G` | Go to the oldest / newest retained output |
+| `{` / `}` | Jump to the previous / next block separated by empty lines |
 
 A paste is wrapped in bracketed-paste markers when the program asked for
 them, and the server removes escape characters from pasted text first.

@@ -46,6 +46,13 @@ impl GridLines for TermLines<'_> {
         self.0.epoch
     }
 
+    fn paragraph_break(&self, i: usize) -> bool {
+        self.0
+            .line(i)
+            .is_some_and(|line| line.copy_width == 0 && !line.continues)
+            && (i == 0 || self.0.line(i - 1).is_some_and(|line| !line.continues))
+    }
+
     fn fill(&self, i: usize, out: &mut LineBuf) {
         let Some(line) = self.0.line(i) else {
             return;

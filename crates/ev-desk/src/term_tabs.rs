@@ -24,6 +24,7 @@
 use std::sync::Arc;
 
 use ev_draw::color::{Paint, Rgba};
+use ev_host::{KeyEvent, Modifiers};
 use ev_live::terminal::{
     KeyName, Mods, Size, Status, TerminalHandle, TerminalOptions, TerminalSnap,
 };
@@ -32,6 +33,8 @@ use ev_ui::grid::{GridEvent, GridStyle, GridView};
 use ev_ui::{Align, Context, Edges, Id, PaintCx, Sizing, Style, Ui};
 
 use crate::chrome::controls::text_button;
+use crate::keys::Keys;
+use crate::shortcuts::{Chord, Key as ChordKey, Modifiers as ChordModifiers};
 use crate::term_lines::{TermLines, grid_colors};
 use crate::theme::{MONO_FAMILY, Styles, Type, role, slots, space};
 use crate::views::{Body, View, Views};
@@ -416,7 +419,7 @@ impl Views {
 
     /// Declares the page of the terminal on screen: the grid, then the
     /// status line. Returns what the reader did: `reconnect` was clicked.
-    pub fn declare_term(&mut self, ui: &mut Ui, styles: &Styles, serial: u64) -> Page {
+    pub fn declare_term(&mut self, ui: &mut Ui, styles: &Styles, keys: &Keys, serial: u64) -> Page {
         let mut page = Page::default();
         let Some(tab) = self.term_mut(serial) else {
             return page;
@@ -434,6 +437,12 @@ impl Views {
             top: space::S8,
             ..Edges::default()
         });
+        let shortcut_available = keys.keymap().holder(&BROWSE_CHORD).is_none();
+        let toggle: fn(&KeyEvent) -> bool = if shortcut_available {
+            browse_shortcut
+        } else {
+            |_| false
+        };
         ui.scope(Id::new("term").with(tab.serial), |ui| {
             ui.container(Id::new("page"), &column, |ui| {
                 ui.container(Id::new("viewport"), &viewport, |ui| {
@@ -441,11 +450,11 @@ impl Views {
                         ui.focus(Id::new("grid"));
                     }
                     let lines = TermLines(&tab.snap);
-                    let response = tab.view.declare(ui, &lines);
+                    let response = tab.view.declare_with_scrollback(ui, &lines, toggle);
                     tab.focused = response.focused;
                     tab.pump(&response);
                 });
-                page.reconnect = status_line(ui, styles, tab);
+                page.reconnect = status_line(ui, styles, tab, shortcut_available);
             });
         });
         page
@@ -469,6 +478,23 @@ impl Views {
             let _ = tab.handle.reconnect();
         }
     }
+}
+
+const BROWSE_CHORD: Chord = Chord {
+    modifiers: ChordModifiers {
+        cmd: true,
+        shift: true,
+        ..ChordModifiers::NONE
+    },
+    key: ChordKey::Char('y'),
+};
+
+fn browse_shortcut(key: &KeyEvent) -> bool {
+    key.modifiers == (Modifiers::META | Modifiers::SHIFT)
+        && key
+            .key
+            .base_char()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&'y'))
 }
 
 impl TermTab {
@@ -537,7 +563,7 @@ pub struct Page {
 
 /// The bottom line: where the shell runs, and how it fared. Returns
 /// whether Reconnect was clicked.
-fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
+fn status_line(ui: &mut Ui, styles: &Styles, tab: &mut TermTab, shortcut_available: bool) -> bool {
     // the old status line: 11 points of faint mono on a 24 point row under
     // a hairline (`terminal_status`)
     let faint = ev_draw::text::TextStyle {
@@ -556,6 +582,28 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
         .align(Align::Start, Align::Center);
     let mut reconnect = false;
     ui.container(Id::new("status"), &line, |ui| {
+        let (browse, ink) = if tab.view.browsing_scrollback() {
+            ("Scrollback · Esc to return live", styles.mono.paint)
+        } else if shortcut_available {
+            ("Browse Scrollback ⌘⇧Y", faint.paint)
+        } else {
+            ("Browse Scrollback", faint.paint)
+        };
+        if text_button(
+            ui,
+            Id::new("scrollback"),
+            browse,
+            &ev_draw::text::TextStyle {
+                paint: ink,
+                ..faint
+            },
+            Edges::xy(4.0, 2.0),
+            true,
+        ) {
+            tab.view.toggle_scrollback();
+            tab.focus = true;
+            ui.request_frame();
+        }
         ui.label_truncated(Id::new("detail"), &tab.snap.detail, &faint);
         let note = tab.refused.as_ref().or(tab.note.as_ref());
         if let Some(note) = note {

@@ -28,6 +28,9 @@ use crate::paint::PaintCx;
 use crate::style::{Role, Sizing};
 use crate::ui::Ui;
 
+mod scrollback;
+use scrollback::Scrollback;
+
 /// How long the cursor is on, and off.
 pub const BLINK: Duration = Duration::from_millis(530);
 /// Chunks kept beyond the lines in view, per visible row.
@@ -165,6 +168,7 @@ pub struct GridView {
     frame: u64,
     buf: LineBuf,
     anchor: Option<Anchor>,
+    scrollback: Scrollback,
     /// Lines the top line is scrolled up by, in [0, 1).
     frac: f32,
     cols: u16,
@@ -229,6 +233,7 @@ impl GridView {
             frame: 0,
             buf: LineBuf::default(),
             anchor: None,
+            scrollback: Scrollback::default(),
             frac: 0.0,
             cols: 0,
             rows: 0,
@@ -364,14 +369,18 @@ impl GridView {
         let position = (at as f32 + frac - delta).clamp(0.0, max_top as f32);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped just above
         let whole = position.floor() as usize;
-        if whole >= max_top {
+        self.set_top(lines, whole, position - position.floor(), max_top);
+    }
+
+    fn set_top(&mut self, lines: &dyn GridLines, row: usize, frac: f32, max_top: usize) {
+        if row >= max_top {
             self.scroll_to_bottom();
             return;
         }
-        self.frac = position - position.floor();
+        self.frac = frac;
         self.anchor = Some(Anchor {
-            id: lines.id(whole),
-            hint: whole,
+            id: lines.id(row),
+            hint: row,
         });
     }
 
@@ -493,9 +502,27 @@ impl GridView {
 
     /// Declares the node (filling its parent) and handles the frame's
     /// input. Call it from `App::build`.
-    // one pass over the frame's events, then the focus and IME duties
-    #[allow(clippy::too_many_lines)]
     pub fn declare(&mut self, ui: &mut Ui, lines: &dyn GridLines) -> GridResponse {
+        self.declare_inner(ui, lines, None)
+    }
+
+    /// Declares a grid with a focused shortcut for read-only scrollback.
+    pub fn declare_with_scrollback(
+        &mut self,
+        ui: &mut Ui,
+        lines: &dyn GridLines,
+        toggle: fn(&KeyEvent) -> bool,
+    ) -> GridResponse {
+        self.declare_inner(ui, lines, Some(toggle))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn declare_inner(
+        &mut self,
+        ui: &mut Ui,
+        lines: &dyn GridLines,
+        toggle: Option<fn(&KeyEvent) -> bool>,
+    ) -> GridResponse {
         self.full = ui.scoped(self.id);
         // the cursor shows the focus: a terminal has no ring
         let response = ui.reserve_with(
@@ -521,30 +548,39 @@ impl GridView {
         if epoch != self.epoch {
             self.epoch = epoch;
             self.clear_selection();
+            self.scrollback.reset_prefix();
         }
         let focused = response.focused;
         if focused && !self.focused {
             self.touch_blink(now);
+        } else if !focused {
+            self.scrollback.reset_prefix();
         }
         self.focused = focused;
 
         let line_h = metrics.map_or(16.0, |m| m.line_h);
         let mut copy = false;
-        let mut paste = false;
+        let mut pasted = false;
         self.unpress.clear();
         let mut pointer_events = 0;
         for e in ui.events() {
             let mine = e.target == Some(self.full);
             match &e.event {
                 Event::Key(k) if k.state == KeyState::Down && focused && mine && !e.consumed() => {
-                    if k.modifiers.meta() {
+                    if self.scrollback_key(lines, k, toggle) {
+                        self.unpress.push((k.key, k.modifiers, k.repeat));
+                        e.consume();
+                    } else if k.modifiers.meta() {
                         // Command belongs to the application, except the
                         // copy and the paste of the grid's own
                         if k.key.base_char() == Some('c') && self.has_selection() {
                             copy = true;
                             e.consume();
                         } else if crate::text_field::is_paste(k) {
-                            paste = true;
+                            if !pasted && let Some(text) = ui.clipboard_get() {
+                                self.push(GridEvent::Paste(text.to_owned()), now);
+                            }
+                            pasted = true;
                             e.consume();
                         }
                     } else if let Some(event) = key_event(k) {
@@ -553,16 +589,25 @@ impl GridView {
                         e.consume();
                     }
                 }
+                Event::Key(k) if k.key == Key::Escape && k.state == KeyState::Up => {
+                    self.scrollback.release_escape();
+                }
                 Event::Text(t, _) if focused && mine && !e.consumed() => {
                     let text = match t {
                         TextEvent::Commit(text) | TextEvent::CommitReplacing { text, .. } => {
-                            Some(text.clone())
+                            Some(text.as_str())
                         }
                         // the composition is not drawn in the grid
                         _ => None,
                     };
                     if let Some(text) = text.filter(|t| !t.is_empty()) {
-                        self.push(GridEvent::Text(text), now);
+                        if self.browsing_scrollback() {
+                            let mut chars = text.chars();
+                            let key = chars.next().filter(|_| chars.next().is_none());
+                            self.scrollback_motion(lines, key, false);
+                        } else {
+                            self.push(GridEvent::Text(text.to_owned()), now);
+                        }
                     }
                     e.consume();
                 }
@@ -592,10 +637,6 @@ impl GridView {
         if copy && let Some(text) = self.selection_text(lines) {
             ui.clipboard_set(&text);
         }
-        if paste && let Some(text) = ui.clipboard_get() {
-            let text = text.to_owned();
-            self.push(GridEvent::Paste(text), now);
-        }
         for (key, modifiers, repeat) in self.unpress.drain(..) {
             let keys = &mut ui.core.input.keys;
             if let Some(i) = keys
@@ -608,6 +649,8 @@ impl GridView {
         if focused {
             // the shell wants Tab (completion), not focus traversal
             ui.core.inter.tabs_in = Some(self.full);
+        }
+        if focused && !self.browsing_scrollback() {
             self.publish_input(ui);
         } else {
             self.told_input = None;
@@ -838,7 +881,9 @@ impl GridView {
             }
         }
         self.cursor_rect = None;
-        let cursor = lines.cursor().filter(|_| self.anchor.is_none());
+        let cursor = lines
+            .cursor()
+            .filter(|_| self.anchor.is_none() && !self.browsing_scrollback());
         if let Some(c) = cursor
             && c.line >= top
             && c.line < top + shown

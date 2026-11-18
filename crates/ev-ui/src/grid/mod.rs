@@ -32,7 +32,8 @@
 //! reader is scrolled back, lines that arrive or drop off the front do
 //! not move it. At the bottom it follows the newest line. Scrolling is
 //! by fractional lines. Any key, typed text or paste returns to the
-//! bottom.
+//! bottom in a live grid. An application can opt into read-only scrollback
+//! motions while a grid has focus.
 //!
 //! # Input
 //!

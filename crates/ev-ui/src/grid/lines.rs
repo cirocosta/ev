@@ -264,6 +264,12 @@ pub trait GridLines {
         0
     }
 
+    /// Whether row `i` is an empty logical line that separates paragraphs.
+    /// Scrollback motions query this without filling or shaping lines.
+    fn paragraph_break(&self, _i: usize) -> bool {
+        false
+    }
+
     /// Writes line `i` into `out`, which arrives cleared.
     fn fill(&self, i: usize, out: &mut LineBuf);
 

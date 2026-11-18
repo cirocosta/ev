@@ -244,7 +244,9 @@ impl Desk {
 
     /// Declares the page of the terminal on screen.
     pub(crate) fn term_page(&mut self, ui: &mut Ui, serial: u64) {
-        let page = self.views.declare_term(ui, &self.styles, serial);
+        let page = self
+            .views
+            .declare_term(ui, &self.styles, &self.keys, serial);
         if page.reconnect {
             self.views.reconnect_term(serial);
             self.again = true;

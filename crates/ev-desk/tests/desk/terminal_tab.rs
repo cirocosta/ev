@@ -17,7 +17,12 @@ use ev_live::{SyntheticTerminals, TerminalError};
 use ev_ui::Role;
 
 fn rig() -> (Rig, Arc<SyntheticTerminals>) {
+    rig_with_keys(ev_desk::keys::Keys::defaults())
+}
+
+fn rig_with_keys(keys: ev_desk::keys::Keys) -> (Rig, Arc<SyntheticTerminals>) {
     let (mut setup, firehose) = showcase::setup(calm(), 1);
+    setup.keys = keys;
     let source = SyntheticTerminals::new();
     setup.terminals = Some(source.clone());
     // the session's own stream would wake the window too
@@ -574,6 +579,122 @@ fn the_wheel_moves_through_the_scrollback_and_a_key_returns_to_the_live_screen()
     rig.key(Key::char('x'), Modifiers::NONE, code::X);
     assert!(at_bottom(&mut rig));
     assert_eq!(received_n(&mut rig, &source, sent + 1).len(), sent + 1);
+}
+
+#[test]
+fn scrollback_motions_are_local_and_ordered_with_live_terminal_input() {
+    use ev_host::{Event, KeyEvent, KeyState, TextEvent, Time};
+    use ev_live::terminal::WireInput;
+
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    rig.type_text("burst 160\n");
+    rig.settle("the first burst finished", |desk| {
+        desk.terms().shown_tab().is_some_and(|tab| {
+            tab.snapshot()
+                .lines()
+                .any(|line| line.text.starts_with("line    159:"))
+        })
+    });
+    rig.type_text("echo\nburst 120\n");
+    rig.settle("the second burst finished", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|tab| tab.snapshot().history_len() > 205)
+    });
+    let top = |rig: &mut Rig| rig.desk().terms().shown_tab().unwrap().view().stats().top;
+    let live_top = top(&mut rig);
+    let block = rig
+        .desk()
+        .terms()
+        .shown_tab()
+        .unwrap()
+        .snapshot()
+        .lines()
+        .position(|line| line.text.contains("burst 120"))
+        .expect("the prompt after the empty line");
+    let before = received_n(&mut rig, &source, 2).len();
+    let press =
+        |key, modifiers| Event::Key(KeyEvent::new(KeyState::Down, key).with_modifiers(modifiers));
+    let text = |text: &str| Event::Text(TextEvent::Commit(text.to_owned()), Time::default());
+    let toggle = || press(Key::char('y'), Modifiers::META | Modifiers::SHIFT);
+    let ctrl_e = || press(Key::char('e'), Modifiers::CTRL);
+
+    rig.script.host_mut().clipboard = Some("paste".to_owned());
+    for event in [
+        ctrl_e(),
+        press(Key::char('v'), Modifiers::META),
+        press(Key::char('v'), Modifiers::META),
+        toggle(),
+        press(Key::char('y'), Modifiers::CTRL),
+    ] {
+        rig.send(event);
+    }
+    rig.pump();
+    assert_eq!(top(&mut rig), live_top - 1);
+    assert!(rig.rect_of("Scrollback · Esc to return live").is_some());
+    rig.key(Key::char('e'), Modifiers::CTRL, code::E);
+    assert_eq!(top(&mut rig), live_top);
+
+    for event in [text("g"), text("g"), text("}")] {
+        rig.send(event);
+    }
+    rig.pump();
+    assert_eq!(top(&mut rig), block);
+    rig.key(
+        Key::Char {
+            base: '[',
+            typed: '{',
+        },
+        Modifiers::ALT,
+        0,
+    );
+    assert_eq!(top(&mut rig), 0);
+
+    for event in [
+        press(Key::char('v'), Modifiers::META),
+        text("x"),
+        press(Key::Escape, Modifiers::NONE),
+        Event::Key(KeyEvent::new(KeyState::Down, Key::Escape).with_repeat()),
+        Event::Key(KeyEvent::new(KeyState::Up, Key::Escape)),
+        press(Key::Escape, Modifiers::NONE),
+        ctrl_e(),
+        text("}"),
+    ] {
+        rig.send(event);
+    }
+    rig.pump();
+    assert_eq!(top(&mut rig), live_top);
+    assert!(rig.rect_of("Browse Scrollback ⌘⇧Y").is_some());
+    assert_eq!(
+        &received_n(&mut rig, &source, before + 5)[before..],
+        [
+            key("e", 4),
+            WireInput::Paste("paste".into()),
+            key("escape", 0),
+            key("e", 4),
+            WireInput::Text("}".into())
+        ]
+    );
+}
+
+#[test]
+fn the_scrollback_button_works_when_its_shortcut_is_taken() {
+    let keymap =
+        ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.sidebar":"cmd-shift-y"}"#)).unwrap();
+    let (mut rig, source) = rig_with_keys(ev_desk::keys::Keys::new(keymap));
+    open_terminal(&mut rig);
+    live(&mut rig);
+    assert!(rig.rect_of("Browse Scrollback ⌘⇧Y").is_none());
+    rig.key(Key::char('y'), Modifiers::META | Modifiers::SHIFT, code::Y);
+    assert!(rig.rect_of("Browse Scrollback").is_some());
+    rig.click_label("Browse Scrollback");
+    assert!(rig.rect_of("Scrollback · Esc to return live").is_some());
+    rig.key(Key::Escape, Modifiers::NONE, 0);
+    assert!(rig.rect_of("Browse Scrollback").is_some());
+    rig.key(Key::char('e'), Modifiers::CTRL, code::E);
+    assert_eq!(received_n(&mut rig, &source, 1), [key("e", 4)]);
 }
 
 #[test]
