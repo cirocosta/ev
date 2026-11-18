@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{Bus, Rig, journal_titled};
 use ev_desk::file_tabs::FileMode;
-use ev_desk::md_preview::{PREPARING, PreviewRow};
+use ev_desk::md_preview::PreviewRow;
 use ev_host::{Key, KeyEvent, KeyState, Modifiers, TextEvent, code};
 use ev_live::RowBody;
 use ev_live::row::model::BlockKind;
@@ -410,39 +410,52 @@ fn split_previews_real_unsaved_edits_and_routes_find_by_surface() {
 }
 
 #[test]
-fn an_answer_for_an_older_text_is_dropped_and_never_shown() {
-    let (mut rig, _bus) = with_file("notes.md", "old words\n");
-    // the derivation of the text as loaded waits at the gate while the
-    // text changes under it
-    rig.desk().md_gate().hold(true);
-    toggle(&mut rig);
-    assert!(
-        rig.desk()
-            .shown_preview()
-            .is_some_and(ev_desk::md_preview::MdPreview::asking)
-    );
-    type_in_editor(&mut rig, "new words ");
-    let before = rig.desk().md_previews_consumed();
-    rig.desk().md_gate().pass(1);
-    rig.settle("the stale answer is taken", |desk| {
-        desk.md_previews_consumed() > before
-    });
-    let preview = rig.desk().shown_preview().expect("a preview");
-    assert_eq!(preview.shown(), None, "the old text never showed");
-    assert_eq!(preview.words(), Some(PREPARING));
-    // the frame after asks for the text as it is now
-    assert!(
-        rig.desk()
-            .shown_preview()
-            .is_some_and(ev_desk::md_preview::MdPreview::asking)
-    );
-    rig.desk().md_gate().hold(false);
+fn split_preview_advances_while_each_build_is_overtaken_by_typing() {
+    let (mut rig, bus) = with_file("notes.md", "old words\n");
+    let gate = rig.desk().md_gate().clone();
+    gate.hold(true);
+    rig.click_label("Split");
+
+    let preparation = |rig: &mut Rig| rig.desk().shown_preview().unwrap().preparation().unwrap();
+    let mut prefix = String::new();
+    for part in ["one ", "two ", "three ", "four "] {
+        let asked = preparation(&mut rig);
+        rig.type_text(part);
+        let latest = rig
+            .desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .document()
+            .buffer()
+            .revision();
+        assert!(latest > asked.revision);
+        assert_eq!(preparation(&mut rig), asked, "one build stays in flight");
+
+        let before = gate.posted();
+        gate.pass(1);
+        gate.wait_posted(before);
+        rig.pump();
+        assert_eq!(
+            rig.desk().shown_preview().unwrap().shown(),
+            Some(asked.revision)
+        );
+        assert_eq!(painted(&mut rig), [format!("{prefix}old words")]);
+        let next = preparation(&mut rig);
+        assert_eq!(
+            next.revision, latest,
+            "the next build samples the newest buffer"
+        );
+        assert!(next.ticket > asked.ticket);
+        prefix.push_str(part);
+    }
+
+    gate.hold(false);
     shown(&mut rig);
-    let texts = painted(&mut rig);
-    assert!(
-        texts.iter().any(|t| t.starts_with("new words")),
-        "{texts:?}"
-    );
+    assert_eq!(painted(&mut rig), [format!("{prefix}old words")]);
+    assert_eq!(bus.file_calls().len(), 1, "only the original read");
 }
 
 #[test]

@@ -405,8 +405,17 @@ impl MdPreview {
         };
         self.asked = None;
         self.limits = Some(answer.limits.clone());
+        let built_revision = asked.revision;
+        let advances = self.shown.is_none_or(|shown| {
+            shown.generation != built_revision.generation || shown.number < built_revision.number
+        });
+        // keep the reader's place and Find through transient empty or refused drafts.
+        let has_content = answer.result.is_ok() && !built.list.doc.is_empty();
         if answer.generation != self.generation
-            || asked.revision != revision
+            || built_revision.generation != revision.generation
+            || built_revision.number > revision.number
+            || !advances
+            || (built_revision != revision && !has_content)
             || asked.geometry != geometry
             || !Arc::ptr_eq(&built.base.doc.ids, &self.list.doc.ids)
             || !built.base.feed.same_reader_state(&self.list.feed)
@@ -426,7 +435,7 @@ impl MdPreview {
         std::mem::swap(&mut self.list, &mut built.list);
         // keep displaced keys inside the complete payload sent to retirement.
         std::mem::swap(&mut self.diagram_keys, &mut built.diagram_keys);
-        self.shown = Some(asked.revision);
+        self.shown = Some(built_revision);
         self.failed = answer
             .result
             .as_ref()

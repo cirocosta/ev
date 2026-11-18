@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ev_host::Waker;
 use ev_ui::FrameRequest;
+use ev_ui::surface::Anchor;
 
 use super::keys_tests::Fixture;
 
@@ -202,6 +203,49 @@ fn a_geometry_rejected_candidate_does_not_supersede_the_current_scan() {
         scans.finished.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
+}
+
+#[test]
+fn an_empty_build_overtaken_by_undo_keeps_rows_anchor_and_find() {
+    let mut f = fixture();
+    let scans = Scans::start(&mut f, None, "needle");
+    scans.finished(1);
+    f.preview.frame_search(&mut Frames);
+    let epoch = assert_matches(&mut f, 1);
+    let document = Arc::clone(f.preview.document());
+    let anchor = Anchor::Row {
+        id: document.rows.get(0).expect("installed paragraph").id.0,
+        offset: -7.0,
+    };
+    f.preview.view.surface_mut().scroll_to(anchor);
+
+    // the worker captured cut-all at revision 2 before Undo restored the body.
+    let empty = f.answer("", 2);
+    assert!(
+        empty
+            .result
+            .as_ref()
+            .expect("valid empty document")
+            .doc
+            .is_empty()
+    );
+    f.install(empty, 3);
+    assert_eq!(f.preview.shown(), Some(1));
+    assert!(Arc::ptr_eq(f.preview.document(), &document));
+    assert_eq!(f.preview.view.surface().anchor(), anchor);
+    assert_eq!(assert_matches(&mut f, 1), epoch);
+
+    let restored = f.answer(OLD, 3);
+    f.install(restored, 3);
+    assert_eq!(f.preview.shown(), Some(3));
+    scans.finished(2);
+    f.preview.frame_search(&mut Frames);
+    assert_matches(&mut f, 1);
+
+    let still_empty = f.answer("", 4);
+    f.install(still_empty, 4);
+    assert_eq!(f.preview.shown(), Some(4));
+    assert_eq!(f.preview.words(), Some(crate::md_preview::EMPTY));
 }
 
 #[test]

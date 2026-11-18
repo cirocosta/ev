@@ -38,7 +38,7 @@ fn released(rig: &mut Rig, document: &Weak<Document>, before: ev_live::hub::Reti
 }
 
 #[test]
-fn a_superseded_document_waits_for_runtime_retirement() {
+fn a_document_for_old_geometry_waits_for_runtime_retirement() {
     let (mut rig, _bus) = with_file("README.md", &"old paragraph\n\n".repeat(700));
     rig.desk().md_gate().hold(true);
     toggle(&mut rig);
@@ -47,12 +47,13 @@ fn a_superseded_document_waits_for_runtime_retirement() {
             .shown_preview()
             .is_some_and(ev_desk::md_preview::MdPreview::asking)
     );
-    insert(&mut rig, "new text ");
+    let sidebar_open = rig.desk().sidebar_open();
+    rig.desk().set_sidebar_open(!sidebar_open);
     let guard = rig.desk().hub().stall_retirement();
     let before = rig.desk().hub().retire_stats();
     let consumed = rig.desk().md_previews_consumed();
     rig.desk().md_gate().pass(1);
-    rig.settle("the superseded answer was consumed", |desk| {
+    rig.settle("the answer for the old geometry was consumed", |desk| {
         desk.md_previews_consumed() > consumed
     });
     let document = rig
