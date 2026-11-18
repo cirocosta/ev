@@ -523,6 +523,7 @@ pub struct Fixture {
     pub entered: Arc<std::sync::atomic::AtomicUsize>,
     /// Errors for the next commands, front first; empty: accept.
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
+    title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
     /// The client that controls the session, as the live frame says.
     pub controller: String,
     /// While set, commands wait before they are answered.
@@ -594,6 +595,7 @@ impl Fixture {
             commands: Arc::default(),
             entered: Arc::default(),
             refusals: Arc::default(),
+            title_receipt: Arc::default(),
             controller: String::new(),
             hold: Arc::default(),
             stall: Arc::default(),
@@ -682,6 +684,22 @@ impl ev_live::Source for Fixture {
                 Some(error) => Err(error),
                 None => Ok(()),
             }
+        })
+    }
+
+    fn request_with_title_receipt(
+        &self,
+        session: SessionKey,
+        command: ev_live::Command,
+    ) -> ev_live::BoxFuture<
+        'static,
+        Result<Option<ev_protocol::command::TitleEdit>, ev_live::RequestError>,
+    > {
+        let receipt = Arc::clone(&self.title_receipt);
+        let answer = self.request(session, command);
+        Box::pin(async move {
+            answer.await?;
+            Ok(receipt.lock().expect("title receipt").take())
         })
     }
 
@@ -951,6 +969,7 @@ pub struct Bus {
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
     pub entered: Arc<std::sync::atomic::AtomicUsize>,
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
+    title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
@@ -1141,6 +1160,10 @@ impl Bus {
         self.fail(ev_live::RequestError::new(why));
     }
 
+    pub fn title_receipt(&self, title: ev_protocol::command::TitleEdit) {
+        *self.title_receipt.lock().expect("title receipt") = Some(title);
+    }
+
     /// Refuses the next command because `client` controls the session,
     /// as the client source reports it.
     pub fn refuse_control(&self, client: &str) {
@@ -1282,6 +1305,7 @@ impl Rig {
             commands: Arc::clone(&fixture.commands),
             entered: Arc::clone(&fixture.entered),
             refusals: Arc::clone(&fixture.refusals),
+            title_receipt: Arc::clone(&fixture.title_receipt),
             later: Arc::clone(&fixture.later),
             blobs: Arc::clone(&fixture.blobs),
             facts: Arc::clone(&fixture.facts),
