@@ -920,6 +920,9 @@ fn keyboard_title_activation_opens_without_submitting() {
         replace_title_events(&mut rig);
         rig.pump();
         rig.enter(false);
+        rig.settle("the title save reaches the source", |_| {
+            metas(&bus) == ["replacement"]
+        });
         settled(&mut rig);
         assert_eq!(metas(&bus), ["replacement"]);
     }
