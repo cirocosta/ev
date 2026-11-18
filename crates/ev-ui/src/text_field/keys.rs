@@ -1,9 +1,8 @@
 //! Keys to commands, the macOS way.
 //!
-//! A `Key` event reaches a field only when the input method did not take
-//! the key, so it is a command here and never text: typed characters come
-//! as `Event::Text`. A key that no command names is not consumed and goes
-//! on to the application.
+//! A `Key` event reaches a field when the input method did not take the
+//! key. This module resolves commands. The field handles any key text
+//! and passes unused commands on to the application.
 //!
 //! Letter shortcuts match the character the layout gives the key when it
 //! is a Latin letter, and the key's physical position otherwise, so that

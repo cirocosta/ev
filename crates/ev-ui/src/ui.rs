@@ -636,10 +636,11 @@ impl Ui<'_> {
         }
     }
 
-    /// Focuses the field about to be declared and forwards keys and plain
-    /// text commits after a consumed event's index in [`Ui::events`].
-    /// The caller checks that the batch has no subsequent focus change.
-    pub fn focus_after(&mut self, id: Id, trigger: usize) {
+    /// Forwards keys and plain text commits to a field after a consumed
+    /// key's index in [`Ui::events`]. When `through` names the last event to
+    /// forward, focus stays with the current owner. Otherwise the field
+    /// also takes focus. The caller checks for unrelated focus changes.
+    pub fn route_field_input(&mut self, id: Id, trigger: usize, through: Option<usize>) {
         if self.core.focus_requests_suppressed || self.core.input_suppressed {
             return;
         }
@@ -656,7 +657,8 @@ impl Ui<'_> {
             return;
         }
         let to = self.core.scoped(id);
-        for event in &mut self.core.events[trigger + 1..] {
+        let end = through.map_or(self.core.events.len(), |last| last.saturating_add(1));
+        for event in self.core.events.iter_mut().take(end).skip(trigger + 1) {
             if event.target == Some(from)
                 && !event.consumed()
                 && matches!(
@@ -665,10 +667,13 @@ impl Ui<'_> {
                 )
             {
                 event.target = Some(to);
+                event.forwarded = true;
             }
         }
-        self.core.inter.focus = Some(to);
-        self.core.inter.pending_focus = Some((to, 1));
+        if through.is_none() {
+            self.core.inter.focus = Some(to);
+            self.core.inter.pending_focus = Some((to, 1));
+        }
         self.request_frame();
     }
 

@@ -265,6 +265,13 @@ struct Published {
     end: usize,
 }
 
+#[derive(Copy, Clone)]
+struct FindInput {
+    trigger: usize,
+    // the key or click that returned to the editor, if one is queued
+    through: Option<usize>,
+}
+
 /// The editor of one open file.
 #[allow(clippy::struct_excessive_bools)] // independent facts
 pub struct Editor {
@@ -762,7 +769,7 @@ impl Editor {
         let rect = self.node_rect.or(self.laid);
 
         self.sync();
-        let find_after = self.input(ui, focused);
+        let find_inputs = self.input(ui, focused);
         self.sync();
         // a reveal shows the cursor below the bar that floats over the top
         self.view.top_inset = if self.doc.find().bar_open() {
@@ -783,7 +790,7 @@ impl Editor {
         for e in self.doc.take_events() {
             self.doc_event(e);
         }
-        let response = self.declare(ui, focused, metrics, find_after);
+        let response = self.declare(ui, focused, metrics, &find_inputs);
         self.focused = ui.focused() == Some(self.full);
         EditorResponse {
             response,
@@ -818,12 +825,12 @@ impl Editor {
         self.laid = None;
     }
 
-    fn input(&mut self, ui: &Ui, focused: bool) -> Option<usize> {
+    fn input(&mut self, ui: &Ui, focused: bool) -> Vec<FindInput> {
         let cx = Cx {
             clipboard: ui.clipboard_get(),
             now: self.clock,
         };
-        let mut find_after = None;
+        let mut find_inputs = Vec::<FindInput>::new();
         for (at, e) in ui.events().enumerate() {
             if matches!(e.event, Event::Pointer(_)) {
                 self.reconcile_capture(e.press_epoch(), e.press_owner());
@@ -835,7 +842,12 @@ impl Editor {
                 continue;
             }
             let mine = e.target == Some(self.full);
-            if find_after.is_some() && mine && matches!(e.event, Event::Key(_) | Event::Text(..)) {
+            if find_inputs
+                .last()
+                .is_some_and(|input| input.through.is_none_or(|end| at <= end))
+                && mine
+                && matches!(e.event, Event::Key(_) | Event::Text(..))
+            {
                 continue;
             }
             let wants_find_focus = self.want_find_focus;
@@ -848,33 +860,12 @@ impl Editor {
                 Some(e.press_epoch()),
             ) {
                 e.consume();
-                if !wants_find_focus && self.want_find_focus && ui.focus_requests_allowed() {
-                    let next = || ui.events().skip(at + 1);
-                    let focus_moved = next().any(|event| match &event.event {
-                        Event::Key(key) => {
-                            event.target != Some(self.full)
-                                || (key.key == Key::Tab
-                                    && key.state == KeyState::Down
-                                    && event.consumed())
-                        }
-                        Event::Text(..) => event.target != Some(self.full),
-                        Event::Pointer(pointer) => {
-                            pointer.kind == PointerKind::Down
-                                && matches!(pointer.button, Some(Button::Left) | None)
-                        }
-                        Event::Focus(false) => true,
-                        _ => false,
-                    });
-                    if focus_moved {
-                        self.want_find_focus = false;
-                    } else if !self.doc.composing()
-                        && !next().any(|event| {
-                            matches!(event.event, Event::Text(ref text, _) if !matches!(text, TextEvent::Commit(_)))
-                        })
-                    {
-                        // Composition ranges still refer to the old editor.
-                        find_after = Some(at);
-                    }
+                if !wants_find_focus
+                    && self.want_find_focus
+                    && ui.focus_requests_allowed()
+                    && let Some(input) = self.find_input_after(ui, at)
+                {
+                    find_inputs.push(input);
                 }
             }
         }
@@ -883,7 +874,54 @@ impl Editor {
         while let Some(event) = self.injected.pop_front() {
             self.handle(&event, true, true, &cx, ui.input(), None);
         }
-        find_after
+        find_inputs
+    }
+
+    fn find_input_after(&mut self, ui: &Ui, trigger: usize) -> Option<FindInput> {
+        let mut through = None;
+        let mut transfer = !self.doc.composing();
+        for (at, event) in ui.events().enumerate().skip(trigger + 1) {
+            let mine = event.target == Some(self.full);
+            let moved = match &event.event {
+                Event::Key(key) => {
+                    let down = key.state == KeyState::Down;
+                    let mods = key.modifiers;
+                    if down
+                        && key.key == Key::Escape
+                        && !event.consumed()
+                        && !(mods.meta() || mods.alt() || mods.ctrl())
+                    {
+                        through.get_or_insert(at);
+                    }
+                    !mine || (down && key.key == Key::Tab && event.consumed())
+                }
+                Event::Text(text, _) => {
+                    // Composition ranges still refer to the old editor.
+                    if through.is_none() && !matches!(text, TextEvent::Commit(_)) {
+                        transfer = false;
+                    }
+                    !mine
+                }
+                Event::Pointer(pointer)
+                    if pointer.kind == PointerKind::Down
+                        && matches!(pointer.button, Some(Button::Left) | None) =>
+                {
+                    through.get_or_insert(at);
+                    !mine
+                }
+                Event::Focus(false) => true,
+                _ => false,
+            };
+            if moved {
+                self.want_find_focus = false;
+                return None;
+            }
+            if through.is_some() {
+                break;
+            }
+        }
+        self.want_find_focus = through.is_none();
+        transfer.then_some(FindInput { trigger, through })
     }
 
     fn reconcile_capture(&mut self, epoch: u64, owner: Option<Id>) {
@@ -1281,7 +1319,7 @@ impl Editor {
         ui: &mut Ui,
         focused: bool,
         metrics: Metrics,
-        find_after: Option<usize>,
+        find_inputs: &[FindInput],
     ) -> Response {
         let (surface, border, caption) = {
             let t = ui.theme();
@@ -1315,7 +1353,7 @@ impl Editor {
                 self.inform_input_method(ui, metrics);
             }
             if self.doc.find().bar_open() {
-                self.declare_bar(ui, find_after);
+                self.declare_bar(ui, find_inputs);
             }
             self.declare_notice(ui, caption, border, surface);
             let bar = Style {
@@ -1353,7 +1391,7 @@ impl Editor {
 
     /// The find bar: a float at the top right of the text area, 8 inside
     /// its top and right edges, in the host's popup look.
-    fn declare_bar(&mut self, ui: &mut Ui, find_after: Option<usize>) {
+    fn declare_bar(&mut self, ui: &mut Ui, find_inputs: &[FindInput]) {
         let look = self.look(ui);
         let area = self.node_rect.or(self.laid);
         let width = area.map_or(look.width, |a| {
@@ -1387,24 +1425,28 @@ impl Editor {
                 .width(Sizing::GROW)
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("query"), &room, |ui| {
-                if self.want_find_focus {
-                    self.want_find_focus = false;
-                    if let Some(at) = find_after {
-                        ui.focus_after(FIND, at);
-                    } else {
-                        ui.focus(FIND);
-                    }
+                for input in find_inputs {
+                    ui.route_field_input(FIND, input.trigger, input.through);
+                }
+                let last = find_inputs.last();
+                let takes_focus = last.is_some_and(|input| input.through.is_none());
+                let returns_to_editor = last.is_some_and(|input| input.through.is_some());
+                let requests_focus = std::mem::take(&mut self.want_find_focus);
+                if requests_focus && !takes_focus {
+                    ui.focus(FIND);
                 }
                 let r = ui.text_field(FIND, &mut self.find_field, "Find", &look.field);
                 if r.changed {
                     let q = self.find_field.text().to_owned();
-                    self.doc.set_find_query(&q);
+                    // the later document event already placed the cursor
+                    let from = (!returns_to_editor).then(|| self.doc.cursor());
+                    self.doc.set_find_query_from(&q, from);
                 }
-                if r.submitted {
+                if r.submitted && !returns_to_editor {
                     let shift = ui.input().modifiers.shift();
                     self.doc.find_step(shift);
                 }
-                if r.escaped {
+                if r.escaped && !takes_focus && !requests_focus {
                     // Esc in the bar returns to the document, the bar stays
                     ui.focus_node(self.full);
                 }

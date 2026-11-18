@@ -46,6 +46,8 @@ pub struct UiEvent {
     pub(crate) pointer_press: Option<Id>,
     // apply cancellation between pointer events, not before their older history.
     pub(crate) pointer_epoch: u64,
+    // an earlier key or text commit for a field that can have lost focus by frame time
+    pub(crate) forwarded: bool,
     consumed: Cell<bool>,
 }
 
@@ -68,6 +70,7 @@ impl UiEvent {
             target,
             pointer_press: None,
             pointer_epoch: 0,
+            forwarded: false,
             consumed: Cell::new(consumed),
         }
     }
