@@ -100,7 +100,6 @@ impl Desk {
         if let Some(send) = out.memory.take() {
             self.memory_send(&Owner::Session(key.clone()), send);
         }
-        self.settle_saves();
         self.settle_goals();
     }
 
@@ -233,10 +232,12 @@ impl Desk {
 
     /// Closes the editor of a save the server accepted, and shows why one
     /// failed in it. A reset has no editor open: it only waits.
-    fn settle_saves(&mut self) {
+    /// Called after all panes have read their input for this frame.
+    pub(crate) fn settle_details_saves(&mut self) {
         if self.details_saves.is_empty() {
             return;
         }
+        let pending = self.details_saves.len();
         let hub = self.wiring.hub();
         let requests = Arc::clone(&self.requests);
         let details = &mut self.details;
@@ -289,7 +290,7 @@ impl Desk {
         for line in told {
             self.notify(line);
         }
-        self.again = true;
+        self.again |= self.details_saves.len() != pending;
     }
 
     /// Shows the Details view of the active session: a screenshot's
