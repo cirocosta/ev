@@ -298,6 +298,9 @@ to 4 KiB.
 - Hover a message or an answer and click the copy icon. Your message is
   copied without surrounding space; an answer is copied as its Markdown
   source.
+- **Copy code** in a text code block copies the full block as plain text,
+  including code outside the viewport. It keeps indentation and blank lines
+  and uses LF line endings.
 - Select text in an answer or an output panel with the pointer and press
   Cmd-C.
 - Use **Copy transcript** and **Copy original result** on shell output,

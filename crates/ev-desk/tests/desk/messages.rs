@@ -349,6 +349,97 @@ fn hovering_a_message_shows_copy_and_a_dim_fork_and_copy_puts_its_source_on_the_
 }
 
 #[test]
+fn code_copy_uses_the_whole_fence_and_stops_before_the_next_fence() {
+    use ev_live::row::model::BlockKind;
+    use ev_ui::surface::Anchor;
+
+    let first = format!("\tlet café = \"\\n\";  \n{}\n\n\tlast line  \n", lines(42));
+    let second = "second fence\n\t  ";
+    let answer = format!("```text\n{first}\n```\n```text\n{second}\n```");
+    let mut rig = Rig::with_journal(&journal(&[("copy this", &answer)]));
+    let heads: Vec<_> = rig
+        .desk()
+        .feed()
+        .expect("feed")
+        .snapshot()
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(&*row.body, RowBody::Text(t)
+                if matches!(t.kind, BlockKind::Code { first_line: 1, .. }))
+        })
+        .map(|row| row.id.0)
+        .collect();
+    assert_eq!(heads.len(), 2);
+    for (id, expected) in [(heads[0], first.as_str()), (heads[1], second)] {
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .view()
+            .surface_mut()
+            .scroll_to(Anchor::Row { id, offset: 0.0 });
+        rig.nudge();
+        let copy = rig.center_of("Copy code").expect("code copy control");
+        rig.click(copy.x, copy.y);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+        if id == heads[0] {
+            use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit};
+
+            rig.script.host_mut().clipboard = None;
+            rig.key(Key::Enter, Modifiers::NONE, 0);
+            assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+            let top = |rig: &mut Rig| {
+                rig.desk()
+                    .feed()
+                    .expect("feed")
+                    .view()
+                    .surface()
+                    .row_top(id)
+                    .unwrap()
+            };
+            let before = top(&mut rig);
+            rig.send(Event::Scroll(
+                Scroll::new((0.0, -80.0), ScrollUnit::Pixels).with_position((copy.x, copy.y)),
+            ));
+            rig.pump();
+            assert!(
+                top(&mut rig) < before,
+                "the code control passes the wheel through"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_last_code_copy_in_an_input_batch_wins() {
+    use ev_draw::geom::Point;
+    use ev_host::{Event, Pointer, PointerKind};
+    let mut rig = Rig::with_journal(&journal(&[(
+        "copy this",
+        "```text\nfirst\n```\n```text\nsecond\n```",
+    )]));
+    let geometry = rig.script.handler().geometry();
+    let mut buttons: Vec<_> = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .filter(|node| node.role() == ev_ui::Role::Button && node.label() == "Copy code")
+        .map(|node| {
+            let rect = node.rect();
+            Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+        })
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
+    for point in buttons.into_iter().rev() {
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+        }
+    }
+    rig.pump();
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("first"));
+    assert_eq!(rig.pump(), 0, "the code controls leave the feed at rest");
+}
+
+#[test]
 fn the_controls_go_when_the_pointer_leaves_the_message() {
     let mut rig = Rig::with_journal(&journal(&[("prompt", "answer")]));
     let user = text_rows(&mut rig, Role::User)[0].1;

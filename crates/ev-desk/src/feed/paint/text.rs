@@ -30,12 +30,13 @@ use super::message::lines_end;
 use super::{Canvas, LABEL, Placed, lined, lines_guess, tint};
 use super::{table, visual};
 use crate::feed::clip::ClipKind;
+use crate::feed::copy::{CODE_HEADER, code_head};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
 use crate::feed::search::Found;
 use crate::text::run;
-use crate::theme::{CODE_LINE, Styles, role, slots, space};
+use crate::theme::{CODE_LINE, Styles, height, role, slots, space};
 
 /// Space inside a user's bubble, left and right: the reading bleed, so
 /// the text lands on the column's edge and the box reaches past it.
@@ -61,6 +62,18 @@ const QUOTE_PAD: f32 = 12.0;
 /// Space inside a code block, above and below its text, and beside it.
 const CODE_PAD_Y: f32 = 8.0;
 const CODE_PAD_X: f32 = crate::theme::bleed::READING;
+const CODE_COPY_WIDTH: f32 = 96.0;
+
+fn block_top(row: &FeedRow, user: bool) -> f32 {
+    if !user {
+        0.0
+    } else if row.prev_user() {
+        JOIN_ABOVE
+    } else {
+        BUBBLE_PAD_Y
+    }
+}
+
 /// The height of the control that opens or closes a cut message.
 const CONTROL: f32 = 24.0;
 
@@ -347,6 +360,7 @@ pub fn estimate(
     row: &FeedRow,
     b: &TextBlock,
     width: f32,
+    document: bool,
 ) -> f32 {
     let user = b.role == Role::User;
     let w = (if user {
@@ -380,7 +394,13 @@ pub fn estimate(
         }
         BlockKind::Code { first_line, .. } => {
             let lines = lines_guess(&b.text, w - CODE_PAD_X, 7.2);
+            let copy = if !document && code_head(row.body()) {
+                height::CONTROL
+            } else {
+                0.0
+            };
             lines * CODE_LINE
+                + copy
                 + if *first_line == 1 {
                     2.0 * CODE_PAD_Y
                 } else {
@@ -469,13 +489,11 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
     let top_edge = 0.0;
     // the old viewer keeps a prompt's blank line as a line of its own,
     // which the two rows share between them
-    let (top_pad, bottom_pad) = if bubble {
-        (
-            if first { BUBBLE_PAD_Y } else { JOIN_ABOVE },
-            if last { BUBBLE_PAD_Y } else { JOIN_BELOW },
-        )
+    let top_pad = block_top(c.row, bubble);
+    let bottom_pad = if bubble {
+        if last { BUBBLE_PAD_Y } else { JOIN_BELOW }
     } else {
-        (0.0, 0.0)
+        0.0
     };
     let y = top_edge + top_pad;
     let mut body = Body {
@@ -650,10 +668,20 @@ fn code(
     let first = first_line <= 1;
     let last = c.row.next() != Next::CodeMore;
     let tinted = !body.bubble;
-    // the old viewer's box has 8 points above and below the text and none
-    // for a language: it does not show one in a feed
     let top_margin = 0.0;
-    let header = if first { CODE_PAD_Y } else { 0.0 };
+    let copy = !c.document && code_head(c.row.body());
+    if copy {
+        c.cx.builder.hit(
+            Rect::new(
+                body.x - CODE_PAD_X,
+                body.y,
+                CODE_COPY_WIDTH.min(body.w + CODE_PAD_X),
+                height::CONTROL,
+            ),
+            CODE_HEADER,
+        );
+    }
+    let header = if first { CODE_PAD_Y } else { 0.0 } + if copy { height::CONTROL } else { 0.0 };
     let text = b.text.trim_end_matches('\n');
     let origin = Point::new(body.x, body.y + top_margin + header);
     let style = lined(tint(st.mono, slots::CODE_TEXT), CODE_LINE);
@@ -684,8 +712,11 @@ fn code(
             // can overlap its rounded quad without darkening the fill.
             (max_width, slots::PREVIEW_CODE_BG)
         } else {
+            let min_width = if copy { CODE_COPY_WIDTH } else { 0.0 };
             (
-                (placed.lines.size.w + 2.0 * CODE_PAD_X).min(max_width),
+                (placed.lines.size.w + 2.0 * CODE_PAD_X)
+                    .max(min_width)
+                    .min(max_width),
                 slots::CODE_BG,
             )
         };
