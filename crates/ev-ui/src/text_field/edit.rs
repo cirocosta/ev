@@ -39,7 +39,7 @@ pub(crate) enum Kind {
 }
 
 /// One step of the history.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Edit {
     pub at: usize,
     pub removed: String,
@@ -57,7 +57,7 @@ impl Edit {
 }
 
 /// Undo and redo stacks.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct History {
     undo: VecDeque<Edit>,
     redo: Vec<Edit>,
@@ -110,22 +110,22 @@ impl History {
         }
     }
 
-    /// The step to undo, moved to the redo stack.
-    pub fn undo(&mut self) -> Option<Edit> {
+    /// Moves the step to the redo stack and borrows it.
+    pub fn undo(&mut self) -> Option<&Edit> {
         let edit = self.undo.pop_back()?;
         self.bytes -= edit.bytes();
-        self.redo.push(edit.clone());
+        self.redo.push(edit);
         self.broken = true;
-        Some(edit)
+        self.redo.last()
     }
 
-    /// The step to redo, moved back to the undo stack.
-    pub fn redo(&mut self) -> Option<Edit> {
+    /// Moves the step back to the undo stack and borrows it.
+    pub fn redo(&mut self) -> Option<&Edit> {
         let edit = self.redo.pop()?;
         self.bytes += edit.bytes();
-        self.undo.push_back(edit.clone());
+        self.undo.push_back(edit);
         self.broken = true;
-        Some(edit)
+        self.undo.back()
     }
 
     pub fn steps(&self) -> usize {
@@ -398,7 +398,8 @@ impl TextFieldState {
             return;
         };
         self.buf.splice(e.at..e.at + e.inserted.len(), &e.removed);
-        self.restore(e.before, now);
+        let selection = e.before;
+        self.restore(selection, now);
     }
 
     /// Does the step again that was undone last.
@@ -407,7 +408,8 @@ impl TextFieldState {
             return;
         };
         self.buf.splice(e.at..e.at + e.removed.len(), &e.inserted);
-        self.restore(e.after, now);
+        let selection = e.after;
+        self.restore(selection, now);
     }
 
     fn restore(&mut self, selection: (usize, usize), now: Time) {
