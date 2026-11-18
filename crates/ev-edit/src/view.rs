@@ -433,6 +433,45 @@ impl View {
         ))
     }
 
+    /// Keeps the cursor on screen after keyboard scrolling, without following it.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn cursor_in_view(&mut self, buf: &Buffer, offset: usize) -> usize {
+        let y_max = (self.rect.h - self.lh).max(0.0);
+        let y_min = self.top_inset.min(y_max);
+        let line = buf.line_of(offset);
+        let above = match self.pos_of(buf, offset) {
+            Some(p) => {
+                let y = p.y - self.rect.y;
+                if (y_min - 0.001..=y_max + 0.001).contains(&y) {
+                    return offset;
+                }
+                y < y_min
+            }
+            None => line < self.top_line,
+        };
+        // aim at the middle of the closest fully visible row
+        let row = if above {
+            ((y_min + self.top_px) / self.lh).ceil()
+        } else {
+            ((y_max + self.top_px) / self.lh).floor()
+        };
+        let y = ((row + 0.5) * self.lh - self.top_px).clamp(y_min, self.rect.h);
+        let Some(target) = self.vis.iter().rev().find(|v| v.y <= y) else {
+            return offset;
+        };
+        let row = (((y - target.y) / self.lh) as usize).min(target.rows - 1);
+        let old = &self.lines.entry(buf, line).map;
+        let (_, col) = old.row_col(old.col_at_byte(buf, offset), self.wrap);
+        let map = &self.lines.entry(buf, target.line).map;
+        let col = self.wrap.map_or(col, |w| row * w + col.min(w - 1));
+        let at = buf.floor_boundary(map.byte_at_col(buf, col.min(map.last_col)).0);
+        if map.row_col(map.col_at_byte(buf, at), self.wrap).0 > row {
+            buf.prev_boundary(at)
+        } else {
+            at
+        }
+    }
+
     /// The offset a click at `p` means; `None` before the first layout.
     #[allow(
         clippy::cast_precision_loss,
