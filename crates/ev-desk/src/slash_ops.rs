@@ -16,6 +16,7 @@ use ev_live::{Command as Cmd, GoalCommand, SessionKey};
 use crate::app::Desk;
 use crate::chrome::composer;
 use crate::keys::Action;
+use crate::panes::Resource;
 use crate::slash::Command;
 
 /// What a command asks of the window once the composer is done with it.
@@ -85,7 +86,6 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         Command::Fold | Command::Unfold => "Folding every turn",
         Command::Voice => "Voice",
         Command::Fork => "The fork composer",
-        Command::Rename => "Renaming a session",
         Command::Compact => "Compacting a conversation",
         Command::Draw => "Drawing a canvas",
         Command::Stop
@@ -98,6 +98,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         | Command::Archive
         | Command::Changes
         | Command::Timeline
+        | Command::Rename
         | Command::Search => return None,
     })
 }
@@ -118,6 +119,19 @@ impl Desk {
     /// for the open session.
     #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
+        if command == Command::Rename {
+            if let Some(tab) = self.tabs.get(tab_index)
+                && let Some(origin) = self.resource_origin(Resource::Session(tab.serial))
+            {
+                let key = tab.key.clone();
+                if self.begin_rename(origin, &key, value)
+                    && let Some(tab) = self.tabs.get_mut(tab_index)
+                {
+                    tab.data.composer.clear_box();
+                }
+            }
+            return;
+        }
         let send_key = self.keys.key_of("composer.send");
         let saving = self.file_tabs().any_saving();
         let Some(tab) = self.tabs.get_mut(tab_index) else {

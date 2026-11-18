@@ -5,11 +5,13 @@
 use std::sync::Arc;
 
 use ev_live::{Command, Fate, GoalCommand, RequestId, SessionKey};
-use ev_ui::Ui;
+use ev_ui::{Id, Ui};
 
 use crate::app::Desk;
 use crate::chrome::details::{Details, Field, GoalAct, Out};
 use crate::memory_ops::Owner;
+use crate::pane_ops::Origin;
+use crate::panes::Resource;
 use crate::wiring::Mail;
 
 /// A save that was sent and has not come back.
@@ -46,6 +48,69 @@ const UNKNOWN: &str = "The result of the save is unknown. Your text is kept; \
                        saving again writes the same text.";
 
 impl Desk {
+    /// Opens the existing Details title editor for an explicit rename.
+    pub(crate) fn begin_rename(
+        &mut self,
+        origin: Origin,
+        key: &SessionKey,
+        prefill: Option<&str>,
+    ) -> bool {
+        if self.panes.command() != origin.0 || !self.origin_live(origin) {
+            return false;
+        }
+        if self
+            .details
+            .get(key)
+            .and_then(|details| details.edit.open.as_ref())
+            .is_some_and(|edit| edit.field != Field::Title)
+        {
+            self.notify("Finish the current Details edit before renaming".to_owned());
+            return false;
+        }
+        if self.covered() {
+            self.open_session_in(origin, key);
+        }
+        self.open_view_in(origin.0, key, 1);
+        let Some(serial) = self.views.find_details(key) else {
+            return false;
+        };
+        if self.command_resource() != Some(Resource::View(serial)) {
+            return false;
+        }
+        let Some(tab) = self.tabs.find(key).and_then(|at| self.tabs.get(at)) else {
+            return false;
+        };
+        let session = Resource::Session(tab.serial);
+        let return_to = if matches!(origin.1, Some(Resource::Session(_))) {
+            origin
+        } else {
+            (
+                self.panes.placement(session).unwrap_or(origin.0),
+                Some(session),
+            )
+        };
+        let directory = self.wiring.directory().load();
+        let title = prefill
+            .or_else(|| tab.data.facts().resolved_title())
+            .or_else(|| directory.session(key).map(|summary| summary.title.as_ref()))
+            .unwrap_or("");
+        self.details
+            .entry(key.clone())
+            .or_default()
+            .rename(title, prefill.is_none(), return_to);
+        self.again = true;
+        true
+    }
+
+    fn return_from_rename(&mut self, (pane, resource): Origin) {
+        if let Some(resource) = resource
+            && !self.covered()
+            && self.panes.placement(resource) == Some(pane)
+        {
+            self.show_resource(resource);
+        }
+    }
+
     /// Applies what the tab reported for the session `key`.
     pub(crate) fn details_out(
         &mut self,
@@ -99,6 +164,11 @@ impl Desk {
         }
         if let Some(send) = out.memory.take() {
             self.memory_send(&Owner::Session(key.clone()), send);
+        }
+        if let Some(origin) = out.rename_return.take()
+            && self.command_resource() == Some(Resource::View(serial))
+        {
+            self.return_from_rename(origin);
         }
         self.settle_goals();
     }
@@ -233,14 +303,17 @@ impl Desk {
     /// Closes the editor of a save the server accepted, and shows why one
     /// failed in it. A reset has no editor open: it only waits.
     /// Called after all panes have read their input for this frame.
-    pub(crate) fn settle_details_saves(&mut self) {
+    pub(crate) fn settle_details_saves(&mut self, focused: Option<Id>) {
         if self.details_saves.is_empty() {
             return;
         }
         let pending = self.details_saves.len();
         let hub = self.wiring.hub();
         let requests = Arc::clone(&self.requests);
+        let current = self.command_resource();
+        let views = &self.views;
         let details = &mut self.details;
+        let mut rename_return = None;
         let mut told = Vec::new();
         self.details_saves.retain(|save| {
             let fate = requests.fate(&save.key, save.request);
@@ -257,6 +330,11 @@ impl Desk {
                 (Fate::Waiting, _) => return true,
                 (Fate::Accepted, Some(edit)) => {
                     if edit.state.text().trim() == save.sent {
+                        if let Some(serial) = views.find_details(&save.key)
+                            && current == Some(Resource::View(serial))
+                        {
+                            rename_return = edit.rename_return(focused);
+                        }
                         if let Some(d) = details.get_mut(&save.key) {
                             d.edit.open = None;
                         }
@@ -289,6 +367,9 @@ impl Desk {
         });
         for line in told {
             self.notify(line);
+        }
+        if let Some(origin) = rename_return {
+            self.return_from_rename(origin);
         }
         self.again |= self.details_saves.len() != pending;
     }

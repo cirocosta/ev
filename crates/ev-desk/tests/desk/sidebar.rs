@@ -556,6 +556,36 @@ fn right_click(rig: &mut Rig, x: f32, y: f32) {
 }
 
 #[test]
+fn sidebar_rename_cancel_returns_to_the_existing_composer_draft() {
+    let session = summary("alpha", "fixture", SessionStatus::Idle, JUNE);
+    let key = session.key.clone();
+    let source = common::listed::Listed::new(vec![session], &common::journal(&[("hi", "hello")]));
+    let bus = source.bus();
+    let mut setup = Setup::new(Arc::new(source));
+    setup.open = vec![key];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.ready();
+    rig.type_text("kept draft");
+    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    right_click(&mut rig, 120.0, y);
+    rig.click_label("Rename\u{2026}");
+    assert!(rig.center_of("Name this session").is_some());
+    rig.type_text("Discarded title");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("Name this session").is_none());
+
+    rig.type_text("!");
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("kept draft!")
+    );
+    assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
+}
+
+#[test]
 fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     let mut with_cwd = summary("alpha", "mine", SessionStatus::Idle, JUNE);
     with_cwd.cwd = "/work/repo".into();

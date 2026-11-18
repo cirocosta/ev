@@ -1036,7 +1036,7 @@ impl Desk {
         self.apply_tab_actions();
         self.apply_toolbar_acts();
         self.apply_inbox();
-        self.settle_details_saves();
+        self.settle_details_saves(ui.focused());
     }
 
     /// Brings every snapshot the window shows up to date.

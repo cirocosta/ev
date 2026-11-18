@@ -1612,19 +1612,25 @@ pub fn show(
             if !pressed {
                 composer.eaten = false;
             }
+            let mut keyboard_pick = None;
             if slash_on {
                 let clear = clear_hint(view.keys);
                 let taken = slash_keys(ui, field_id, view.keys);
-                composer.move_slash(taken.moved);
                 if taken.clear {
                     composer.clear_box();
                     composer.eaten = true;
-                } else if taken.pick {
-                    out.command = composer.pick_slash(composer.slash.at, clear);
+                } else if taken.pick && taken.field_input_before_pick {
+                    keyboard_pick = Some(taken.moved);
+                } else {
+                    composer.move_slash(taken.moved);
+                    if taken.pick {
+                        out.command = composer.pick_slash(composer.slash.at, clear);
+                    }
                 }
                 out.redraw |= taken.moved != 0 || taken.clear || taken.pick;
                 composer.refresh_slash(view.stand);
                 if let Some(at) = chips(ui, styles, composer, marks) {
+                    keyboard_pick = None;
                     composer.slash.at = at;
                     out.command = composer.pick_slash(at, clear);
                     out.redraw = true;
@@ -1648,12 +1654,14 @@ pub fn show(
             // images alone are a message too
             let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
             let asked = asked_of(ui, field_id, view.keys);
-            // a command runs from a chip, never as a message
-            if !slash_on {
-                if (field.submitted || asked.send) && has_text {
-                    out.submitted = Some(false);
-                } else if asked.queue && has_text {
-                    out.submitted = Some(true);
+            let send = field.submitted || asked.send;
+            if !slash_on && has_text && (send || asked.queue) {
+                // the title may have arrived in this same batch, before
+                // its command chip could be shown
+                if slash::rename_title(composer.field.text()).is_some() {
+                    keyboard_pick = Some(0);
+                } else {
+                    out.submitted = Some(!send);
                 }
             }
             // a copied image pasted while the box has the keyboard
@@ -1666,6 +1674,12 @@ pub fn show(
                 composer.armed = None;
                 composer.refresh_slash(view.stand);
                 out.redraw = true;
+            }
+            if let Some(moved) = keyboard_pick {
+                // the field may have edited the command text before Enter
+                composer.move_slash(moved);
+                out.command = composer.pick_slash(composer.slash.at, clear_hint(view.keys));
+                composer.refresh_slash(view.stand);
             }
             if !slash_on && !composer.eaten {
                 out.escape = field.escaped;
@@ -1696,6 +1710,7 @@ fn clear_hint(keys: &Keys) -> &'static str {
 struct SlashKeys {
     moved: isize,
     pick: bool,
+    field_input_before_pick: bool,
     clear: bool,
 }
 
@@ -1704,11 +1719,13 @@ struct SlashKeys {
 /// are consumed, so the field neither sends nor moves focus.
 fn slash_keys(ui: &Ui, field: Id, keys: &Keys) -> SlashKeys {
     let mut taken = SlashKeys::default();
+    let mut field_input = false;
     for e in ui.events() {
         if e.consumed() || e.target != Some(field) {
             continue;
         }
         let Event::Key(key) = &e.event else {
+            field_input |= matches!(e.event, Event::Text(..));
             continue;
         };
         if key.state != ev_host::KeyState::Down {
@@ -1716,14 +1733,23 @@ fn slash_keys(ui: &Ui, field: Id, keys: &Keys) -> SlashKeys {
         }
         let m = key.modifiers;
         let plain = !(m.ctrl() || m.alt() || m.meta() || m.shift());
+        let mut pick = false;
         match (key.key, keys.composer_action(key)) {
             (ev_host::Key::Up, _) if plain => taken.moved -= 1,
             (ev_host::Key::Down, _) if plain => taken.moved += 1,
-            (ev_host::Key::Tab, _) if plain => taken.pick = true,
+            (ev_host::Key::Tab, _) if plain => pick = true,
             (ev_host::Key::Escape, _) if plain => taken.clear = true,
-            (_, Some(ComposerAction::Send | ComposerAction::Queue)) => taken.pick = true,
+            (_, Some(ComposerAction::Send | ComposerAction::Queue)) => pick = true,
             (_, Some(ComposerAction::Interrupt)) => taken.clear = true,
-            _ => continue,
+            _ => {
+                // draft edits such as native paste can arrive as keys
+                field_input = true;
+                continue;
+            }
+        }
+        if pick && !taken.pick {
+            taken.pick = true;
+            taken.field_input_before_pick = field_input;
         }
         e.consume();
     }
