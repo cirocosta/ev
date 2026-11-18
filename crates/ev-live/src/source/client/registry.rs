@@ -30,6 +30,7 @@ pub(super) struct Known {
     pub(super) local: bool,
     /// Since when discovery has not found it.
     pub(super) missing_since: Option<Instant>,
+    registration: u64,
     client: Client,
 }
 
@@ -51,6 +52,7 @@ pub(super) struct Routed {
     pub(super) generation: u64,
     /// A hint only: look at [`Registry::moved_since`] after each wake.
     pub(super) moved: watch::Receiver<u64>,
+    registration: u64,
 }
 
 impl Routed {
@@ -67,6 +69,7 @@ impl Routed {
 pub(super) struct State {
     machines: BTreeMap<Arc<str>, Known>,
     beacons: BTreeMap<Arc<str>, Beacon>,
+    registrations: u64,
     /// The local machine's name, once discovery gave it.
     local_name: Option<Arc<str>>,
     /// Why the last discovery failed; cleared by one that succeeded.
@@ -133,6 +136,21 @@ impl Registry {
             transport: known.transport.clone(),
             generation: beacon.generation,
             moved: beacon.moved.subscribe(),
+            registration: known.registration,
+        })
+    }
+
+    /// Whether this one-shot route still exists in the same registration
+    /// and generation. A follow may survive removal and rediscovery at an
+    /// unchanged endpoint, but a pending read must not.
+    pub(super) fn holds_route(&self, machine: &str, route: &Routed) -> bool {
+        let state = self.state.lock();
+        state.machines.get(machine).is_some_and(|known| {
+            known.registration == route.registration
+                && state
+                    .beacons
+                    .get(machine)
+                    .is_some_and(|beacon| beacon.generation == route.generation)
         })
     }
 
@@ -233,6 +251,8 @@ impl Registry {
                 None => {
                     if let Ok(transport) = server.client.transport() {
                         note_endpoint(&mut state.beacons, &name, server.client.endpoint());
+                        state.registrations += 1;
+                        let registration = state.registrations;
                         state.machines.insert(
                             name,
                             Known {
@@ -240,6 +260,7 @@ impl Registry {
                                 generation: 0,
                                 local: server.local,
                                 missing_since: None,
+                                registration,
                                 client: server.client,
                             },
                         );

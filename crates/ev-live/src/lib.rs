@@ -53,8 +53,8 @@ pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{FileReadError, MAX_FILE_BYTES, SaveError, Unsupported};
 pub use firehose::{Firehose, Params};
 pub use hub::{
-    Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, FileRequests, Hub, MemoryWatch,
-    NotificationsWatch, Retired, UPLOADS,
+    Blobs, CallsWatch, Config, DocumentImages, FILE_REQUESTS, FILE_WAITING, FileRequests, Hub,
+    MemoryWatch, NotificationsWatch, Retired, UPLOADS,
 };
 pub use machine::{Chart, MachineHealth, MachineWatch};
 pub use memory::{
@@ -74,7 +74,7 @@ pub use request::{
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
-pub use source::{Batch, BoxFuture, Relisted, Signal, Source};
+pub use source::{Batch, BoxFuture, DocumentImageRequest, Relisted, Signal, Source};
 pub use timeline::{TimelineSnap, TimelineWatch};
 pub use tree::{Change, MAX_REGIONS, Tree};
 

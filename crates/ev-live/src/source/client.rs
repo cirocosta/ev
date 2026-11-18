@@ -45,7 +45,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::{Batch, BoxFuture, Source};
+use super::{Batch, BoxFuture, DocumentImageRequest, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
 use crate::request::{
     Command, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
@@ -207,6 +207,13 @@ impl Source for ClientSource {
         reference: Arc<str>,
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
         Box::pin(requests::blob(Arc::clone(&self.inner), session, reference))
+    }
+
+    fn document_image(
+        &self,
+        request: DocumentImageRequest,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        Box::pin(requests::document_image(Arc::clone(&self.inner), request))
     }
 
     fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {

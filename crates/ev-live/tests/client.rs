@@ -14,11 +14,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    ClientConfig, ClientSource, Command, Config, DirectorySnap, Hub, MachineStatus, RequestError,
-    RequestId, SessionKey, SessionSnap, Slot, Source, Status, Wakes,
+    ClientConfig, ClientSource, Command, Config, DirectorySnap, DocumentImageRequest, Hub,
+    MachineStatus, RequestError, RequestId, SessionKey, SessionSnap, Slot, Source, Status, Wakes,
 };
 use fake_server::{Attempt, FakeServer, Fault, fixture, machine, session};
 use parking_lot::Mutex;
+use tokio_util::sync::CancellationToken;
 
 /// The tests that load every core run one at a time, so a lag bound
 /// means something.
@@ -33,6 +34,103 @@ fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
 }
 
 const WAIT: Duration = Duration::from_secs(10);
+
+#[test]
+fn document_images_refuse_unverified_or_obsolete_routes() {
+    let alpha = FakeServer::start("alpha");
+    let old = FakeServer::start("ssh:beta");
+    let new = FakeServer::start("ssh:beta");
+    let session = id(1);
+    let path = "docs/assets/scene + #1.png";
+    let root = "/workspaces/alpha + beta";
+    old.set_image(&session, path, Some(root), b"old bytes");
+    new.set_image(&session, path, Some(root), b"new bytes");
+    let peers = |server: &FakeServer| {
+        vec![
+            machine("alpha", true, None),
+            machine("ssh:beta", false, Some(server.path())),
+        ]
+    };
+    alpha.set_machines(peers(&old));
+    let mut config = config(&alpha);
+    config.forget_after = Duration::from_millis(300);
+    let rig = rig(config);
+    let images = rig.hub.document_images();
+    let request = DocumentImageRequest {
+        session: key("ssh:beta", &session),
+        root: root.into(),
+        document: "docs/readme.md".into(),
+        path: path.into(),
+    };
+    let load = |request, cancel| {
+        let (send, receive) = std::sync::mpsc::channel();
+        images.load(request, cancel, move |answer| {
+            let _ = send.send(answer);
+        });
+        receive
+    };
+    let read = |request| load(request, CancellationToken::new());
+    let changed = RequestError::new("The machine connection changed");
+
+    let mut held = old.hold_next_image(&session, path);
+    let pending = read(request.clone());
+    wait_for("the old raster read is held", WAIT, || {
+        held.entered.try_recv().is_ok()
+    });
+    alpha.set_machines(peers(&new));
+    assert_eq!(pending.recv_timeout(WAIT).unwrap(), Err(changed.clone()));
+    let _ = held.release.send(());
+
+    let bytes = read(request.clone()).recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(bytes.as_ref(), b"new bytes");
+    let mut held = new.hold_next_image(&session, path);
+    let cancel = CancellationToken::new();
+    let pending = load(request.clone(), cancel.clone());
+    wait_for("the cancellable read is held", WAIT, || {
+        held.entered.try_recv().is_ok()
+    });
+    cancel.cancel();
+    assert_eq!(
+        pending.recv_timeout(WAIT),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    let _ = held.release.send(());
+
+    new.set_image(&session, path, None, b"old server bytes");
+    assert_eq!(
+        read(request.clone()).recv_timeout(WAIT).unwrap(),
+        Err(RequestError::new("The image is unavailable"))
+    );
+    assert!(
+        new.seen_where("GET", &format!("/v1/sessions/{session}/image"))
+            .is_empty(),
+        "an older server never receives a legacy image read"
+    );
+
+    new.set_image(&session, path, Some(root), b"stale bytes");
+    let mut held = new.hold_next_image(&session, path);
+    let pending = read(request.clone());
+    wait_for("the second raster read is held", WAIT, || {
+        held.entered.try_recv().is_ok()
+    });
+    alpha.set_machines(vec![machine("alpha", true, None)]);
+    let registered = || {
+        rig.source
+            .peers()
+            .is_some_and(|names| names.iter().any(|name| &**name == "ssh:beta"))
+    };
+    wait_for("the second route is gone", WAIT, || !registered());
+    alpha.set_machines(peers(&new));
+    new.set_image(&session, path, Some(root), b"new registration bytes");
+    wait_for("the same endpoint is registered again", WAIT, registered);
+    // the former registration cannot respond even if the endpoint and
+    // its beacon generation were reused, or newer replies arrive first.
+    assert_eq!(pending.recv_timeout(WAIT).unwrap(), Err(changed));
+    let bytes = read(request).recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(bytes.as_ref(), b"new registration bytes");
+    let _ = held.release.send(());
+    rig.hub.shutdown();
+}
 
 fn config(server: &FakeServer) -> ClientConfig {
     let mut config = ClientConfig::new("test-client").socket(server.path());

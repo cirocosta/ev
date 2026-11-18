@@ -58,6 +58,12 @@ struct ResponseGate {
     release: oneshot::Receiver<()>,
 }
 
+#[derive(Clone)]
+struct WorkspaceImage {
+    root: Option<String>,
+    bytes: Vec<u8>,
+}
+
 /// What the next connection to a session's event stream gets.
 #[derive(Clone, Debug)]
 pub enum Attempt {
@@ -140,6 +146,8 @@ struct State {
     event_gates: HashMap<String, VecDeque<ResponseGate>>,
     live_gates: HashMap<String, VecDeque<ResponseGate>>,
     blobs: HashMap<(String, String), Vec<u8>>,
+    images: HashMap<(String, String), WorkspaceImage>,
+    image_gates: HashMap<(String, String), ResponseGate>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
     kill: u64,
@@ -213,6 +221,8 @@ impl FakeServer {
                 event_gates: HashMap::new(),
                 live_gates: HashMap::new(),
                 blobs: HashMap::new(),
+                images: HashMap::new(),
+                image_gates: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
             }),
@@ -488,6 +498,36 @@ impl FakeServer {
             s.blobs
                 .insert((id.to_owned(), reference.to_owned()), bytes.to_vec());
         });
+    }
+
+    /// A raster reply, with only the legacy route when `root` is absent.
+    pub fn set_image(&self, id: &str, path: &str, root: Option<&str>, bytes: &[u8]) {
+        self.with(|s| {
+            s.images.insert(
+                (id.into(), path.into()),
+                WorkspaceImage {
+                    root: root.map(str::to_owned),
+                    bytes: bytes.to_vec(),
+                },
+            );
+        });
+    }
+
+    pub fn hold_next_image(&self, id: &str, path: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let old = self.shared.state.lock().image_gates.insert(
+            (id.into(), path.into()),
+            ResponseGate {
+                entered,
+                release: held,
+            },
+        );
+        assert!(old.is_none(), "the image is already held");
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     pub fn set_journal(&self, id: &str, lines: Vec<String>) {
@@ -892,6 +932,9 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
                     files_route(shared, stream, (id, route), query).await
                 }
                 ("GET" | "PUT", "file") => file_route(shared, stream, id, request, query).await,
+                ("GET", "image" | "document/image") => {
+                    image_route(shared, stream, id, query, tail == "document/image").await
+                }
                 ("POST", "label") => label_route(shared, stream, id).await,
                 ("POST", "blobs") => upload_route(shared, stream, id, request).await,
                 ("GET", blob) if blob.starts_with("blobs/") => {
@@ -918,6 +961,48 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
             }
         }
     }
+}
+
+async fn image_route(
+    shared: &Arc<Shared>,
+    stream: &mut dyn Wire,
+    id: &str,
+    query: &str,
+    scoped: bool,
+) -> io::Result<()> {
+    let value = |key: &str| {
+        query
+            .split('&')
+            .filter_map(|parameter| parameter.split_once('='))
+            .find_map(|(name, value)| (name == key).then(|| percent_decoded(value)))
+    };
+    let key = (id.to_owned(), value("path").unwrap_or_default());
+    let (image, gate) = {
+        let mut state = shared.state.lock();
+        (
+            state.images.get(&key).cloned(),
+            state.image_gates.remove(&key),
+        )
+    };
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        if gate.release.await.is_err() {
+            return Ok(());
+        }
+    }
+    let Some(image) = image else {
+        return refuse(stream, 404, "not_found", "no such image").await;
+    };
+    if scoped {
+        let Some(root) = image.root else {
+            return refuse(stream, 404, "not_found", "no such route").await;
+        };
+        if value("expected_root").as_deref() != Some(root.as_str()) {
+            return refuse(stream, 409, "conflict", "The image workspace changed").await;
+        }
+    }
+    let headers = [("Content-Type", "application/octet-stream".into())];
+    respond(stream, 200, &headers, &image.bytes).await
 }
 
 /// A file's text for a read, or a save that checks the version.
