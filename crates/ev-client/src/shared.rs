@@ -538,6 +538,28 @@ impl Transport {
         self.get_json(&crate::file::file_path(session, path)).await
     }
 
+    /// Bounded encoded raster bytes, with the captured workspace root
+    /// checked by the server before it opens the asset.
+    pub async fn image(&self, session: &str, root: &str, path: &str) -> Result<Arc<[u8]>, Error> {
+        use crate::file::{IMAGE_TIMEOUT, MAX_IMAGE_BYTES};
+
+        // a peer without the scoped route must refuse without reading a file.
+        let route = format!(
+            "/v1/sessions/{}/document/image?path={}&expected_root={}",
+            escape(session),
+            escape(path),
+            escape(root),
+        );
+        let request = self.request(reqwest::Method::GET, &route);
+        let reply = self
+            .exchange_within(request, MAX_IMAGE_BYTES, IMAGE_TIMEOUT)
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        Ok(Arc::from(reply.body.as_ref()))
+    }
+
     /// Each file the session changed, from before its first change to
     /// now, as [`Client::changes`] reads it: the server computes the net
     /// diffs when asked, so the answer is as new as the request.

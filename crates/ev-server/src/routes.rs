@@ -260,6 +260,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/files/status", CLIENT, Empty, Blocking(sessions::file_status)),
         route(M::GET, "/v1/sessions/{}/files/all", CLIENT, Empty, Blocking(sessions::all_files)),
         route(M::GET, "/v1/sessions/{}/image", CLIENT, Empty, Blocking(sessions::image)),
+        route(M::GET, "/v1/sessions/{}/document/image", CLIENT, Empty, Blocking(sessions::document_image)),
         route(M::POST, "/v1/sessions/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob)),
         route(M::GET, "/v1/sessions/{}/blobs/{}", CLIENT, Empty, Blocking(sessions::blob)),
         route(M::GET, "/v1/sessions/{}/skill/file", CLIENT, Empty, Blocking(sessions::read_skill_file)),

@@ -3,7 +3,8 @@ use crate::{Client, Error, decode, escape};
 use ev_protocol::{DirectoryListing, DirectoryStatus, FileContent};
 use std::time::Duration;
 
-const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const MAX_IMAGE_BYTES: usize = 8 << 20;
 
 /// A workspace's files, as `GET /v1/sessions/{id}/files/all` lists them.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -147,13 +148,15 @@ impl Client {
 
 fn image_answer(response: crate::http::Response, path: &str) -> Result<Vec<u8>, Error> {
     use std::io::Read;
-    const MAX_IMAGE: u64 = 8 << 20;
     if response.status != 200 {
         return crate::answer(response, path);
     }
     let mut body = Vec::new();
-    response.body.take(MAX_IMAGE + 1).read_to_end(&mut body)?;
-    if body.len() as u64 > MAX_IMAGE {
+    response
+        .body
+        .take(MAX_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut body)?;
+    if body.len() > MAX_IMAGE_BYTES {
         return Err(Error::Decode(format!("{path}: image exceeds 8 MiB")));
     }
     Ok(body)
