@@ -237,7 +237,7 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
             State::Rest
         };
         let Look { fill, ink } = look(kind, state);
-        let fill = fill.map_or(ev_ui::slot::HOVER, |(slot, _)| slot);
+        let fill = fill.unwrap_or(ev_ui::slot::HOVER);
         let width = c.width(name, button) + 2.0 * BUTTON_PAD;
         let rect = Rect::new(at, y, width, BUTTON);
         c.quad(rect, fill, crate::theme::radius::CONTROL);

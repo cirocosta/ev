@@ -170,12 +170,11 @@ pub enum State {
     Disabled,
 }
 
-/// The colors of a button: its fill as a palette slot and an alpha, and
-/// the slot of its label and icon.
+/// The palette slots for a button's fill, label, and icon.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Look {
-    /// The fill, if any: `(slot, alpha)`.
-    pub fill: Option<(u8, u8)>,
+    /// The fill, if any.
+    pub fill: Option<u8>,
     /// The label and the icon.
     pub ink: u8,
 }
@@ -186,32 +185,26 @@ pub struct Look {
 /// step through `fill_1`, `fill_2` and `fill_3`.
 pub fn look(kind: Kind, state: State) -> Look {
     let solid = |rest: u8, hover: u8, pressed: u8, ink: u8| Look {
-        fill: Some((
-            match state {
-                State::Hover => hover,
-                State::Pressed => pressed,
-                _ => rest,
-            },
-            255,
-        )),
+        fill: Some(match state {
+            State::Hover => hover,
+            State::Pressed => pressed,
+            _ => rest,
+        }),
         ink,
     };
     let quiet = |ink: u8| Look {
-        fill: Some((
-            match state {
-                State::Rest => role::FILL_1,
-                State::Hover => role::FILL_2,
-                _ => role::FILL_3,
-            },
-            255,
-        )),
+        fill: Some(match state {
+            State::Rest => role::FILL_1,
+            State::Hover => role::FILL_2,
+            _ => role::FILL_3,
+        }),
         ink,
     };
     if state == State::Disabled {
         return Look {
             fill: match kind {
                 Kind::Ghost | Kind::Link => None,
-                _ => Some((role::FILL_1, 255)),
+                _ => Some(role::FILL_1),
             },
             ink: role::TEXT_3,
         };
@@ -229,8 +222,8 @@ pub fn look(kind: Kind, state: State) -> Look {
         Kind::Ghost => Look {
             fill: match state {
                 State::Rest => None,
-                State::Hover => Some((role::FILL_1, 255)),
-                _ => Some((role::FILL_2, 255)),
+                State::Hover => Some(role::FILL_1),
+                _ => Some(role::FILL_2),
             },
             ink: role::TEXT,
         },
@@ -394,13 +387,6 @@ impl<'a> Button<'a> {
     }
 }
 
-fn paint((slot, alpha): (u8, u8)) -> Paint {
-    Paint::Indexed {
-        index: PaletteIndex(slot),
-        alpha,
-    }
-}
-
 /// Declares a button; returns whether it was clicked. An icon is noted in
 /// `marks` for the paint.
 pub fn button(
@@ -496,7 +482,7 @@ pub fn button_styled(
         .radius(radius::CONTROL)
         .align(Align::Center, Align::Center);
     if let Some(fill) = look.fill {
-        style = style.fill(paint(fill));
+        style = style.fill(Paint::indexed(fill));
     }
     let text = TextStyle {
         paint: if spec.concealed {
@@ -594,7 +580,7 @@ pub fn ghost_icon(
         .radius(radius::CONTROL)
         .align(Align::Center, Align::Center);
     if let Some(fill) = look.fill {
-        style = style.fill(paint(fill));
+        style = style.fill(Paint::indexed(fill));
     }
     let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
     ui.control(id, Role::Button, name, &style, |ui, _| {
