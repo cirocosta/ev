@@ -118,27 +118,28 @@ impl StreamState {
         } else if text.len() == self.parsed {
             return (old_len, old_len);
         }
-        let base = self.frozen;
-        let old: Vec<Row> = self.rows.drain(base..).collect();
-        let mut out: Vec<Row> = Vec::new();
+        let mut next = self.frozen;
         let mut changed = None;
-        let mut build = |block: TextBlock, out: &mut Vec<Row>| {
-            let index = base + out.len();
+        let mut build = |block: TextBlock, next: &mut usize| {
+            let index = *next;
+            *next += 1;
             let body = RowBody::Text(block);
-            let row = match old.get(out.len()) {
-                Some(row) if *row.body == body && row.depth == depth => row.clone(),
-                _ => {
-                    changed.get_or_insert(index);
-                    Row {
-                        id: id.part(index as u64),
-                        rev: rev(),
-                        depth,
-                        fold: Fold::None,
-                        body: Arc::new(body),
-                    }
-                }
+            let slot = match self.rows.get_mut(index) {
+                Some(row) if *row.body == body && row.depth == depth => return,
+                slot => slot,
             };
-            out.push(row);
+            changed.get_or_insert(index);
+            let row = Row {
+                id: id.part(index as u64),
+                rev: rev(),
+                depth,
+                fold: Fold::None,
+                body: Arc::new(body),
+            };
+            match slot {
+                Some(slot) => *slot = row,
+                None => self.rows.push(row),
+            }
         };
         let (keep, next_from) = loop {
             let prefix_len = match &self.resume {
@@ -157,12 +158,11 @@ impl StreamState {
             };
             // an open fence is read without the parser, whose fixed cost
             // would be paid again by every delta.
-            let parsed = open_fence_rows(&src, before).unwrap_or_else(|| {
+            let mut parsed = open_fence_rows(&src, before).unwrap_or_else(|| {
                 let mut parsed = markdown::parse(&src, Role::Answer);
                 number_from(&mut parsed, before);
                 parsed
             });
-            let mut parsed = parsed;
             // the last top-level block that has rows (one just begun, such
             // as a `>` with no text yet, has none): the rows before it are
             // final.
@@ -183,13 +183,13 @@ impl StreamState {
             };
             if let Some(cut) = cut(&parsed.blocks[keep..], &src[line..], resume) {
                 for block in parsed.blocks.drain(..keep).chain(cut.rows) {
-                    build(block, &mut out);
+                    build(block, &mut next);
                 }
                 // the cut is `at` bytes into the block, `line` into `src`,
                 // and `prefix_len` of those are not in `text`.
                 self.tail_from += line + cut.at - prefix_len;
                 self.resume = cut.resume;
-                self.frozen = base + out.len();
+                self.frozen = next;
                 continue;
             }
             let next_from = if keep > 0 {
@@ -202,14 +202,14 @@ impl StreamState {
                 // only the last row can still change; the rest of the last
                 // top-level block is read again but comes out the same.
                 block.live = at + 1 == count;
-                build(block, &mut out);
+                build(block, &mut next);
             }
             break (keep, next_from);
         };
         // `frozen` is the rows before the last block's rows, which the
         // loop left after its cuts.
         self.frozen += keep;
-        self.rows.extend(out);
+        self.rows.truncate(next);
         self.tail_from = next_from;
         self.parsed = text.len();
         (changed.unwrap_or(self.rows.len()), old_len)
