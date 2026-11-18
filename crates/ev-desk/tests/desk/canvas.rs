@@ -194,6 +194,36 @@ fn cancellation_wins_over_a_queued_upload_acknowledgment() {
 }
 
 #[test]
+fn archiving_the_destination_discards_a_pending_drawing() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    draw_arrow(&mut rig);
+    bus.hold_uploads(true);
+    rig.click_label("Attach drawing");
+    rig.settle("the upload waits for acknowledgment", |_| {
+        bus.uploads_entered() == 1
+    });
+
+    bus.append(r#"{"seq":99,"time":"2026-10-18T11:00:00Z","type":"close"}"#);
+    rig.settle("the destination closes", |desk| {
+        desk.feed().is_some_and(|feed| feed.snapshot().closed)
+    });
+    let closed_before_ack = rig.center_of("Drawing surface").is_none();
+    let inbox = rig.desk().inbox().clone();
+    bus.hold_uploads(false);
+    let started = std::time::Instant::now();
+    while !inbox.waiting() || bus.uploads().is_empty() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rig.pump();
+    assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
+    assert!(closed_before_ack);
+}
+
+#[test]
 fn a_batched_draw_and_escape_do_not_interrupt_the_turn() {
     let journal = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

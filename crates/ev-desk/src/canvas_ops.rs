@@ -32,7 +32,7 @@ impl Desk {
         let Some(origin) = self.resource_origin(Resource::Session(tab.serial)) else {
             return false;
         };
-        if self.panes.command() != origin.0 {
+        if self.panes.command() != origin.0 || self.session_closed(&tab.key) {
             return false;
         }
         self.canvas = Some(Canvas::new(
@@ -120,7 +120,7 @@ impl Desk {
         if self
             .canvas
             .as_ref()
-            .is_some_and(|canvas| canvas.cancelled(ui) || !self.origin_live(canvas.origin))
+            .is_some_and(|canvas| canvas.cancelled(ui) || !self.canvas_is_live(canvas))
         {
             self.close_canvas();
         }
@@ -139,9 +139,14 @@ impl Desk {
     }
 
     fn apply_canvas(&mut self) {
-        let Some(canvas) = &mut self.canvas else {
+        let Some(canvas) = &self.canvas else {
             return;
         };
+        if !self.canvas_is_live(canvas) {
+            self.close_canvas();
+            return;
+        }
+        let canvas = self.canvas.as_mut().expect("current drawing");
         if !canvas.can_apply() {
             return;
         }
@@ -191,7 +196,7 @@ impl Desk {
         else {
             return;
         };
-        if !self.origin_live(canvas.origin) {
+        if !self.canvas_is_live(canvas) {
             self.close_canvas();
             return;
         }
@@ -220,5 +225,9 @@ impl Desk {
             _ => return,
         }
         self.again = true;
+    }
+
+    fn canvas_is_live(&self, canvas: &Canvas) -> bool {
+        self.origin_live(canvas.origin) && !self.session_closed(&canvas.key)
     }
 }
