@@ -451,6 +451,30 @@ fn annotating_can_redo_until_a_new_arrow_is_drawn() {
 }
 
 #[test]
+fn footer_history_clicks_precede_a_stroke_in_the_same_frame() {
+    for (label, expected) in [("Undo", 1), ("Redo", 4)] {
+        let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+        rig.cmd('l', code::L);
+        rig.type_text("/draw");
+        rig.enter(false);
+        draw_arrow(&mut rig);
+        if label == "Redo" {
+            rig.cmd('z', code::Z);
+        }
+        rig.key(Key::char('l'), Modifiers::NONE, code::L);
+
+        let footer = rig.center_of(label).expect("history button");
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(
+                Pointer::new(kind, (footer.x, footer.y)).with_button(Button::Left),
+            ));
+        }
+        draw_between(&mut rig, (0.125, 0.25), (0.875, 0.25));
+        assert_eq!(segments(&rig), expected, "{label} applies before the line");
+    }
+}
+
+#[test]
 fn line_and_rectangle_use_the_same_geometry_in_preview_and_png() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     rig.script.resize(rig.window, (640.0, 420.0), 2.0);
