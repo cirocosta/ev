@@ -5,9 +5,88 @@
 use crate::common;
 
 use common::{Rig, journal};
-use ev_host::{Appearance, Event};
+use ev_desk::{app::Desk, feed::hit::Hit};
+use ev_draw::geom::Point;
+use ev_host::{Appearance, Event, code};
+use ev_ui::surface::ShownRow;
 
 const ANSWER: &str = "Here is the flow:\n\n```mermaid\nflowchart LR\n  A[Start] --> B[Parse] --> C[Check]\n```\n\nAnd that is all.";
+
+fn diagram_row(desk: &mut Desk, preview: bool) -> Option<ShownRow<'_>> {
+    let diagram = |row: &ShownRow<'_>| {
+        row.chunk
+            .is_some_and(|chunk| chunk.hit_rect(Hit::Source.id()).is_some())
+    };
+    if preview {
+        desk.shown_preview()?
+            .view
+            .surface()
+            .shown_rows()
+            .find(diagram)
+    } else {
+        desk.feed()?.view().surface().shown_rows().find(diagram)
+    }
+}
+
+fn toggle_at(row: ShownRow<'_>) -> Point {
+    let hit = row.chunk.unwrap().hit_rect(Hit::Source.id()).unwrap();
+    Point::new(
+        row.rect.x + hit.x + hit.w / 2.0,
+        row.rect.y + hit.y + hit.h / 2.0,
+    )
+}
+
+#[test]
+fn diagram_source_supports_precise_and_whole_block_copy_in_both_surfaces() {
+    let source = format!(
+        "flowchart LR\n  A --> B\n\t%% {}café  \n\n  B --> C",
+        "wrapped ".repeat(21)
+    );
+    let answer = format!("Before.\n\n```mermaid\n{source}\n```\n\nAfter.");
+    for preview in [false, true] {
+        let mut rig = if preview {
+            let (mut rig, _) = crate::md_preview::with_file("Graphs.md", &answer);
+            crate::md_preview::toggle(&mut rig);
+            crate::md_preview::shown(&mut rig);
+            rig
+        } else {
+            Rig::with_journal(&journal(&[("draw it", &answer)]))
+        };
+        rig.settle("the Diagram source button is painted", |desk| {
+            diagram_row(desk, preview).is_some()
+        });
+        let point = toggle_at(diagram_row(rig.desk(), preview).unwrap());
+        rig.click(point.x, point.y);
+        rig.nudge();
+        let start = source.find("A --> B").unwrap();
+        let end = source.len() - 1;
+        for reverse in [false, true] {
+            let row = diagram_row(rig.desk(), preview).unwrap();
+            let a = common::text_point(row, u32::try_from(start).unwrap());
+            let row = diagram_row(rig.desk(), preview).unwrap();
+            let b = common::text_point(row, u32::try_from(end).unwrap());
+            let (from, to) = if reverse { (b, a) } else { (a, b) };
+            rig.drag_text(from, to);
+            rig.cmd('c', code::C);
+            assert_eq!(
+                rig.script.host().clipboard.as_deref(),
+                Some(&source[start..end])
+            );
+        }
+        rig.click_label("Copy code");
+        assert_eq!(
+            rig.script.host().clipboard.as_deref(),
+            Some(source.as_str())
+        );
+        let point = toggle_at(diagram_row(rig.desk(), preview).unwrap());
+        rig.click(point.x, point.y);
+        rig.nudge();
+        assert!(
+            rig.rect_of("Copy code").is_none(),
+            "the drawing has no code action"
+        );
+    }
+}
 
 fn settle_images(rig: &mut Rig, what: &str, done: impl Fn(&ev_draw::image::ImageStats) -> bool) {
     let started = std::time::Instant::now();

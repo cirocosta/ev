@@ -233,7 +233,11 @@ impl FeedTab {
         let mut view = SurfaceView::new(Id::new("feed"), surface);
         view.enable_selection(
             Paint::indexed(ev_edit::palette::slot::SELECTION),
-            crate::feed::paint::text::append_selected,
+            |row, previous, range, endpoint, out| {
+                crate::feed::paint::text::append_selected(
+                    row, previous, range, endpoint, false, out,
+                )
+            },
         );
         view.set_describe(describe);
         let mut tab = Self {

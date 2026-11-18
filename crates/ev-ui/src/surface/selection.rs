@@ -19,7 +19,7 @@ pub(crate) struct TextPoint {
     byte: u32,
 }
 
-pub(crate) type CopyRow<R> = fn(&R, Option<&R>, Range<u32>, &mut String) -> bool;
+pub(crate) type CopyRow<R> = fn(&R, Option<&R>, Range<u32>, bool, &mut String) -> bool;
 type IndexedPoint = (usize, u32);
 
 pub(crate) struct TextSelection<L: RowList> {
@@ -204,7 +204,8 @@ impl<L: RowList> TextSelection<L> {
             let from = if at == first { start } else { 0 };
             let to = if at == last { end } else { u32::MAX };
             let before = text.len();
-            if (self.copy_row)(&row, previous.as_ref(), from..to, &mut text) {
+            let endpoint = at == first || at == last;
+            if (self.copy_row)(&row, previous.as_ref(), from..to, endpoint, &mut text) {
                 previous = Some(row);
             } else {
                 text.truncate(before);
