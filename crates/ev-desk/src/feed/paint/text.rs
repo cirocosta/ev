@@ -465,7 +465,10 @@ pub(crate) fn append_selected(
         // a process preview can end in the middle of a line
         let joined_output = matches!((previous.body(), row.body()),
             (RowBody::Output(a), RowBody::Output(b))
-                if a.range.end == b.range.start && std::sync::Arc::ptr_eq(&a.source, &b.source));
+                if a.range.end == b.range.start
+                    && (std::sync::Arc::ptr_eq(&a.source, &b.source)
+                        || b.more && b.source.get(a.range.start as usize..a.range.end as usize)
+                            == Some(a.text())));
         if !joined_output {
             out.push('\n');
         }
@@ -495,7 +498,7 @@ pub(crate) fn append_selected(
             BlockKind::Code { lang, first_line }
                 if !visual::is_svg(lang) || *first_line > 1 || row.next() == Next::CodeMore =>
             {
-                block.text.trim_end_matches('\n')
+                &block.text
             }
             BlockKind::TableRow { cells, .. } => {
                 let mut first = true;
@@ -756,7 +759,7 @@ fn code(
         );
     }
     let header = if first { CODE_PAD_Y } else { 0.0 } + if copy { height::CONTROL } else { 0.0 };
-    let text = b.text.trim_end_matches('\n');
+    let text = &b.text;
     let origin = Point::new(body.x, body.y + top_margin + header);
     let style = lined(tint(st.mono, slots::CODE_TEXT), CODE_LINE);
     let mut runs = code_runs(text, style, syntax);

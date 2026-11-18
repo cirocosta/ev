@@ -351,6 +351,42 @@ fn drag_selects_rendered_text_across_prose_and_code_in_both_directions() {
 }
 
 #[test]
+fn selecting_across_a_code_chunk_keeps_its_blank_lines() {
+    let prefix = "line\n".repeat(35);
+    let answer = format!("```text\n{prefix}before\n\n\n\n\nnext line\n```");
+    let mut rig = Rig::with_journal(&journal(&[("copy this", &answer)]));
+    rig.resize(1400.0, 1200.0);
+    let ids = text_rows(&mut rig, Role::Answer);
+    rig.settle("both code chunks painted", |desk| {
+        let surface = desk.feed().unwrap().view().surface();
+        ids.iter().all(|(_, id)| {
+            surface
+                .shown_rows()
+                .any(|row| row.id == *id && row.chunk.is_some())
+        })
+    });
+    let (before, after) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let point = |index: usize, byte| {
+            let row = surface
+                .shown_rows()
+                .find(|row| row.id == ids[index].1)
+                .unwrap();
+            common::text_point(row, byte)
+        };
+        (point(0, u32::try_from(prefix.len()).unwrap()), point(1, 4))
+    };
+    for (start, end) in [(before, after), (after, before)] {
+        rig.drag_text(start, end);
+        rig.cmd('c', ev_host::code::C);
+        assert_eq!(
+            rig.script.host().clipboard.as_deref(),
+            Some("before\n\n\n\n\nnext")
+        );
+    }
+}
+
+#[test]
 fn hovering_a_message_shows_copy_and_a_dim_fork_and_copy_puts_its_source_on_the_clipboard() {
     let mut rig = Rig::with_journal(&journal(&[("  the prompt  ", MARKDOWN)]));
     // nothing hovered: no controls
