@@ -138,6 +138,16 @@ fn distance(a: Point, b: Point) -> f32 {
 }
 
 impl Interaction {
+    pub(crate) fn edge_count(&self) -> usize {
+        self.edges.len()
+    }
+
+    pub(crate) fn activated_since(&self, start: usize) -> bool {
+        self.edges[start..]
+            .iter()
+            .any(|&(_, edge)| edge == Edge::Click)
+    }
+
     pub fn new() -> Self {
         Self {
             hover: None,

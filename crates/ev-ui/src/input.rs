@@ -41,6 +41,7 @@ pub struct UiEvent {
     pub event: Event,
     /// The node under the pointer, or holding focus for keys and text.
     pub target: Option<Id>,
+    pub(crate) activated: bool,
     // only for pointer events: the primary press owner when routed, before Up
     // releases it. a later unpressed move must not inherit an earlier drag.
     pub(crate) pointer_press: Option<Id>,
@@ -68,6 +69,7 @@ impl UiEvent {
         Self {
             event,
             target,
+            activated: false,
             pointer_press: None,
             pointer_epoch: 0,
             forwarded: false,

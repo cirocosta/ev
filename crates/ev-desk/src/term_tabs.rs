@@ -41,6 +41,10 @@ use crate::views::{Body, View, Views};
 
 /// The words of a shell that died on a signal.
 const SIGNAL: &str = "exited on a signal";
+const VIEWPORT: Id = Id::new("viewport");
+const GRID: Id = Id::new("grid");
+const STATUS: Id = Id::new("status");
+const SCROLLBACK: Id = Id::new("scrollback");
 
 /// The terminal uses the mono view role, with the grid's intrinsic minimum
 /// and device rounding.
@@ -228,7 +232,7 @@ impl Views {
             colors_for: snap.style_revision,
             snap,
             seen,
-            view: GridView::from_context(Id::new("grid"), cx, style(cx)),
+            view: GridView::from_context(GRID, cx, style(cx)),
             told: Told::default(),
             refused: None,
             focus: false,
@@ -445,16 +449,18 @@ impl Views {
         };
         ui.scope(Id::new("term").with(tab.serial), |ui| {
             ui.container(Id::new("page"), &column, |ui| {
-                ui.container(Id::new("viewport"), &viewport, |ui| {
+                let grid = Id::within(ui.scoped(VIEWPORT), GRID);
+                let button = Id::within(ui.scoped(STATUS), SCROLLBACK);
+                ui.container(VIEWPORT, &viewport, |ui| {
                     if std::mem::take(&mut tab.focus) {
-                        ui.focus(Id::new("grid"));
+                        ui.focus(GRID);
                     }
                     let lines = TermLines(&tab.snap);
-                    let response = tab.view.declare_with_scrollback(ui, &lines, toggle);
+                    let response = tab.view.declare_with_scrollback(ui, &lines, toggle, button);
                     tab.focused = response.focused;
                     tab.pump(&response);
                 });
-                page.reconnect = status_line(ui, styles, tab, shortcut_available);
+                page.reconnect = status_line(ui, styles, tab, shortcut_available, grid);
             });
         });
         page
@@ -563,7 +569,13 @@ pub struct Page {
 
 /// The bottom line: where the shell runs, and how it fared. Returns
 /// whether Reconnect was clicked.
-fn status_line(ui: &mut Ui, styles: &Styles, tab: &mut TermTab, shortcut_available: bool) -> bool {
+fn status_line(
+    ui: &mut Ui,
+    styles: &Styles,
+    tab: &TermTab,
+    shortcut_available: bool,
+    grid: Id,
+) -> bool {
     // the old status line: 11 points of faint mono on a 24 point row under
     // a hairline (`terminal_status`)
     let faint = ev_draw::text::TextStyle {
@@ -581,7 +593,7 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &mut TermTab, shortcut_availab
         .gap(8.0)
         .align(Align::Start, Align::Center);
     let mut reconnect = false;
-    ui.container(Id::new("status"), &line, |ui| {
+    ui.container(STATUS, &line, |ui| {
         let (browse, ink) = if tab.view.browsing_scrollback() {
             ("Scrollback · Esc to return live", styles.mono.paint)
         } else if shortcut_available {
@@ -589,9 +601,9 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &mut TermTab, shortcut_availab
         } else {
             ("Browse Scrollback", faint.paint)
         };
-        if text_button(
+        text_button(
             ui,
-            Id::new("scrollback"),
+            SCROLLBACK,
             browse,
             &ev_draw::text::TextStyle {
                 paint: ink,
@@ -599,11 +611,8 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &mut TermTab, shortcut_availab
             },
             Edges::xy(4.0, 2.0),
             true,
-        ) {
-            tab.view.toggle_scrollback();
-            tab.focus = true;
-            ui.request_frame();
-        }
+        );
+        ui.pointer_focus(SCROLLBACK, grid);
         ui.label_truncated(Id::new("detail"), &tab.snap.detail, &faint);
         let note = tab.refused.as_ref().or(tab.note.as_ref());
         if let Some(note) = note {

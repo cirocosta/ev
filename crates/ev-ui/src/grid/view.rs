@@ -503,17 +503,19 @@ impl GridView {
     /// Declares the node (filling its parent) and handles the frame's
     /// input. Call it from `App::build`.
     pub fn declare(&mut self, ui: &mut Ui, lines: &dyn GridLines) -> GridResponse {
-        self.declare_inner(ui, lines, None)
+        self.declare_inner(ui, lines, None, None)
     }
 
-    /// Declares a grid with a focused shortcut for read-only scrollback.
+    /// Declares a grid with a shortcut and an already scoped button id for
+    /// read-only scrollback. Button activations and grid input stay ordered.
     pub fn declare_with_scrollback(
         &mut self,
         ui: &mut Ui,
         lines: &dyn GridLines,
         toggle: fn(&KeyEvent) -> bool,
+        button: Id,
     ) -> GridResponse {
-        self.declare_inner(ui, lines, Some(toggle))
+        self.declare_inner(ui, lines, Some(toggle), Some(button))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -522,6 +524,7 @@ impl GridView {
         ui: &mut Ui,
         lines: &dyn GridLines,
         toggle: Option<fn(&KeyEvent) -> bool>,
+        button: Option<Id>,
     ) -> GridResponse {
         self.full = ui.scoped(self.id);
         // the cursor shows the focus: a terminal has no ring
@@ -563,13 +566,24 @@ impl GridView {
         let takes_input = focused || toggle.is_some();
         let mut copy: Option<String> = None;
         let mut pasted = false;
+        let mut refocus = false;
         self.unpress.clear();
         let mut pointer_events = 0;
         for e in ui.events() {
+            let from_button = button.is_some_and(|id| e.target == Some(id));
+            if from_button && e.activated {
+                self.toggle_scrollback();
+                refocus = true;
+                continue;
+            }
             let mine = e.target == Some(self.full);
+            let input_target = mine || (refocus && from_button);
             match &e.event {
                 Event::Key(k)
-                    if k.state == KeyState::Down && takes_input && mine && !e.consumed() =>
+                    if k.state == KeyState::Down
+                        && takes_input
+                        && input_target
+                        && !e.consumed() =>
                 {
                     if self.scrollback_key(lines, k, toggle) {
                         self.unpress.push((k.key, k.modifiers, k.repeat));
@@ -598,7 +612,7 @@ impl GridView {
                 Event::Key(k) if k.key == Key::Escape && k.state == KeyState::Up => {
                     self.scrollback.release_escape();
                 }
-                Event::Text(t, _) if takes_input && mine && !e.consumed() => {
+                Event::Text(t, _) if takes_input && input_target && !e.consumed() => {
                     let text = match t {
                         TextEvent::Commit(text) | TextEvent::CommitReplacing { text, .. } => {
                             Some(text.as_str())
@@ -634,6 +648,9 @@ impl GridView {
                 }
                 _ => {}
             }
+        }
+        if refocus && ui.focused() == button {
+            ui.focus(self.id);
         }
         if self.press_epoch != ui.press_epoch() || ui.pressed() != Some(self.full) {
             self.end_selection();

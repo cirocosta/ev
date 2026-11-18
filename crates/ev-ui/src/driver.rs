@@ -727,6 +727,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             Event::Pointer(p) => {
                 let hover = core.inter.hover;
                 let pressed_before = core.inter.pressed;
+                let edges = core.inter.edge_count();
                 let threshold = core.theme.drag_threshold;
                 let changed = core
                     .inter
@@ -766,7 +767,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     // moves that change nothing are not worth queueing
                     let target = hit.and_then(|i| Interaction::target_for_hit(&core.prev, i));
                     let epoch = core.press_epoch;
+                    let activated = core.inter.activated_since(edges);
                     let queued = self.queue(event, target, used);
+                    queued.activated = activated;
                     queued.pointer_press = press_owner;
                     queued.pointer_epoch = epoch;
                     wanted |= urgent;
@@ -814,11 +817,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
                         _ => None,
                     };
                 }
+                let edges = core.inter.edge_count();
                 let routed = core.inter.key(&core.prev, &mut core.input, k);
                 match routed {
                     Routed::Consumed { changed } => {
-                        let focus = self.core.inter.focus;
-                        self.queue(event, focus, true);
+                        let activated = core.inter.activated_since(edges);
+                        let focus = core.inter.focus;
+                        self.queue(event, focus, true).activated = activated;
                         if changed || self.core.inter.dismissed.is_some() {
                             wanted = true;
                         }
