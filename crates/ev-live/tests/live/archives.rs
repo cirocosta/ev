@@ -181,7 +181,7 @@ fn the_search_matches_title_summary_label_machine_and_repository() {
         session("b", "Write docs", SessionStatus::Closed, 2),
     ]);
     hub.set_archives(true, "");
-    until(&hub, &woken, "all", |s| s.rows.len() == 2);
+    let mut before = until(&hub, &woken, "all", |s| s.rows.len() == 2);
     for (query, want) in [
         ("RETRIES", vec!["a"]),
         ("idempotent", vec!["a"]),
@@ -194,6 +194,19 @@ fn the_search_matches_title_summary_label_machine_and_repository() {
         let snap = until(&hub, &woken, query, |s| &*s.query == query);
         assert_eq!(ids(&snap), want, "{query}");
         assert_eq!(snap.total, 2, "the total ignores the search");
+        assert_eq!(snap.prev, before.built);
+        assert!(snap.built > before.built);
+        if ids(&before) == want {
+            assert!(snap.changed.is_none(), "{query}: the same results");
+            assert!(
+                Arc::ptr_eq(&snap.rows, &before.rows),
+                "{query}: shared rows"
+            );
+        }
+        for (at, record) in snap.rows.iter().enumerate() {
+            assert_eq!(snap.position(&record.summary.key), Some(at));
+        }
+        before = snap;
     }
 }
 
