@@ -49,13 +49,19 @@ fn a_glyph_sits_on_its_cell_and_the_line_on_its_row() {
 
 #[test]
 fn wide_characters_take_two_cells_and_keep_the_rest_on_the_grid() {
-    let g = Grid::new(Lines::texts(&["a日b😀c"]));
+    let g = Grid::new(Lines::texts(&["a日b😀c日"]));
     let d = g.drawn();
-    // a at 0, 日 at 1 (two cells wide), b at 3, 😀 at 4, c at 6
+    // a at 0, 日 at 1 (two cells wide), b at 3, 😀 at 4, c at 6, 日 at 7
     let xs: Vec<f32> = d.glyphs.iter().map(|r| r[0]).collect();
-    assert_eq!(xs, [0.0, 6.0, 18.0, 24.0, 36.0]);
+    assert_eq!(xs, [0.0, 6.0, 18.0, 24.0, 36.0, 42.0]);
     assert_eq!(d.glyphs[1][2], 12.0, "a wide glyph is two cells wide");
+    assert_eq!(d.glyphs[5][2], d.glyphs[1][2]);
     assert_eq!(d.glyphs[0][2], 6.0);
+    assert_eq!(
+        g.view.borrow().stats().shaped,
+        5,
+        "the repeated glyph hits the cache"
+    );
 }
 
 #[test]
