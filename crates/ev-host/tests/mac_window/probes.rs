@@ -4,7 +4,7 @@
 //! synchronously and the log is complete when the call returns.
 
 use ev_host::{
-    Command, Event, FrameKind, KeyState, PointerKind, ScrollPhase, TextEvent, Time, code,
+    Command, Event, FrameKind, KeyState, PointerKind, ScrollPhase, TextEvent, Time, WindowId, code,
 };
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -17,7 +17,7 @@ use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit, CGScrollPhas
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
 
-use super::window_test::frames_since;
+use super::window_test::{PRIMARY_TITLE, WHEEL_PEER_TITLE, frame_routes_since, frames_since};
 use super::{LOG, REACT, React, fail, log_len, since};
 
 /// What a probe works on.
@@ -30,8 +30,12 @@ pub struct Env {
 impl Env {
     pub fn new() -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let app = NSApplication::sharedApplication(mtm);
-        let window = app.windows().firstObject()?;
+        Self::named(NSApplication::sharedApplication(mtm), PRIMARY_TITLE)
+    }
+
+    fn named(app: Retained<NSApplication>, title: &str) -> Option<Self> {
+        let title = NSString::from_str(title);
+        let window = app.windows().iter().find(|w| w.title() == title)?;
         let view = window.contentView()?;
         Some(Self { app, window, view })
     }
@@ -494,11 +498,46 @@ pub fn overdue_wheel_burst(env: &Env) {
     );
 }
 
-pub fn pending_wheel_then_hide_during_live_resize(env: &Env) {
+/// Each scroll asks the peer first, then the primary if it received the event.
+pub fn wheel_frame_scope(env: &Env, primary: WindowId, peer: WindowId) {
+    let Some(peer_env) = Env::named(env.app.clone(), WHEEL_PEER_TITLE) else {
+        fail("no peer window to probe".into());
+        return;
+    };
     let stamp = CACurrentMediaTime();
-    wheel(env, (0, 3), CGScrollPhase::Began, stamp);
     let mark = log_len();
-    wheel(env, (0, 7), CGScrollPhase::Changed, stamp - 1.0);
+    wheel(&peer_env, (0, 3), CGScrollPhase::Began, stamp);
+    wheel(env, (0, 7), CGScrollPhase::Began, stamp - 1.0);
+    let first = frame_routes_since(mark);
+    check(
+        first
+            == [
+                (peer, FrameKind::Immediate),
+                (peer, FrameKind::Immediate),
+                (primary, FrameKind::Immediate),
+            ],
+        || format!("priming wheel requests: {first:?}"),
+    );
+    let mark = log_len();
+    wheel(env, (0, 11), CGScrollPhase::Changed, stamp - 0.999);
+    let next = frame_routes_since(mark);
+    check(next == [(peer, FrameKind::Immediate)], || {
+        format!("only the wheel's peer should draw synchronously: {next:?}")
+    });
+}
+
+pub fn pending_wheel_then_hide_during_live_resize(env: &Env) {
+    let stamp = CACurrentMediaTime() - 1.0;
+    let mark = log_len();
+    // no phase boundary: this checks expiry of the previous wheel demand.
+    wheel(env, (0, 3), CGScrollPhase::Changed, stamp);
+    let first = frames_since(mark);
+    check(
+        first.len() == 1 && first[0].kind == FrameKind::Immediate,
+        || format!("first overdue wheel after quiet: {first:?}"),
+    );
+    let mark = log_len();
+    wheel(env, (0, 7), CGScrollPhase::Changed, stamp + 0.001);
     env.view.viewWillStartLiveResize();
     env.view.setHidden(true);
     check(frames_since(mark).is_empty(), || {
