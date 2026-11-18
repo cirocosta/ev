@@ -2,10 +2,11 @@ use std::collections::HashMap;
 
 use crate::event::{
     Answer, Approval, Attachment, Decision, Event, Fact, Facts, MEMORY_HEADER, MEMORY_SEARCH, Mark,
-    Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
-    TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
-    TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, TYPE_VOICE, Time,
-    ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice, VoiceInput, WorkspaceError,
+    MemoryFacts, Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall,
+    Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD,
+    TYPE_INPUT, TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START,
+    TYPE_VOICE, Time, ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice,
+    VoiceInput, WorkspaceError,
 };
 use crate::state::{FoldError, Moved, State};
 
@@ -144,16 +145,16 @@ pub struct MemoryUse {
 }
 
 impl MemoryUse {
-    fn new(fact: &Fact) -> Self {
+    fn new(fact: Fact) -> Self {
         Self {
-            fact: fact.clone(),
+            fact,
             recalled: None,
             written: None,
             action: String::new(),
         }
     }
 
-    fn recalled(fact: &Fact, at: (usize, usize)) -> Self {
+    fn recalled(fact: Fact, at: (usize, usize)) -> Self {
         Self {
             recalled: Some(at),
             ..Self::new(fact)
@@ -744,7 +745,7 @@ impl Transcript {
             TYPE_MESSAGE => return Rest::Message,
             TYPE_MEMORY => {
                 if let Some(v) = &e.memory {
-                    self.met(MemoryUse::new(&v.fact));
+                    self.met(MemoryUse::new(v.fact.clone()));
                 }
             }
             crate::TYPE_DELEGATION => self.delegation(e),
@@ -815,7 +816,7 @@ impl Transcript {
     /// Notes the facts that a memory message or a memory call's result
     /// showed or wrote: the last item of the open turn, or the call whose
     /// result just arrived.
-    fn index_memory(&mut self, m: &Message) {
+    fn index_memory(&mut self, recall: Vec<Fact>, result: Option<(String, MemoryFacts)>) {
         let entry = self.entries.len().saturating_sub(1);
         let Some(Entry::Turn(turn)) = self.entries.last() else {
             return;
@@ -824,31 +825,24 @@ impl Transcript {
             return;
         }
         let recalled = (entry, turn.items.len().saturating_sub(1));
-        let facts = m
-            .facts
-            .as_ref()
-            .and_then(|f| f.memory.as_ref())
-            .filter(|_| !m.failed);
-        let written = facts.and_then(|_| {
+        let matched = result.and_then(|(call, facts)| {
             turn.items
                 .iter()
-                .rposition(|it| matches!(it, Item::Tool(tool) if tool.call.id == m.tool_call_id))
-                .map(|item| (entry, item))
+                .rposition(|it| matches!(it, Item::Tool(tool) if tool.call.id == call))
+                .map(|item| ((entry, item), facts))
         });
-        if let Some(recall) = &m.memory {
-            for fact in &recall.facts {
-                self.met(MemoryUse::recalled(fact, recalled));
-            }
+        for fact in recall {
+            self.met(MemoryUse::recalled(fact, recalled));
         }
-        if let (Some(at), Some(facts)) = (written, facts) {
-            for f in &facts.facts {
+        if let Some((at, facts)) = matched {
+            for fact in facts.facts {
                 self.met(if facts.action == MEMORY_SEARCH {
-                    MemoryUse::recalled(f, at)
+                    MemoryUse::recalled(fact, at)
                 } else {
                     MemoryUse {
                         written: Some(at),
                         action: facts.action.clone(),
-                        ..MemoryUse::new(f)
+                        ..MemoryUse::new(fact)
                     }
                 });
             }
@@ -1194,15 +1188,22 @@ impl Transcript {
 
     /// Adds a message, then notes the memory it showed or wrote.
     fn message(&mut self, seq: u64, time: Time, m: Message) {
-        // most messages carry no memory; the few that do are read again
-        // once their items are in place.
-        let remembers = m.memory.is_some() || m.facts.as_ref().is_some_and(|f| f.memory.is_some());
-        let memory = remembers.then(|| m.clone());
+        // keep just the facts the index needs once the items are in place.
+        let recall = m
+            .memory
+            .as_ref()
+            .map_or_else(Vec::new, |recall| recall.facts.clone());
+        let result = m
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.memory.as_ref())
+            .filter(|_| !m.failed)
+            .map(|facts| (m.tool_call_id.clone(), facts.clone()));
         // a spawn's result shows its delegation's latest state.
         let spawn = m.role == ROLE_TOOL && self.delegation_calls.contains(&m.tool_call_id);
         self.add_message(seq, time, m);
-        if let Some(m) = memory {
-            self.index_memory(&m);
+        if !recall.is_empty() || result.is_some() {
+            self.index_memory(recall, result);
         }
         if spawn {
             self.overlay_delegations(time);
