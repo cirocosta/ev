@@ -73,6 +73,23 @@ fn a_large_diagram_keeps_bounded_source_and_the_following_paragraph() {
 }
 
 #[test]
+fn a_diagram_refused_by_the_preview_budget_copies_its_complete_source() {
+    let payload = format!(
+        "flowchart LR\n{}%% last line café  ",
+        "%% truncated text with enough bytes for the preview budget\n".repeat(320)
+    );
+    let source = format!("```mermaid\n{payload}\n```\n");
+    let (mut rig, _) = with_file("README.md", &source);
+    toggle(&mut rig);
+    shown(&mut rig);
+    rig.click_label("Copy code");
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(payload.as_str())
+    );
+}
+
+#[test]
 fn a_preview_refusal_offers_edit_and_preserves_the_draft() {
     let text = "- item\n".repeat(129);
     let (mut rig, _bus) = with_file("README.md", &text);
@@ -141,10 +158,11 @@ fn an_accepted_diagrams_source_switch_also_bounds_the_excerpt() {
         }
         None
     }
-    let text = format!(
-        "```mermaid\nflowchart LR\nA --> B\n{}\n```\n",
+    let payload = format!(
+        "flowchart LR\nA --> B\n{}%% last line",
         "%% comment\n".repeat(150)
     );
+    let text = format!("```mermaid\n{payload}\n```\n");
     let (mut rig, _bus) = with_file("README.md", &text);
     toggle(&mut rig);
     shown(&mut rig);
@@ -166,4 +184,9 @@ fn an_accepted_diagrams_source_switch_also_bounds_the_excerpt() {
         .find(|s| s.starts_with("flowchart LR"))
         .expect("source");
     assert!(source.lines().count() <= 128);
+    rig.click_label("Copy code");
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(payload.as_str())
+    );
 }

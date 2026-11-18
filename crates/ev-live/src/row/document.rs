@@ -64,6 +64,8 @@ pub struct Document {
     /// The headings by their link fragment (`#install` is `install`), to
     /// the index of their piece.
     pub anchors: Arc<FxHashMap<String, u32>>,
+    /// Whole fence payloads for bounded code fallbacks, keyed by their head.
+    full_code: Arc<[(u64, Arc<str>)]>,
     /// A lifetime witness for probe builds; last, after the data fields.
     #[cfg(feature = "probe")]
     #[doc(hidden)]
@@ -90,6 +92,7 @@ impl Default for Document {
             ids: Arc::from(Vec::new()),
             lines: Arc::from(Vec::new()),
             anchors: Arc::new(FxHashMap::default()),
+            full_code: Arc::default(),
             #[cfg(feature = "probe")]
             drop_probe: None,
         }
@@ -97,6 +100,13 @@ impl Default for Document {
 }
 
 impl Document {
+    /// The full payload of a code excerpt beginning at `head`, if retained.
+    pub fn full_code_source(&self, head: u64) -> Option<&str> {
+        self.full_code
+            .iter()
+            .find_map(|(id, source)| (*id == head).then_some(&**source))
+    }
+
     /// Observes final destruction in a lifetime test, before sharing.
     #[cfg(feature = "probe")]
     #[doc(hidden)]
@@ -258,6 +268,7 @@ struct Build {
     pieces: Vec<Piece>,
     ids: Vec<u64>,
     lines: Vec<u32>,
+    full_code: Vec<(u64, Arc<str>)>,
     /// How often each content hash was seen, so equal blocks differ.
     seen: FxHashMap<u64, u32>,
     /// The fingerprint of each table, by the address of the shape its
@@ -287,7 +298,7 @@ impl Build {
         self.lines.push(line);
     }
 
-    fn row(&mut self, block: TextBlock, line: u32) {
+    fn row(&mut self, block: TextBlock, line: u32, full_code: Option<Arc<str>>) {
         let mut h = FxHasher::default();
         let table = match &block.kind {
             BlockKind::TableRow { aligns, shape, .. } => {
@@ -303,7 +314,14 @@ impl Build {
         };
         table.hash(&mut h);
         block_key(&block, &mut h);
+        if let Some(source) = &full_code {
+            // a queued Copy code click must belong to the payload it saw
+            source.hash(&mut h);
+        }
         let id = self.id(h.finish());
+        if let Some(source) = full_code {
+            self.full_code.push((id, source));
+        }
         let index = self.rows.len() as u32;
         self.rows.push(Row {
             id: RowId(id),
@@ -331,7 +349,14 @@ impl Build {
 
     /// Literal source rows, never re-entered into the Markdown parser:
     /// metadata and diagram source may contain arbitrary fence text.
-    fn code(&mut self, lang: &str, source: &str, indent: u8, line: u32) {
+    fn code(
+        &mut self,
+        lang: &str,
+        source: &str,
+        indent: u8,
+        line: u32,
+        mut full_code: Option<Arc<str>>,
+    ) {
         let lines: Vec<_> = source.lines().collect();
         for (at, chunk) in lines.chunks(super::blocks::MAX_LINES).enumerate() {
             let offset = (at * super::blocks::MAX_LINES) as u32;
@@ -347,6 +372,7 @@ impl Build {
                     Vec::new(),
                 ),
                 line + offset,
+                full_code.take(),
             );
         }
     }
@@ -486,7 +512,7 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
         } else {
             // metadata stays literal, even when it contains fences
             let end = front.floor_char_boundary(8 * 1024);
-            build.code("yaml", &front[..end], 0, 1);
+            build.code("yaml", &front[..end], 0, 1, None);
             if end < front.len() {
                 build.notice("Source excerpt. Use Edit for the complete frontmatter.");
             }
@@ -521,20 +547,26 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
                     .flatten()
             }) {
                 let excerpt = diagram_source(&block.text);
-                build.code("mermaid", excerpt, block.indent, line);
+                build.code(
+                    "mermaid",
+                    excerpt,
+                    block.indent,
+                    line,
+                    Some(Arc::clone(&block.text)),
+                );
                 build.notice(&reason);
-                if excerpt.len() < block.text.trim_end().len() {
+                if excerpt.len() < block.text.len() {
                     build.notice(SOURCE_NOTICE);
                 }
             } else {
-                build.row(inert_links(block), line);
+                build.row(inert_links(block), line, None);
             }
         }
     }
     // rows before the first top (none in practice) keep their order
     for (_, block) in blocks {
         let line = build.lines.last().copied().unwrap_or(0);
-        build.row(inert_links(block), line);
+        build.row(inert_links(block), line, None);
     }
     // a line never falls: a code chunk's line is exact, the rows around
     // it are spread, and they must not cross
@@ -550,6 +582,7 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
         ids: build.ids.into(),
         lines: build.lines.into(),
         anchors: Arc::new(anchors),
+        full_code: build.full_code.into(),
         #[cfg(feature = "probe")]
         drop_probe: None,
     }
