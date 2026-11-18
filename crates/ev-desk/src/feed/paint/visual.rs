@@ -30,6 +30,7 @@ use ev_raster::svg;
 use ev_ui::slot;
 
 use super::{Canvas, lined, tint};
+use crate::feed::copy::CODE_HEADER;
 use crate::feed::hit::Hit;
 use crate::pictures::{Layout, Pictures};
 use crate::theme::{MONO_LINE, slots};
@@ -99,47 +100,48 @@ fn chrome(c: &mut Canvas, rect: Rect, label: &str, switch: Option<&str>, edge: u
     }
 }
 
+/// The literal prefix the panel displays and makes selectable.
+pub(super) fn source_excerpt(source: &str, document: bool) -> &str {
+    if document {
+        return ev_live::row::document::diagram_source(source);
+    }
+    let end = source
+        .match_indices('\n')
+        .nth(SOURCE_LINES - 1)
+        .filter(|(at, _)| at + 1 < source.len())
+        .map_or(source.len(), |(at, _)| at);
+    &source[..end]
+}
+
 /// The source of the block, wrapped in the panel, and a line under it
-/// when there is a reason. Returns the height of the panel's content.
-fn source_view(
+/// when there is a reason. Returns the panel's height.
+fn source_panel(
     c: &mut Canvas,
     b: &TextBlock,
+    label: &str,
     (x, y, w): (f32, f32, f32),
     reason: Option<&str>,
 ) -> f32 {
     let st = c.st;
-    let source = if c.document {
-        ev_live::row::document::diagram_source(&b.text)
-    } else {
-        &b.text
-    };
-    let mut text = String::with_capacity(b.text.len().min(4096));
-    let mut shown = 0;
-    for line in source.lines().take(SOURCE_LINES) {
-        if shown > 0 {
-            text.push('\n');
-        }
-        text.push_str(line);
-        shown += 1;
-    }
-    if source.lines().count() > shown {
-        text.push_str("\n\u{2026}");
-    }
+    let source = source_excerpt(&b.text, c.document);
+    let mono = lined(st.mono, MONO_LINE);
+    let room = Some(w - 2.0 * PAD);
     let mut at = y + HEADER;
-    at += c.put(
-        &text,
-        lined(st.mono, MONO_LINE),
-        ev_draw::geom::Point::new(x + PAD, at),
-        Some(w - 2.0 * PAD),
-    );
-    if c.document && source.len() < b.text.trim_end().len() {
-        at += 4.0;
-        at += c.put(
-            ev_live::row::document::SOURCE_NOTICE,
-            tint(st.caption, slot::TEXT_DIM),
-            ev_draw::geom::Point::new(x + PAD, at),
-            Some(w - 2.0 * PAD),
-        );
+    if !source.is_empty() {
+        at += c.put(source, mono, ev_draw::geom::Point::new(x + PAD, at), room);
+        c.cx.builder.select_last_text(0);
+    }
+    if source.len() < b.text.len() {
+        let (text, style) = if c.document {
+            at += 4.0;
+            (
+                ev_live::row::document::SOURCE_NOTICE,
+                tint(st.caption, slot::TEXT_DIM),
+            )
+        } else {
+            ("\u{2026}", mono)
+        };
+        at += c.put(text, style, ev_draw::geom::Point::new(x + PAD, at), room);
     }
     if let Some(reason) = reason {
         at += 4.0;
@@ -147,10 +149,20 @@ fn source_view(
             reason,
             st.small,
             ev_draw::geom::Point::new(x + PAD, at),
-            Some(w - 2.0 * PAD),
+            room,
         );
     }
-    at - y + PAD
+    let height = at - y + PAD;
+    let panel = Rect::new(x, y, w, height);
+    // the switch's specific hit takes precedence over the panel marker
+    c.cx.builder.hit(panel, CODE_HEADER);
+    let (switch, edge) = if reason.is_some() {
+        (None, slots::FAILED)
+    } else {
+        (Some("Diagram"), slot::BORDER)
+    };
+    chrome(c, panel, label, switch, edge);
+    height
 }
 
 /// A Mermaid block.
@@ -161,15 +173,7 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
     let top = y + TOP;
     let row = c.row.row_id();
     if c.row.source() {
-        let h = source_view(c, b, (x, top, w), None);
-        chrome(
-            c,
-            Rect::new(x, top, w, h),
-            "mermaid",
-            Some("Diagram"),
-            slot::BORDER,
-        );
-        return TOP + h;
+        return TOP + source_panel(c, b, "mermaid", (x, top, w), None);
     }
     let (layout_key, layout) = c.pictures.layout(&b.text);
     match layout {
@@ -187,9 +191,13 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             TOP + GUESS
         }
         Layout::Failed(reason) => {
-            let h = source_view(c, b, (x, top, w), Some(&format!("mermaid: {reason}")));
-            chrome(c, Rect::new(x, top, w, h), "mermaid", None, slots::FAILED);
-            TOP + h
+            TOP + source_panel(
+                c,
+                b,
+                "mermaid",
+                (x, top, w),
+                Some(&format!("mermaid: {reason}")),
+            )
         }
         Layout::Ready(diagram) => {
             let (dw, dh) = diagram.size();
@@ -312,20 +320,10 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
     let row = c.row.row_id();
     let inner = w - 2.0 * PAD;
     if c.row.source() {
-        let h = source_view(c, b, (x, top, w), None);
-        chrome(
-            c,
-            Rect::new(x, top, w, h),
-            "svg",
-            Some("Diagram"),
-            slot::BORDER,
-        );
-        return TOP + h;
+        return TOP + source_panel(c, b, "svg", (x, top, w), None);
     }
     let Some(logical) = svg::size_hint(&b.text) else {
-        let h = source_view(c, b, (x, top, w), Some("svg: The SVG has no size"));
-        chrome(c, Rect::new(x, top, w, h), "svg", None, slots::FAILED);
-        return TOP + h;
+        return TOP + source_panel(c, b, "svg", (x, top, w), Some("svg: The SVG has no size"));
     };
     let display = svg::display_size(logical, inner);
     // the raster for this display size and scale, from the ladder
@@ -343,9 +341,7 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
     };
     let placed = place_image_with(c.cx.builder, rect, key, c.pictures.store(), &style);
     if let Placed::Failed(reason) = placed {
-        let h = source_view(c, b, (x, top, w), Some(&format!("svg: {reason}")));
-        chrome(c, Rect::new(x, top, w, h), "svg", None, slots::FAILED);
-        return TOP + h;
+        return TOP + source_panel(c, b, "svg", (x, top, w), Some(&format!("svg: {reason}")));
     }
     if matches!(placed, Placed::Pending { .. }) {
         c.pictures.note(key, c.session, row);

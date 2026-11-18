@@ -48,8 +48,9 @@ pub fn diagram_source(source: &str) -> &str {
     let end = source
         .match_indices('\n')
         .nth(127)
+        .filter(|(at, _)| at + 1 < source.len())
         .map_or(source.len(), |(at, _)| at);
-    source[..end].trim_end()
+    &source[..end]
 }
 
 pub const SOURCE_NOTICE: &str = "Source excerpt. Use Edit for the complete diagram.";

@@ -1,5 +1,4 @@
-//! The text of a row, for copying. Cmd-C with the feed focused copies the
-//! hovered row's text; selecting text across rows is a later task.
+//! Whole-block clipboard actions and ordering for copies in the feed.
 
 use ev_draw::geom::{Point, Rect};
 use ev_live::row::model::BlockKind;
@@ -8,6 +7,7 @@ use ev_ui::surface::{Prepare, RowList, Surface, SurfaceHit};
 use ev_ui::{Align, Id, Sizing, Style, Ui};
 
 use crate::chrome::controls::{IconButton, icon_button};
+use crate::feed::hit::Hit;
 use crate::icons::{FloatMarks, Icon};
 use crate::theme::{height, space};
 
@@ -39,13 +39,14 @@ struct CodeHeader {
     id: u64,
     index: usize,
     local: Rect,
+    action_right: f32,
     declared: Option<Rect>,
 }
 
 impl CodeHeader {
     /// The header's float rectangle relative to the surface, when fully visible.
     fn position(&self, row: Rect, area: Rect) -> Option<Rect> {
-        let x = row.x - area.x + self.local.x + self.local.w - CODE_ACTION_INSET - CODE_ACTION_SIZE;
+        let x = row.x - area.x + self.action_right - CODE_ACTION_INSET - CODE_ACTION_SIZE;
         let y = row.y - area.y + self.local.y + CODE_ACTION_INSET;
         (x >= 0.0
             && y >= 0.0
@@ -67,10 +68,15 @@ impl CodeHeaders {
     ) -> bool {
         let area = surface.shown_viewport();
         let visible = surface.shown_rows().filter_map(|shown| {
+            let chunk = shown.chunk?;
+            let local = chunk.hit_rect(CODE_HEADER)?;
             let header = CodeHeader {
                 id: shown.id,
                 index: shown.index,
-                local: shown.chunk?.hit_rect(CODE_HEADER)?,
+                local,
+                action_right: chunk
+                    .hit_rect(Hit::Source.id())
+                    .map_or(local.x + local.w, |r| r.x),
                 declared: None,
             };
             let position = header.position(shown.rect, area);
@@ -82,6 +88,7 @@ impl CodeHeaders {
             if let Some(previous) = self.0.get_mut(count) {
                 changed |= previous.id != header.id
                     || previous.local != header.local
+                    || previous.action_right.to_bits() != header.action_right.to_bits()
                     || previous.declared != position;
                 if previous.id == header.id {
                     header.declared = previous.declared;
@@ -179,11 +186,10 @@ impl CodeHeaders {
 /// The reserved position of the live control in a prepared code chunk.
 pub(super) const CODE_HEADER: u64 = 1;
 
-/// The first row of a fenced code block that uses the ordinary code painter.
+/// The first row of a fenced block eligible for a prepared Copy code action.
 pub(crate) fn code_head(body: &RowBody) -> bool {
     matches!(body, RowBody::Text(t)
-        if matches!(&t.kind, BlockKind::Code { lang, first_line: 1 }
-            if !lang.eq_ignore_ascii_case("svg")))
+        if matches!(&t.kind, BlockKind::Code { first_line: 1, .. } | BlockKind::Diagram { .. }))
 }
 
 /// The logical code payload, with one LF at each render-chunk seam.
@@ -195,6 +201,9 @@ pub(crate) fn code_text(rows: &Tree<Row>, at: usize) -> Option<String> {
     let RowBody::Text(first) = &*head.body else {
         return None;
     };
+    if matches!(first.kind, BlockKind::Diagram { .. }) {
+        return Some(first.text.to_string());
+    }
     let BlockKind::Code { lang, .. } = &first.kind else {
         return None;
     };

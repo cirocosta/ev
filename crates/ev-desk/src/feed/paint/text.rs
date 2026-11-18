@@ -458,6 +458,8 @@ pub(crate) fn append_selected(
     row: &FeedRow,
     previous: Option<&FeedRow>,
     bytes: Range<u32>,
+    endpoint: bool,
+    document: bool,
     out: &mut String,
 ) -> bool {
     if let Some(previous) = previous {
@@ -495,9 +497,16 @@ pub(crate) fn append_selected(
                 &block.text
             }
             BlockKind::Code { lang, first_line }
-                if !visual::is_svg(lang) || *first_line > 1 || row.next() == Next::CodeMore =>
+                if visual::is_svg(lang) && *first_line == 1 && row.next() != Next::CodeMore =>
             {
-                &block.text
+                if !row.source() && !endpoint {
+                    return false;
+                }
+                visual::source_excerpt(&block.text, document)
+            }
+            BlockKind::Code { .. } => &block.text,
+            BlockKind::Diagram { .. } if row.source() || endpoint => {
+                visual::source_excerpt(&block.text, document)
             }
             BlockKind::TableRow { cells, .. } => {
                 let mut first = true;
