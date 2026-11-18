@@ -2,6 +2,7 @@
 //! image-space mark geometry.
 
 mod export;
+mod settled;
 
 use std::sync::{Arc, OnceLock};
 
@@ -10,7 +11,7 @@ use ev_draw::chunk::{Chunk, ChunkBuilder};
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
-use ev_draw::image::{ImageDraw, ImageKey, ImageState};
+use ev_draw::image::{ImageDraw, ImageKey, ImageState, ImageStore};
 use ev_draw::instance::Instance;
 use ev_host::{Cursor, Pointer, PointerKind};
 use ev_live::{Image, SessionKey};
@@ -245,6 +246,12 @@ pub(crate) enum Action {
     RetryImage,
 }
 
+struct Settled {
+    scale: [u32; 3],
+    vectors: Chunk,
+    raster: Option<settled::Raster>,
+}
+
 pub(crate) struct Canvas {
     pub origin: Origin,
     pub key: SessionKey,
@@ -264,7 +271,7 @@ pub(crate) struct Canvas {
     sheet: Option<Id>,
     float: Option<Id>,
     shown: Option<Rect>,
-    settled: Option<([u32; 2], Chunk)>,
+    settled: Option<Settled>,
 }
 
 impl Canvas {
@@ -461,6 +468,13 @@ impl Canvas {
     fn changed(&mut self) {
         self.settled = None;
         self.save = Save::Idle;
+    }
+
+    pub(crate) fn sync_settled(&mut self) -> bool {
+        self.settled
+            .as_mut()
+            .and_then(|settled| settled.raster.as_mut())
+            .is_some_and(settled::Raster::wake)
     }
 
     /// The sheet owns the drag from the first accepted press to release.
@@ -702,7 +716,13 @@ impl Canvas {
         action
     }
 
-    pub(crate) fn paint(&mut self, cx: &mut PaintCx, float: Id, arena: &Arena) {
+    pub(crate) fn paint(
+        &mut self,
+        cx: &mut PaintCx,
+        float: Id,
+        arena: &Arena,
+        images: &ImageStore,
+    ) {
         if self.float != Some(float) {
             return;
         }
@@ -736,7 +756,8 @@ impl Canvas {
         // layout snaps the width and height separately, especially for skinny images.
         let pixels = self.pixels();
         let scale = Size::new(rect.w / pixels.w, rect.h / pixels.h);
-        let scale_key = [scale.w.to_bits(), scale.h.to_bits()];
+        let backing = cx.scale().0;
+        let scale_key = [scale.w.to_bits(), scale.h.to_bits(), backing.to_bits()];
         let slot = cx
             .frame()
             .slot(Slot::new(Point::new(rect.x, rect.y), clip, 1.0));
@@ -744,18 +765,39 @@ impl Canvas {
             if self
                 .settled
                 .as_ref()
-                .is_none_or(|(key, _)| *key != scale_key)
+                .is_none_or(|settled| settled.scale != scale_key)
             {
+                self.settled = None;
+                let raster = settled::Raster::request(
+                    images,
+                    &self.marks,
+                    Size::new(rect.w, rect.h),
+                    scale,
+                    backing,
+                );
                 let mut builder = ChunkBuilder::new();
                 for mark in &self.marks {
                     for instance in mark.instances(scale) {
                         builder.fore(instance);
                     }
                 }
-                self.settled = Some((scale_key, builder.finish(Size::new(rect.w, rect.h), arena)));
+                self.settled = Some(Settled {
+                    scale: scale_key,
+                    vectors: builder.finish(Size::new(rect.w, rect.h), arena),
+                    raster,
+                });
             }
-            if let Some((_, chunk)) = &self.settled {
-                cx.frame().draw(chunk, slot);
+            if let Some(settled) = &mut self.settled {
+                if let Some(key) = settled.raster.as_mut().and_then(settled::Raster::image) {
+                    // photos and their mid-layer outlines are already below the ink.
+                    cx.frame().layer();
+                    cx.frame().image(
+                        ImageDraw::new(Rect::new(0.0, 0.0, rect.w, rect.h), key),
+                        slot,
+                    );
+                } else {
+                    cx.frame().draw(&settled.vectors, slot);
+                }
             }
         }
         if let Some(mark) = self.live {
