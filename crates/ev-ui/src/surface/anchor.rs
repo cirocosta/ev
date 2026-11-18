@@ -12,6 +12,7 @@
 
 use ev_draw::geom::Rect;
 
+use super::index::Cursor;
 use super::state::Surface;
 use super::{Anchor, Change, Prepare, RowList};
 
@@ -30,9 +31,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// height index. Missing and hidden rows return None. Reads no row data
     /// and does not prepare or rebuild anything.
     pub fn row_content_top(&self, id: u64) -> Option<f64> {
-        let at = self.index.find(id)?;
-        self.index.get(at).filter(|row| !row.hidden)?;
-        Some(self.index.top(at))
+        let cursor = self.index.find_cursor(id)?;
+        (!self.index.row(&cursor).hidden).then(|| self.index.top_of(&cursor))
     }
 
     /// Selects a content position through the index, without tail-follow.
@@ -123,18 +123,22 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// The window rectangle of a row as of now (it may lie outside the
     /// viewport), if the row exists.
     pub fn row_rect(&self, id: u64) -> Option<Rect> {
-        let at = self.index.find(id)?;
-        let height = self.index.get(at)?.height;
-        let top = self.row_top(id)?;
+        let cursor = self.index.find_cursor(id)?;
+        let height = self.index.row(&cursor).height;
+        let top = self.row_window_top(&cursor);
         Some(Rect::new(self.viewport.x, top, self.viewport.w, height))
     }
 
     /// The window y of a row's top as of now, if the row exists.
     pub fn row_top(&self, id: u64) -> Option<f32> {
-        let i = self.index.find(id)?;
-        let y = self.index.top(i) - self.resolve_scroll();
-        #[allow(clippy::cast_possible_truncation)] // relative to the view: small
-        Some(self.viewport.y + y as f32)
+        let cursor = self.index.find_cursor(id)?;
+        Some(self.row_window_top(&cursor))
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // relative to the view: small
+    fn row_window_top(&self, cursor: &Cursor) -> f32 {
+        let y = self.index.top_of(cursor) - self.resolve_scroll();
+        self.viewport.y + y as f32
     }
 
     pub(super) fn max_scroll(&self) -> f64 {
@@ -151,8 +155,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         match self.anchor {
             Anchor::Tail => Some(self.max_scroll()),
             Anchor::Row { id, offset } => {
-                let i = self.index.find(id)?;
-                Some(self.index.top(i) - f64::from(offset))
+                let cursor = self.index.find_cursor(id)?;
+                Some(self.index.top_of(&cursor) - f64::from(offset))
             }
         }
     }
