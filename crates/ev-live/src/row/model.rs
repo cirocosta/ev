@@ -14,6 +14,7 @@ use std::sync::Arc;
 use ev_protocol::Time;
 
 use super::RowId;
+use crate::directory::SessionKey;
 
 /// Whether a row can fold, and how it starts. Folding hides every
 /// following row that is deeper, up to the next row at its depth or
@@ -752,6 +753,8 @@ pub struct AttachmentRef {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AttachmentsRow {
+    /// The session that owns the blobs when the row is inlined.
+    pub source: Option<SessionKey>,
     pub items: Arc<[AttachmentRef]>,
 }
 

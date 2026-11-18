@@ -284,6 +284,7 @@ pub fn attachments(list: &[ev_protocol::Attachment], depth: u8, out: &mut Vec<Pi
             ATTACHMENTS + n as u64,
             depth,
             RowBody::Attachments(AttachmentsRow {
+                source: None,
                 items: items.into(),
             }),
         ));

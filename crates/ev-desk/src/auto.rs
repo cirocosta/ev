@@ -2926,11 +2926,12 @@ impl Auto {
             Pose::ShellOpen | Pose::ShellOriginals => Self::open_shell(desk, pose),
             Pose::Preview => {
                 let item = desk.feed().and_then(|feed| {
-                    let key = feed.key().clone();
+                    let key = feed.key();
                     feed.snapshot().rows.iter().find_map(|r| match &*r.body {
-                        RowBody::Attachments(a) => {
-                            a.items.first().map(|i| (key.clone(), i.clone()))
-                        }
+                        RowBody::Attachments(a) => a
+                            .items
+                            .first()
+                            .map(|i| (a.source.as_ref().unwrap_or(key).clone(), i.clone())),
                         _ => None,
                     })
                 });

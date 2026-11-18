@@ -1690,6 +1690,7 @@ fn attachments_row(items: Vec<ev_live::row::model::AttachmentRef>) -> FeedRow {
             depth: 1,
             fold: Fold::None,
             body: Arc::new(RowBody::Attachments(ev_live::row::model::AttachmentsRow {
+                source: None,
                 items: items.into(),
             })),
         },

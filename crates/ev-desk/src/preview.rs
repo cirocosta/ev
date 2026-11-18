@@ -33,6 +33,7 @@ use crate::theme::slots;
 /// The picture the preview shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
+    /// The session that owns the blob.
     pub session: SessionKey,
     /// The blob reference of the image.
     pub blob: Arc<str>,

@@ -15,6 +15,7 @@ use ev_draw::color::{Paint, Rgba};
 use ev_draw::geom::Rect;
 use ev_draw::image::{ImageStyle, Placed, place_image_with};
 use ev_draw::instance::Instance;
+use ev_live::SessionKey;
 use ev_live::row::{AttachmentRef, AttachmentsRow};
 use ev_ui::slot;
 
@@ -98,6 +99,7 @@ pub fn attachments(c: &mut Canvas, row: &AttachmentsRow) -> f32 {
         })
         .collect();
     let (at, height) = flow(&sizes, c.w);
+    let source = row.source.as_ref().unwrap_or(c.session);
     for (index, ((item, label), (&(w, h), &(dx, y)))) in row
         .items
         .iter()
@@ -107,7 +109,7 @@ pub fn attachments(c: &mut Canvas, row: &AttachmentsRow) -> f32 {
     {
         let rect = Rect::new(c.left + dx, y, w, h);
         if is_image(item) {
-            thumbnail(c, item, rect, index);
+            thumbnail(c, source, item, rect, index);
         } else {
             c.framed(rect, slots::CODE_BG, slot::BORDER, 8.0);
             c.label(
@@ -128,12 +130,10 @@ pub fn attachments(c: &mut Canvas, row: &AttachmentsRow) -> f32 {
 }
 
 /// One thumbnail: the picture, or the reason it is not there.
-fn thumbnail(c: &mut Canvas, item: &AttachmentRef, rect: Rect, index: usize) {
+fn thumbnail(c: &mut Canvas, source: &SessionKey, item: &AttachmentRef, rect: Rect, index: usize) {
     let st = c.st;
     let size = (item.width > 0 && item.height > 0).then_some((item.width, item.height));
-    let key = c
-        .pictures
-        .request(c.session, &item.blob, Variant::Thumb, size);
+    let key = c.pictures.request(source, &item.blob, Variant::Thumb, size);
     let style = ImageStyle {
         radius: 8.0,
         placeholder: Paint::indexed(slots::CODE_BG),
