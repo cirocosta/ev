@@ -26,7 +26,7 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
 use super::controls::{self, Button};
 use crate::chrome::popup::Popup;
-use crate::icons::{Icon, Mark};
+use crate::icons::{self, Icon, Mark};
 use crate::mention::{Entry, Kind, LOADING, Mention, NO_MATCH};
 use crate::theme::{Styles, height, icon, radius, role, space};
 
@@ -174,15 +174,7 @@ pub fn chips(
                 "Remove context",
                 &x,
                 |ui, _| {
-                    marks.push(Mark {
-                        id: ui.scoped(Id::new("i")),
-                        icon: Icon::X,
-                        size: icon::SMALL,
-                        slot: role::TEXT_2,
-                    });
-                    let glyph =
-                        Style::row().size(Sizing::Fixed(icon::SMALL), Sizing::Fixed(icon::SMALL));
-                    ui.container(Id::new("i"), &glyph, |_| {});
+                    icons::declare(ui, marks, Id::new("i"), Icon::X, icon::SMALL, role::TEXT_2);
                 },
             );
             if r.clicked() {

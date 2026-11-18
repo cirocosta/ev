@@ -18,7 +18,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 use super::controls::{Button, Kind as ButtonKind, button};
 use super::picker::{self, Which};
 use super::{composer, mentions, metrics};
-use crate::icons::{Icon, Mark};
+use crate::icons::{self, Icon, Mark};
 use crate::mention::{Kind, Mention};
 use crate::theme::{Styles, Type, height, scale, slots, space};
 
@@ -542,14 +542,14 @@ pub fn ready(ui: &mut Ui, styles: &Styles, facts: &Facts, marks: &mut Vec<Mark>)
             .size(Sizing::grow_between(0.0, 320.0), Sizing::FIT)
             .align(Align::Start, Align::Start);
         ui.container(Id::new("card"), &card, |ui| {
-            let glyph = Style::row().size(Sizing::Fixed(24.0), Sizing::Fixed(24.0));
-            marks.push(Mark {
-                id: ui.scoped(Id::new("icon")),
-                icon: Icon::MessageSquarePlus,
-                size: 24.0,
-                slot: ev_ui::slot::TEXT_DIM,
-            });
-            ui.container(Id::new("icon"), &glyph, |_| {});
+            icons::declare(
+                ui,
+                marks,
+                Id::new("icon"),
+                Icon::MessageSquarePlus,
+                24.0,
+                ev_ui::slot::TEXT_DIM,
+            );
             ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(16.0));
             let medium = styles.crumb_title.font;
             ui.label(

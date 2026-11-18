@@ -29,7 +29,7 @@ use super::popup::{self, Item, Popup};
 const MENU_WIDTH: f32 = 232.0;
 /// The tallest a filter's menu gets.
 const MENU_HEIGHT: f32 = 288.0;
-use crate::icons::{Icon, Mark};
+use crate::icons::{self, Icon, Mark};
 use crate::theme::{Styles, bleed, height, icon, radius, role, side, space};
 use ev_draw::text::{ShapeCache, Shaper};
 
@@ -337,14 +337,14 @@ fn search(
         .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("search"), &box_style, |ui| {
-        let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
-        marks.push(Mark {
-            id: ui.scoped(Id::new("magnifier")),
-            icon: Icon::Search,
-            size: icon::ROW,
-            slot: role::TEXT_3,
-        });
-        ui.container(Id::new("magnifier"), &glyph, |_| {});
+        icons::declare(
+            ui,
+            marks,
+            Id::new("magnifier"),
+            Icon::Search,
+            icon::ROW,
+            role::TEXT_3,
+        );
         if std::mem::take(&mut filters.focus) {
             ui.focus(Id::new("search-field"));
         }

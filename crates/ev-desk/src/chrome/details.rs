@@ -28,7 +28,7 @@ use ev_ui::{
 };
 
 use super::controls;
-use crate::icons::{Icon, Mark};
+use crate::icons::{self, Icon, Mark};
 use crate::pane_ops::Origin;
 use crate::theme::{Styles, bleed, radius, slots, space};
 
@@ -707,19 +707,6 @@ pub(super) fn ink(style: &TextStyle, slot: u8) -> TextStyle {
     }
 }
 
-/// An icon in a square of its own size, noted for the paint.
-pub(super) fn glyph(ui: &mut Ui, marks: &mut Vec<Mark>, id: Id, icon: Icon, size: f32, ink: u8) {
-    let at = ui.scoped(id);
-    marks.push(Mark {
-        id: at,
-        icon,
-        size,
-        slot: ink,
-    });
-    let style = Style::row().size(Sizing::Fixed(size), Sizing::Fixed(size));
-    ui.container(id, &style, |_| {});
-}
-
 /// The palette slots of a state's dot and word.
 fn tone_slots(tone: Tone) -> (Option<u8>, u8) {
     match tone {
@@ -1167,7 +1154,7 @@ fn fact(
 }
 
 fn fact_inner(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, icon: Icon, text: &str, dim: bool) {
-    glyph(ui, marks, Id::new("i"), icon, 13.0, slots::FAINT);
+    icons::declare(ui, marks, Id::new("i"), icon, 13.0, slots::FAINT);
     ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
     let style = if dim {
         ink(&look.muted, slots::FAINT)

@@ -18,8 +18,8 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::controls::{Button, Kind, button_styled};
-use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, glyph, ink, tilde};
-use crate::icons::{Icon, Mark};
+use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, ink, tilde};
+use crate::icons::{self, Icon, Mark};
 use crate::theme::{Styles, height, icon, radius, slots, space};
 
 /// The sections that start folded.
@@ -984,7 +984,7 @@ fn section_inset(
                 } else {
                     Icon::ChevronRight
                 };
-                glyph(ui, marks, Id::new("chevron"), chevron, 12.0, slots::FAINT);
+                icons::declare(ui, marks, Id::new("chevron"), chevron, 12.0, slots::FAINT);
             })
             .clicked();
         if open {
@@ -1024,7 +1024,7 @@ fn refresh_button(ui: &mut Ui, marks: &mut Vec<Mark>, refresh: &mut Refresh) {
     };
     let clicked = ui
         .clickable(Id::new("refresh"), Role::Button, label, &style, |ui, _| {
-            glyph(ui, marks, Id::new("i"), Icon::RefreshCw, 12.0, ink);
+            icons::declare(ui, marks, Id::new("i"), Icon::RefreshCw, 12.0, ink);
         })
         .clicked();
     if clicked && !refresh.pending {
@@ -1252,7 +1252,7 @@ fn plan_body(
                 .size(Sizing::Fixed(icon::ROW), Sizing::Fixed(text.line_height))
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("m"), &mark_col, |ui| {
-                glyph(ui, marks, Id::new("i"), symbol, icon::ROW, mark);
+                icons::declare(ui, marks, Id::new("i"), symbol, icon::ROW, mark);
             });
             ui.label(Id::new("t"), &step.text, &text, true);
         });
@@ -1367,7 +1367,7 @@ fn children(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, out: &
                         &child.title,
                         &row,
                         |ui, _| {
-                            glyph(
+                            icons::declare(
                                 ui,
                                 marks,
                                 Id::new("i"),
@@ -1413,7 +1413,7 @@ fn tools(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, calls: &m
                     } else {
                         Icon::ChevronRight
                     };
-                    glyph(ui, marks, Id::new("c"), chevron, icon::SMALL, slots::FAINT);
+                    icons::declare(ui, marks, Id::new("c"), chevron, icon::SMALL, slots::FAINT);
                     ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                     ui.label_truncating(Id::new("t"), &tool.label, &look.muted, Truncate::End);
                     ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));

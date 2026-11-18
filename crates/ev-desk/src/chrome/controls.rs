@@ -6,7 +6,7 @@ use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
-use crate::icons::{Icon, Mark};
+use crate::icons::{self, Icon, Mark};
 use crate::theme::{Styles, Type, bleed, height, icon, radius, role, slots, space};
 
 /// How an icon button looks.
@@ -90,15 +90,8 @@ pub fn icon_button(
         style = style.fill(ev_draw::color::Paint::indexed(slots::SELECTED));
     }
     let _ = selected;
-    let glyph = Style::row().size(Sizing::Fixed(look.icon), Sizing::Fixed(look.icon));
     let mut note = |ui: &mut Ui| {
-        marks.push(Mark {
-            id: ui.scoped(Id::new("i")),
-            icon,
-            size: look.icon,
-            slot: look.ink(),
-        });
-        ui.container(Id::new("i"), &glyph, |_| {});
+        icons::declare(ui, marks, Id::new("i"), icon, look.icon, look.ink());
     };
     if look.enabled {
         ui.clickable(id, Role::Button, label, &style, |ui, _| note(ui))
@@ -496,22 +489,18 @@ pub fn button_styled(
         line_height: Type::UI.line,
         ..label_style(spec.kind, labels)
     };
-    let glyph = Style::row().size(Sizing::Fixed(spec.icon_size), Sizing::Fixed(spec.icon_size));
     let mut body = |ui: &mut Ui| {
         let mut mark = |ui: &mut Ui| {
             if let (Some(i), Some(marks)) = (spec.icon, marks.as_deref_mut()) {
                 // a concealed button keeps the icon's room, not its mark
+                let id = Id::new("icon");
                 if spec.concealed {
-                    ui.container(Id::new("icon"), &glyph, |_| {});
-                    return;
+                    let glyph = Style::row()
+                        .size(Sizing::Fixed(spec.icon_size), Sizing::Fixed(spec.icon_size));
+                    ui.container(id, &glyph, |_| {});
+                } else {
+                    icons::declare(ui, marks, id, i, spec.icon_size, look.ink);
                 }
-                marks.push(Mark {
-                    id: ui.scoped(Id::new("icon")),
-                    icon: i,
-                    size: spec.icon_size,
-                    slot: look.ink,
-                });
-                ui.container(Id::new("icon"), &glyph, |_| {});
             }
         };
         if !spec.icon_after {
@@ -526,14 +515,14 @@ pub fn button_styled(
             mark(ui);
         }
         if let (true, false, Some(marks)) = (spec.chevron, spec.concealed, marks.as_deref_mut()) {
-            marks.push(Mark {
-                id: ui.scoped(Id::new("chevron")),
-                icon: Icon::ChevronDown,
-                size: icon::SMALL,
-                slot: chevron_ink(state),
-            });
-            let chevron = Style::row().size(Sizing::Fixed(icon::SMALL), Sizing::Fixed(icon::SMALL));
-            ui.container(Id::new("chevron"), &chevron, |_| {});
+            icons::declare(
+                ui,
+                marks,
+                Id::new("chevron"),
+                Icon::ChevronDown,
+                icon::SMALL,
+                chevron_ink(state),
+            );
         }
     };
     if spec.enabled && shown.is_none() {
@@ -582,15 +571,8 @@ pub fn ghost_icon(
     if let Some(fill) = look.fill {
         style = style.fill(Paint::indexed(fill));
     }
-    let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
     ui.control(id, Role::Button, name, &style, |ui, _| {
-        marks.push(Mark {
-            id: ui.scoped(Id::new("icon")),
-            icon,
-            size: icon::ROW,
-            slot: role::TEXT_2,
-        });
-        ui.container(Id::new("icon"), &glyph, |_| {});
+        icons::declare(ui, marks, Id::new("icon"), icon, icon::ROW, role::TEXT_2);
     })
     .clicked()
 }

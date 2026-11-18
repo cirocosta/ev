@@ -33,7 +33,7 @@ use rustc_hash::{FxHashMap, FxHasher};
 use super::controls::{IconButton, icon_button};
 use super::viewmenu;
 use crate::feed::FeedTab;
-use crate::icons::{Icon, Mark};
+use crate::icons::{self, Icon, Mark};
 use crate::panes::{Pane, PaneId, Resource};
 use crate::tabs::Tabs;
 use crate::theme::{Styles, height, icon, radius, role, slots, space};
@@ -550,14 +550,14 @@ fn one_tab(
                 ui.container(Id::new("dot"), &mark, |_| {});
             }
             Lead::Icon(kind) => {
-                marks.push(Mark {
-                    id: ui.scoped(Id::new("kind")),
-                    icon: kind,
-                    size: icon::ROW,
-                    slot: if selected { role::TEXT } else { role::TEXT_2 },
-                });
-                let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
-                ui.container(Id::new("kind"), &glyph, |_| {});
+                icons::declare(
+                    ui,
+                    marks,
+                    Id::new("kind"),
+                    kind,
+                    icon::ROW,
+                    if selected { role::TEXT } else { role::TEXT_2 },
+                );
             }
         }
         let text = if selected && focused {
