@@ -135,6 +135,7 @@ pub(crate) struct Canvas {
     pub cancel: bool,
     cancel_button: Option<Id>,
     live: Option<Arrow>,
+    motion_pending: bool,
     sheet: Option<Id>,
     float: Option<Id>,
     shown: Option<Rect>,
@@ -152,6 +153,7 @@ impl Canvas {
             cancel: false,
             cancel_button: None,
             live: None,
+            motion_pending: false,
             sheet: None,
             float: None,
             shown: None,
@@ -160,6 +162,7 @@ impl Canvas {
     }
 
     pub(crate) fn cancel_stroke(&mut self) -> bool {
+        self.motion_pending = false;
         self.live.take().is_some()
     }
 
@@ -197,7 +200,7 @@ impl Canvas {
         );
         match p.kind {
             PointerKind::Down => {
-                self.live = None;
+                self.cancel_stroke();
                 if target.is_none() || target != self.sheet || !rect.contains(local) {
                     return false;
                 }
@@ -209,9 +212,11 @@ impl Canvas {
                 let Some(arrow) = &mut self.live else {
                     return false;
                 };
+                self.motion_pending |= arrow.to != to;
                 arrow.to = to;
             }
             PointerKind::Up => {
+                self.motion_pending = false;
                 let Some(mut arrow) = self.live.take() else {
                     return false;
                 };
@@ -355,6 +360,7 @@ impl Canvas {
             cx.request_frame();
         }
         self.shown = shown;
+        let motion = std::mem::take(&mut self.motion_pending);
         let Some((rect, clip)) = self.shown.zip(self.sheet.and_then(|sheet| cx.clip(sheet))) else {
             return;
         };
@@ -390,6 +396,11 @@ impl Canvas {
         if let Some(arrow) = self.live {
             for instance in arrow.instances(fit) {
                 cx.frame().over(instance, slot);
+            }
+            if motion {
+                // keep the display clock running while new points arrive.
+                // a frame with no movement lets it pause again.
+                cx.request_frame();
             }
         }
     }
