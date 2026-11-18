@@ -72,6 +72,41 @@ fn chunk_instance(x: f32, y: f32, w: f32, h: f32, c: Rgba) -> Instance {
 }
 
 #[test]
+fn a_diagonal_segment_has_round_caps_and_clips_at_both_scales() {
+    let Some(mut env) = env(1 << 12, 256) else {
+        return;
+    };
+    let first = Point::new(8.0, 8.0);
+    let last = Point::new(28.0, 28.0);
+    for (from, to) in [(first, last), (last, first)] {
+        let segment = Instance::segment(from, to, 4.0, RED.into());
+        assert_eq!(segment.rect(), Rect::new(6.0, 6.0, 24.0, 24.0));
+        for scale in [1.0_f32, 2.0] {
+            let s = scale as usize;
+            for (clip, before_clip) in [
+                (Rect::default(), RED),
+                (Rect::new(16.0, 0.0, 40.0, 64.0), WHITE),
+            ] {
+                env.begin(64.0, 64.0, scale, WHITE);
+                let slot = env.frame.slot(Slot::new(Point::new(2.0, 3.0), clip, 1.0));
+                env.frame.mid(segment, slot);
+                let (pixels, stats) = env.render(&Palette::default());
+                let at = |x, y| pixels.at(x * s, y * s);
+                assert_eq!(at(20, 21), RED, "shaft");
+                assert_eq!(at(9, 10), before_clip, "cap extends beyond its endpoint");
+                assert_eq!(at(7, 11), WHITE, "outside the round cap");
+                assert_eq!(at(15, 16), before_clip, "left of the clip boundary");
+                assert_eq!(at(16, 17), RED, "inside the clip boundary");
+                assert_eq!(at(11, 28), WHITE, "outside the strip");
+                let edge = at(18, 22).g;
+                assert!(edge > RED.g && edge < WHITE.g, "antialiased edge");
+                assert_eq!(stats.instances, 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_rounded_quad_covers_its_corner_partially() {
     let Some(mut env) = env(1 << 12, 256) else {
         return;

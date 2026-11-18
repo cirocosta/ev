@@ -4,9 +4,8 @@
 // Output is premultiplied alpha.
 //
 // Work happens in the vertex stage where it can: palette lookups, the
-// slot's offset, scale, snapping, clipping (the quad itself is cut to the
-// clip rectangle, so no fragment is ever clipped), opacity. The fragment
-// stage only covers shapes and reads glyph texels.
+// slot's offset, scale, snapping, clipping axis-aligned quads, and
+// opacity. Segments use a tight oriented strip and clip its fragments.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -52,18 +51,20 @@ constant uint FILL_INDEXED = 1u << 24;
 constant uint BORDER_INDEXED = 1u << 25;
 constant uint GLYPH_COLOR = 1u << 26;
 constant uint SOFT = 1u << 27;  // a soft shadow: `border` holds the blur
+constant uint SEGMENT = 1u << 28;
 
 // how the fragment stage covers the quad
 constant uint MODE_PLAIN = 0;  // an axis-aligned rectangle: no radius, no border
 constant uint MODE_ROUND = 1;  // signed distance: rounded corners and/or border
 constant uint MODE_MASK = 2;   // glyph coverage from an R8 page, tinted by fill
 constant uint MODE_COLOR = 3;  // premultiplied RGBA8 page, paint ignored
+constant uint MODE_SEGMENT = MODE_ROUND | (2u << 2);
 
 struct VertexOut {
   float4 position [[position]];
   float2 local;           // device pixels from the rectangle's center
   float4 fill [[flat]];   // premultiplied, opacity applied
-  float4 border [[flat]];
+  float4 border [[flat]]; // border paint, or the segment's device-space clip
   float4 geometry [[flat]];  // half width, half height, radius, border width
   uint4 texels [[flat]];     // glyph x, y, w, h in its page
   uint mode [[flat]];        // mode in the low two bits, page layer above
@@ -103,6 +104,27 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
   // and rectangles keep their placement to each other and glyphs stay on
   // the pixel grid at any scale; halves round up
   float2 shift = floor(float2(slot.offset) * u.scale + 0.5);
+  if ((in.shape & SEGMENT) != 0) {
+    float radius = float(in.shape & 0xFFFFu) * (1.0 / 16.0) * u.scale;
+    float len = length(size);
+    if (!(radius > 0.0 && isfinite(len))) {
+      return out;
+    }
+    float2 axis = len > 0.0 ? size / len : float2(1.0, 0.0);
+    float2 normal = float2(-axis.y, axis.x);
+    float2 half_size = float2(len * 0.5 + radius, radius);
+    float2 corner = float2(vertex_id & 1u, vertex_id >> 1);
+    out.local = (corner * 2.0 - 1.0) * (half_size + 1.0);
+    float2 at = low + shift + size * 0.5 + axis * out.local.x + normal * out.local.y;
+    out.position = float4(at.x / u.viewport.x * 2.0 - 1.0,
+                          1.0 - at.y / u.viewport.y * 2.0, 0.0, 1.0);
+    out.fill = paint(in.fill, (in.shape & FILL_INDEXED) != 0, palette) * slot.opacity;
+    out.border = float4(slot.clip) * u.scale;
+    out.geometry = float4(half_size, radius, 0.0);
+    out.texels = uint4(0u);
+    out.mode = MODE_SEGMENT;
+    return out;
+  }
   bool is_glyph = in.glyph != 0;
   Entry entry = Entry{0, 0, 0, 0, 0, 0, 0, 0};
   if (is_glyph) {
@@ -210,7 +232,13 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
     float radius = in.geometry.z;
     float border_width = in.geometry.w;
     float distance = round_distance(in.local, half_size, radius);
-    if ((in.mode >> 2) != 0) {
+    if (in.mode == MODE_SEGMENT) {
+      float4 clip = in.border;
+      if (clip.z > 0.0 && clip.w > 0.0 &&
+          (any(in.position.xy < clip.xy) || any(in.position.xy >= clip.xy + clip.zw))) {
+        return float4(0.0);
+      }
+    } else if ((in.mode >> 2) != 0) {
       // a soft shadow: full half the blur inside the edge, gone the blur
       // outside it
       float blur = in.geometry.w;
