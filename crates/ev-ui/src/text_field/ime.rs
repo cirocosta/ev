@@ -257,8 +257,7 @@ impl TextFieldState {
         self.bump(now);
     }
 
-    /// The field lost focus: the input method drops its marked text
-    /// without an event, so the field keeps it as typed.
+    /// Finishes marked text as one edit, keeping its current form.
     pub(super) fn end_composition(&mut self, now: ev_host::Time) {
         self.finalize(now);
     }

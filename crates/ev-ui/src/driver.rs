@@ -1157,6 +1157,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let override_cursor = core.cursor.take();
         let published = core.text_input.take();
         let kept = core.text_input_keep.take();
+        let ended = core.text_input_end.take();
         let focus = core.inter.focus;
         let secret_focus = core.secret_focus;
         if let Some(text) = core.clipboard.pending.take() {
@@ -1210,7 +1211,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
         // the host drops its own copy before the new owner describes
         // itself; equal descriptions of two nodes do not skip the update
         let handover = owner != self.text_owner;
-        if handover
+        // undo can end marked text without moving its keyboard owner.
+        let end_composition = handover || ended.is_some_and(|id| self.text_owner == Some(id));
+        if end_composition
             && self.text_input.is_some()
             && let Some(w) = self.window.and_then(|id| host.window(id))
         {

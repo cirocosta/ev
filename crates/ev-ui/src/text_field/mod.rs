@@ -603,6 +603,7 @@ impl Ui<'_> {
         let revision = state.revision;
         let page = rect.map_or(lh, |r| r.h);
         let mut out = Out::default();
+        let mut ended_composition = false;
         let events = std::mem::take(&mut self.core.events);
         let rules = keys::Rules {
             submit: style.submit,
@@ -636,6 +637,8 @@ impl Ui<'_> {
                     if (fresh || k.key == ev_host::Key::Escape)
                         && let Some(cmd) = keys::resolve(k, rules)
                     {
+                        ended_composition |= matches!(cmd, keys::Cmd::Undo | keys::Cmd::Redo)
+                            && state.composition.is_some();
                         state.run(cmd, &cx, &mut out);
                         // the toolkit keeps no copy of a pasted secret
                         if state.secret && cmd == keys::Cmd::Paste {
@@ -752,6 +755,9 @@ impl Ui<'_> {
         }
         // response suppression does not hand the actual input-method owner away.
         if focused {
+            if ended_composition && state.composition.is_none() {
+                self.core.text_input_end = Some(full);
+            }
             self.core.secret_focus |= state.secret;
             if style.wants_tabs {
                 self.core.inter.tabs_in = Some(full);

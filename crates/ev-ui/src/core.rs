@@ -105,6 +105,8 @@ pub(crate) struct Core {
     /// A node says its published input method description is the same as
     /// the one before.
     pub text_input_keep: Option<Id>,
+    /// The field that ended marked text while keeping the input method.
+    pub text_input_end: Option<Id>,
     /// A secret field has the keyboard in this frame: the host is asked
     /// for secure event input while this holds.
     pub secret_focus: bool,
@@ -162,6 +164,7 @@ impl Core {
             cursor: None,
             text_input: None,
             text_input_keep: None,
+            text_input_end: None,
             secret_focus: false,
             clipboard: Clipboard::default(),
             window: WindowId(0),
@@ -201,6 +204,7 @@ impl Core {
         self.cursor = None;
         self.text_input = None;
         self.text_input_keep = None;
+        self.text_input_end = None;
         self.secret_focus = false;
         self.inter.overlays.clear();
         self.inter.overlay_rects.clear();
