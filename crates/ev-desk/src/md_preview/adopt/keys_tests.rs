@@ -77,12 +77,19 @@ impl Fixture {
         }
     }
 
+    fn revision(number: u64) -> FileRevision {
+        FileRevision {
+            generation: 0,
+            number,
+        }
+    }
+
     pub(super) fn answer(&mut self, text: &str, revision: u64) -> Answer {
         let snapshot = ev_edit::buffer::Snapshot::from_text(text);
         let (sent, received) = mpsc::channel();
         self.preview.sync(
             &self.hub,
-            (&snapshot, revision),
+            (&snapshot, Self::revision(revision)),
             self.geometry,
             None,
             move |answer| {
@@ -101,7 +108,7 @@ impl Fixture {
             .expect("post-layout candidate");
         self.preview.accept(
             candidate,
-            revision,
+            Self::revision(revision),
             self.geometry,
             &self.hub,
             &self.retirement,
@@ -220,7 +227,7 @@ fn theme_geometry_rejection_retains_current_map_and_retires_unaccepted_map() {
     f.preview.theme_epoch += 1;
     f.retirement.hold(true);
     f.install(rejected, 2);
-    assert_eq!(f.preview.shown, Some(1));
+    assert_eq!(f.preview.shown(), Some(1));
     assert!(Arc::ptr_eq(
         &f.preview.diagram_keys,
         &current.upgrade().expect("old map")
@@ -231,7 +238,7 @@ fn theme_geometry_rejection_retains_current_map_and_retires_unaccepted_map() {
     let retry = f.answer(SOURCE, 2);
     let retry_map = map_end(&retry);
     f.install(retry, 2);
-    assert_eq!(f.preview.shown, Some(2));
+    assert_eq!(f.preview.shown(), Some(2));
     assert_eq!(
         f.preview.diagram_keys.map, expected,
         "layout identity is theme independent"
@@ -251,7 +258,7 @@ fn foreign_generation_answer_never_adopts_its_keys() {
     f.retirement.hold(true);
     f.preview.answer(stale, &f.hub, &f.retirement);
     assert!(f.preview.candidate.is_none());
-    assert_eq!(f.preview.shown, None);
+    assert_eq!(f.preview.shown(), None);
     assert!(f.preview.diagram_keys.map.is_empty());
     f.release(&end);
 }
@@ -267,7 +274,7 @@ fn an_accepted_refusal_clears_keys_and_retires_the_old_map() {
     assert!(refusal.result.is_err());
     let empty = map_end(&refusal);
     f.install(refusal, 2);
-    assert_eq!(f.preview.shown, Some(2));
+    assert_eq!(f.preview.shown(), Some(2));
     assert!(f.preview.diagram_keys.map.is_empty());
     assert!(Arc::ptr_eq(
         &f.preview.diagram_keys,
@@ -315,7 +322,7 @@ fn map_adoption_preserves_reader_choices_and_rejects_a_changed_reader() {
     f.preview.pan(at, 12.0);
     f.retirement.hold(true);
     f.install(rejected, 3);
-    assert_eq!(f.preview.shown, Some(2));
+    assert_eq!(f.preview.shown(), Some(2));
     assert_eq!(f.preview.list.feed().pans().get(&id), Some(&36.0));
     assert!(Arc::ptr_eq(
         &f.preview.diagram_keys,
@@ -338,7 +345,7 @@ fn stale_ticket_keys_neither_replace_current_map_nor_clear_the_outstanding_reque
     f.preview.answer(wrong, &f.hub, &f.retirement);
     assert_eq!(f.preview.asked.expect("still current").ticket, ticket);
     assert!(f.preview.candidate.is_none());
-    assert_eq!(f.preview.shown, Some(1));
+    assert_eq!(f.preview.shown(), Some(1));
     assert!(Arc::ptr_eq(
         &f.preview.diagram_keys,
         &current.upgrade().expect("current map")

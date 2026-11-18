@@ -75,7 +75,11 @@ when the actual preview area and reader state are known. The fixed-view
 64/1800-paragraph regressions in `md_preview_install_work.rs` cover initial
 acceptance and broad replacement. `md_preview_adoption.rs` covers queued
 sidebar and geometry changes, reader state, anchor/chunk retention and
-full-index worker retirement. Teardown also closes the Inbox before the
+full-index worker retirement. It also holds a pending preview across a
+file reload that reuses the buffer revision number. In native dark Split
+at 1200x760, a conflicting save kept the modified draft visible on both
+sides. Confirming Reload from disk refreshed both sides and cleared the
+modified indicator. Teardown also closes the Inbox before the
 Hub shuts down (`md_preview_inbox_drop.rs`): queued answers transfer to a
 worker, and later producers release rejected payloads themselves. Posts
 that observe the closed Inbox do not wake it; an admitted post can race

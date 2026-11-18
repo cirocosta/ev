@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
 use crate::common::Rig;
-use crate::md_preview::{shown, toggle, with_file};
+use crate::md_preview::{load, painted, shown, toggle, with_file};
 use ev_desk::md_preview::Preparation;
 use ev_desk::wiring::Mail;
 use ev_host::{Event, Key, KeyEvent, KeyState, TextEvent, Waker, code};
@@ -82,6 +82,52 @@ impl ev_desk::meter::Script for ThemeOnce {
     ) {
         desk.set_dark(ui, self.0);
     }
+}
+
+#[test]
+fn reload_fences_an_answer_with_the_same_buffer_revision() {
+    let (mut rig, bus) = with_file("README.md", "First load.\n");
+    let gate = rig.desk().md_gate().clone();
+    gate.hold(true);
+    rig.click_label("Split");
+    let first = preparing(&mut rig);
+    assert_eq!(first.revision, 0);
+    let reload = |rig: &mut Rig, read, contents| {
+        let tab = rig.desk().shown_file_tab_mut().expect("file");
+        let generation = tab.host.editor().files.generation;
+        tab.host.start();
+        rig.settle("the reload is requested", |_| {
+            bus.file_calls().len() == read + 1
+        });
+        load(rig, &bus, read, contents);
+        let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+        assert_eq!(editor.files.generation, generation + 1);
+        assert_eq!(editor.document().buffer().revision(), 0);
+    };
+
+    reload(&mut rig, 1, "Second load.\n");
+    assert_eq!(preparing(&mut rig), first);
+    posted(&mut rig);
+    rig.pump();
+    assert_eq!(rig.desk().shown_preview().unwrap().shown(), None);
+    let second = preparing(&mut rig);
+    assert!(second.ticket > first.ticket);
+    assert_eq!(second.revision, 0);
+    posted(&mut rig);
+    shown(&mut rig);
+    assert_eq!(painted(&mut rig), ["Second load."]);
+
+    reload(&mut rig, 2, "Third load.\n");
+    assert_eq!(
+        painted(&mut rig),
+        ["Second load."],
+        "keep the last proven rows while the new load builds"
+    );
+    assert!(preparing(&mut rig).ticket > second.ticket);
+    posted(&mut rig);
+    gate.hold(false);
+    shown(&mut rig);
+    assert_eq!(painted(&mut rig), ["Third load."]);
 }
 
 #[test]

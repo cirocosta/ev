@@ -50,7 +50,7 @@ mod keys;
 mod retire;
 #[cfg(feature = "probe")]
 pub use adopt::Preparation;
-use adopt::{Built, Candidate, Request};
+use adopt::{Built, Candidate, FileRevision, Request};
 use keys::DiagramKeys;
 #[cfg(feature = "probe")]
 pub use retire::CloseStats;
@@ -624,8 +624,8 @@ pub struct MdPreview {
     generation: u64,
     image_source: Option<images::Source>,
     image_ticket: u64,
-    /// The revision of the editor's text the rows show.
-    shown: Option<u64>,
+    /// The file load and revision of the editor text these rows show.
+    shown: Option<FileRevision>,
     /// The sole request, through its candidate's post-layout resolution.
     asked: Option<Request>,
     ticket: u64,
@@ -718,9 +718,9 @@ impl MdPreview {
         &self.list
     }
 
-    /// The revision of the editor's text the rows show, once one does.
+    /// The buffer revision of the installed rows, within their file load.
     pub fn shown(&self) -> Option<u64> {
-        self.shown
+        self.shown.map(|revision| revision.number)
     }
 
     /// Whether a derivation is out.

@@ -24,10 +24,26 @@ pub(crate) struct Geometry {
     theme: u64,
 }
 
+/// A buffer revision is only unique within one file load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileRevision {
+    pub(crate) generation: u64,
+    pub(crate) number: u64,
+}
+
+impl FileRevision {
+    pub(crate) fn of(editor: &ev_edit::editor::Editor) -> Self {
+        Self {
+            generation: editor.files.generation,
+            number: editor.document().buffer().revision(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Request {
     ticket: u64,
-    revision: u64,
+    revision: FileRevision,
     geometry: Geometry,
 }
 
@@ -285,7 +301,7 @@ impl MdPreview {
     pub fn preparation(&self) -> Option<Preparation> {
         self.asked.map(|asked| Preparation {
             ticket: asked.ticket,
-            revision: asked.revision,
+            revision: asked.revision.number,
             width: f32::from_bits(asked.geometry.width),
             height: f32::from_bits(asked.geometry.height),
             scale: f32::from_bits(asked.geometry.scale),
@@ -303,7 +319,7 @@ impl MdPreview {
         let built = answer.take_built();
         let matching = answer.generation == self.generation
             && self.asked.is_some_and(|asked| {
-                asked.ticket == answer.ticket && asked.revision == answer.revision
+                asked.ticket == answer.ticket && asked.revision.number == answer.revision
             });
         if matching
             && self.candidate.is_none()
@@ -319,7 +335,7 @@ impl MdPreview {
     pub(crate) fn paint(
         &mut self,
         cx: &mut PaintCx,
-        revision: u64,
+        revision: FileRevision,
         hub: &Hub,
         retirement: &Retirement,
     ) -> Option<Geometry> {
@@ -351,7 +367,7 @@ impl MdPreview {
     pub(crate) fn finalize_expansion(
         &mut self,
         cx: &mut PaintCx,
-        revision: u64,
+        revision: FileRevision,
         hub: &Hub,
         retirement: &Retirement,
     ) -> Option<Geometry> {
@@ -363,7 +379,7 @@ impl MdPreview {
     fn finalize(
         &mut self,
         cx: &mut PaintCx,
-        revision: u64,
+        revision: FileRevision,
         geometry: Geometry,
         hub: &Hub,
         retirement: &Retirement,
@@ -377,7 +393,7 @@ impl MdPreview {
     fn accept(
         &mut self,
         candidate: Candidate,
-        revision: u64,
+        revision: FileRevision,
         geometry: Geometry,
         hub: &Hub,
         retirement: &Retirement,
@@ -410,7 +426,7 @@ impl MdPreview {
         std::mem::swap(&mut self.list, &mut built.list);
         // keep displaced keys inside the complete payload sent to retirement.
         std::mem::swap(&mut self.diagram_keys, &mut built.diagram_keys);
-        self.shown = Some(answer.revision);
+        self.shown = Some(asked.revision);
         self.failed = answer
             .result
             .as_ref()
@@ -439,7 +455,7 @@ impl MdPreview {
     pub(crate) fn sync(
         &mut self,
         hub: &Hub,
-        (snapshot, revision): (&ev_edit::buffer::Snapshot, u64),
+        (snapshot, revision): (&ev_edit::buffer::Snapshot, FileRevision),
         geometry: Geometry,
         settings: Option<&std::path::Path>,
         post: impl FnOnce(Answer) + Send + 'static,
@@ -508,7 +524,7 @@ impl MdPreview {
             move |(result, limits, built)| {
                 post(Answer {
                     generation,
-                    revision,
+                    revision: revision.number,
                     ticket,
                     result,
                     limits,

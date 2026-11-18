@@ -13,7 +13,7 @@ use ev_ui::surface::{PrepareCx, Prepared};
 use rustc_hash::FxHashMap;
 use tokio_util::sync::CancellationToken;
 
-use super::{MdPreview, PreviewPrepare};
+use super::{FileRevision, MdPreview, PreviewPrepare};
 use crate::pictures::Pictures;
 use crate::text::ellipsize;
 use crate::theme::{Type, role, space};
@@ -238,7 +238,7 @@ impl MdPreview {
 
     pub(crate) fn load_visible_images(
         &mut self,
-        revision: u64,
+        revision: FileRevision,
         hub: &Hub,
         (serial, inbox, waker): (u64, &Arc<Inbox>, &ev_host::Waker),
     ) {
