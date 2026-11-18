@@ -164,6 +164,28 @@ fn bindings_work_on_other_layouts_by_physical_key() {
 }
 
 #[test]
+fn an_inactive_typed_binding_still_tries_the_physical_key() {
+    let typed = chord("cmd-к");
+    let keymap = Keymap::defaults()
+        .with("composer.edit", Some(typed))
+        .unwrap();
+    let event = KeyEvent {
+        modifiers: typed.modifiers,
+        character: Some('к'),
+        physical: Physical::from_code("KeyK"),
+        ..KeyEvent::default()
+    };
+    assert_eq!(
+        keymap.lookup(&event, ALL).map(|e| e.id),
+        Some("composer.edit")
+    );
+    assert_eq!(
+        keymap.lookup(&event, Focus::default()).map(|e| e.id),
+        Some("app.palette")
+    );
+}
+
+#[test]
 fn an_override_replaces_the_default_and_frees_it() {
     let keymap = Keymap::defaults()
         .with("app.palette", Some(chord("cmd-shift-p")))
