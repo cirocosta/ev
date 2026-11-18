@@ -201,7 +201,9 @@ impl RemotePool {
             Ok(info) => info,
             Err(error) if error.code == ErrorCode::Unavailable => {
                 check(cancel)?;
-                let info = self.observe(handle, cancel).map_err(|_| error.clone())?;
+                let info = self
+                    .observe_on(client, handle, cancel)
+                    .map_err(|_| error.clone())?;
                 if info["id"] != description["id"] || info["parent"] != description["parent"] {
                     return Err(SessionError::conflict(
                         "remote session belongs to another parent",
@@ -244,7 +246,8 @@ impl RemotePool {
         {
             Ok(()) => Ok(()),
             Err(error) if error.code == ErrorCode::Unavailable => {
-                self.observe(handle, cancel).map_err(|_| error.clone())?;
+                self.observe_on(client, handle, cancel)
+                    .map_err(|_| error.clone())?;
                 let cache = lock(&self.observations);
                 if cache
                     .get(&(handle.machine.clone(), handle.session.clone()))
@@ -265,6 +268,38 @@ impl RemotePool {
             return Err(SessionError::invalid("a remote peer needs a machine"));
         }
         (self.resolve)(machine)
+    }
+    fn observe_on(
+        &self,
+        client: &Client,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
+        check(cancel)?;
+        let after = lock(&self.observations)
+            .get(&(handle.machine.clone(), handle.session.clone()))
+            .map_or(0, |o| o.state.last_seq);
+        let (events, complete) = match client.child_event_batch(
+            &handle.session,
+            after,
+            CALL_TIMEOUT,
+        ) {
+            Ok(events) => events,
+            Err(error) if error.code() == Some("cursor") => {
+                return Err(SessionError::conflict(
+                    "remote child history was replaced or truncated; inspect it before continuing",
+                ));
+            }
+            Err(error) => return Err(remote_error(&error)),
+        };
+        check(cancel)?;
+        self.apply(handle, events)?;
+        if !complete {
+            return Err(SessionError::unavailable(
+                "remote child replay is catching up",
+            ));
+        }
+        self.snapshot(handle)
     }
     fn snapshot(&self, handle: &RemoteHandle) -> Result<Value> {
         let mut cache = lock(&self.observations);
@@ -528,30 +563,7 @@ impl RemoteChildren for RemotePool {
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value> {
         let client = self.client(handle, cancel)?;
-        let after = lock(&self.observations)
-            .get(&(handle.machine.clone(), handle.session.clone()))
-            .map_or(0, |o| o.state.last_seq);
-        let (events, complete) = match client.child_event_batch(
-            &handle.session,
-            after,
-            CALL_TIMEOUT,
-        ) {
-            Ok(events) => events,
-            Err(error) if error.code() == Some("cursor") => {
-                return Err(SessionError::conflict(
-                    "remote child history was replaced or truncated; inspect it before continuing",
-                ));
-            }
-            Err(error) => return Err(remote_error(&error)),
-        };
-        check(cancel)?;
-        self.apply(handle, events)?;
-        if !complete {
-            return Err(SessionError::unavailable(
-                "remote child replay is catching up",
-            ));
-        }
-        self.snapshot(handle)
+        self.observe_on(&client, handle, cancel)
     }
     fn report(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Option<String>> {
         let client = self.client(handle, cancel)?;
@@ -593,7 +605,7 @@ impl RemoteChildren for RemotePool {
     fn request_stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
         let client = self.client(handle, cancel)?;
         // an observation names the task's turn only while it runs.
-        let observed = self.observe(handle, cancel)?;
+        let observed = self.observe_on(&client, handle, cancel)?;
         let Some(turn) = observed["turn"].as_str() else {
             return Ok(false);
         };
@@ -608,7 +620,7 @@ impl RemoteChildren for RemotePool {
             // refused because the turn ended meanwhile, and the request with
             // it; another client's control is refused alike, and remains.
             Err(error) if error.code == ErrorCode::Conflict => {
-                if self.observe(handle, cancel)?["turn"].as_str() == Some(turn) {
+                if self.observe_on(&client, handle, cancel)?["turn"].as_str() == Some(turn) {
                     Err(error)
                 } else {
                     Ok(false)
@@ -619,7 +631,7 @@ impl RemoteChildren for RemotePool {
     }
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()> {
         let client = self.client(handle, cancel)?;
-        let snapshot = self.observe(handle, cancel)?;
+        let snapshot = self.observe_on(&client, handle, cancel)?;
         if snapshot["controller"]
             .as_str()
             .is_some_and(|owner| !owner.is_empty() && owner != handle.client)
@@ -648,7 +660,7 @@ impl RemoteChildren for RemotePool {
         {
             Ok(()) => check(cancel),
             Err(error) if error.code == ErrorCode::Conflict => {
-                if task_ended(&self.observe(handle, cancel)?) {
+                if task_ended(&self.observe_on(&client, handle, cancel)?) {
                     Ok(())
                 } else {
                     Err(error)
