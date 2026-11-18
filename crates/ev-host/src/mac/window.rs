@@ -429,7 +429,11 @@ impl Window for MacWindow {
     fn request_frame(&mut self) {
         let wait = self.shared.clock.wheel_demand_waits();
         self.shared.request_frame(|| {
-            wait && self.shared.is_visible() && self.view.display_link_can_tick()
+            wait && self.shared.is_visible()
+                && try_appkit("wheel display availability", || {
+                    self.view.display_link_can_tick()
+                })
+                .unwrap_or(false)
         });
     }
 

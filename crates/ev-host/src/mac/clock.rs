@@ -11,7 +11,8 @@
 //!   falls behind, its continuing requests use the display link so an
 //!   immediate frame cannot block the pending input callbacks.
 //! - A request while the link runs waits for its tick. With a frame lead
-//!   the tick arms a timer and the frame comes at `target - lead`.
+//!   the tick arms a timer for `target - lead`. Overdue wheel bursts draw
+//!   at the tick to give the input a full refresh to catch up.
 //! - A live size change delivers a `Resize` frame at once, in the same
 //!   transaction as the window edge. Other external size changes wait for
 //!   the display link, so bursts cannot exhaust transaction drawables or
@@ -508,7 +509,11 @@ impl WindowShared {
         {
             return;
         }
-        if let Some(lead) = clock.lead.get() {
+        if !matches!(
+            clock.deferred.get(),
+            Some(Deferred::Wheel | Deferred::WheelFallback)
+        ) && let Some(lead) = clock.lead.get()
+        {
             let at = target.since(now).saturating_sub(lead);
             if at > MIN_ARM {
                 clock.armed.set(Some((target, interval)));
