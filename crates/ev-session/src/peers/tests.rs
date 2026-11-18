@@ -2256,6 +2256,44 @@ fn nested_peer_authorization_is_passive_exact_and_does_not_cache_missing_members
 }
 
 #[test]
+fn an_unresolved_remote_target_finishes_without_reserving_capacity() {
+    let fixture = Fixture::with(|config| {
+        config.machine = Some(Arc::new(|| "near".into()));
+        config.remote_children = Some(Arc::new(crate::RemotePool::new(
+            Arc::new(|name| Err(SessionError::unavailable(format!("no machine {name}")))),
+            Arc::new(|_| Ok(json!([]))),
+        )));
+    });
+    let parent = fixture.session("root", &new_id(), None);
+    let child = ev_protocol::child_id(&id_of(&parent), "missing");
+    let made = delegate(
+        &parent,
+        "missing",
+        json!({"task":"try work","machine":"absent"}),
+    );
+    assert!(!made.failed, "{}", made.text);
+    wait(|| {
+        lock(&parent.inner)
+            .state
+            .view
+            .delegations
+            .iter()
+            .any(|d| d.child == child && d.status != ev_protocol::DELEGATION_STARTING)
+    });
+    {
+        let owner = lock(&parent.inner);
+        let delegation = &owner.state.view.delegations[0];
+        assert_eq!(delegation.status, ev_protocol::TURN_FAILED);
+        assert!(delegation.text.contains("no machine absent"));
+        assert!(owner.state.view.subagent_budget.reservations.is_empty());
+    }
+    fixture
+        .manager
+        .archive(&id_of(&parent), "client", true, false)
+        .unwrap();
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "two servers exercise nested launch, lost reply, and released recovery in one lifecycle"

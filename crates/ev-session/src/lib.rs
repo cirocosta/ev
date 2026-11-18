@@ -8,7 +8,7 @@ mod delegation;
 mod diagrams;
 mod remote_children;
 mod root_ledger;
-pub use remote_children::{RemoteChildren, RemoteHandle, RemotePool};
+pub use remote_children::{PreparedLaunch, RemoteChildren, RemoteHandle, RemotePool};
 mod attach;
 pub use attach::{Attached, Dormant};
 pub use blobs::MAX_BLOB;
