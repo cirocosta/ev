@@ -137,7 +137,6 @@ impl Document {
         let name = match k.key {
             Key::Enter => "enter".to_owned(),
             Key::Space => " ".to_owned(),
-            Key::Tab if find_argument && !(m.alt() || m.ctrl() || m.shift()) => "\t".to_owned(),
             Key::Backspace if self.pending.starts_with(':') => "backspace".to_owned(),
             Key::Char { base, .. } if m.ctrl() && base.is_ascii_alphabetic() => {
                 format!("ctrl-{}", base.to_ascii_lowercase())
