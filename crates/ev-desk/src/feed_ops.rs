@@ -398,8 +398,8 @@ impl Desk {
             self.open_draft_at(tab_index);
         }
         self.chips_outcome_at(tab_index, out);
-        if let Some((command, value)) = out.command.clone() {
-            self.run_slash_at(tab_index, command, value);
+        if let Some((command, value)) = &out.command {
+            self.run_slash_at(tab_index, *command, value.as_deref());
         }
         self.again = true;
     }

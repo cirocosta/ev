@@ -888,12 +888,15 @@ impl Composer {
     /// Whether the command has taken control already, or asks first: the
     /// first Enter arms it, the next one runs it.
     pub fn armed_for(&mut self, command: Slashed, value: Option<&str>) -> bool {
-        let this = (command, value.map(str::to_owned));
-        if self.armed.as_ref() == Some(&this) {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|(armed, saved)| *armed == command && saved.as_deref() == value)
+        {
             self.armed = None;
             true
         } else {
-            self.armed = Some(this);
+            self.armed = Some((command, value.map(str::to_owned)));
             false
         }
     }
