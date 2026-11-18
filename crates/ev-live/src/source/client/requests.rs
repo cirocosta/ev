@@ -592,34 +592,33 @@ pub(super) async fn document_image(
             "The document has no verified image workspace",
         ));
     }
-    let changed = || RequestError::new("The machine connection changed");
-    let route = match inner.registry.routed(&session.machine) {
-        Some(route) => route,
-        None => {
-            // reuse the bounded first-discovery path of ordinary reads.
-            transport_of(&inner, &session.machine).await?;
-            inner
-                .registry
-                .routed(&session.machine)
-                .ok_or_else(changed)?
-        }
+    let route_changed = || RequestError::new("The machine connection changed");
+    let route = if let Some(route) = inner.registry.routed(&session.machine) {
+        route
+    } else {
+        // reuse the bounded first-discovery path of ordinary reads.
+        transport_of(&inner, &session.machine).await?;
+        inner
+            .registry
+            .routed(&session.machine)
+            .ok_or_else(route_changed)?
     };
-    let mut changes = inner.registry.subscribe();
+    let mut updates = inner.registry.subscribe();
     let route_lost = async {
         while inner.registry.holds_route(&session.machine, &route) {
-            if changes.changed().await.is_err() {
+            if updates.changed().await.is_err() {
                 return;
             }
         }
     };
     let answer = tokio::select! {
         biased;
-        () = route_lost => return Err(changed()),
+        () = route_lost => return Err(route_changed()),
         answer = route.transport.image(&session.id, &root, &path) => answer,
     };
     // the registration may have changed after the wait first polled it.
     if !inner.registry.holds_route(&session.machine, &route) {
-        return Err(changed());
+        return Err(route_changed());
     }
     answer.map_err(|error| match error {
         Error::Refused { status: 404, .. } => RequestError::new("The image is unavailable"),
