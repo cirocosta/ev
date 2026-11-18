@@ -53,7 +53,6 @@ use ev_ui::{
     TextFieldStyle, Ui, slot,
 };
 
-use crate::buffer::Change;
 use crate::changes::Changes;
 use crate::doc::{Cx, DocEvent, Document, Mode, byte_to_utf16, utf16_to_byte};
 use crate::highlight::{
@@ -290,7 +289,6 @@ pub struct Editor {
     path: String,
     /// The buffer revision the view, spans and markers are synced to.
     seen: u64,
-    scratch: Vec<Change>,
     events: Vec<EditorEvent>,
     injected: VecDeque<Event>,
     pub(crate) focused: bool,
@@ -358,7 +356,6 @@ impl Editor {
             find_count: (None, String::new()),
             path: String::new(),
             seen: 0,
-            scratch: Vec::new(),
             events: Vec::new(),
             injected: VecDeque::new(),
             focused: false,
@@ -804,16 +801,8 @@ impl Editor {
         self.events.push(EditorEvent::Changed);
         self.files.edited();
         self.footer.key = None;
-        let mut scratch = std::mem::take(&mut self.scratch);
-        scratch.clear();
-        let known = self
-            .doc
-            .buf
-            .changes_since(self.seen)
-            .map(|it| scratch.extend(it.copied()))
-            .is_some();
-        if known {
-            for ch in &scratch {
+        if let Some(changes) = self.doc.buf.changes_since(self.seen) {
+            for ch in changes {
                 self.view.apply(ch);
                 self.spans.apply(ch);
                 self.changes.apply(ch);
@@ -822,7 +811,6 @@ impl Editor {
             self.view.lines.clear();
             self.spans = SpanStore::default();
         }
-        self.scratch = scratch;
         self.seen = rev;
         self.epoch = self.clock;
         self.published = None;
