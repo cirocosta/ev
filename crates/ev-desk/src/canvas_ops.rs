@@ -212,6 +212,7 @@ impl Desk {
             Some(Action::Undo) => self.again |= canvas.undo(),
             Some(Action::Redo) => self.again |= canvas.redo(),
             Some(Action::Tool(tool)) => self.again |= canvas.choose_tool(tool),
+            Some(Action::Brush(choice)) => self.again |= canvas.choose_brush(choice),
             Some(Action::Apply) => self.apply_canvas(),
             Some(Action::RetryImage) => {
                 canvas.retry_photo(&self.pictures);

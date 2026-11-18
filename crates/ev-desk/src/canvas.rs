@@ -24,15 +24,14 @@ use crate::chrome::popup::Popup;
 use crate::pane_ops::Origin;
 use crate::pictures::Pictures;
 use crate::preview::Preview;
-use crate::theme::{Styles, role, space};
+use crate::theme::{Styles, height, radius, role, space};
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
 const MAX_MARKS: usize = 256;
 // 256 maximally tessellated ellipses stay below 24,000 segments.
 const MAX_ELLIPSE_STEPS: u16 = 92;
-const STROKE: f32 = 5.0;
-const INK: Rgba = Rgba::new(239, 68, 68, 255);
+const MIN_DRAG: f32 = 5.0;
 const PAPER: Paint = Paint::Literal(Rgba::new(255, 255, 255, 255));
 const SHEET: Id = Id::new("drawing-sheet");
 const MODAL: Id = Id::new("drawing");
@@ -80,11 +79,135 @@ impl Tool {
 #[derive(Clone, Copy)]
 struct Mark {
     tool: Tool,
+    brush: Brush,
     from: Point,
     to: Point,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Ink {
+    #[default]
+    Red,
+    Blue,
+    Yellow,
+    Green,
+    Black,
+}
+
+impl Ink {
+    fn color(self) -> Rgba {
+        match self {
+            Self::Red => Rgba::new(239, 68, 68, 255),
+            Self::Blue => Rgba::new(59, 130, 246, 255),
+            Self::Yellow => Rgba::new(250, 204, 21, 255),
+            Self::Green => Rgba::new(34, 197, 94, 255),
+            Self::Black => Rgba::new(17, 24, 39, 255),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Red => "Red ink",
+            Self::Blue => "Blue ink",
+            Self::Yellow => "Yellow ink",
+            Self::Green => "Green ink",
+            Self::Black => "Black ink",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Weight {
+    Thin,
+    #[default]
+    Medium,
+    Thick,
+}
+
+impl Weight {
+    fn width(self) -> f32 {
+        match self {
+            Self::Thin => 2.5,
+            Self::Medium => 5.0,
+            Self::Thick => 9.0,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Thin => "Thin",
+            Self::Medium => "Medium",
+            Self::Thick => "Thick",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Brush {
+    ink: Ink,
+    weight: Weight,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BrushChoice {
+    Ink(Ink),
+    Weight(Weight),
+}
+
+impl BrushChoice {
+    const ALL: [Self; 8] = [
+        Self::Ink(Ink::Red),
+        Self::Ink(Ink::Blue),
+        Self::Ink(Ink::Yellow),
+        Self::Ink(Ink::Green),
+        Self::Ink(Ink::Black),
+        Self::Weight(Weight::Thin),
+        Self::Weight(Weight::Medium),
+        Self::Weight(Weight::Thick),
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ink(ink) => ink.name(),
+            Self::Weight(weight) => weight.name(),
+        }
+    }
+}
+
+fn swatch(ui: &mut Ui, id: Id, ink: Ink, selected: bool, enabled: bool) -> bool {
+    let side = Sizing::Fixed(height::CONTROL);
+    let mut button = Style::row()
+        .size(side, side)
+        .align(Align::Center, Align::Center)
+        .radius(radius::CONTROL)
+        .fill(Paint::indexed(role::FILL_1));
+    if selected {
+        button = button.border(1.0, Paint::indexed(role::TEXT));
+    }
+    let color = Style::row()
+        .size(Sizing::Fixed(16.0), Sizing::Fixed(16.0))
+        .radius(8.0)
+        .fill(Paint::Literal(ink.color()))
+        .border(1.0, Paint::indexed(role::TEXT_2));
+    let draw = |ui: &mut Ui| ui.container(Id::new("color"), &color, |_| {});
+    if enabled {
+        ui.clickable(id, Role::Button, ink.name(), &button, |ui, _| draw(ui))
+            .clicked()
+    } else {
+        ui.group(id, Role::None, ink.name(), &button, draw);
+        false
+    }
+}
+
 impl Mark {
+    fn width(&self) -> f32 {
+        self.brush.weight.width()
+    }
+
+    fn width_at(&self, scale: Size) -> f32 {
+        self.width() * scale.w.min(scale.h)
+    }
+
     fn straight_segments(self) -> impl Iterator<Item = (Point, Point)> {
         let dx = self.to.x - self.from.x;
         let dy = self.to.y - self.from.y;
@@ -102,11 +225,11 @@ impl Mark {
             }
             Tool::Arrow | Tool::Line => {
                 let length = dx.hypot(dy);
-                if length < STROKE || !length.is_finite() {
+                if length < MIN_DRAG || !length.is_finite() {
                     0
                 } else if self.tool == Tool::Arrow {
                     let (ux, uy) = (dx / length, dy / length);
-                    let head = (length * 0.35).min(STROKE * 4.0);
+                    let head = (length * 0.35).min(self.width() * 4.0);
                     let (back, side) = (head * 0.866_025_4, head * 0.5);
                     let wing = |sign| {
                         Point::new(
@@ -177,9 +300,10 @@ impl Mark {
 
     fn instances(self, scale: Size) -> impl Iterator<Item = Instance> {
         let scaled = move |p: Point| Point::new(p.x * scale.w, p.y * scale.h);
-        let stroke = STROKE * scale.w.min(scale.h);
+        let stroke = self.width_at(scale);
+        let color = Paint::Literal(self.brush.ink.color());
         self.segments()
-            .map(move |(from, to)| Instance::segment(scaled(from), scaled(to), stroke, INK.into()))
+            .map(move |(from, to)| Instance::segment(scaled(from), scaled(to), stroke, color))
     }
 }
 
@@ -242,6 +366,7 @@ pub(crate) enum Action {
     Undo,
     Redo,
     Tool(Tool),
+    Brush(BrushChoice),
     Apply,
     RetryImage,
 }
@@ -260,6 +385,8 @@ pub(crate) struct Canvas {
     pub cancel: bool,
     tool: Tool,
     tool_buttons: [Option<Id>; Tool::ALL.len()],
+    brush: Brush,
+    brush_buttons: [Option<Id>; BrushChoice::ALL.len()],
     marks: Vec<Mark>,
     redo: Vec<Mark>,
     photo: Option<Photo>,
@@ -283,6 +410,8 @@ impl Canvas {
             save: Save::Idle,
             tool: Tool::default(),
             tool_buttons: [None; Tool::ALL.len()],
+            brush: Brush::default(),
+            brush_buttons: [None; BrushChoice::ALL.len()],
             marks: Vec::new(),
             redo: Vec::new(),
             cancel: false,
@@ -338,7 +467,7 @@ impl Canvas {
         let state = match pictures.store().peek(photo.texture) {
             ImageState::Ready(image) => {
                 let (width, height) = image.size();
-                if f64::from(width).hypot(f64::from(height)) < f64::from(STROKE) {
+                if f64::from(width).hypot(f64::from(height)) < f64::from(MIN_DRAG) {
                     PhotoState::TooSmall
                 } else {
                     PhotoState::Ready
@@ -419,10 +548,17 @@ impl Canvas {
         if self.redo_button == Some(id) {
             return Some(self.redo());
         }
-        let tool = Tool::ALL
+        if let Some(tool) = Tool::ALL
             .into_iter()
-            .find(|tool| self.tool_buttons[*tool as usize] == Some(id))?;
-        Some(self.choose_tool(tool))
+            .find(|tool| self.tool_buttons[*tool as usize] == Some(id))
+        {
+            return Some(self.choose_tool(tool));
+        }
+        let choice = self
+            .brush_buttons
+            .iter()
+            .position(|button| *button == Some(id))?;
+        Some(self.choose_brush(BrushChoice::ALL[choice]))
     }
 
     pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
@@ -431,6 +567,18 @@ impl Canvas {
         }
         self.tool = tool;
         true
+    }
+
+    pub(crate) fn choose_brush(&mut self, choice: BrushChoice) -> bool {
+        if !self.can_change_marks() {
+            return false;
+        }
+        match choice {
+            BrushChoice::Ink(ink) => std::mem::replace(&mut self.brush.ink, ink) != ink,
+            BrushChoice::Weight(weight) => {
+                std::mem::replace(&mut self.brush.weight, weight) != weight
+            }
+        }
     }
 
     pub(crate) fn undo(&mut self) -> bool {
@@ -495,6 +643,7 @@ impl Canvas {
                 if !self.save.busy() && self.marks.len() < MAX_MARKS {
                     self.live = Some(Mark {
                         tool: self.tool,
+                        brush: self.brush,
                         from: to,
                         to,
                     });
@@ -528,7 +677,7 @@ impl Canvas {
         let size = ui.input().size;
         let padding = space::S16;
         let room_w = (size.w - 4.0 * padding).max(1.0);
-        let room_h = (size.h - 10.0 * padding).max(1.0);
+        let room_h = (size.h - 10.0 * padding - height::CONTROL - space::S12).max(1.0);
         let pixels = self.pixels();
         let fit = (room_w / pixels.w).min(room_h / pixels.h).min(1.0);
         let paper = Size::new(pixels.w * fit, pixels.h * fit);
@@ -557,6 +706,7 @@ impl Canvas {
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("panel"), &panel, |ui| {
                     let tool = self.tools(ui, styles);
+                    let brush = self.brush_controls(ui, styles);
                     let mut sheet = Style::column()
                         .size(Sizing::Fixed(paper.w), Sizing::Fixed(paper.h))
                         .align(Align::Center, Align::Center)
@@ -585,7 +735,7 @@ impl Canvas {
                         };
                         ui.label(Id::new("status"), text, &style, true);
                     }
-                    action = self.actions(ui, styles).or(tool);
+                    action = self.actions(ui, styles).or(brush).or(tool);
                 });
             },
         );
@@ -620,6 +770,40 @@ impl Canvas {
                         .enabled(self.can_change_marks()),
                 ) {
                     action = Some(Action::Tool(tool));
+                }
+            }
+        });
+        action
+    }
+
+    fn brush_controls(&mut self, ui: &mut Ui, styles: &Styles) -> Option<Action> {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S4)
+            .align(Align::End, Align::Center);
+        let enabled = self.can_change_marks();
+        let mut action = None;
+        ui.group(Id::new("brush"), Role::Group, "Drawing style", &row, |ui| {
+            for (index, choice) in BrushChoice::ALL.into_iter().enumerate() {
+                if matches!(choice, BrushChoice::Weight(Weight::Thin)) {
+                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
+                }
+                let id = Id::new(choice.name());
+                self.brush_buttons[index] = Some(ui.scoped(id));
+                let clicked = match choice {
+                    BrushChoice::Ink(ink) => swatch(ui, id, ink, self.brush.ink == ink, enabled),
+                    BrushChoice::Weight(weight) => button(
+                        ui,
+                        styles,
+                        None,
+                        id,
+                        Button::new(Kind::Secondary, weight.name())
+                            .on(self.brush.weight == weight)
+                            .enabled(enabled),
+                    ),
+                };
+                if clicked {
+                    action = Some(Action::Brush(choice));
                 }
             }
         });

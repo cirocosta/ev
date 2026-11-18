@@ -7,7 +7,7 @@ use ev_draw::geom::Size;
 use ev_draw::image::{ImageKey, ImageState, ImageStore, Pixels};
 use tiny_skia::Pixmap;
 
-use super::{Mark, STROKE, export::stroke_marks};
+use super::{Mark, export::stroke_marks};
 
 const MAX_PIXELS: f32 = 3_000_000.0;
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -28,19 +28,21 @@ impl Raster {
         backing: f32,
     ) -> Option<Self> {
         let (w, h) = ((paper.w * backing).round(), (paper.h * backing).round());
-        // the segment shader quantizes the logical radius to sixteenths.
-        let width = (STROKE * fit.w.min(fit.h) * 8.0).round() / 8.0 * backing;
-        if !(w >= 1.0 && h >= 1.0 && w * h <= MAX_PIXELS && width > 0.0) {
+        if !(w >= 1.0 && h >= 1.0 && w * h <= MAX_PIXELS) {
             return None;
         }
+        // the segment shader quantizes the logical radius to sixteenths.
+        let width = move |mark: &Mark| (mark.width_at(fit) * 8.0).round() / 8.0 * backing;
         let scale = Size::new(fit.w * backing, fit.h * backing);
-        let radii: f32 = marks
+        let coverage: f32 = marks
             .iter()
-            .filter_map(|mark| mark.ellipse_radii())
-            .map(|r| (r.w * scale.w).max(r.h * scale.h))
+            .filter_map(|mark| {
+                let r = mark.ellipse_radii()?;
+                Some((r.w * scale.w).max(r.h * scale.h) * width(mark))
+            })
             .sum();
         // four long radii bound each ellipse's perimeter from below.
-        if 4.0 * radii * width <= 2.0 * w * h {
+        if 4.0 * coverage <= 2.0 * w * h {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

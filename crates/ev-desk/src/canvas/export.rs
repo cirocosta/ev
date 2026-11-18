@@ -5,7 +5,7 @@ use ev_live::Image;
 use ev_raster::Raster;
 use tiny_skia::{Color, LineCap, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::{Exported, HEIGHT, INK, Mark, STROKE, WIDTH};
+use super::{Exported, HEIGHT, Mark, WIDTH};
 
 pub(super) fn png(
     name: String,
@@ -19,7 +19,7 @@ pub(super) fn png(
     if source.is_none() {
         layer.fill(Color::WHITE);
     }
-    stroke_marks(&mut layer, marks, Size::new(1.0, 1.0), STROKE);
+    stroke_marks(&mut layer, marks, Size::new(1.0, 1.0), Mark::width);
     let merged = source.map(|raster| {
         debug_assert!(!raster.premultiplied);
         let mut rgba = raster.rgba.clone();
@@ -55,16 +55,20 @@ pub(super) fn stroke_marks<'a>(
     layer: &mut Pixmap,
     marks: impl IntoIterator<Item = &'a Mark>,
     scale: Size,
-    width: f32,
+    width: impl Fn(&Mark) -> f32,
 ) {
     let mut paint = tiny_skia::Paint::default();
-    paint.set_color_rgba8(INK.r, INK.g, INK.b, INK.a);
-    let stroke = Stroke {
-        width,
+    let mut stroke = Stroke {
         line_cap: LineCap::Round,
         ..Stroke::default()
     };
     for mark in marks {
+        stroke.width = width(mark);
+        if stroke.width <= 0.0 {
+            continue;
+        }
+        let ink = mark.brush.ink.color();
+        paint.set_color_rgba8(ink.r, ink.g, ink.b, ink.a);
         let mut path = PathBuilder::new();
         for (from, to) in mark.segments() {
             path.move_to(from.x * scale.w, from.y * scale.h);
@@ -124,7 +128,7 @@ mod tests {
     use ev_raster::decode::{Limits, Target, decode};
 
     use super::*;
-    use crate::canvas::Tool;
+    use crate::canvas::{Brush, Tool};
 
     #[test]
     fn png_keeps_straight_source_pixels_and_paints_over_transparency() {
@@ -136,6 +140,7 @@ mod tests {
         };
         let marks = [Mark {
             tool: Tool::Arrow,
+            brush: Brush::default(),
             from: Point::new(12.0, 12.0),
             to: Point::new(50.0, 12.0),
         }];
