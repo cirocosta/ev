@@ -255,10 +255,10 @@ impl SidebarPrepare {
             self.text(cx, text, style, Point::new(right - width, y));
             width
         });
-        let project = match (&row.project_name, &row.summary.project) {
+        let project = match (&row.project_name, row.project_assigned) {
             (Some(name), _) => name.as_ref(),
-            (None, Some(_)) => "Project unavailable",
-            (None, None) => PROJECT,
+            (None, true) => "Project unavailable",
+            (None, false) => PROJECT,
         };
         let detail = format!("{project} \u{b7} {}", row.summary.key.machine);
         // the gap before the state word is there even when it is empty

@@ -331,10 +331,19 @@ impl Sidebar {
             return None;
         };
         let newer = next.session(&summary.key)?;
-        if Arc::ptr_eq(newer, summary) || **newer == **summary {
+        // the held row can outlive a change to its branch root's project.
+        let mut root = newer;
+        for _ in 0..newer.depth {
+            let Some(parent) = root.parent.as_ref().and_then(|key| next.session(key)) else {
+                break;
+            };
+            root = parent;
+        }
+        if (Arc::ptr_eq(newer, summary) || **newer == **summary) && root.project == row.project {
             return None;
         }
         let mut row = row.clone();
+        row.project.clone_from(&root.project);
         if let SidebarBody::Session { summary, .. } = &mut row.body {
             *summary = Arc::clone(newer);
         }
