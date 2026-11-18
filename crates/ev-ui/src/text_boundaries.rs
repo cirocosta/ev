@@ -50,7 +50,8 @@ impl WordLine {
             || !(self.line.start..=self.line.end).contains(&at)
         {
             let line = line_start(text, at)..line_end(text, at);
-            if !(Self::MIN_BYTES..=Self::MAX_BYTES).contains(&line.len()) {
+            // small moves near the start need only a short forward walk.
+            if at - line.start < Self::MIN_BYTES || line.len() > Self::MAX_BYTES {
                 return Some(word_in(text, line, at));
             }
             self.ends.clear();
@@ -105,6 +106,9 @@ mod tests {
                     },
                 }],
             );
+            let mut nearby = WordLine::default();
+            assert_eq!(nearby.at(&shaped, 1), Some(0..4));
+            assert!(nearby.ends.is_empty());
             for start in [prefix.len(), text.len() - suffix.len(), prefix.len()] {
                 for at in suffix
                     .char_indices()
