@@ -624,6 +624,8 @@ pub enum PreviewPose {
     Readme,
     /// A plan document with a front matter, as its preview.
     Plan,
+    /// The editor palette on a known fence beside a plain fallback.
+    Code,
     /// The README in the editor, under its "Edit | Preview" header.
     Editor,
     /// A list over the preview's container budget, with Edit.
@@ -655,6 +657,13 @@ tags:\n  - viewer\n  - preview\n---\n# Release 0.9\n\n\
 The preview lands in three steps, each behind its own review.\n\n\
 - [x] Render the editor's text with the feed's rows\n\
 - [ ] Links and headings\n- [ ] Limits and images\n";
+
+/// Code colors and the plain fallback in a narrow file preview.
+pub const PREVIEW_CODE: &str = "# Code fences\n\n\
+## Rust\n\n\
+```rust\n// A shared example\npub fn greet() -> &'static str {\n    \"hello\"\n}\n```\n\n\
+## Unknown language\n\n\
+```other\npub fn greet() -> &'static str { \"hello\" }\n```\n";
 
 /// How the Timeline view is posed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1551,6 +1560,20 @@ static SHOTS: &[Shot] = &[
         true,
         Pose::MdPreview(PreviewPose::Readme),
         WIDE,
+    ),
+    sized(
+        "316-preview-code-light",
+        DETAILED,
+        false,
+        Pose::MdPreview(PreviewPose::Code),
+        NARROW,
+    ),
+    sized(
+        "317-preview-code-dark",
+        DETAILED,
+        true,
+        Pose::MdPreview(PreviewPose::Code),
+        NARROW,
     ),
     shot(
         "290-timeline-wide-light",
