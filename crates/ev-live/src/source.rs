@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ev_client::{Act, Create, Models, NotifySignal};
+use ev_protocol::command::TitleEdit;
 use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Event, FileContent};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -123,6 +124,17 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<(), RequestError>> {
         let _ = (session, command);
         Box::pin(async { Err(RequestError::new("this source sends no commands")) })
+    }
+
+    /// Sends a guarded title command and returns the exact edit when the
+    /// source can report it. The follow still owns the session's facts.
+    fn request_with_title_receipt(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> BoxFuture<'static, Result<Option<TitleEdit>, RequestError>> {
+        let answer = self.request(session, command);
+        Box::pin(async move { answer.await.map(|()| None) })
     }
 
     /// Fetches the bytes of the blob `reference` (the hex SHA-256 an

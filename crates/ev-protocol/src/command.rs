@@ -216,6 +216,14 @@ pub struct ExpectTitle {
     pub title: Option<Edited>,
 }
 
+/// A guarded title change as recorded in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleEdit {
+    pub seq: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub title: Option<Edited>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Planning {
@@ -304,7 +312,7 @@ pub struct Accepted {
     /// The exact custom-title version written by a guarded title save.
     /// Clearing the title records an explicit null inside the receipt.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub title_edit: Option<ExpectTitle>,
+    pub title_edit: Option<TitleEdit>,
 }
 
 #[cfg(test)]

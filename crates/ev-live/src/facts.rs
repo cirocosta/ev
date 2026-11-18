@@ -54,10 +54,9 @@ pub struct SessionFacts {
     pub cwd: Arc<str>,
     /// A turn is open or a delegation still runs: Stop does something.
     pub can_stop: bool,
-    /// A person set the title (so it can be reset to automatic), and the
-    /// text they set.
+    /// A person set the title, and the exact edit that can be reset.
     pub title_edited: bool,
-    pub meta_title: Option<Arc<str>>,
+    pub meta_title: Option<Arc<ev_protocol::Edited>>,
     pub description_edited: bool,
     pub meta_description: Option<Arc<str>>,
     /// The goal, once one was set (a cleared goal stays, with its status).
@@ -117,11 +116,10 @@ impl SessionFacts {
             }),
             can_stop: state.can_stop(),
             title_edited: state.meta.title.is_some(),
-            meta_title: state
-                .meta
-                .title
-                .as_ref()
-                .map(|e| str_of(&e.text, prev.and_then(|p| p.meta_title.as_ref()))),
+            meta_title: shared(
+                state.meta.title.as_ref(),
+                prev.and_then(|p| p.meta_title.as_ref()),
+            ),
             description_edited: state.meta.description.is_some(),
             meta_description: state
                 .meta
@@ -255,7 +253,7 @@ impl crate::SessionSnap {
     /// label's or the first line of the first input.
     pub fn resolved_title(&self) -> Option<&str> {
         let facts = &*self.facts;
-        let person = facts.meta_title.as_deref();
+        let person = facts.meta_title.as_ref().map(|edit| edit.text.as_str());
         let label = facts.label.as_ref().map(|l| l.title.as_str());
         [person, label]
             .into_iter()

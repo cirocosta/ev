@@ -39,6 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Models, Transport};
+use ev_protocol::command::TitleEdit;
 use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
@@ -188,6 +189,15 @@ impl Source for ClientSource {
         session: SessionKey,
         command: Command,
     ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move { requests::run(inner, session, command).await.map(drop) })
+    }
+
+    fn request_with_title_receipt(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> BoxFuture<'static, Result<Option<TitleEdit>, RequestError>> {
         Box::pin(requests::run(Arc::clone(&self.inner), session, command))
     }
 

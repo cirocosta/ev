@@ -12,6 +12,7 @@ use ev_live::{
     ClientConfig, ClientSource, Command, Config, GoalCommand, Hub, Outcome, Refreshed,
     RequestError, RequestId, SessionKey, Source, Status, Wakes,
 };
+use ev_protocol::command::ExpectTitle;
 use fake_server::{FakeServer, Fault};
 use serde_json::{Value, json};
 
@@ -88,7 +89,9 @@ fn a_title_and_a_description_go_out_as_a_meta_change() {
         Command::SetMeta {
             title: Some(String::new()),
             description: None,
-            expect_title: Some(edited),
+            expect_title: Some(ExpectTitle {
+                title: Some(edited),
+            }),
         },
     ];
     for command in sent {
@@ -105,6 +108,41 @@ fn a_title_and_a_description_go_out_as_a_meta_change() {
     );
     let seen = server.seen_where("POST", "/v1/sessions/s1/commands");
     assert!(seen.iter().all(|s| s.client == "test-client"));
+    hub.shutdown();
+}
+
+#[test]
+fn a_first_title_edit_carries_its_receipt_to_its_request() {
+    let (server, hub, key) = rig();
+    let title = json!({"text":"New", "client":"test-client", "time":"2026-10-18T10:00:01Z"});
+    let path = "/v1/sessions/s1/commands";
+    server.set_route(
+        "POST",
+        path,
+        200,
+        json!({"seq":3, "title_edit":{"seq":2, "title":title}}),
+    );
+    let id = hub.request(
+        &key,
+        Command::SetMeta {
+            title: Some("New".into()),
+            description: None,
+            expect_title: Some(ExpectTitle { title: None }),
+        },
+    );
+    let Outcome::TitleSaved(edit) = outcome(&hub, &key, id) else {
+        panic!("the exact title version");
+    };
+    assert_eq!(
+        serde_json::to_value(edit.as_ref()).unwrap(),
+        json!({"seq":2, "title":title})
+    );
+    let seen = server.seen_where("POST", path);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].body,
+        json!({"type":"meta.change", "title":"New", "expect":{"title":null}})
+    );
     hub.shutdown();
 }
 

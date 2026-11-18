@@ -43,7 +43,7 @@ pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::{AuthoritativeState, text};
-use ev_protocol::command::ExpectTitle;
+use ev_protocol::command::{ExpectTitle, TitleEdit};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
@@ -1938,7 +1938,7 @@ impl Session {
         client: &str,
         mut change: MetaChange,
         expected: Option<&ExpectTitle>,
-    ) -> Result<Option<ExpectTitle>> {
+    ) -> Result<Option<TitleEdit>> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         if let Some(expected) = expected
@@ -1968,7 +1968,8 @@ impl Session {
             serde_json::to_value(change)?,
             AppendClass::Normal,
         )?;
-        Ok(guarded_title.then(|| ExpectTitle {
+        Ok(guarded_title.then(|| TitleEdit {
+            seq: owner.state.last_seq,
             title: owner.state.view.meta.title.clone(),
         }))
     }
