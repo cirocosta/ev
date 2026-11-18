@@ -306,10 +306,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             ui.set_cursor(Cursor::PointingHand);
         } else if let Some(point) = self.pointer
             && let Some(selection) = &self.selection
-            && self
-                .surface
-                .text_point(point, selection.clip, false)
-                .is_some()
+            && self.surface.contains_selectable_text(point, selection.clip)
         {
             ui.set_cursor(Cursor::IBeam);
         }

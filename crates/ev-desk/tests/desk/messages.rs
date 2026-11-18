@@ -5,6 +5,8 @@ use crate::common;
 
 use common::{Rig, journal, more_turns};
 use ev_desk::feed::hit::Hit;
+use ev_draw::geom::Point;
+use ev_host::{Event, Pointer, PointerKind};
 use ev_live::RowBody;
 use ev_live::row::model::Role;
 use ev_ui::Click;
@@ -348,6 +350,104 @@ fn drag_selects_rendered_text_across_prose_and_code_in_both_directions() {
             Some("AI coding agent.\n  café\n"),
         );
     }
+}
+
+fn selection_pointer(rig: &mut Rig, kind: PointerKind, point: Point, clicks: u8) {
+    rig.send(Event::Pointer(
+        Pointer::new(kind, (point.x, point.y)).with_clicks(clicks),
+    ));
+    rig.pump();
+}
+
+#[test]
+fn double_click_selects_the_word_and_dragging_keeps_whole_words() {
+    let answer = "alpha **beta** gamma";
+    let mut rig = Rig::with_journal(&journal(&[("prompt", answer)]));
+    let id = text_rows(&mut rig, Role::Answer)[0].1;
+    let (alpha, beta, gamma) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let point = |byte| {
+            let row = surface.shown_rows().find(|row| row.id == id).unwrap();
+            common::text_point(row, byte)
+        };
+        let (a, space) = (point(9), point(10));
+        // the second half of the final glyph rounds to the following space
+        // as a caret, but the word selection must still hit beta.
+        let beta = Point::new(a.x + (space.x - a.x) * 0.8, a.y);
+        (point(1), beta, point(13))
+    };
+    selection_pointer(&mut rig, PointerKind::Down, beta, 2);
+    selection_pointer(&mut rig, PointerKind::Up, beta, 2);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+
+    selection_pointer(&mut rig, PointerKind::Down, beta, 2);
+    for (end, want) in [(gamma, "beta gamma"), (alpha, "alpha beta")] {
+        selection_pointer(&mut rig, PointerKind::Moved, end, 0);
+        rig.cmd('c', ev_host::code::C);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(want));
+    }
+    selection_pointer(&mut rig, PointerKind::Up, alpha, 2);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("alpha beta"));
+}
+
+#[test]
+fn triple_click_keeps_wrapped_and_blank_code_lines_at_a_chunk_boundary() {
+    let prefix = "line\n".repeat(39);
+    let wrapped = format!("  {}tail", "chunk ".repeat(72));
+    let last = "  final_call()";
+    let answer = format!("```text\n{prefix}{wrapped}\n\n{last}\n```");
+    let mut rig = Rig::with_journal(&journal(&[("prompt", &answer)]));
+    rig.resize(1400.0, 1200.0);
+    let ids = text_rows(&mut rig, Role::Answer);
+    assert_eq!(ids.len(), 2);
+    rig.settle("both code chunks painted", |desk| {
+        let surface = desk.feed().unwrap().view().surface();
+        ids.iter().all(|(_, id)| {
+            surface
+                .shown_rows()
+                .any(|row| row.id == *id && row.chunk.is_some())
+        })
+    });
+    let (tail, blank, final_call) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let point = |chunk: usize, byte: usize| {
+            let row = surface
+                .shown_rows()
+                .find(|row| row.id == ids[chunk].1)
+                .unwrap();
+            common::text_point(row, u32::try_from(byte).unwrap())
+        };
+        let tail = point(0, prefix.len() + wrapped.len() - 3);
+        assert!(tail.y > point(0, prefix.len()).y, "the code line wraps");
+        (tail, point(1, 0), point(1, 5))
+    };
+    selection_pointer(&mut rig, PointerKind::Down, tail, 3);
+    selection_pointer(&mut rig, PointerKind::Up, tail, 3);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(wrapped.as_str())
+    );
+
+    selection_pointer(&mut rig, PointerKind::Down, blank, 3);
+    selection_pointer(&mut rig, PointerKind::Moved, final_call, 0);
+    selection_pointer(&mut rig, PointerKind::Up, final_call, 3);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("\n  final_call()")
+    );
+
+    selection_pointer(&mut rig, PointerKind::Down, final_call, 3);
+    selection_pointer(&mut rig, PointerKind::Moved, tail, 0);
+    selection_pointer(&mut rig, PointerKind::Up, tail, 3);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(format!("{wrapped}\n\n{last}").as_str())
+    );
 }
 
 #[test]

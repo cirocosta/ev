@@ -3,21 +3,92 @@
 
 use std::ops::Range;
 
+use ev_draw::chunk::PlacedText;
 use ev_draw::color::Paint;
 use ev_draw::frame::{Frame, Slot};
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
+use ev_draw::text::Line;
 use ev_host::{Button, Pointer, PointerKind, Time};
 use rustc_hash::FxHashMap;
 
 use super::{Change, Prepare, Row, RowList, Surface};
 use crate::input::UiEvent;
+use crate::text_boundaries;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
-pub(crate) struct TextPoint {
+struct TextPoint {
     row: u64,
     rev: u32,
     byte: u32,
+}
+
+impl TextPoint {
+    fn indexed<L: RowList, P: Prepare<Row = L::Row>>(
+        self,
+        surface: &Surface<L, P>,
+    ) -> Option<IndexedPoint> {
+        let cursor = surface.index.find_cursor(self.row)?;
+        let row = surface.index.row(&cursor);
+        (!row.hidden && row.data.rev == self.rev).then_some((cursor.index(), self.byte))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Unit {
+    Word,
+    Line,
+}
+
+#[derive(Clone, Copy)]
+struct UnitDrag {
+    unit: Unit,
+    start: TextPoint,
+    end: TextPoint,
+}
+
+#[derive(Clone, Copy)]
+struct TextHit<'a> {
+    row: u64,
+    rev: u32,
+    index: usize,
+    base: u32,
+    text: &'a PlacedText,
+    line: &'a Line,
+    x: f32,
+}
+
+impl TextHit<'_> {
+    fn at(self, local: u32) -> TextPoint {
+        TextPoint {
+            row: self.row,
+            rev: self.rev,
+            byte: self.base + local,
+        }
+    }
+
+    fn caret(self) -> TextPoint {
+        let local = Point::new(self.x, self.line.top + self.line.height / 2.0);
+        self.at(self.text.lines.index_at(&self.text.shaped, local).0)
+    }
+
+    fn unit(self, unit: Unit) -> Option<(TextPoint, TextPoint)> {
+        let shaped = &self.text.shaped;
+        let source = shaped.source()?;
+        let bytes = match unit {
+            Unit::Word => {
+                text_boundaries::word(source, self.line.grapheme_at(shaped, self.x) as usize)
+            }
+            Unit::Line => {
+                let at = self.line.bytes.start as usize;
+                text_boundaries::line_start(source, at)..text_boundaries::line_end(source, at)
+            }
+        };
+        Some((
+            self.at(u32::try_from(bytes.start).ok()?),
+            self.at(u32::try_from(bytes.end).ok()?),
+        ))
+    }
 }
 
 pub(crate) type CopyRow<R> = fn(&R, Option<&R>, Range<u32>, bool, &mut String) -> bool;
@@ -28,7 +99,8 @@ pub(crate) struct TextSelection<L: RowList> {
     focus: Option<TextPoint>,
     pub(crate) clip: Rect,
     pub(crate) tracking: bool,
-    extending: bool,
+    suppress_click: bool,
+    unit_drag: Option<UnitDrag>,
     pub(crate) press_epoch: u64,
     edge_at: Option<Time>,
     paint: Paint,
@@ -48,7 +120,8 @@ impl<L: RowList> TextSelection<L> {
             focus: None,
             clip: Rect::default(),
             tracking: false,
-            extending: false,
+            suppress_click: false,
+            unit_drag: None,
             press_epoch: 0,
             edge_at: None,
             paint,
@@ -66,18 +139,23 @@ impl<L: RowList> TextSelection<L> {
 
     pub(crate) fn clear<P: Prepare<Row = L::Row>>(&mut self, surface: &mut Surface<L, P>) {
         self.focus = None;
-        self.anchor = None;
         self.baseline = None;
+        self.unit_drag = None;
+        self.reset_anchor(None);
+        surface.selection_rows = None;
+    }
+
+    fn reset_anchor(&mut self, anchor: Option<TextPoint>) {
+        self.anchor = anchor;
         self.presented.clear();
         self.presentation_invalid = false;
-        surface.selection_rows = None;
     }
 
     pub(crate) fn can_extend<P: Prepare<Row = L::Row>>(&self, surface: &Surface<L, P>) -> bool {
         !self.presentation_invalid && (self.baseline.is_none() || surface.selection_rows.is_some())
     }
 
-    /// Returns whether a Shift-click belongs to the selection.
+    /// Returns whether this release belongs to a selection click.
     pub(crate) fn pointer<P: Prepare<Row = L::Row>>(
         &mut self,
         surface: &mut Surface<L, P>,
@@ -87,33 +165,28 @@ impl<L: RowList> TextSelection<L> {
     ) -> bool {
         if self.press_epoch != event.press_epoch() || event.press_owner() != Some(owner) {
             self.tracking = false;
-            self.extending = false;
+            self.suppress_click = false;
+            self.unit_drag = None;
         }
         self.press_epoch = event.press_epoch();
         let before = (self.anchor, self.focus);
         let primary = matches!(pointer.button, Some(Button::Left) | None);
         let point = Point::new(pointer.position.0, pointer.position.1);
-        if pointer.kind == PointerKind::Down && primary && event.target == Some(owner) {
-            self.focus = surface.text_point(point, self.clip, false);
-            self.extending =
-                pointer.modifiers.shift() && self.anchor.is_some() && self.focus.is_some();
-            if !self.extending || !self.can_extend(surface) {
-                self.anchor = self.focus;
-                self.presented.clear();
-                self.presentation_invalid = false;
-            }
-            self.tracking = self.focus.is_some();
+        let starts_drag =
+            pointer.kind == PointerKind::Down && primary && event.target == Some(owner);
+        if starts_drag {
+            self.begin_drag(surface, point, pointer);
         } else if self.tracking
             && event.pointer_dragging
             && (pointer.kind == PointerKind::Moved || pointer.kind == PointerKind::Up && primary)
         {
             if self.can_extend(surface) {
-                self.focus = surface.text_point(point, self.clip, true).or(self.focus);
+                self.drag_to(surface, point);
             } else {
                 self.tracking = false;
             }
         }
-        if before != (self.anchor, self.focus) {
+        if before != (self.anchor, self.focus) || starts_drag && self.unit_drag.is_some() {
             self.remember(surface);
             // another event in this batch may scroll before the next paint
             if let Some((_, selected)) = &self.baseline {
@@ -122,9 +195,74 @@ impl<L: RowList> TextSelection<L> {
         }
         if pointer.kind == PointerKind::Up && primary {
             self.tracking = false;
-            return std::mem::take(&mut self.extending);
+            self.unit_drag = None;
+            return std::mem::take(&mut self.suppress_click);
         }
         false
+    }
+
+    fn begin_drag<P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &Surface<L, P>,
+        point: Point,
+        pointer: &Pointer,
+    ) {
+        let hit = surface.text_hit(point, self.clip, false);
+        let shift = pointer.modifiers.shift();
+        let unit = match (shift, pointer.clicks) {
+            (false, 2) => Some(Unit::Word),
+            (false, 3..) => Some(Unit::Line),
+            _ => None,
+        };
+        self.unit_drag = None;
+        if let Some(unit) = unit
+            && let Some((start, end)) = hit.and_then(|hit| hit.unit(unit))
+        {
+            self.reset_anchor(Some(start));
+            self.focus = Some(end);
+            self.unit_drag = Some(UnitDrag { unit, start, end });
+            self.suppress_click = true;
+        } else {
+            self.focus = hit.map(TextHit::caret);
+            self.suppress_click = shift && self.anchor.is_some() && self.focus.is_some();
+            if !self.suppress_click || !self.can_extend(surface) {
+                self.reset_anchor(self.focus);
+            }
+        }
+        self.tracking = self.focus.is_some();
+    }
+
+    fn drag_to<P: Prepare<Row = L::Row>>(&mut self, surface: &Surface<L, P>, point: Point) {
+        let Some(hit) = surface.text_hit(point, self.clip, true) else {
+            return;
+        };
+        let Some(origin) = self.unit_drag else {
+            self.focus = Some(hit.caret());
+            return;
+        };
+        let (start, end) = hit.unit(origin.unit).unwrap_or_else(|| {
+            let caret = hit.caret();
+            (caret, caret)
+        });
+        let order = if start.row == origin.start.row && start.rev == origin.start.rev {
+            Some(start.byte.cmp(&origin.start.byte))
+        } else {
+            origin
+                .start
+                .indexed(surface)
+                .map(|(row, _)| hit.index.cmp(&row))
+        };
+        let Some(order) = order else {
+            self.tracking = false;
+            return;
+        };
+        let (anchor, focus) = match order {
+            std::cmp::Ordering::Less => (origin.end, start),
+            std::cmp::Ordering::Equal => (origin.start, origin.end),
+            std::cmp::Ordering::Greater => (origin.start, end),
+        };
+        self.anchor = Some(anchor);
+        self.focus = Some(focus);
     }
 
     /// Scrolls once before layout. The caller extends against the new rows.
@@ -162,14 +300,16 @@ impl<L: RowList> TextSelection<L> {
         surface: &mut Surface<L, P>,
         point: Point,
     ) -> bool {
-        let focus = surface.text_point(point, self.clip, true).or(self.focus);
-        if self.focus != focus {
-            self.focus = focus;
+        let before = (self.anchor, self.focus);
+        self.drag_to(surface, point);
+        if before != (self.anchor, self.focus) {
             self.remember(surface);
         }
         // layout may have changed the scroll limit by measuring new rows
         let scroll = surface.resolve_scroll();
-        if point.y < self.clip.y {
+        if !self.tracking {
+            false
+        } else if point.y < self.clip.y {
             scroll > 0.01
         } else {
             scroll < surface.max_scroll() - 0.01
@@ -187,13 +327,8 @@ impl<L: RowList> TextSelection<L> {
         &self,
         surface: &Surface<L, P>,
     ) -> Option<(IndexedPoint, IndexedPoint)> {
-        let resolve = |point: TextPoint| {
-            let cursor = surface.index.find_cursor(point.row)?;
-            let row = surface.index.row(&cursor);
-            (!row.hidden && row.data.rev == point.rev).then_some((cursor.index(), point.byte))
-        };
-        let a = resolve(self.anchor?)?;
-        let b = resolve(self.focus?)?;
+        let a = self.anchor?.indexed(surface)?;
+        let b = self.focus?.indexed(surface)?;
         (a != b).then(|| (a.min(b), a.max(b)))
     }
 
@@ -365,9 +500,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.selection_rows = Some(first - old + new..=last - old + new);
     }
 
+    pub(crate) fn contains_selectable_text(&self, point: Point, clip: Rect) -> bool {
+        self.text_hit(point, clip, false).is_some()
+    }
+
     /// Walks only the presented rows. A press must touch a text line. A
     /// captured drag may extend through whitespace to its nearest text.
-    pub(crate) fn text_point(&self, point: Point, clip: Rect, nearest: bool) -> Option<TextPoint> {
+    fn text_hit(&self, point: Point, clip: Rect, nearest: bool) -> Option<TextHit<'_>> {
         if clip.is_empty() || !nearest && !clip.contains(point) {
             return None;
         }
@@ -408,8 +547,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                     if score >= distance {
                         continue;
                     }
-                    let local = Point::new(point.x - x, line.top + line.height / 2.0);
-                    best = Some((row.id, held.rev, text, base, local));
+                    best = Some(TextHit {
+                        row: row.id,
+                        rev: held.rev,
+                        index: cursor.index(),
+                        base,
+                        text,
+                        line,
+                        x: point.x - x,
+                    });
                     if score == (0.0, 0.0) {
                         break 'rows;
                     }
@@ -417,13 +563,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 }
             }
         }
-        let (row, rev, text, base, local) = best?;
-        // only walk the winning line's glyphs, even when dragging past an edge.
-        let (byte, _) = text.lines.index_at(&text.shaped, local);
-        Some(TextPoint {
-            row,
-            rev,
-            byte: base + byte,
-        })
+        best
     }
 }
