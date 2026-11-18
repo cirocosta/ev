@@ -1,5 +1,6 @@
-//! Painting a selection allocates nothing and costs the lines in view, however
-//! many lines are selected. Counts the measuring thread's allocations.
+//! Steady editor frames allocate nothing. Painting a selection costs the lines
+//! in view, however many lines are selected. Counts the measuring thread's
+//! allocations.
 
 #![allow(clippy::assert_is_empty)]
 
@@ -22,6 +23,16 @@ fn steady_allocs(rig: &mut Rig) -> u64 {
     let before = thread_counts().0;
     rig.nudge();
     thread_counts().0 - before
+}
+
+#[test]
+fn a_steady_frame_with_clipboard_text_allocates_nothing() {
+    assert!(installed());
+    let mut rig = Rig::new("a.txt", &lines(1000), 800.0, 400.0);
+    rig.press('y');
+    rig.press('y');
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("abcdefghij\n"));
+    assert_eq!(steady_allocs(&mut rig), 0);
 }
 
 #[test]
