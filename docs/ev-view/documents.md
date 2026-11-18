@@ -170,6 +170,8 @@ file`.
 | --- | --- |
 | `i` `a` `I` `A` `o` `O` | Enter INSERT mode at the usual Vim positions |
 | `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G` | Move; a count such as `5j` repeats |
+| `f{char}` `F{char}` | Find a character forward or backward on the current line |
+| `t{char}` `T{char}` | Stop just before or after the target, respectively. Use `;` or `,` to repeat any character find in the same or opposite direction. |
 | `{` `}` | Move to the previous or next paragraph boundary at an empty line |
 | `ctrl-e` `ctrl-y` | Scroll down or up by one line in NORMAL or VISUAL mode. A count scrolls more lines. The cursor moves only if it would leave the viewport. |
 | `d` `c` `y` with a motion, `dd` `cc` `yy` | Delete, change, yank |

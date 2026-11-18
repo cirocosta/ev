@@ -141,6 +141,7 @@ pub struct Document {
     pub(crate) sel: Option<usize>,
     /// Keys of a command not yet complete, or the `:` line.
     pub(crate) pending: String,
+    pub(crate) char_find: Option<crate::vim::CharFind>,
     /// The display column `j` and `k` aim for.
     pub(crate) goal: Option<usize>,
     /// The column inside its row the arrow keys aim for.
@@ -192,6 +193,7 @@ impl Document {
             visual: None,
             sel: None,
             pending: String::new(),
+            char_find: None,
             goal: None,
             goal_row: None,
             yank: None,

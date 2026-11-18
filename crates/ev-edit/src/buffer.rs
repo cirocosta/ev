@@ -501,6 +501,11 @@ impl Buffer {
         &rest[..rest.len().min(end.saturating_sub(at))]
     }
 
+    /// A byte iterator starting at `at`, or just before it when reversed.
+    pub(crate) fn bytes_at(&self, at: usize) -> ropey::iter::Bytes<'_> {
+        self.text.rope.bytes_at(at)
+    }
+
     fn chunk_at(&self, at: usize) -> Option<(&str, usize)> {
         self.text.chunk_at(at)
     }
