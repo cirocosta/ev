@@ -513,19 +513,39 @@ impl Document {
             bytes.reverse();
         }
         let mut depth = 1_usize;
-        let distance = bytes.position(|b| {
-            if b == delimiter {
+        let mut scan = bytes.enumerate();
+        let to = loop {
+            let (i, byte) = scan.next()?;
+            let at = if forward {
+                origin + i + 1
+            } else {
+                origin - i - 1
+            };
+            if byte == b'\'' {
+                // skip a complete character literal, including an escaped character
+                let peek = |i| {
+                    if forward {
+                        at.checked_add(i)
+                    } else {
+                        at.checked_sub(i)
+                    }
+                    .and_then(|offset| self.buf.byte(offset))
+                };
+                let escape = if forward { 1 } else { 2 };
+                let tail = if peek(escape) == Some(b'\\') { 3 } else { 2 };
+                let body = if forward { tail - 1 } else { 1 };
+                if peek(tail) == Some(b'\'') && !matches!(peek(body), Some(b'\r' | b'\n')) {
+                    scan.nth(tail - 1);
+                }
+            } else if byte == delimiter {
                 depth += 1;
-            } else if b == partner {
+            } else if byte == partner {
                 depth -= 1;
+                if depth == 0 {
+                    break self.buf.floor_boundary(at);
+                }
             }
-            depth == 0
-        })? + 1;
-        let to = self.buf.floor_boundary(if forward {
-            origin + distance
-        } else {
-            origin - distance
-        });
+        };
         if operator == Some('d') {
             let low = self.cursor.min(to);
             let high = self.cursor.max(to);
@@ -852,6 +872,9 @@ impl Document {
             self.set_yank(text, linewise);
         }
         if op == 'y' {
+            if !range.is_empty() && motion.to < self.cursor {
+                self.cursor = motion.to;
+            }
             return;
         }
         if linewise {

@@ -165,6 +165,35 @@ fn percent_uses_inclusive_operator_ranges_and_counts_jump_to_rows() {
 }
 
 #[test]
+fn percent_skips_brackets_in_character_literals_in_both_directions() {
+    for text in ["(')')", r"('\)')", "('(')"] {
+        let mut d = doc(text);
+        d.vim_keys("%");
+        assert_eq!(d.cursor(), text.len() - 1, "{text}");
+        d.vim_keys("%");
+        assert_eq!(d.cursor(), 0, "{text}");
+        assert_eq!(run(text, "d%"), "", "{text}");
+    }
+    assert_eq!(run("('(')", "$d%"), "");
+}
+
+#[test]
+fn backward_yanks_land_at_the_motion_target() {
+    for (text, keys, target, copied) in [
+        ("a.x.y", "$yFx", 2, "x."),
+        ("a.x.y", "$yTx", 3, "."),
+        ("a (xy) b", "f)y%", 2, "(xy)"),
+        ("   one\n   two", "j$yk", 5, "   one\n   two"),
+        ("a.x.y", "yfx", 0, "a.x"),
+    ] {
+        let mut d = doc(text);
+        d.vim_keys(keys);
+        assert_eq!(d.take_copy().as_deref(), Some(copied), "{keys}");
+        assert_eq!(d.cursor(), target, "{keys}");
+    }
+}
+
+#[test]
 fn paragraph_motions_skip_empty_runs_and_keep_whitespace_rows_in_the_paragraph() {
     let mut d = doc("first\r\n \r\nsecond\r\n\r\n\r\nthird\r\n\r\nlasté\r\n");
     d.vim_keys("}");
