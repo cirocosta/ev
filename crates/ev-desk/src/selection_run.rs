@@ -503,9 +503,6 @@ fn display_report(
 ) {
     validate_packets(trace, receipts, points);
     let end = *input.end();
-    let first = trace.first_presentations();
-    coverage(trace, first.len(), &input);
-    metal_report(&trace.draws, &first, &input);
     if trace.overflow != 0 {
         fail("selection trace storage overflowed");
     }
@@ -521,16 +518,21 @@ fn display_report(
         .filter(|draw| draw.begin >= final_applied)
         .and_then(|draw| draw.highlight)
         .unwrap_or_else(|| fail("final draw did not paint a selection"));
-    if first.iter().all(|draw| {
-        draw.highlight.expect("displayed highlight").generation != final_highlight.generation
-    }) {
-        fail("no presentation report for the final painted generation");
+    let latest_reported = trace
+        .draws
+        .iter()
+        .filter(|draw| draw.presented.is_some())
+        .max_by_key(|draw| (draw.presented, draw.serial))
+        .and_then(|draw| draw.highlight);
+    if latest_reported.is_none_or(|shown| shown.generation != final_highlight.generation) {
+        fail("latest reported presentation did not show the final painted selection");
     }
     println!(
         "final painted generation={} attributed to final release={}",
         final_highlight.generation,
         final_highlight.input == end
     );
+    let first = trace.first_presentations();
     for draw in &first {
         let h = draw.highlight.expect("first paint");
         if !(Some(h.input) <= h.applied
@@ -541,6 +543,8 @@ fn display_report(
             fail("selected geometry and presentation timestamps are out of order");
         }
     }
+    coverage(trace, first.len(), &input);
+    metal_report(&trace.draws, &first, &input);
     metrics(
         "native selector to driver (ns)",
         trace
