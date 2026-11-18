@@ -44,6 +44,8 @@ use crate::theme::{Styles, Type, role, space};
 
 pub(crate) mod adopt;
 pub(crate) mod expanded;
+pub(crate) mod images;
+pub use images::{Answer as RasterAnswer, RasterPaint};
 mod keys;
 mod retire;
 #[cfg(feature = "probe")]
@@ -91,6 +93,8 @@ pub fn text_of(snapshot: &ev_edit::buffer::Snapshot) -> String {
 pub enum PreviewRow {
     /// A row of the feed's Markdown, with prepared syntax on a code fence.
     Feed(FeedRow, Option<CodePaint>),
+    /// A workspace image of this document.
+    Raster(FeedRow, RasterPaint),
     /// A field of the front matter; `first` when no field is above it.
     Field {
         id: u64,
@@ -104,7 +108,7 @@ pub enum PreviewRow {
 impl Row for PreviewRow {
     fn id(&self) -> u64 {
         match self {
-            PreviewRow::Feed(row, _) => row.id(),
+            PreviewRow::Feed(row, _) | PreviewRow::Raster(row, _) => row.id(),
             PreviewRow::Field { id, .. } | PreviewRow::Notice { id, .. } => *id,
         }
     }
@@ -116,6 +120,7 @@ impl Row for PreviewRow {
                 // changes how its tokens are colored.
                 row.rev() ^ syntax.as_ref().map_or(0, |syntax| syntax.stamp)
             }
+            PreviewRow::Raster(row, _) => row.rev() ^ (1 << 30),
             // the id is made from the content; the gap is all that moves
             PreviewRow::Field { first, .. } => 1 + u32::from(*first),
             PreviewRow::Notice { .. } => 1,
@@ -124,7 +129,7 @@ impl Row for PreviewRow {
 
     fn depth(&self) -> u8 {
         match self {
-            PreviewRow::Feed(row, _) => row.depth(),
+            PreviewRow::Feed(row, _) | PreviewRow::Raster(row, _) => row.depth(),
             _ => 0,
         }
     }
@@ -151,6 +156,7 @@ pub struct PreviewList {
     doc: Arc<Document>,
     feed: FeedList,
     syntax: Option<Arc<CodeSyntax>>,
+    images: Arc<images::Assets>,
 }
 
 impl PreviewList {
@@ -159,6 +165,7 @@ impl PreviewList {
             doc,
             feed,
             syntax: None,
+            images: Arc::default(),
         }
     }
 
@@ -210,6 +217,9 @@ impl RowList for PreviewList {
             Piece::Row(at) => {
                 let at = *at as usize;
                 let row = self.feed.get_at(at, at.checked_sub(1))?;
+                if let Some(paint) = self.images.paint(id) {
+                    return Some(PreviewRow::Raster(row, paint));
+                }
                 let syntax = self
                     .syntax
                     .as_ref()
@@ -268,6 +278,15 @@ impl Prepare for PreviewPrepare {
     fn estimate(&self, row: &PreviewRow, width: f32) -> f32 {
         match row {
             PreviewRow::Feed(row, _) => self.feed.estimate(row, width),
+            PreviewRow::Raster(_, paint) => {
+                let room = self.raster_width(width).1;
+                let size = match paint {
+                    RasterPaint::Stored(key) => self.feed.pictures.store().size(*key),
+                    _ => None,
+                };
+                2.0 * space::S8
+                    + size.map_or(2.0 * Type::UI.line, |size| images::fitted(room, size).1)
+            }
             PreviewRow::Field { first, .. } => Self::field_gap(*first) + Type::UI.line,
             PreviewRow::Notice { .. } => space::S4 + Type::CAPTION.line,
         }
@@ -283,6 +302,7 @@ impl Prepare for PreviewPrepare {
                     .map_or(&[][..], |syntax| syntax.spans.as_ref());
                 self.feed.prepare_with_syntax(row, spans, cx)
             }
+            PreviewRow::Raster(row, paint) => self.paint_raster(row, paint, cx),
             PreviewRow::Field { field, first, .. } => {
                 let top = Self::field_gap(*first);
                 // one line: the key in the label role on the ui role's line,
@@ -602,6 +622,8 @@ pub struct MdPreview {
     pub(crate) presented_node: Option<Id>,
     /// Names this preview's requests.
     generation: u64,
+    image_source: Option<images::Source>,
+    image_ticket: u64,
     /// The revision of the editor's text the rows show.
     shown: Option<u64>,
     /// The sole request, through its candidate's post-layout resolution.
@@ -664,6 +686,8 @@ impl MdPreview {
             expanded: None,
             presented_node: None,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            image_source: None,
+            image_ticket: 0,
             shown: None,
             asked: None,
             ticket: 0,
@@ -820,7 +844,13 @@ impl MdPreview {
         let ids: Vec<u64> = reported
             .iter()
             .filter(|(key, _)| *key == self.key)
-            .map(|(_, id)| *id)
+            .flat_map(|(_, id)| {
+                self.list
+                    .images
+                    .rows_for(*id)
+                    .unwrap_or(std::slice::from_ref(id))
+            })
+            .copied()
             .collect();
         self.bump(&ids)
     }

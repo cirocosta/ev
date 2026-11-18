@@ -591,7 +591,15 @@ impl Desk {
             if tab.previewing {
                 if let Some(preview) = tab.preview.as_mut() {
                     let revision = tab.host.editor().document().buffer().revision();
-                    geometry = preview.paint(cx, revision, self.wiring.hub(), &self.md_retirement);
+                    let hub = self.wiring.hub();
+                    geometry = preview.paint(cx, revision, hub, &self.md_retirement);
+                    if geometry.is_some() {
+                        preview.load_visible_images(
+                            revision,
+                            hub,
+                            (serial, &self.inbox, &self.cx.waker),
+                        );
+                    }
                 }
             } else {
                 tab.host.editor_mut().paint(cx);

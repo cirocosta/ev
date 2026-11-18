@@ -1778,6 +1778,8 @@ impl App for Desk {
                 None => {}
             }
         }
+        // a single host wake may carry both mail and a finished image.
+        let pictures = self.pictures_changed();
         if labels || ordinary {
             self.woke = "mail";
             return true;
@@ -1809,7 +1811,7 @@ impl App for Desk {
         note(self.archives_want_frame(), "archives");
         note(self.machine_page_wants_frame(), "machine");
         note(self.project_page_wants_frame(), "project");
-        note(self.pictures_changed(), "pictures");
+        note(pictures, "pictures");
         note(self.palette_wants_frame(), "palette");
         // rows of the calls the details panel listed came back
         note(
