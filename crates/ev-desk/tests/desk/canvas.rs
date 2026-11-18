@@ -13,11 +13,15 @@ const ORIGINAL: &str = "0123456789abcdef0123456789abcdef0123456789abcdef01234567
 const CHIP_NAME: &str = "Screenshot 1";
 
 pub(super) fn draw_arrow(rig: &mut Rig) {
+    draw_between(rig, (0.25, 0.25), (0.75, 0.75));
+}
+
+fn draw_between(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
     let (x, y, w, h) = rig
         .rect_of("Drawing surface")
         .expect("the sheet is presented");
-    let from = (x + 0.25 * w, y + 0.25 * h);
-    let to = (x + 0.75 * w, y + 0.75 * h);
+    let from = (x + from.0 * w, y + from.1 * h);
+    let to = (x + to.0 * w, y + to.1 * h);
     for (kind, position) in [
         (PointerKind::Down, from),
         (PointerKind::Moved, to),
@@ -444,4 +448,53 @@ fn annotating_can_redo_until_a_new_arrow_is_drawn() {
             && matches!(&chip.state, State::Ready(image) if image.reference == ORIGINAL)
     ));
     assert_eq!(bus.uploads_entered(), 0);
+}
+
+#[test]
+fn line_and_rectangle_use_the_same_geometry_in_preview_and_png() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.script.resize(rig.window, (640.0, 420.0), 2.0);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+
+    rig.click_label("Rectangle");
+    assert!(rig.center_of("Drag between opposite corners").is_some());
+    rig.key(Key::char('a'), Modifiers::NONE, code::A);
+    rig.cmd('l', code::L);
+    assert!(rig.center_of("Drag to draw an arrow").is_some());
+
+    // the tool release and the next stroke can arrive before one build.
+    let rectangle = rig.center_of("Rectangle").expect("rectangle tool");
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (rectangle.x, rectangle.y)).with_button(Button::Left),
+        ));
+    }
+    draw_between(&mut rig, (0.75, 0.875), (0.25, 0.5));
+    assert_eq!(segments(&rig), 4);
+
+    rig.key(Key::char('r'), Modifiers::NONE, code::R);
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    draw_between(&mut rig, (0.125, 0.25), (0.875, 0.25));
+    assert_eq!(segments(&rig), 5);
+
+    rig.click_label("Attach drawing");
+    rig.settle("the source accepted the drawing", |desk| {
+        desk.feed()
+            .is_some_and(|feed| !feed.composer.attach.is_empty())
+    });
+    let (_, image) = bus.last_upload().expect("the drawing PNG");
+    let mut png = png::Decoder::new(std::io::Cursor::new(&*image.bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; png.output_buffer_size().unwrap()];
+    let frame = png.next_frame(&mut pixels).unwrap();
+    assert_eq!((frame.width, frame.height), (1024, 640));
+    let pixel = |x: usize, y: usize| &pixels[(y * 1024 + x) * 4..][..4];
+    assert_eq!(pixel(512, 160), &[239, 68, 68, 255]);
+    assert_eq!(pixel(512, 320), &[239, 68, 68, 255]);
+    assert_eq!(pixel(256, 440), &[239, 68, 68, 255]);
+    assert_eq!(pixel(512, 440), &[255; 4]);
 }

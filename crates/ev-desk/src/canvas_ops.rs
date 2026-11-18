@@ -10,7 +10,7 @@ use ev_ui::{EventCx, Id, Ui};
 
 use crate::app::Desk;
 use crate::attach_ops::icon_key;
-use crate::canvas::{Action, Canvas, Exported, Save};
+use crate::canvas::{Action, Canvas, Exported, Save, Tool};
 use crate::chrome::attach::ReadyImage;
 use crate::pane_ops::Origin;
 use crate::panes::Resource;
@@ -145,6 +145,14 @@ impl Desk {
         if matches!(event, Event::Focus(false)) && canvas.cancel_stroke() {
             cx.request_frame();
         }
+        // a drag or tool shortcut may follow this release before a build.
+        if let Some(tool) = cx.primary_click().and_then(|id| canvas.tool_at(id)) {
+            if canvas.choose_tool(tool) {
+                cx.request_frame();
+            }
+            cx.handled();
+            return true;
+        }
         match event {
             Event::Pointer(p) if p.button.is_none_or(|button| button == Button::Left) => {
                 if canvas.pointer(target, p) {
@@ -166,6 +174,14 @@ impl Desk {
                         _ => return true,
                     };
                     if changed {
+                        cx.request_frame();
+                    }
+                    cx.handled();
+                } else if key.modifiers.is_empty()
+                    && !key.repeat
+                    && let Some(tool) = key.key.base_char().and_then(Tool::from_key)
+                {
+                    if canvas.choose_tool(tool) {
                         cx.request_frame();
                     }
                     cx.handled();
@@ -195,6 +211,7 @@ impl Desk {
         match canvas.declare(ui, &self.styles) {
             Some(Action::Undo) => self.again |= canvas.undo(),
             Some(Action::Redo) => self.again |= canvas.redo(),
+            Some(Action::Tool(tool)) => self.again |= canvas.choose_tool(tool),
             Some(Action::Apply) => self.apply_canvas(),
             Some(Action::RetryImage) => {
                 canvas.retry_photo(&self.pictures);
