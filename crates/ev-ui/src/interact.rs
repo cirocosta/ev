@@ -200,6 +200,11 @@ impl Interaction {
             .is_some_and(|d| d.started && !d.ended && d.payload.is_some())
     }
 
+    pub(crate) fn dragging(&self, owner: Option<Id>) -> bool {
+        self.drag
+            .is_some_and(|drag| Some(drag.id) == owner && drag.started)
+    }
+
     /// A pointer event. Returns whether anything visible changed.
     pub fn pointer(
         &mut self,

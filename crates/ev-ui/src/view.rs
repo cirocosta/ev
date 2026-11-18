@@ -42,8 +42,7 @@
 //!   for a frame through it. Moving the anchor through `surface_mut()`
 //!   leaves that to the caller.
 //!
-//! Limits: selection of text across rows is not here; one click is
-//! reported per frame (the last one).
+//! One ordinary click is reported per frame (the last one).
 
 use std::time::Duration;
 
@@ -57,6 +56,7 @@ use crate::id::Id;
 use crate::input::Response;
 use crate::paint::PaintCx;
 use crate::style::{Role, Sizing};
+use crate::surface::selection::{CopyRow, TextSelection};
 use crate::surface::{Anchor, Prepare, RowList, Surface, SurfaceHit, SurfaceLayout};
 use crate::ui::Ui;
 
@@ -117,6 +117,8 @@ pub struct ViewResponse {
     pub hover: Option<SurfaceHit>,
     /// The primary click since the last frame, if any.
     pub click: Option<Click>,
+    /// The arrival order and plain text of a selected-text copy request.
+    pub selection_copy: Option<(usize, String)>,
 }
 
 /// A surface in a reserved node. See the module documentation.
@@ -135,6 +137,7 @@ pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
     last: Option<SurfaceLayout>,
     /// Names a row for the layout dump.
     describe: Option<fn(&L::Row) -> String>,
+    selection: Option<TextSelection<L::Row>>,
 }
 
 /// The inline budget for a frame: at most `max`, and at most what is left
@@ -159,6 +162,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             cancelled: false,
             last: None,
             describe: None,
+            selection: None,
         }
     }
 
@@ -191,6 +195,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         self.highlight = paint;
     }
 
+    /// Enables read-only drag selection. The callback appends the separator
+    /// after the previous selectable row, if any, and this row's byte range.
+    /// It reports whether this row participates in copying.
+    pub fn enable_selection(&mut self, paint: Paint, copy_row: CopyRow<L::Row>) {
+        self.selection = Some(TextSelection::new(paint, copy_row));
+    }
+
     /// Sets how a row is named in the layout dump (its kind and the first
     /// words of its text). Only called while tracing is on.
     pub fn set_describe(&mut self, describe: fn(&L::Row) -> String) {
@@ -220,7 +231,34 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         let response = ui.reserve_with(self.id, Role::List, width, height, crate::NO_RING);
         let view_height = response.rect().map_or(0.0, |r| r.h);
         let mut click_at = None;
+        let click_order = ui.last_click_order(self.full);
+        let mut selection_copy = None;
         for e in ui.events() {
+            if let Some(selection) = &mut self.selection {
+                match &e.event {
+                    Event::Pointer(p) => {
+                        if selection.pointer(&self.surface, e, p, self.full)
+                            && click_order == Some(e.order)
+                        {
+                            continue;
+                        }
+                    }
+                    Event::Key(k)
+                        if e.target == Some(self.full)
+                            && !e.consumed()
+                            && k.state == KeyState::Down
+                            && k.modifiers.meta()
+                            && k.key.base_char() == Some('c')
+                            && selection.has_range() =>
+                    {
+                        if let Some(text) = selection.copy(&self.surface) {
+                            selection_copy = Some((e.order, text));
+                        }
+                        e.consume();
+                    }
+                    _ => {}
+                }
+            }
             if e.target != Some(self.full) {
                 continue;
             }
@@ -239,11 +277,16 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                         e.consume();
                     }
                 }
-                Event::Pointer(p) if p.kind == PointerKind::Up => {
+                Event::Pointer(p) if p.kind == PointerKind::Up && click_order == Some(e.order) => {
                     click_at = Some(Point::new(p.position.0, p.position.1));
                 }
                 _ => {}
             }
+        }
+        if let Some(selection) = &mut self.selection
+            && (selection.press_epoch != ui.press_epoch() || ui.pressed() != Some(self.full))
+        {
+            selection.tracking = false;
         }
         self.pointer = if response.hovered() {
             ui.input().pointer
@@ -258,6 +301,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             .is_some_and(|h| h & LINK != 0)
         {
             ui.set_cursor(Cursor::PointingHand);
+        } else if let Some(point) = self.pointer
+            && let Some(selection) = &self.selection
+            && self
+                .surface
+                .text_point(point, selection.clip, false)
+                .is_some()
+        {
+            ui.set_cursor(Cursor::IBeam);
         }
         let click = click_at
             .filter(|_| response.clicked())
@@ -270,6 +321,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             response,
             hover: self.hover.clone(),
             click,
+            selection_copy,
         }
     }
 
@@ -352,6 +404,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             return;
         };
         let clip = rect.intersect(cx.clip(self.full).unwrap_or_default());
+        if let Some(selection) = &mut self.selection {
+            selection.clip = clip;
+        }
         if clip.is_empty() {
             self.hover = None;
             self.last = Some(self.surface.collapse());
@@ -363,6 +418,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             cx.request_frame();
         }
         self.surface.paint_clipped(cx.frame(), clip);
+        if let Some(selection) = &mut self.selection {
+            selection.paint(&self.surface, cx.frame());
+        }
         if let Some(trace) = cx.trace() {
             trace.surfaces.push(crate::trace::report(
                 &self.surface,

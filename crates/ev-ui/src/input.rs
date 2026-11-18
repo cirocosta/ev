@@ -46,6 +46,7 @@ pub struct UiEvent {
     // only for pointer events: the primary press owner when routed, before Up
     // releases it. a later unpressed move must not inherit an earlier drag.
     pub(crate) pointer_press: Option<Id>,
+    pub(crate) pointer_dragging: bool,
     // apply cancellation between pointer events, not before their older history.
     pub(crate) pointer_epoch: u64,
     // an earlier key or text commit for a field that can have lost focus by frame time
@@ -72,6 +73,7 @@ impl UiEvent {
             order,
             target,
             pointer_press: None,
+            pointer_dragging: false,
             pointer_epoch: 0,
             forwarded: false,
             consumed: Cell::new(consumed),
