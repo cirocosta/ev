@@ -431,6 +431,7 @@ impl State {
                 cwd: change.cwd.clone(),
                 permissions: change.permissions.clone(),
                 status: change.status.clone(),
+                remote_launch: change.remote_launch,
                 owns: change.owns.clone(),
                 ..Default::default()
             }),
@@ -442,6 +443,9 @@ impl State {
                     .expect("validated delegation owner");
                 delegation.status.clone_from(&change.status);
                 delegation.text.clone_from(&change.text);
+                if change.remote_launch.is_some() {
+                    delegation.remote_launch = change.remote_launch;
+                }
                 if !change.machine.is_empty() {
                     delegation.machine.clone_from(&change.machine);
                 }

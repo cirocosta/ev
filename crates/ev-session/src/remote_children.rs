@@ -31,6 +31,9 @@ pub struct RemoteHandle {
 pub(crate) fn parent_client(session: &str) -> String {
     format!("ev-parent-{session}")
 }
+
+pub type PreparedLaunch<'a> = Box<dyn FnOnce(&AtomicBool) -> Result<RemoteHandle> + 'a>;
+
 pub trait RemoteChildren: Send + Sync {
     /// Account-trusted validated tree coordination; unavailable on older servers.
     fn coordinate(
@@ -51,6 +54,19 @@ pub trait RemoteChildren: Send + Sync {
         input: Input,
         cancel: &AtomicBool,
     ) -> Result<RemoteHandle>;
+    /// Resolves and validates a launch without creating a child or sending input.
+    fn prepare_launch(
+        &self,
+        machine: &str,
+        description: Value,
+        input: Input,
+        _cancel: &AtomicBool,
+    ) -> Result<PreparedLaunch<'_>> {
+        let machine = machine.to_owned();
+        Ok(Box::new(move |cancel| {
+            self.launch(&machine, description, input, cancel)
+        }))
+    }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value>;
     /// What the child's delegated task reported, whole, read from the
     /// child's journal: `None` until the task ends. An observation holds
@@ -450,6 +466,15 @@ impl RemoteChildren for RemotePool {
         input: Input,
         cancel: &AtomicBool,
     ) -> Result<RemoteHandle> {
+        self.prepare_launch(machine, description, input, cancel)?(cancel)
+    }
+    fn prepare_launch(
+        &self,
+        machine: &str,
+        description: Value,
+        input: Input,
+        cancel: &AtomicBool,
+    ) -> Result<PreparedLaunch<'_>> {
         check(cancel)?;
         let session = description["id"].as_str().unwrap_or_default().to_owned();
         let parent = description["parent"]["session"]
@@ -475,28 +500,31 @@ impl RemoteChildren for RemotePool {
             session,
         };
         let client = self.client(&handle, cancel)?;
-        {
-            let mut cache = lock(&self.observations);
-            let observation = cache
-                .entry((handle.machine.clone(), handle.session.clone()))
-                .or_default();
-            if observation
-                .expected_text
-                .as_ref()
-                .is_some_and(|text| text != &input.text)
+        Ok(Box::new(move |cancel| {
+            check(cancel)?;
             {
-                return Err(SessionError::conflict(
-                    "remote child task changed for the same identity",
-                ));
+                let mut cache = lock(&self.observations);
+                let observation = cache
+                    .entry((handle.machine.clone(), handle.session.clone()))
+                    .or_default();
+                if observation
+                    .expected_text
+                    .as_ref()
+                    .is_some_and(|text| text != &input.text)
+                {
+                    return Err(SessionError::conflict(
+                        "remote child task changed for the same identity",
+                    ));
+                }
+                observation.task.clone_from(&input.id);
+                observation.expected_text = Some(input.text.clone());
+                observation.parent = description["parent"].clone();
             }
-            observation.task.clone_from(&input.id);
-            observation.expected_text = Some(input.text.clone());
-            observation.parent = description["parent"].clone();
-        }
-        self.ensure_created(&client, &handle, &description, cancel)?;
-        self.ensure_submitted(&client, &handle, &input, cancel)?;
-        check(cancel)?;
-        Ok(handle)
+            self.ensure_created(&client, &handle, &description, cancel)?;
+            self.ensure_submitted(&client, &handle, &input, cancel)?;
+            check(cancel)?;
+            Ok(handle)
+        }))
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value> {
         let client = self.client(handle, cancel)?;

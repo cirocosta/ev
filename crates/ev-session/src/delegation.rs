@@ -13,6 +13,7 @@ use crate::{
     SessionError, Value, json, lock, text,
 };
 use ev_protocol::model::ToolCall;
+use ev_protocol::{RemoteLaunch, TURN_FAILED, TURN_INTERRUPTED};
 use sha2::{Digest as _, Sha256};
 use std::{borrow::Cow, fmt::Write as _, sync::Weak, thread, time::Instant};
 
@@ -200,6 +201,9 @@ impl Session {
                 if !owns.is_empty() {
                     intent["owns"] = json!(owns);
                 }
+                if !text(&intent, "machine").is_empty() {
+                    intent["remote_launch"] = json!(RemoteLaunch::Pending);
+                }
                 self.append(
                     &mut owner,
                     "delegation",
@@ -265,6 +269,19 @@ impl Session {
                     &delegation.status,
                     &delegation.text,
                 ));
+            }
+            if delegation.remote_launch == Some(RemoteLaunch::Pending) {
+                let message = "cancelled before remote admission";
+                self.append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    json!({"action":"update","child":child,"status":TURN_INTERRUPTED,"text":message}),
+                    AppendClass::Normal,
+                )?;
+                drop(owner);
+                self.start_turn();
+                return Ok(delegation_result(child, TURN_INTERRUPTED, message));
             }
             let machine = delegation.machine.clone();
             // recorded before the request is sent: a restart ends this call,
@@ -464,6 +481,7 @@ impl Session {
     }
     fn update_delegation(self: &Arc<Self>, id: &str, status: &str, body: &str) {
         let mut owner = lock(&self.inner);
+        let body = ev_tools::cap_at(body, REPORT_CAP);
         if owner.stopping
             || owner.state.closed
             || owner.broken.is_some()
@@ -472,11 +490,22 @@ impl Session {
                 .view
                 .delegations
                 .iter()
-                .any(|d| d.child == id && d.terminal())
+                .any(|d| d.child == id && (d.terminal() || d.status == status && d.text == body))
         {
             return;
         }
-        if self.append(&mut owner,"delegation","delegation",json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,REPORT_CAP)}),AppendClass::Normal).is_err(){return;}
+        if self
+            .append(
+                &mut owner,
+                "delegation",
+                "delegation",
+                json!({"action":"update","child":id,"status":status,"text":body}),
+                AppendClass::Normal,
+            )
+            .is_err()
+        {
+            return;
+        }
         drop(owner);
         self.start_turn();
     }
@@ -668,6 +697,42 @@ pub(crate) fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
     }
 }
 impl Session {
+    /// The parent lock decides between a pending cancellation and any admission.
+    fn advance_remote_pending(
+        self: &Arc<Self>,
+        id: &str,
+        preparation: Option<&SessionError>,
+    ) -> Result<bool> {
+        let mut owner = lock(&self.inner);
+        let Some(delegation) = owner.state.view.delegations.iter().find(|d| d.child == id) else {
+            return Ok(false);
+        };
+        if owner.ending() || delegation.terminal() {
+            return Ok(false);
+        }
+        if delegation.remote_launch != Some(RemoteLaunch::Pending) {
+            return Ok(true);
+        }
+        let update = if let Some(error) = preparation {
+            let detail = ev_tools::cap_at(&error.to_string(), REPORT_CAP);
+            json!({"action":"update","child":id,"status":TURN_FAILED,"text":detail})
+        } else {
+            json!({"action":"update","child":id,"status":delegation.status,"text":delegation.text,"remote_launch":RemoteLaunch::Admitting})
+        };
+        self.append(
+            &mut owner,
+            "delegation",
+            "delegation",
+            update,
+            AppendClass::Normal,
+        )?;
+        if preparation.is_some() {
+            drop(owner);
+            self.start_turn();
+        }
+        Ok(preparation.is_none())
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one worker owns the complete remote launch and reconnect lifetime"
@@ -711,12 +776,40 @@ impl Session {
                 let Some(session) = weak.upgrade() else {
                     return;
                 };
-                {
+                let pending = {
                     let owner = lock(&session.inner);
-                    if owner.ending() {
+                    let Some(delegation) =
+                        owner.state.view.delegations.iter().find(|d| d.child == id)
+                    else {
+                        return;
+                    };
+                    if owner.ending() || delegation.terminal() {
                         return;
                     }
-                }
+                    delegation.remote_launch == Some(RemoteLaunch::Pending)
+                };
+                let prepared = if pending {
+                    let launch = remote.prepare_launch(
+                        text(&intent, "machine"),
+                        description.clone(),
+                        input.clone(),
+                        cancel.flag(),
+                    );
+                    if cancel.is_set()
+                        || !matches!(
+                            session.advance_remote_pending(&id, launch.as_ref().err()),
+                            Ok(true)
+                        )
+                    {
+                        return;
+                    }
+                    let Ok(launch) = launch else {
+                        return;
+                    };
+                    Some(launch)
+                } else {
+                    None
+                };
                 let reservation = session.reserve_subagent_intent(
                     ev_protocol::peer::PeerAddress {
                         session: id.clone(),
@@ -774,12 +867,16 @@ impl Session {
                         }
                     }
                 }
-                match remote.launch(
-                    text(&intent, "machine"),
-                    description.clone(),
-                    input.clone(),
-                    cancel.flag(),
-                ) {
+                let launched = match prepared {
+                    Some(launch) => launch(cancel.flag()),
+                    None => remote.launch(
+                        text(&intent, "machine"),
+                        description.clone(),
+                        input.clone(),
+                        cancel.flag(),
+                    ),
+                };
+                match launched {
                     Ok(handle) => break handle,
                     Err(error) => {
                         attempts = attempts.saturating_add(1);
@@ -793,7 +890,7 @@ impl Session {
                         if let Some(session) = weak.upgrade() {
                             session.update_delegation(
                                 &id,
-                                if fatal { "error" } else { "unreachable" },
+                                if fatal { TURN_FAILED } else { "unreachable" },
                                 &error.to_string(),
                             );
                         }
