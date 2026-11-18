@@ -131,6 +131,40 @@ fn a_character_find_accepts_read_only_and_unicode_arguments() {
 }
 
 #[test]
+fn percent_matches_the_next_delimiter_and_balances_nested_pairs() {
+    let mut d = doc("call(\n  list[(one)]\n) tail");
+    d.vim_keys("%");
+    assert_eq!((d.line(), d.column()), (2, 0));
+    d.vim_keys("%");
+    assert_eq!((d.line(), d.column()), (0, 4));
+    d.vim_keys("v%y");
+    assert_eq!(d.take_copy().as_deref(), Some("(\n  list[(one)]\n)"));
+    let mut d = doc("x [ [ ] ] { { } }");
+    d.vim_keys("f[%");
+    assert_eq!(d.column(), 8);
+    d.vim_keys("f{%");
+    assert_eq!(d.column(), 16);
+    assert_eq!(run("no pair (\n  x", "d%"), "no pair (\n  x");
+}
+
+#[test]
+fn percent_uses_inclusive_operator_ranges_and_counts_jump_to_rows() {
+    assert_eq!(run("prefix (a[b]) tail", "f)d%"), "prefix  tail");
+    let text = "top\n  {\n  x\n  }  \nbottom";
+    assert_eq!(run(text, "4Gd%"), "top\nbottom");
+    assert_eq!(run(text, "2Gc%X<esc>"), "top\n  X  \nbottom");
+    let mut d = doc(text);
+    d.vim_keys("2Gy%");
+    assert_eq!(d.take_copy().as_deref(), Some("{\n  x\n  }"));
+    d.vim_keys("20%");
+    assert_eq!((d.line(), d.column()), (0, 0));
+    d.vim_keys("21%");
+    assert_eq!((d.line(), d.column()), (1, 2));
+    d.vim_keys("101d%");
+    assert_eq!(d.text(), text);
+}
+
+#[test]
 fn paragraph_motions_skip_empty_runs_and_keep_whitespace_rows_in_the_paragraph() {
     let mut d = doc("first\r\n \r\nsecond\r\n\r\n\r\nthird\r\n\r\nlasté\r\n");
     d.vim_keys("}");
