@@ -241,7 +241,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             if let Some(selection) = &mut self.selection {
                 match &e.event {
                     Event::Pointer(p) => {
-                        if selection.pointer(&self.surface, e, p, self.full)
+                        if selection.pointer(&mut self.surface, e, p, self.full)
                             && click_order == Some(e.order)
                         {
                             continue;
@@ -258,7 +258,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                         if let Some(text) = selection.copy(&self.surface) {
                             selection_copy = Some((e.order, text));
                         } else {
-                            selection.clear();
+                            selection.clear(&mut self.surface);
                         }
                         e.consume();
                     }
@@ -290,14 +290,16 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             }
         }
         if let Some(selection) = &mut self.selection
-            && (selection.press_epoch != ui.press_epoch() || ui.pressed() != Some(self.full))
+            && (selection.press_epoch != ui.press_epoch()
+                || ui.pressed() != Some(self.full)
+                || !selection.can_extend(&self.surface))
         {
             selection.tracking = false;
         }
         self.selection_pointer = response
             .drag()
             .filter(|drag| !drag.ended && self.selection.as_ref().is_some_and(|s| s.tracking))
-            .and(ui.input().pointer);
+            .map(|drag| drag.current);
         if self.selection_pointer.is_some() {
             self.surface.hold_tail();
         }
@@ -435,11 +437,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
         self.surface.paint_clipped(cx.frame(), clip);
         if let Some(selection) = &mut self.selection {
-            if let Some((point, more)) = edge {
-                selection.update_edge(&self.surface, point);
-                if more {
-                    cx.request_frame();
-                }
+            if let Some(point) = edge
+                && selection.update_edge(&mut self.surface, point)
+            {
+                cx.request_frame();
             }
             selection.paint(&self.surface, cx.frame());
         }

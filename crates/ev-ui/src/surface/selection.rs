@@ -9,7 +9,7 @@ use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_host::{Button, Pointer, PointerKind, Time};
 
-use super::{Prepare, Row, RowList, Surface};
+use super::{Change, Prepare, Row, RowList, Surface};
 use crate::input::UiEvent;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -58,16 +58,21 @@ impl<L: RowList> TextSelection<L> {
         self.anchor.zip(self.focus).is_some_and(|(a, b)| a != b)
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub(crate) fn clear<P: Prepare<Row = L::Row>>(&mut self, surface: &mut Surface<L, P>) {
         self.focus = None;
         self.anchor = None;
         self.baseline = None;
+        surface.selection_rows = None;
+    }
+
+    pub(crate) fn can_extend<P: Prepare<Row = L::Row>>(&self, surface: &Surface<L, P>) -> bool {
+        self.baseline.is_none() || surface.selection_rows.is_some()
     }
 
     /// Returns whether a Shift-click belongs to the selection.
     pub(crate) fn pointer<P: Prepare<Row = L::Row>>(
         &mut self,
-        surface: &Surface<L, P>,
+        surface: &mut Surface<L, P>,
         event: &UiEvent,
         pointer: &Pointer,
         owner: crate::id::Id,
@@ -81,8 +86,10 @@ impl<L: RowList> TextSelection<L> {
         let point = Point::new(pointer.position.0, pointer.position.1);
         if pointer.kind == PointerKind::Down && primary && event.target == Some(owner) {
             self.focus = surface.text_point(point, self.clip, false);
-            self.extending =
-                pointer.modifiers.shift() && self.anchor.is_some() && self.focus.is_some();
+            self.extending = pointer.modifiers.shift()
+                && self.anchor.is_some()
+                && self.focus.is_some()
+                && self.can_extend(surface);
             if !self.extending {
                 self.anchor = self.focus;
             }
@@ -91,7 +98,11 @@ impl<L: RowList> TextSelection<L> {
             && event.pointer_dragging
             && (pointer.kind == PointerKind::Moved || pointer.kind == PointerKind::Up && primary)
         {
-            self.focus = surface.text_point(point, self.clip, true).or(self.focus);
+            if self.can_extend(surface) {
+                self.focus = surface.text_point(point, self.clip, true).or(self.focus);
+            } else {
+                self.tracking = false;
+            }
         }
         if before != (self.anchor, self.focus) {
             self.remember(surface);
@@ -108,23 +119,17 @@ impl<L: RowList> TextSelection<L> {
         surface: &mut Surface<L, P>,
         pointer: Option<Point>,
         now: Time,
-    ) -> Option<(Point, bool)> {
+    ) -> Option<Point> {
+        let last = std::mem::replace(&mut self.edge_at, self.tracking.then_some(now));
+        let elapsed = last.map_or(0.0, |at| now.since(at).as_secs_f32().min(0.032));
         let clip = self.clip;
-        let outside = pointer.filter(|p| {
+        let point = pointer.filter(|p| {
             !clip.is_empty()
                 && p.x >= clip.x
                 && p.x < clip.x + clip.w
                 && (p.y < clip.y || p.y > clip.y + clip.h)
-        });
-        let Some(point) = outside else {
-            self.edge_at = None;
-            return None;
-        };
+        })?;
         let distance = point.y - point.y.clamp(clip.y, clip.y + clip.h);
-        let elapsed = self
-            .edge_at
-            .replace(now)
-            .map_or(0.0, |at| now.since(at).as_secs_f32().min(0.05));
         // match text fields: accelerate with distance, cap fast drags
         let rate = (200.0 + 20.0 * distance.abs()).min(3000.0);
         let before = surface.resolve_scroll();
@@ -134,30 +139,33 @@ impl<L: RowList> TextSelection<L> {
             // the bottom edge is a reading position, so appends don't pull it
             surface.set_external_offset(after);
         }
-        let more = if distance < 0.0 {
-            after > 0.0
-        } else {
-            after < limit
-        };
-        Some((point, more))
+        Some(point)
     }
 
     pub(crate) fn update_edge<P: Prepare<Row = L::Row>>(
         &mut self,
-        surface: &Surface<L, P>,
+        surface: &mut Surface<L, P>,
         point: Point,
-    ) {
+    ) -> bool {
         let focus = surface.text_point(point, self.clip, true).or(self.focus);
         if self.focus != focus {
             self.focus = focus;
             self.remember(surface);
         }
+        // layout may have changed the scroll limit by measuring new rows
+        let scroll = surface.resolve_scroll();
+        if point.y < self.clip.y {
+            scroll > 0.01
+        } else {
+            scroll < surface.max_scroll() - 0.01
+        }
     }
 
-    fn remember<P: Prepare<Row = L::Row>>(&mut self, surface: &Surface<L, P>) {
+    fn remember<P: Prepare<Row = L::Row>>(&mut self, surface: &mut Surface<L, P>) {
         self.baseline = self.range(surface).and_then(|((first, _), (last, _))| {
             Some((surface.rows.as_ref()?.clone(), first..=last))
         });
+        surface.selection_rows = self.baseline.as_ref().map(|(_, rows)| rows.clone());
     }
 
     fn range<P: Prepare<Row = L::Row>>(
@@ -261,6 +269,28 @@ impl<L: RowList> TextSelection<L> {
 }
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
+    /// Keeps the live range in the new snapshot's coordinates. An edit
+    /// within it prevents extension from rebasing the copy baseline.
+    pub(super) fn reconcile_selection(&mut self, changes: &[Change]) {
+        let Some(range) = self.selection_rows.take() else {
+            return;
+        };
+        let (first, last) = range.into_inner();
+        let mut old = 0;
+        let mut new = 0;
+        for change in changes {
+            if change.old.end <= first {
+                old = change.old.end;
+                new = change.new.end;
+            } else if change.old.start <= last {
+                return;
+            } else {
+                break;
+            }
+        }
+        self.selection_rows = Some(first - old + new..=last - old + new);
+    }
+
     /// Walks only the presented rows. A press must touch a text line. A
     /// captured drag may extend through whitespace to its nearest text.
     pub(crate) fn text_point(&self, point: Point, clip: Rect, nearest: bool) -> Option<TextPoint> {

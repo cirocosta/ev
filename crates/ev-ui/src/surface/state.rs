@@ -147,6 +147,7 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     _life: Arc<Lifeline>,
     pub(super) exchange: Arc<Exchange<L::Row, P>>,
     pub(super) rows: Option<L>,
+    pub(super) selection_rows: Option<std::ops::RangeInclusive<usize>>,
     pub(super) index: HeightIndex<Entry>,
     pub(super) folded: FxHashSet<u64>,
     pub(super) anchor: Anchor,
@@ -215,6 +216,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             pool: Arc::clone(pool.shared()),
             _life: Arc::clone(pool.life()),
             rows: None,
+            selection_rows: None,
             index: HeightIndex::new(),
             folded: FxHashSet::default(),
             anchor: Anchor::Tail,
@@ -368,6 +370,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// a changed row whose id survives keeps showing its previous chunk
     /// until the new revision is prepared.
     pub fn set_rows(&mut self, rows: L, changes: &[Change]) {
+        self.reconcile_selection(changes);
         self.external.index_changed();
         let before = match self.anchor {
             Anchor::Row { id, .. } => self.index.find(id).map(|i| (id, i)),

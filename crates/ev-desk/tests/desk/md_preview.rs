@@ -88,6 +88,27 @@ fn type_in_editor(rig: &mut Rig, text: &str) {
     doc.key(&esc, &cx);
 }
 
+fn replace_source(rig: &mut Rig, text: String) {
+    let doc = rig
+        .desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .document_mut();
+    let len = doc.buffer().len();
+    doc.text_event_in(
+        &TextEvent::CommitReplacing {
+            text,
+            range: (0, len),
+        },
+        Some(0..len),
+        &ev_edit::doc::Cx::default(),
+    );
+    rig.nudge();
+    shown(rig);
+}
+
 #[test]
 fn drag_selects_rendered_markdown_in_split_mode() {
     let (mut rig, _) = with_file(
@@ -199,6 +220,52 @@ fn a_held_preview_drag_scrolls_and_copies_beyond_the_viewport() {
 }
 
 #[test]
+fn an_edge_drag_can_extend_over_an_append_but_rejects_an_interior_edit() {
+    let original = (0..40).fold(String::new(), |mut text, n| {
+        writeln!(text, "Paragraph {n:02}.\n").unwrap();
+        text
+    });
+    for edit in [false, true] {
+        let (mut rig, _) = with_file("README.md", &original);
+        toggle(&mut rig);
+        shown(&mut rig);
+        let (start, last_visible) = {
+            let preview = rig.desk().shown_preview().unwrap();
+            let mut rows = preview.view.surface().shown_rows();
+            let start = common::text_point(rows.next().unwrap(), 0);
+            (start, rows.last().unwrap().index)
+        };
+        let below = (start.x + 250.0, common::HEIGHT + 85.0);
+        rig.send(Event::Pointer(Pointer::new(
+            PointerKind::Down,
+            (start.x, start.y),
+        )));
+        rig.pump();
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, below)));
+        assert!(rig.script.frame(rig.window));
+        replace_source(
+            &mut rig,
+            if edit {
+                original.replace("Paragraph 01.", "Edited content.")
+            } else {
+                format!("{original}Appended text.\n")
+            },
+        );
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Up, below)));
+        rig.pump();
+        rig.script.host_mut().clipboard = Some("sentinel".into());
+        rig.cmd('c', code::C);
+        let copied = rig.script.host().clipboard.as_deref().unwrap();
+        if edit {
+            assert_eq!(copied, "sentinel");
+        } else {
+            assert!(copied.starts_with("Paragraph 00.\nParagraph 01."));
+            assert!(copied.lines().count() > last_visible + 1);
+        }
+    }
+}
+
+#[test]
 fn markdown_preview_copies_a_whole_code_block() {
     let code = format!("\tlet café = 1;  \n{}", "next line\n".repeat(43));
     let source = format!("```text\n{code}\n```\n\n```text\nsecond\n```\n");
@@ -237,24 +304,7 @@ fn selection_does_not_copy_a_replaced_interior_row() {
             "sentinel",
         ),
     ] {
-        let doc = rig
-            .desk()
-            .shown_file_tab_mut()
-            .unwrap()
-            .host
-            .editor_mut()
-            .document_mut();
-        let len = doc.buffer().len();
-        doc.text_event_in(
-            &TextEvent::CommitReplacing {
-                text,
-                range: (0, len),
-            },
-            Some(0..len),
-            &ev_edit::doc::Cx::default(),
-        );
-        rig.nudge();
-        shown(&mut rig);
+        replace_source(&mut rig, text);
         rig.script.host_mut().clipboard = Some("sentinel".to_owned());
         rig.cmd('c', code::C);
         assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
