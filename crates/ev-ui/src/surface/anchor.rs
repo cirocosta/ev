@@ -78,8 +78,17 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Holds the reader's position at the tail while they select text.
     pub(crate) fn hold_tail(&mut self) {
-        if self.anchor == Anchor::Tail {
-            self.set_external_offset(self.resolve_scroll());
+        if self.anchor == Anchor::Tail
+            && let Some(row) = self
+                .shown
+                .iter()
+                .find(|row| self.row_content_top(row.id).is_some())
+        {
+            // the list can have received an append since this presentation
+            self.scroll_to(Anchor::Row {
+                id: row.id,
+                offset: row.rect.y - self.shown_view.y,
+            });
         }
     }
 

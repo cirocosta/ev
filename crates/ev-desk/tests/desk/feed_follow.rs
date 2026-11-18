@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::{Rig, journal};
-use ev_host::code;
+use ev_host::{Event, Pointer, PointerKind, code};
 use ev_ui::surface::Anchor;
 
 fn drawn(rig: &mut Rig) {
@@ -167,4 +167,62 @@ fn jump_to_latest_starts_following_while_rows_arrive() {
     rig.pump();
     let feed = rig.desk().feed().expect("feed");
     assert!(!feed.end_below(), "the new end is in view");
+}
+
+#[test]
+fn a_drag_keeps_the_presented_tail_when_output_arrives_in_its_first_frame() {
+    let (mut rig, bus) = Rig::with_bus(&long_session());
+    drawn(&mut rig);
+    rig.desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface_mut()
+        .scroll_by(-3000.0);
+    rig.nudge();
+    rig.click_label("Jump to latest");
+    let (slot, scroll, start) = {
+        let feed = rig.desk().feed().unwrap();
+        assert!(feed.following());
+        let slot = feed.slot().clone();
+        let view = feed.view();
+        let scroll = view.layout().unwrap().scroll;
+        let row = view
+            .surface()
+            .shown_rows()
+            .filter(|row| {
+                row.chunk.is_some_and(|chunk| {
+                    chunk
+                        .texts()
+                        .iter()
+                        .any(|text| text.selection_start == Some(0))
+                })
+            })
+            .nth(1)
+            .unwrap();
+        (slot, scroll, common::text_point(row, 1))
+    };
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Down,
+        (start.x, start.y),
+    )));
+    rig.pump();
+
+    let seen = slot.load().seq;
+    bus.append(&common::more_turns(12, &[("next", "This is new output.")]));
+    common::memory_cache::wait(&slot, |snap| snap.seq > seen);
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (start.x + 40.0, start.y),
+    )));
+    rig.pump();
+
+    let feed = rig.desk().feed().unwrap();
+    assert!(
+        feed.snapshot().seq > seen,
+        "the drag frame adopted the new output"
+    );
+    assert!(!feed.following());
+    assert!(feed.end_below());
+    assert!((feed.view().layout().unwrap().scroll - scroll).abs() < 1.0);
 }
