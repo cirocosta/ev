@@ -105,6 +105,8 @@ pub struct FeedTab {
     /// Whether the journal is still replaying and has no first input title.
     glance_untitled: bool,
     glance_seen: u64,
+    /// The snapshot generation paired with the title and dot on screen.
+    glance_generation: u64,
     /// The title the tab bar shows, whole: the bar cuts it to its room.
     label: String,
     /// The text field, drafts and requests of the session.
@@ -234,6 +236,7 @@ impl FeedTab {
             glance_dot: 0,
             glance_untitled: false,
             glance_seen: 0,
+            glance_generation: 0,
             slot,
             snap,
             seen: generation,
@@ -916,12 +919,13 @@ impl FeedTab {
     }
 
     /// Takes the tab's title and dot independently of the rows on screen.
-    fn update_glance(&mut self, snap: &SessionSnap, generation: u64) {
-        // an older row build can finish after newer facts have been shown
-        if generation < self.glance_seen {
+    fn update_glance(&mut self, snap: &SessionSnap, slot_generation: u64) {
+        // the slot counter can lag the snapshot it was read with
+        self.glance_seen = self.glance_seen.max(slot_generation);
+        if snap.generation < self.glance_generation {
             return;
         }
-        self.glance_seen = generation;
+        self.glance_generation = snap.generation;
         self.glance_dot = snapshot_dot(snap);
         self.glance_untitled = snap.title.is_empty() && !settled(snap);
         if let Some(title) = snap.resolved_title() {

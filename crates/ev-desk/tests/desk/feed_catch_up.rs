@@ -167,6 +167,69 @@ fn the_reading_position_holds_when_a_tab_catches_up() {
 }
 
 #[test]
+fn an_older_row_build_keeps_newer_title_and_owner_facts() {
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    let (mut rig, bus, _, _) = moved_on_while_hidden();
+    let older = 1 + 5 * 120;
+    rig.settle("all of the old journal reached the slot", |desk| {
+        desk.feed().is_some_and(|f| f.slot().load().seq == older)
+    });
+    let feed = rig.desk().feed().expect("a tab");
+    let idle_dot = feed.dot();
+    let gate = feed.catch_gate();
+    gate.hold();
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    assert!(rig.desk().feed().expect("a tab").catching());
+
+    rig.desk().open_files_view();
+    rig.nudge();
+    let time = "2026-10-18T10:01:00Z";
+    let title = json!({
+        "seq": older + 1, "time": time, "type": "meta",
+        "meta": {"title": "New title", "client": "test"}
+    });
+    let running = json!({
+        "seq": older + 2, "time": time, "type": "turn.start",
+        "turn_start": {"id": "running"}
+    });
+    bus.append(&format!("{title}\n{running}"));
+    rig.settle("Files adopted newer owner facts", |desk| {
+        desk.feed().is_some_and(|f| f.facts().seq == older + 2)
+    });
+    let feed = rig.desk().feed().expect("a tab");
+    let running_dot = feed.dot();
+    assert_ne!(running_dot, idle_dot);
+    assert_eq!(feed.label(), "New title");
+
+    rig.desk().activate_tab(0);
+    rig.send(ev_host::Event::Visibility(true));
+    gate.release();
+    // sample the adoption frame, before a second frame can take new rows
+    let start = Instant::now();
+    loop {
+        rig.script.wake_pending();
+        rig.pool.run_pending(usize::MAX);
+        rig.script.frame(rig.window);
+        let feed = rig.desk().feed().expect("a tab");
+        if feed.snapshot().seq == older {
+            assert_eq!(feed.label(), "New title");
+            assert_eq!(feed.dot(), running_dot);
+            assert_eq!(feed.facts().seq, older + 2);
+            assert_eq!(feed.facts().display_title(), "New title");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "older rows never adopted"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
 fn a_fold_made_while_the_worker_builds_is_kept() {
     let (mut rig, _bus, id, _) = moved_on_while_hidden();
     // the build waits at the gate until the reader has folded
