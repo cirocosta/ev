@@ -4,7 +4,7 @@ Drawing on images before you send them, and dictation into any app. How
 to read the columns is in [Parity](parity.md). Paths are relative to
 `crates/`.
 
-`/draw` opens a blank arrow canvas in an established session. Attach
+`/draw` opens a blank canvas in an established session. Attach
 drawing adds a PNG to that session's composer after upload. On a
 transcript image, Annotate opens the same canvas and Attach copy puts a
 new PNG in the composer that opened the preview. The pencil on a ready
@@ -49,14 +49,14 @@ checks that the canvas stops requesting frames when movement stops.
 | Apply needs at least one mark; with none it closes like Cancel | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented as a disabled Attach drawing button | `undo_and_escape_keep_an_unapplied_drawing_out_of_the_composer` | Native blank and post-undo states | |
 | If the upload fails the canvas stays open with `Could not save the annotation: ...` and Apply can be clicked again | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented | `a_drawing_retries_upload_and_preserves_the_next_composer_draft` | Native server refusal followed by Retry | The arrow stays visible and Retry uses the same PNG |
 | The Select tool (`v`) selects, moves and resizes a mark by its corner handles | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
-| Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | In progress | Metal pixel checks cover a segment in both directions at 1x and 2x | Native forward and reverse arrow drags | The blank sheet has one red arrow tool and keeps up to 256 arrows |
+| Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Arrow, Line and Rectangle | `line_and_rectangle_use_the_same_geometry_in_preview_and_png` | Native light at 640x420 and dark shape replacement at 640x420 | The shared toolbar and bare keys select tools. Click and the next drag keep their order within one input frame. The sheet keeps up to 256 marks |
 | Freehand (`p`) draws a stroke by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Text (`t`) places a label where you click, then you type | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
 | Colors are red, blue, yellow, green, black; choosing a color or weight with a mark selected restyles it | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Stroke weights Thin (`1`), Medium (`2`), Thick (`3`) are 2, 4, 8 image pixels wide and give labels of 16, 32, 64 | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Enter or Esc finishes a label; Backspace removes a character; an empty label leaves no mark; letter keys are text while typing | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
 | A label is one line of at most 512 bytes; the Select tool moves and resizes it | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
-| Cmd-Z or Ctrl-Z undoes; Cmd-Shift-Z or Ctrl-Shift-Z redoes; 512 undo steps are kept | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Undo and Redo buttons and Mac shortcuts | `annotating_can_redo_until_a_new_arrow_is_drawn` | Native light at 640x420 | A new committed arrow clears redo. Up to 256 arrows are retained |
+| Cmd-Z or Ctrl-Z undoes; Cmd-Shift-Z or Ctrl-Shift-Z redoes; 512 undo steps are kept | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Undo and Redo buttons and Mac shortcuts | `annotating_can_redo_until_a_new_arrow_is_drawn` | Native light at 640x420 | A new committed mark clears redo. Up to 256 marks are retained |
 | Delete or Backspace removes the selected mark | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
 | The wheel or trackpad zooms around the pointer from 0.25x to 8x; Space and drag pans; `0` or `f` fits | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
 | Esc backs out one level: finishes a label, else abandons a stroke, else clears the selection, else closes the canvas | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | In progress | `a_batched_draw_and_escape_do_not_interrupt_the_turn`, `cancellation_wins_over_a_queued_upload_acknowledgment` | None | Escape cancels a live stroke first, then closes the sheet on a separate press |
