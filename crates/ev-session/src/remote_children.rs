@@ -630,8 +630,16 @@ impl RemoteChildren for RemotePool {
         }
         // only the task's turn, which an observation names while it runs:
         // a later turn in the child is not the task's to stop.
+        let task_ended =
+            |observation: &Value| observation["ended"].is_object() || observation["closed"] == true;
         let Some(turn) = snapshot["turn"].as_str() else {
-            return Ok(());
+            return if task_ended(&snapshot) {
+                Ok(())
+            } else {
+                Err(SessionError::unavailable(
+                    "the remote task has no confirmed turn or outcome yet",
+                ))
+            };
         };
         // naming the turn, the interrupt is refused if it ended meanwhile.
         match client
@@ -640,10 +648,10 @@ impl RemoteChildren for RemotePool {
         {
             Ok(()) => check(cancel),
             Err(error) if error.code == ErrorCode::Conflict => {
-                if self.observe(handle, cancel)?["turn"].as_str() == Some(turn) {
-                    Err(error)
-                } else {
+                if task_ended(&self.observe(handle, cancel)?) {
                     Ok(())
+                } else {
+                    Err(error)
                 }
             }
             Err(error) => Err(error),
@@ -1268,6 +1276,18 @@ mod tests {
         let (endpoint, server) = serve(vec![(200, stream(events)), accepted()]);
         pool(endpoint).stop(&handle, &cancel).unwrap();
         assert_eq!(commands(server), [interrupt]);
+    }
+
+    #[test]
+    fn a_stop_does_not_acknowledge_a_child_created_before_input_was_sent() {
+        let (handle, mut events) = running_child();
+        events.truncate(1);
+        let (endpoint, server) = serve(vec![(200, stream(events))]);
+        let error = pool(endpoint)
+            .stop(&handle, &AtomicBool::new(false))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     /// What follows the records of `completed_events`: another turn, which
