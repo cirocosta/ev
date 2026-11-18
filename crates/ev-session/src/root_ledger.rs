@@ -94,6 +94,21 @@ impl Session {
         if owner.closing || owner.stopping {
             return Err(SessionError::closed());
         }
+        // validation occurs before taking this lock. Stop may have ended a root-owned
+        // launch in between, before it acquired any right to change the budget.
+        if request.parent.machine.is_empty()
+            && request.parent.session == owner.state.view.session.id
+            && owner.state.view.delegations.iter().any(|child| {
+                child.child == request.child.session
+                    && child.call == request.call
+                    && child.remote_reservation_ready
+                    && child.terminal()
+            })
+        {
+            return Err(SessionError::conflict(
+                "remote delegation ended before dispatch",
+            ));
+        }
         let ledger = &owner.state.view.subagent_budget;
         let limit = request.max_active_subagents.unwrap_or(ledger.limit);
         let decision = if ledger.active() < limit as usize {

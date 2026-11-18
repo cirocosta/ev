@@ -155,6 +155,43 @@ fn retries_require_immutable_routes_call_and_budget_metadata() {
 }
 
 #[test]
+fn a_late_admission_cannot_change_the_budget_after_local_stop() {
+    let fixture = Fixture::new();
+    let session = &fixture.session;
+    let mut request = fixture.request("worker", Some(1));
+    request.child.machine = "far".into();
+    let child = &request.child.session;
+    record(
+        session,
+        "delegation",
+        "delegation",
+        json!({"action":"start","child":child,"call":"worker","machine":"far","task":"wait","permissions":"full-access","status":"starting","tree_budget":true,"max_active_subagents":1,"remote_launch":"pending"}),
+    );
+    record(
+        session,
+        "delegation",
+        "delegation",
+        json!({"action":"update","child":child,"status":"starting","remote_reservation_ready":true}),
+    );
+    session
+        .stop_child(
+            child,
+            true,
+            &crate::AtomicBool::new(false),
+            &std::time::Instant::now,
+        )
+        .unwrap();
+
+    // resume an admission that validated the binding before Stop won the owner lock.
+    let before = session.subagent_budget_snapshot().unwrap();
+    assert_eq!(
+        session.admit_subagent(&request).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(session.subagent_budget_snapshot().unwrap(), before);
+}
+
+#[test]
 fn siblings_racing_for_the_last_slot_share_the_root_owner() {
     let fixture = Fixture::new();
     let barrier = Arc::new(Barrier::new(3));
