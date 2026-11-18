@@ -7,7 +7,7 @@ use crate::common;
 use common::{Rig, calm, journal_titled};
 use ev_desk::chrome::controls::{Kind, Look, State, look};
 use ev_desk::theme::{role, slots};
-use ev_draw::color::{Paint, PaletteIndex, Rgba};
+use ev_draw::color::{Paint, Rgba};
 use ev_draw::geom::Rect;
 use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 
@@ -85,18 +85,11 @@ fn pointer(rig: &mut Rig, kind: PointerKind, at: (f32, f32)) {
     rig.pump();
 }
 
-fn solid(slot: u8, alpha: u8) -> Paint {
-    Paint::Indexed {
-        index: PaletteIndex(slot),
-        alpha,
-    }
-}
-
 #[test]
 fn every_kind_takes_its_colors_from_the_roles() {
     let quiet = |state, slot| {
         Look {
-            fill: Some((slot, 255)),
+            fill: Some(slot),
             ink: role::TEXT,
         }
         .eq(&look(Kind::Secondary, state))
@@ -105,28 +98,16 @@ fn every_kind_takes_its_colors_from_the_roles() {
     assert!(quiet(State::Hover, role::FILL_2));
     assert!(quiet(State::Pressed, role::FILL_3));
     // ink for the primary, amber only for what answers a wait
-    assert_eq!(
-        look(Kind::Primary, State::Rest).fill,
-        Some((role::TEXT, 255))
-    );
+    assert_eq!(look(Kind::Primary, State::Rest).fill, Some(role::TEXT));
     assert_eq!(look(Kind::Primary, State::Rest).ink, role::BG);
-    assert_eq!(
-        look(Kind::Attention, State::Rest).fill,
-        Some((role::ACCENT, 255))
-    );
+    assert_eq!(look(Kind::Attention, State::Rest).fill, Some(role::ACCENT));
     assert_eq!(look(Kind::Attention, State::Rest).ink, role::ON_ACCENT);
     // the danger kind is a secondary with a danger label
-    assert_eq!(
-        look(Kind::Danger, State::Rest).fill,
-        Some((role::FILL_1, 255))
-    );
+    assert_eq!(look(Kind::Danger, State::Rest).fill, Some(role::FILL_1));
     assert_eq!(look(Kind::Danger, State::Rest).ink, role::DANGER);
     // ghost: nothing at rest, fill_1 on hover; link: blue text
     assert_eq!(look(Kind::Ghost, State::Rest).fill, None);
-    assert_eq!(
-        look(Kind::Ghost, State::Hover).fill,
-        Some((role::FILL_1, 255))
-    );
+    assert_eq!(look(Kind::Ghost, State::Hover).fill, Some(role::FILL_1));
     assert_eq!(look(Kind::Link, State::Rest).ink, role::BLUE);
     // disabled: fill_1 and the faint ink, whatever the kind
     for kind in [
@@ -138,7 +119,7 @@ fn every_kind_takes_its_colors_from_the_roles() {
         let l = look(kind, State::Disabled);
         assert_eq!(
             (l.fill, l.ink),
-            (Some((role::FILL_1, 255)), role::TEXT_3),
+            (Some(role::FILL_1), role::TEXT_3),
             "{kind:?}"
         );
     }
@@ -154,7 +135,7 @@ fn question_actions_use_the_shared_attention_button() {
         let at = node(&rig, label);
         assert_eq!(
             fill_at(&rig, at).map(|f| f.0),
-            Some(solid(role::ACCENT, 255))
+            Some(Paint::indexed(role::ACCENT))
         );
         assert!(near(at.h, 28.0), "{at:?}");
         if label == "Next question" {
@@ -169,7 +150,7 @@ fn a_primary_button_is_ink_and_28_tall_at_rest_hover_and_pressed() {
     let at = node(&rig, "New directory session");
     assert!(near(at.h, 28.0), "{at:?}");
     let (fill, radius) = fill_at(&rig, at).expect("the ink fill");
-    assert_eq!(fill, solid(role::TEXT, 255));
+    assert_eq!(fill, Paint::indexed(role::TEXT));
     assert!(near(radius, 6.0), "{radius}");
     let center = (at.x + at.w / 2.0, at.y + at.h / 2.0);
     rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, center)));
@@ -177,14 +158,14 @@ fn a_primary_button_is_ink_and_28_tall_at_rest_hover_and_pressed() {
     rig.pump();
     assert_eq!(
         fill_at(&rig, at).map(|f| f.0),
-        Some(solid(role::INK_HOVER, 255)),
+        Some(Paint::indexed(role::INK_HOVER)),
         "hover"
     );
     pointer(&mut rig, PointerKind::Down, center);
     rig.pump();
     assert_eq!(
         fill_at(&rig, at).map(|f| f.0),
-        Some(solid(role::INK_PRESSED, 255)),
+        Some(Paint::indexed(role::INK_PRESSED)),
         "pressed"
     );
 }
@@ -201,7 +182,7 @@ fn a_ghost_button_has_no_fill_until_the_pointer_is_over_it() {
     rig.pump();
     assert_eq!(
         fill_at(&rig, at).map(|f| f.0),
-        Some(solid(role::FILL_1, 255)),
+        Some(Paint::indexed(role::FILL_1)),
         "hover"
     );
 }

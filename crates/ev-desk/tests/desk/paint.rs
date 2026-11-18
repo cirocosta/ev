@@ -2462,15 +2462,8 @@ fn the_approval_cards_buttons_are_the_components_at_rest() {
     buttons.sort_by(|a, b| a.rect().x.total_cmp(&b.rect().x));
     assert_eq!(buttons.len(), 2, "Approve and Deny");
     for (quad, kind) in buttons.iter().zip([Kind::Attention, Kind::Secondary]) {
-        let (slot, alpha) = look(kind, State::Rest).fill.expect("a filled kind");
-        assert_eq!(
-            quad.fill_paint(),
-            Paint::Indexed {
-                index: ev_draw::color::PaletteIndex(slot),
-                alpha
-            },
-            "{kind:?} at rest"
-        );
+        let slot = look(kind, State::Rest).fill.expect("a filled kind");
+        assert_eq!(quad.fill_paint(), Paint::indexed(slot), "{kind:?} at rest");
         assert!((quad.corner_radius() - radius::CONTROL).abs() < 0.01);
     }
 }

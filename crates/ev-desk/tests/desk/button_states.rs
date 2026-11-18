@@ -1,7 +1,7 @@
 //! The states of a filled button read as states in both themes: pressed
 //! is further from rest than hover, and a label keeps 4.5:1 on every
 //! state. Colors are resolved from the palette and composited over the
-//! window, so the test holds for a fill made by alpha as well as by mix.
+//! window.
 
 use ev_desk::chrome::controls::{Kind, State, look};
 use ev_desk::theme::{palette, role};
@@ -44,11 +44,8 @@ fn shown(dark: bool, kind: Kind, state: State) -> (Rgba, Rgba) {
     let p = palette(dark);
     let at = |slot: u8| p.get(PaletteIndex(slot));
     let l = look(kind, state);
-    let (slot, alpha) = l.fill.expect("a filled kind");
-    let mut fill = at(slot);
-    fill.a = u8::try_from(u16::from(fill.a) * u16::from(alpha) / 255)
-        .expect("a product of two bytes over 255");
-    (over(fill, at(role::BG)), at(l.ink))
+    let fill = l.fill.expect("a filled kind");
+    (over(at(fill), at(role::BG)), at(l.ink))
 }
 
 #[test]
@@ -108,7 +105,7 @@ fn a_disabled_attention_button_keeps_no_amber() {
         role::ACCENT_PRESSED,
     ];
     let attention = look(Kind::Attention, State::Disabled);
-    let (slot, _) = attention.fill.expect("a quiet fill");
+    let slot = attention.fill.expect("a quiet fill");
     assert!(!amber.contains(&slot), "fill {slot}");
     assert!(!amber.contains(&attention.ink), "ink {}", attention.ink);
     // it is what a disabled secondary button is
