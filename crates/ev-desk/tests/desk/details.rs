@@ -261,7 +261,16 @@ fn a_batched_rename_never_submits_as_chat() {
                 Time::default(),
             ));
         }
-        rig.key(Key::Enter, modifier, code::RETURN);
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::Enter)
+                .with_modifiers(modifier)
+                .with_code(code::RETURN),
+        ));
+        rig.send(Event::Text(
+            TextEvent::Commit("resume draft".into()),
+            Time::default(),
+        ));
+        rig.pump();
         assert!(
             labelled(&rig, "Name this session"),
             "before: {before:?}, paste: {paste}, modifier: {modifier:?}"
@@ -274,7 +283,35 @@ fn a_batched_rename_never_submits_as_chat() {
                 .map(|input| input.text.as_str()),
             Some("Private title")
         );
+        rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+        assert_eq!(
+            rig.script
+                .window(rig.window)
+                .and_then(|window| window.text_input())
+                .map(|input| input.text.as_str()),
+            Some("resume draft")
+        );
+        assert_eq!(bus.sent(), [] as [Command; 0]);
     }
+
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    rig.send(Event::Text(
+        TextEvent::Commit("/rename Later title".into()),
+        Time::default(),
+    ));
+    rig.pump();
+    assert!(!labelled(&rig, "Name this session"));
+    assert_eq!(bus.sent(), [] as [Command; 0]);
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("/rename Later title")
+    );
 }
 
 #[test]

@@ -484,11 +484,12 @@ fn duplicate_model_names_keep_the_actual_provider_when_switching() {
 fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
     use ev_host::{Event, KeyEvent, KeyState, TextEvent, Time};
     use std::sync::Arc;
-    for (command, modifiers) in [
-        ("/model next", Modifiers::NONE),
-        ("/effort high", Modifiers::NONE),
-        ("/model next", Modifiers::META),
-        ("/effort high", Modifiers::META),
+    for (command, prefix, modifiers) in [
+        ("/model next", "", Modifiers::NONE),
+        ("/effort high", "", Modifiers::NONE),
+        ("/model next", "", Modifiers::META),
+        ("/effort high", "", Modifiers::META),
+        ("/effort h", "igh", Modifiers::NONE),
     ] {
         let (mut rig, bus) = Rig::with_bus(&calm());
         composer(&mut rig).models = Some(Arc::new(ev_live::Models {
@@ -497,6 +498,12 @@ fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
             providers: vec![],
         }));
         typed(&mut rig, command);
+        if !prefix.is_empty() {
+            rig.send(Event::Text(
+                TextEvent::Commit(prefix.into()),
+                Time::default(),
+            ));
+        }
         if modifiers.meta() {
             rig.send(Event::Key(
                 KeyEvent::new(KeyState::Down, Key::Meta)
@@ -518,8 +525,21 @@ fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
             TextEvent::Commit("first line".into()),
             Time::default(),
         ));
+        if !prefix.is_empty() {
+            for (key, code) in [(Key::Enter, code::RETURN), (Key::Tab, code::TAB)] {
+                rig.send(Event::Key(
+                    KeyEvent::new(KeyState::Down, key).with_code(code),
+                ));
+            }
+        }
         rig.pump();
         assert_eq!(text(&mut rig), "first line", "{command}");
+        let (_, model, effort) = composer(&mut rig).picked();
+        if command.starts_with("/model") {
+            assert_eq!(model, "next");
+        } else {
+            assert_eq!(effort, "high");
+        }
         rig.enter(true);
         rig.type_text("second line");
         assert_eq!(text(&mut rig), "first line\nsecond line");
