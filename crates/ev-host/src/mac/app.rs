@@ -51,7 +51,7 @@ pub(super) enum Queued {
 
 pub(super) enum Fallback {
     Timer,
-    Wheel,
+    Wheel(u64),
 }
 
 /// Where a system request to quit stands.
@@ -141,7 +141,7 @@ impl Core {
                     Queued::FallbackFrame(window, frame, fallback) => {
                         if host.windows.get(&window).is_some_and(|w| match fallback {
                             Fallback::Timer => w.shared().begin_fallback(),
-                            Fallback::Wheel => w.shared().begin_wheel_fallback(),
+                            Fallback::Wheel(ticket) => w.shared().begin_wheel_fallback(ticket),
                         }) {
                             Self::run_frame(&mut **handler, host, window, frame);
                         }
