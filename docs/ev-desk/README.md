@@ -450,6 +450,13 @@ lock is part of atlas time. For a resize transaction, the wait for scheduling
 is measured separately. Commit entry to reported display includes GPU
 execution and display scheduling.
 
+To measure a file completion during the same drag, set
+`EV_DESK_SELECTION_MAIL=hold` for the control or
+`EV_DESK_SELECTION_MAIL=deliver` for the pressure run. Both stage the same
+hidden text tab. The pressure run releases a synthetic 1 MB file through the
+usual Desk inbox halfway through input. The report verifies the version, byte
+count, and adoption during the drag, and shows costs for the adopting frame.
+
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
