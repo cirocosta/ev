@@ -17,7 +17,7 @@ use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Scale};
 use ev_draw::instance::Instance;
 use ev_draw::text::FontId;
-use ev_ui::{Id, PaintCx};
+use ev_ui::{Id, PaintCx, Sizing, Style, Ui};
 
 /// An icon of the chrome.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -207,6 +207,19 @@ pub struct Mark {
     pub size: f32,
     /// The palette slot of the ink.
     pub slot: u8,
+}
+
+/// An icon in a square of its own size, noted for the paint.
+pub(crate) fn declare(ui: &mut Ui, marks: &mut Vec<Mark>, id: Id, icon: Icon, size: f32, ink: u8) {
+    let at = ui.scoped(id);
+    marks.push(Mark {
+        id: at,
+        icon,
+        size,
+        slot: ink,
+    });
+    let style = Style::row().size(Sizing::Fixed(size), Sizing::Fixed(size));
+    ui.container(id, &style, |_| {});
 }
 
 /// The icons drawn inside floating layers. A float paints above the

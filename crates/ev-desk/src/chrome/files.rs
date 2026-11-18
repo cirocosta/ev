@@ -17,8 +17,8 @@ use ev_protocol::FileEntry;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::details::{Look, glyph, ink};
-use crate::icons::{Icon, Mark};
+use super::details::{Look, ink};
+use crate::icons::{self, Icon, Mark};
 use crate::theme::{height, icon, radius, slots, space};
 
 /// The rows the tab declares before it says the list is cut.
@@ -608,9 +608,9 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, cursor: bool
                 } else {
                     Icon::ChevronRight
                 };
-                glyph(ui, marks, Id::new("c"), chevron, icon::SMALL, slots::FAINT);
+                icons::declare(ui, marks, Id::new("c"), chevron, icon::SMALL, slots::FAINT);
                 ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                glyph(
+                icons::declare(
                     ui,
                     marks,
                     Id::new("i"),
@@ -621,7 +621,7 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, cursor: bool
             }
             Kind::File => {
                 ui.spacer(Sizing::Fixed(icon::SMALL + space::S4), Sizing::Fixed(1.0));
-                glyph(
+                icons::declare(
                     ui,
                     marks,
                     Id::new("i"),
@@ -632,7 +632,7 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, cursor: bool
             }
             Kind::Note | Kind::Retry => {
                 ui.spacer(Sizing::Fixed(icon::SMALL + space::S4), Sizing::Fixed(1.0));
-                glyph(
+                icons::declare(
                     ui,
                     marks,
                     Id::new("i"),
