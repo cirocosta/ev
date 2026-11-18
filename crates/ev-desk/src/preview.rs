@@ -171,7 +171,7 @@ impl Desk {
             &covering.fill(SCRIM),
             |ui| {
                 // the scrim: a click on it dismisses
-                let scrim = ui.clickable(
+                let scrim = ui.control(
                     Id::new("scrim"),
                     Role::Button,
                     "Close preview",
@@ -185,7 +185,7 @@ impl Desk {
                             .align(Align::Start, Align::Center);
                         // the panel absorbs its own clicks
                         let mut picture = None;
-                        let shown = ui.clickable(
+                        let shown = ui.control(
                             Id::new("panel"),
                             Role::Group,
                             "Preview",

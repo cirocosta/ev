@@ -38,11 +38,21 @@ pub enum Step {
 
 /// An image waiting for the worker.
 pub(crate) struct Job {
-    asked: Asked,
+    owner: Owner,
     task: Task,
     cancel: Arc<AtomicBool>,
     inbox: Arc<Inbox>,
     waker: Waker,
+}
+
+enum Owner {
+    Session(Asked),
+    Home(u64, u64),
+}
+
+pub(crate) fn home_owner() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// What the worker does for a job.
@@ -129,7 +139,11 @@ fn spawn_worker() -> Option<mpsc::Sender<Job>> {
                     Task::Prepare(source) => Step::Prepared(make(source)),
                     Task::Check(path) => Step::Checked(check(path)),
                 };
-                job.inbox.push(Mail::Attach(job.asked, step), &job.waker);
+                let mail = match job.owner {
+                    Owner::Session(asked) => Mail::Attach(asked, step),
+                    Owner::Home(owner, ticket) => Mail::HomeAttach(owner, ticket, step),
+                };
+                job.inbox.push(mail, &job.waker);
             }
         })
         .ok()?;
@@ -137,6 +151,89 @@ fn spawn_worker() -> Option<mpsc::Sender<Job>> {
 }
 
 impl Desk {
+    pub(crate) fn home_visible(&self) -> bool {
+        self.start
+            .as_ref()
+            .is_some_and(|s| s.kind == crate::start::Kind::Home)
+    }
+
+    pub(crate) fn home_work(&mut self, work: Work) {
+        let Work::Prepare {
+            ticket,
+            source,
+            cancel,
+        } = work
+        else {
+            return;
+        };
+        let owner = self.home_owner;
+        let job = Job {
+            owner: Owner::Home(owner, ticket),
+            task: Task::Prepare(source),
+            cancel,
+            inbox: Arc::clone(&self.inbox),
+            waker: self.cx.waker.clone(),
+        };
+        if !self.attach_send(job) {
+            self.home_attached(
+                owner,
+                ticket,
+                Step::Prepared(Err("Could not start the image worker".into())),
+            );
+        }
+        self.again = true;
+    }
+
+    pub(crate) fn home_files(&mut self, paths: &[PathBuf]) {
+        let (work, skipped) = self.home_images.drop_files(paths);
+        self.home_image_notice = skipped.then(|| NOT_IMAGES.to_owned());
+        for work in work {
+            self.home_work(work);
+        }
+    }
+
+    pub(crate) fn home_attached(&mut self, owner: u64, ticket: u64, step: Step) {
+        self.attach_consumed += 1;
+        if owner != self.home_owner {
+            let key = self
+                .tabs
+                .iter()
+                .find(|tab| {
+                    tab.data
+                        .composer
+                        .attach
+                        .chips()
+                        .iter()
+                        .any(|c| c.ticket() == ticket)
+                })
+                .map(|tab| tab.key.clone());
+            if let Some(key) = key {
+                self.attached(&Asked { key, ticket }, step);
+            }
+            return;
+        }
+        let Step::Prepared(answer) = step else {
+            return;
+        };
+        let reply = self.home_images.prepared(ticket, answer);
+        self.home_reply(reply);
+    }
+
+    pub(crate) fn home_reply(&mut self, reply: crate::chrome::attach::Reply) {
+        if let Some(say) = reply.say {
+            self.home_image_notice = Some(say);
+        }
+        if let Some((chip, icon)) = reply.icon {
+            let _ = self.pictures.store().insert_rgba(
+                icon_key(chip),
+                icon.width,
+                icon.height,
+                icon.rgba,
+            );
+        }
+        self.again = true;
+    }
+
     /// An image was pasted into the box of the active session.
     pub(crate) fn attach_paste_at(&mut self, tab_index: usize, image: ev_host::ClipboardImage) {
         let Some(tab) = self.tabs.get_mut(tab_index) else {
@@ -280,6 +377,9 @@ impl Desk {
 
     /// Takes the thumbnails of the chips that went out of the image store.
     pub(crate) fn forget_icons(&mut self) {
+        for chip in self.home_images.take_gone() {
+            self.pictures.store().remove(icon_key(chip));
+        }
         for tab in self.tabs.iter_mut() {
             for chip in tab.data.composer.attach.take_gone() {
                 self.pictures.store().remove(icon_key(chip));
@@ -294,7 +394,7 @@ impl Desk {
     }
 
     /// Starts the step a chip asks for.
-    fn attach_start(&mut self, key: &SessionKey, work: Work) {
+    pub(crate) fn attach_start(&mut self, key: &SessionKey, work: Work) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         match work {
             Work::Prepare {
@@ -303,10 +403,10 @@ impl Desk {
                 cancel,
             } => {
                 let job = Job {
-                    asked: Asked {
+                    owner: Owner::Session(Asked {
                         key: key.clone(),
                         ticket,
-                    },
+                    }),
                     task: Task::Prepare(source),
                     cancel,
                     inbox: Arc::clone(&inbox),
@@ -329,10 +429,10 @@ impl Desk {
                 cancel,
             } => {
                 let job = Job {
-                    asked: Asked {
+                    owner: Owner::Session(Asked {
                         key: key.clone(),
                         ticket,
-                    },
+                    }),
                     task: Task::Check(path),
                     cancel,
                     inbox: Arc::clone(&inbox),
@@ -452,6 +552,32 @@ impl Desk {
 }
 
 impl Desk {
+    pub(crate) fn paint_home_chips(&self, cx: &mut ev_ui::PaintCx) {
+        if !self.home_visible() {
+            return;
+        }
+        for thumb in &self.home_thumbs {
+            let Some(rect) = cx.rect(thumb.node) else {
+                continue;
+            };
+            let clip = rect.intersect(cx.clip(thumb.node).unwrap_or_default());
+            if clip.is_empty() {
+                continue;
+            }
+            let slot = cx.frame().slot(ev_draw::frame::Slot::new(
+                ev_draw::geom::Point::default(),
+                clip,
+                1.0,
+            ));
+            cx.frame().image(
+                ev_draw::image::ImageDraw::new(rect, icon_key(thumb.chip))
+                    .radius(crate::chrome::chips::THUMB_RADIUS)
+                    .opacity(if thumb.dim { 0.45 } else { 1.0 }),
+                slot,
+            );
+        }
+    }
+
     /// Draws the thumbnails of the active session's chips into the
     /// nodes the frame reserved, dimmed while a chip prepares or uploads.
     pub(crate) fn paint_chips_at(&mut self, cx: &mut ev_ui::PaintCx, tab_index: usize) {

@@ -697,6 +697,7 @@ impl Desk {
         self.scan_after = Time::default();
     }
 
+    #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
     pub(crate) fn handle_mail(&mut self, ui: &mut Ui) {
         while self.labels_mail_remaining > 0 {
             let Some(mail) = self.inbox.pop() else { break };
@@ -783,6 +784,7 @@ impl Desk {
                     self.document_answer(serial, ticket, answer);
                 }
                 Mail::Attach(asked, step) => self.attached(&asked, step),
+                Mail::HomeAttach(owner, ticket, step) => self.home_attached(owner, ticket, step),
                 Mail::Canvas(ticket, answer) => self.canvas_answer(ticket, answer),
                 Mail::Draft(serial, ticket, answer) => {
                     self.draft_answer(serial, ticket, answer);

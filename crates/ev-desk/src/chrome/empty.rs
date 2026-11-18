@@ -93,6 +93,7 @@ pub(crate) struct HomeFacts<'a> {
     pub locked: bool,
     /// Start can send.
     pub can_start: bool,
+    pub images: &'a super::attach::Attachments,
 }
 
 /// A session the server is asked for, as Home says it.
@@ -115,7 +116,7 @@ const LINE_IN_ROW: bool = true;
 /// What the reader did on Home.
 // independent things a frame's keys and clicks can say, not a state machine
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct HomeOut {
     /// A message was sent from the box.
     pub submitted: bool,
@@ -139,6 +140,8 @@ pub(crate) struct HomeOut {
     pub pick: picker::Out,
     /// Start (or Retry, in its place) was clicked.
     pub start: bool,
+    pub pasted: Option<ev_host::ClipboardImage>,
+    pub images: super::chips::Out,
 }
 
 /// The placeholder of Home's box.
@@ -176,6 +179,7 @@ pub(crate) fn home(
     message: &mut TextFieldState,
     focus: &mut bool,
     marks: &mut Vec<Mark>,
+    thumbs: &mut Vec<super::chips::Thumb>,
 ) -> HomeOut {
     let mut out = HomeOut::default();
     let t = ui.theme();
@@ -222,6 +226,7 @@ pub(crate) fn home(
                     false,
                 );
             });
+            out.images = super::chips::show(ui, facts.images, &[], thumbs, marks);
             message_box(ui, styles, facts, message, focus, marks, &mut out);
             if let Some(view) = &facts.picker {
                 let picked = mentions::picker(ui, styles, Id::new("message"), view);
@@ -511,8 +516,11 @@ fn message_box(
         // while the picker shows a row, Tab takes it instead of moving
         // focus; with none, Tab moves on (to a failed catalog's Retry)
         inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| !p.entries.is_empty());
+        ui.accept_pasted_image(full);
         let response = ui.text_field(Id::new("message-field"), message, PLACEHOLDER, &inner);
-        out.submitted = response.submitted && !message.text().trim().is_empty();
+        out.pasted = ui.take_pasted_image();
+        out.submitted =
+            response.submitted && (!message.text().trim().is_empty() || !facts.images.is_empty());
         // Escape that closed the picker does not close the page
         out.escaped = response.escaped && !out.keys.dismiss;
         out.changed = response.changed;

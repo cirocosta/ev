@@ -796,6 +796,16 @@ impl Desk {
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
+        if composer.initial_auto && composer.attach.ready().is_ok() {
+            composer.submit(
+                self.wiring.hub(),
+                &tab.key,
+                (composer::Send::Queue, snap.closed),
+            );
+            // a control confirmation or refusal must wait for the reader;
+            // the initial input identity remains until an actual dispatch
+            composer.initial_auto = false;
+        }
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
             out = show(ui, styles, composer, &view, marks);
@@ -823,6 +833,7 @@ impl Desk {
         self.paint_archives(cx);
         self.paint_marks(cx);
         tabs::paint_fades(cx, &self.strip_spans);
+        self.paint_home_chips(cx);
         if !self.covered() {
             for at in 0..self.panes.panes().len() {
                 let Some(resource) = self.panes.panes()[at].selected() else {

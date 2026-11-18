@@ -276,6 +276,8 @@ pub struct Composer {
     /// The input id of the last failed send, with what it carried (see
     /// [`fingerprint`]).
     retry: Option<(String, String)>,
+    pub(crate) initial: Option<String>,
+    pub(crate) initial_auto: bool,
     /// The images above the box.
     pub attach: Attachments,
     /// The revision of the chips the records last saw.
@@ -659,7 +661,11 @@ impl Composer {
         // knows whether it ever arrived; other text or other images are a
         // new message
         let print = fingerprint(&text, &attachments);
-        let input = match self.retry.take() {
+        let input = match self
+            .retry
+            .take()
+            .or_else(|| self.initial.take().map(|id| (id, print.clone())))
+        {
             Some((id, was)) if was == print => id,
             _ => ev_client::new_input_id(),
         };

@@ -477,24 +477,27 @@ fn the_chips_of_a_send_in_flight_cannot_be_removed_or_retried() {
 }
 
 #[test]
-fn files_dropped_on_a_page_that_covers_the_session_attach_nothing() {
-    let (mut rig, _bus) = Rig::with_bus(&calm_session());
+fn files_dropped_on_home_attach_locally_without_changing_the_covered_session() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
     let dir = tempfile::tempdir().expect("dir");
     let image = dir.path().join("shot.png");
     std::fs::write(&image, png(32, 32)).expect("image");
     rig.desk().open_home();
     rig.pump();
     assert_eq!(rig.desk().start_page(), Some("home"));
-    let before = rig.desk().attachments_consumed();
     rig.send(Event::FilesDropped {
         position: (600.0, 400.0),
         paths: vec![image],
     });
     rig.pump();
-    // nobody sees the session's box: nothing is added, and nothing is said
+    rig.settle("Home prepares the dropped image locally", |desk| {
+        desk.home_chips()
+            .first()
+            .is_some_and(|chip| chip.state == State::Local)
+    });
     assert_eq!(chips(&mut rig).len(), 0);
     assert_eq!(notice(&mut rig), None);
-    assert_eq!(rig.desk().attachments_consumed(), before);
+    assert_eq!(bus.uploads_entered(), 0);
 }
 
 #[test]
