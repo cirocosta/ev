@@ -305,7 +305,8 @@ to 4 KiB.
   the selected text. Double-click selects a word. Triple-click selects
   the displayed paragraph or logical code line, without its terminating
   newline. Drag after either click to extend by the same unit. These
-  gestures and **Copy code** also work in Markdown file previews.
+  gestures and **Copy code** also work in Markdown file previews. A
+  plain click opens a link. Drag across its text to select it.
 - Use **Copy transcript** and **Copy original result** on shell output,
   and **Copy original arguments** and **Copy original result** on calls
   to external tools.
