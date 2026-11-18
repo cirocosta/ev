@@ -389,6 +389,136 @@ fn find_takes_the_keys_and_text_queued_after_cmd_f() {
 }
 
 #[test]
+fn find_accepts_the_first_key_before_publishing_native_input() {
+    use ev_host::{Event, KeyEvent, KeyState};
+
+    let mut rig = Rig::new("a.txt", "beta\nbeta\n", 800.0, 400.0);
+    let time = rig.tick(1);
+    rig.script.send(
+        rig.window,
+        Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('f'))
+                .with_modifiers(Modifiers::META)
+                .with_time(time),
+        ),
+    );
+    assert!(rig.frame());
+    assert!(
+        rig.script
+            .window(rig.window)
+            .unwrap()
+            .text_input()
+            .is_none()
+    );
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('b'))
+            .with_text("b")
+            .with_time(time),
+    ));
+    assert_eq!(rig.editor().document().find().query(), "b");
+    assert!(!rig.editor().dirty());
+}
+
+fn queue_find(rig: &mut Rig, text: &str) {
+    use ev_host::{Event, KeyEvent, KeyState, TextEvent};
+
+    let time = rig.tick(1);
+    for event in [
+        Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('f'))
+                .with_modifiers(Modifiers::META)
+                .with_time(time),
+        ),
+        Event::Text(TextEvent::Commit(text.into()), time),
+    ] {
+        rig.script.send(rig.window, event);
+    }
+}
+
+fn find_then_return_to_editor(boundary: impl FnOnce(ev_host::Time) -> ev_host::Event) {
+    use ev_host::{Event, TextEvent};
+
+    let mut rig = Rig::new("a.txt", "one\nbeta\nbeta\n", 800.0, 400.0);
+    rig.press('i');
+    queue_find(&mut rig, "beta");
+    let time = rig.tick(1);
+    rig.script.send(rig.window, boundary(time));
+    rig.script
+        .send(rig.window, Event::Text(TextEvent::Commit("!".into()), time));
+    rig.settle();
+    assert_eq!(rig.editor().document().find().query(), "beta");
+    assert_eq!(rig.editor().text(), "!one\nbeta\nbeta\n");
+
+    let start = std::time::Instant::now();
+    while {
+        let doc = rig.editor().document();
+        doc.find().matches(doc.buffer().revision()).len() != 2
+    } {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        rig.nudge();
+    }
+    assert_eq!(rig.editor().document().cursor(), 1);
+    assert!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .is_some_and(|input| input.text.starts_with("!one\nbeta"))
+    );
+}
+
+#[test]
+fn queued_escape_returns_input_from_find_to_the_editor() {
+    use ev_host::{Event, KeyEvent, KeyState};
+    find_then_return_to_editor(|time| {
+        Event::Key(KeyEvent::new(KeyState::Down, Key::Escape).with_time(time))
+    });
+}
+
+#[test]
+fn queued_click_returns_input_from_find_to_the_editor() {
+    use ev_host::{Button, Event, Pointer, PointerKind};
+    find_then_return_to_editor(|time| {
+        Event::Pointer(Pointer {
+            kind: PointerKind::Down,
+            position: (FIRST_CELL_X, FIRST_ROW_MIDDLE),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time,
+        })
+    });
+}
+
+#[test]
+fn find_can_reopen_within_the_same_input_batch() {
+    use ev_host::{Event, KeyEvent, KeyState};
+
+    let text = "beta\n";
+    let mut rig = Rig::new("a.txt", text, 800.0, 400.0);
+    rig.press('i');
+    queue_find(&mut rig, "be");
+    let time = rig.tick(1);
+    rig.script.send(
+        rig.window,
+        Event::Key(KeyEvent::new(KeyState::Down, Key::Escape).with_time(time)),
+    );
+    queue_find(&mut rig, "ta");
+    rig.settle();
+    assert_eq!(rig.editor().text(), text);
+    assert_eq!(rig.editor().document().find().query(), "beta");
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .unwrap()
+            .text_input()
+            .unwrap()
+            .text,
+        "beta"
+    );
+}
+
+#[test]
 fn a_preview_shows_source_and_changes_nothing() {
     let mut rig = Rig::new("a.rs", "fn main() {}\nlet x = 1;\n", 800.0, 400.0);
     rig.editor_mut().set_read_only(true);

@@ -344,6 +344,10 @@ impl Document {
     /// Sets the query from the find bar's text field: the cursor jumps to
     /// the first match at or after where it is.
     pub fn set_find_query(&mut self, query: &str) {
+        self.set_find_query_from(query, Some(self.cursor));
+    }
+
+    pub(crate) fn set_find_query_from(&mut self, query: &str, from: Option<usize>) {
         if self.find.query == query {
             return;
         }
@@ -353,7 +357,7 @@ impl Document {
         self.find.visible = true;
         self.find.active = None;
         self.find.step_when_ready = None;
-        self.find.preview_from = Some(self.cursor);
+        self.find.preview_from = from;
         self.find_request();
     }
 

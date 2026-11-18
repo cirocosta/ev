@@ -23,10 +23,10 @@
 //!
 //! # Events
 //!
-//! Only `Event::Text` inserts text: a key the input method consumed never
-//! arrives as a `Key`, and a `Key` that does arrive is a command (see
-//! `keys`). A key the field handles is consumed, and removed from
-//! `Input::keys` of the frame; the rest goes on to the application. Enter
+//! Typing usually arrives as `Event::Text`. Before the field has published
+//! input method geometry, a key may carry text itself. A key the field
+//! handles is consumed and removed from `Input::keys`. The rest goes on
+//! to the application. Enter
 //! and Space do not click a focused field, and Tab moves focus unless the
 //! field wants tabs.
 //!
@@ -579,6 +579,7 @@ impl Ui<'_> {
         };
         for e in &events {
             let mine = e.target == Some(full);
+            let keyboard = mine && (focused || e.forwarded);
             let cx = Cx {
                 shaper: self.shaper,
                 style,
@@ -588,7 +589,7 @@ impl Ui<'_> {
                 clipboard: self.core.clipboard.text.as_deref(),
             };
             match &e.event {
-                Event::Key(k) if k.state == KeyState::Down && focused && mine => {
+                Event::Key(k) if k.state == KeyState::Down && keyboard => {
                     // Escape in a modal is the toolkit's too: both see it
                     let fresh = !e.consumed();
                     if (fresh || k.key == ev_host::Key::Escape)
@@ -619,7 +620,7 @@ impl Ui<'_> {
                         unpress(&mut self.core.input.keys, k);
                     }
                 }
-                Event::Text(t, _) if focused && mine && !e.consumed() => {
+                Event::Text(t, _) if keyboard && !e.consumed() => {
                     state.text_event(t, &cx);
                     e.consume();
                 }
