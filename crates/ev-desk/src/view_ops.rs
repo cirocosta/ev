@@ -49,13 +49,29 @@ impl Desk {
         owner: &SessionKey,
         body: Body,
     ) -> u64 {
+        let serial = self.add_view(owner, body);
+        self.register_view_in(origin, serial);
+        serial
+    }
+
+    fn push_companion_view(
+        &mut self,
+        origin: crate::panes::PaneId,
+        owner: &SessionKey,
+        body: Body,
+    ) -> u64 {
+        let serial = self.add_view(owner, body);
+        self.place_new_companion(origin, serial);
+        serial
+    }
+
+    fn add_view(&mut self, owner: &SessionKey, body: Body) -> u64 {
         let serial = self.views.next_serial();
         self.views.list.push(View {
             serial,
             owner: owner.clone(),
             body,
         });
-        self.register_view_in(origin, serial);
         serial
     }
 
@@ -67,12 +83,11 @@ impl Desk {
         };
         let root = self.session_root(&session);
         let serial = if let Some(serial) = self.views.find_files(&session.machine, &root) {
-            // opened again from here: placed after this conversation
             self.views.reparent(serial, &session);
             serial
         } else {
             let body = Body::Files(Box::new(FilesView::new(&session, &root)));
-            self.push_view(&session, body)
+            self.push_companion_view(self.panes.command(), &session, body)
         };
         self.show_view(serial);
     }
@@ -97,7 +112,7 @@ impl Desk {
         };
         let serial = match self.views.find_details(&session) {
             Some(serial) => serial,
-            None => self.push_view(&session, Body::Details),
+            None => self.push_companion_view(self.panes.command(), &session, Body::Details),
         };
         self.show_view(serial);
     }
@@ -446,6 +461,21 @@ impl Desk {
         owner: &SessionKey,
         choice: usize,
     ) {
+        self.open_view(origin, owner, choice, true);
+    }
+
+    /// The title editor returns to its origin without adding a pane.
+    pub(crate) fn open_rename_details(&mut self, origin: crate::panes::PaneId, owner: &SessionKey) {
+        self.open_view(origin, owner, 1, false);
+    }
+
+    fn open_view(
+        &mut self,
+        origin: crate::panes::PaneId,
+        owner: &SessionKey,
+        choice: usize,
+        beside: bool,
+    ) {
         if self.panes.pane(origin).is_none() || self.covered() {
             return;
         }
@@ -467,13 +497,23 @@ impl Desk {
                 let resource = self.ensure_tab(owner);
                 self.panes.insert_after(origin, resource, None);
             }
-            let body = match choice {
-                0 => Body::Files(Box::new(FilesView::new(owner, &root))),
-                1 => Body::Details,
-                2 => self.new_changes(owner),
-                _ => self.new_timeline(owner),
-            };
-            self.push_view_in(origin, owner, body)
+            match choice {
+                0 => self.push_companion_view(
+                    origin,
+                    owner,
+                    Body::Files(Box::new(FilesView::new(owner, &root))),
+                ),
+                1 if beside => self.push_companion_view(origin, owner, Body::Details),
+                1 => self.push_view_in(origin, owner, Body::Details),
+                _ => {
+                    let body = if choice == 2 {
+                        self.new_changes(owner)
+                    } else {
+                        self.new_timeline(owner)
+                    };
+                    self.push_view_in(origin, owner, body)
+                }
+            }
         };
         self.show_view(serial);
     }

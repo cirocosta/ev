@@ -186,12 +186,14 @@ conversation you used last.
 
 ## Tabs
 
-Every open conversation has a tab. Three other kinds of tab belong to a
-session and open in the focused column: a terminal
-([Terminal](terminal.md)), a file ([Documents](documents.md)), and the
-session's Changes ([Panels](panels.md#changes)). A session has at most
-one Changes tab, titled `Changes: TITLE`; opening Changes again focuses
-it. Closing the conversation's tab also closes its Changes tab.
+Every open conversation has a tab. New Files, Details, and
+[Terminal](terminal.md) tabs open in the column to the right of their
+conversation. The viewer creates that column when needed. Opening an
+existing tab focuses it in its current column.
+
+[File](documents.md) and [Changes](panels.md#changes) tabs open in the
+focused column. A session has at most one Changes tab, titled
+`Changes: TITLE`. Closing the conversation's tab also closes its Changes tab.
 
 | Action | Default key |
 | --- | --- |

@@ -104,6 +104,21 @@ impl Desk {
         self.claim_resource(resource);
     }
 
+    /// Places a new companion beside its conversation, or beside the origin
+    /// when the conversation has no tab.
+    pub(crate) fn place_new_companion(&mut self, origin: PaneId, serial: u64) {
+        let resource = Resource::View(serial);
+        let conversation = self
+            .resource_owner(resource)
+            .and_then(|owner| self.tabs.find(owner))
+            .and_then(|at| self.tabs.get(at))
+            .and_then(|tab| self.panes.placement(Resource::Session(tab.serial)))
+            .unwrap_or(origin);
+        if self.panes.beside(conversation, resource).is_some() {
+            self.claim_resource(resource);
+        }
+    }
+
     /// Registry removals have already passed their close guards.
     pub(crate) fn reconcile_panes(&mut self) {
         let removed: Vec<Resource> = self
