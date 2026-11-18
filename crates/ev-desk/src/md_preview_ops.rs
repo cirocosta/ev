@@ -131,9 +131,9 @@ pub(crate) fn page(
             styles,
             search,
             float,
-            area,
-            Id::new("md-preview-area"),
+            (Id::new("md-preview-area"), area.w),
             0.0,
+            "Find in preview",
         );
         if bar.changed {
             preview.search_changed();

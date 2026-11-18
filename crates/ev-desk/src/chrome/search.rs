@@ -1,6 +1,4 @@
-//! The find bar: "Search this chat" floats at the top right of the
-//! content column, over the feed, in the popup look; the composer stays
-//! where it is and keeps working.
+//! The find bar floats at the top right of the conversation or document.
 //!
 //! ```text
 //!                         8
@@ -18,7 +16,7 @@
 //! previous one, Esc closes the search (see `feed::search`).
 
 use ev_draw::color::Paint;
-use ev_draw::geom::{Point, Rect};
+use ev_draw::geom::Point;
 use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState};
 use ev_ui::{Align, Anchor, Direction, Edges, Id, Sizing, Style, TextFieldStyle, Ui};
@@ -121,19 +119,19 @@ pub fn editor_icons(editor: &ev_edit::editor::Editor, marks: &mut FloatMarks) {
 }
 
 /// Declares a clipped bar at the target's top right, shifted down by
-/// `down` to avoid an early match. `area` gives its full layout width. Icons go
-/// to `marks`, which paint in the float's layer.
+/// `down` to avoid an early match. Icons go to `marks`, which paint in
+/// the float's layer.
 pub fn bar(
     ui: &mut Ui,
     styles: &Styles,
     search: &mut Search,
     marks: &mut FloatMarks,
-    area: Rect,
-    target: Id,
+    (target, width): (Id, f32),
     down: f32,
+    placeholder: &str,
 ) -> Outcome {
     let popup = Popup::MENU;
-    let width = (area.w - 2.0 * MARGIN).clamp(1.0, WIDTH);
+    let width = (width - 2.0 * MARGIN).clamp(1.0, WIDTH);
     let panel = Style {
         direction: Direction::Row,
         ..popup.panel()
@@ -164,12 +162,7 @@ pub fn bar(
                 ui.focus(Id::new("field"));
             }
             let id = ui.scoped(Id::new("field"));
-            let typed = ui.text_field(
-                Id::new("field"),
-                &mut search.field,
-                "Search this chat",
-                &field,
-            );
+            let typed = ui.text_field(Id::new("field"), &mut search.field, placeholder, &field);
             out.changed = typed.changed;
             out.next = typed.submitted;
             out.close = typed.escaped;

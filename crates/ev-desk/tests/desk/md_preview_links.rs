@@ -89,6 +89,7 @@ fn cmd_f_searches_the_previews_rows_in_the_find_bar() {
     toggle(&mut rig);
     shown(&mut rig);
     rig.cmd('f', code::F);
+    assert!(rig.rect_of("Find in preview").is_some());
     assert!(
         rig.desk()
             .shown_preview_mut()

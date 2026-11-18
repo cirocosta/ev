@@ -570,7 +570,7 @@ fn modal_paint_float_covers_the_underlying_find_float() {
             .is_some_and(|s| !s.scanning() && !s.is_stale())
     });
     let search = rig
-        .rect_of("Search this chat")
+        .rect_of("Find in preview")
         .expect("Find remains declared");
     let point = body(&mut rig);
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
