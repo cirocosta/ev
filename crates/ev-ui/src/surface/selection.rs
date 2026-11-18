@@ -37,7 +37,7 @@ pub(crate) struct TextSelection<L: RowList> {
     baseline: Option<(L, std::ops::RangeInclusive<usize>)>,
     // keep evidence for conditional text when its selected row scrolls away
     presented: FxHashMap<u64, u32>,
-    presented_geometry: Option<(u32, u32)>,
+    presentation_invalid: bool,
     rects: Vec<Rect>,
 }
 
@@ -55,7 +55,7 @@ impl<L: RowList> TextSelection<L> {
             copy_row,
             baseline: None,
             presented: FxHashMap::default(),
-            presented_geometry: None,
+            presentation_invalid: false,
             rects: Vec::new(),
         }
     }
@@ -69,11 +69,12 @@ impl<L: RowList> TextSelection<L> {
         self.anchor = None;
         self.baseline = None;
         self.presented.clear();
+        self.presentation_invalid = false;
         surface.selection_rows = None;
     }
 
     pub(crate) fn can_extend<P: Prepare<Row = L::Row>>(&self, surface: &Surface<L, P>) -> bool {
-        self.baseline.is_none() || surface.selection_rows.is_some()
+        !self.presentation_invalid && (self.baseline.is_none() || surface.selection_rows.is_some())
     }
 
     /// Returns whether a Shift-click belongs to the selection.
@@ -99,6 +100,7 @@ impl<L: RowList> TextSelection<L> {
             if !self.extending || !self.can_extend(surface) {
                 self.anchor = self.focus;
                 self.presented.clear();
+                self.presentation_invalid = false;
             }
             self.tracking = self.focus.is_some();
         } else if self.tracking
@@ -200,14 +202,15 @@ impl<L: RowList> TextSelection<L> {
         surface: &Surface<L, P>,
         selected: std::ops::RangeInclusive<usize>,
     ) {
-        let geometry = surface.keys();
-        if self.presented_geometry.replace(geometry) != Some(geometry) {
-            self.presented.clear();
+        if self.presentation_invalid {
+            return;
         }
+        let geometry = surface.keys();
         for row in &surface.shown {
             let Some(held) = &row.held else { continue };
             let conditional = held.chunk.conditional_copy();
-            if !(conditional || self.presented.contains_key(&row.id))
+            let was_source = self.presented.get(&row.id) == Some(&held.rev);
+            if !(conditional || was_source)
                 || self.clip.intersect(row.rect).is_empty()
                 || (held.width, held.scale) != geometry
                 || held
@@ -230,7 +233,10 @@ impl<L: RowList> TextSelection<L> {
             if conditional {
                 self.presented.insert(row.id, held.rev);
             } else {
-                self.presented.remove(&row.id);
+                // reflow can keep unseen source, but a drawing that actually
+                // replaces selected source invalidates the whole range
+                self.presentation_invalid = true;
+                return;
             }
         }
     }
@@ -241,6 +247,9 @@ impl<L: RowList> TextSelection<L> {
     ) -> Option<String> {
         let ((first, start), (last, end)) = self.range(surface)?;
         self.note_presented(surface, first..=last);
+        if self.presentation_invalid {
+            return None;
+        }
         let rows = surface.rows.as_ref()?;
         let (original, range) = self.baseline.as_ref()?;
         if last - first != range.end() - range.start() {
@@ -289,6 +298,9 @@ impl<L: RowList> TextSelection<L> {
             return;
         }
         self.note_presented(surface, first..=last);
+        if self.presentation_invalid {
+            return;
+        }
         for row in surface.shown_rows() {
             let Some(chunk) = row.chunk else { continue };
             if row.index < first || row.index > last {
