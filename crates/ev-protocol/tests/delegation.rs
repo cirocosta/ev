@@ -355,25 +355,29 @@ fn a_compaction_request_leaves_paused_delegations_paused() {
 }
 
 #[test]
-fn a_stop_marker_folds_as_the_same_update_without_it() {
+fn a_stop_marker_survives_later_status_updates() {
     let (mut marked, child) = setup();
     let (mut plain, _) = setup();
     let update = json!({"action":"update","child":child,"status":"unreachable","text":"offline"});
     for t in [&mut marked, &mut plain] {
         apply(t, "delegation", update.clone());
     }
-    // a stop records it on an update that repeats the status and text; the
-    // session reads the marker from its journal, and every fold ignores it.
+    // a legacy Stop update repeats the status and text.
     let mut stop = update;
     stop["stop"] = json!(true);
     apply(&mut marked, "delegation", stop);
-    apply(
-        &mut plain,
-        "delegation",
-        json!({"action":"update","child":child,"status":"unreachable","text":"offline"}),
-    );
-    assert_eq!(marked.state.delegations, plain.state.delegations);
     assert_eq!(marked.state.delegations[0].status, "unreachable");
+    for t in [&mut marked, &mut plain] {
+        apply(
+            t,
+            "delegation",
+            json!({"action":"update","child":child,"status":"running"}),
+        );
+    }
+    let mut expected = plain.state.delegations;
+    assert!(!expected[0].stop_requested);
+    expected[0].stop_requested = true;
+    assert_eq!(marked.state.delegations, expected);
 }
 
 #[test]

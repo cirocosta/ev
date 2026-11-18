@@ -1761,6 +1761,8 @@ pub struct DelegationChange {
     pub permissions: String,
     pub status: String,
     pub text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stop: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_launch: Option<RemoteLaunch>,
     /// The items the child must answer, which its delivery checks the
@@ -1779,6 +1781,10 @@ pub enum RemoteLaunch {
 
 /// The ordered fold of one child launch and its result.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "budget, pause, delivery, and stop are independent journal facts"
+)]
 pub struct DelegationState {
     pub tree_budget: bool,
     pub max_active_subagents: Option<u32>,
@@ -1792,6 +1798,8 @@ pub struct DelegationState {
     pub text: String,
     pub paused: bool,
     pub delivered: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_requested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_launch: Option<RemoteLaunch>,
     /// The items the child must answer; see [`DelegationChange::owns`].
