@@ -94,7 +94,16 @@ fn the_close_button_of_the_shown_files_tab_closes_it_and_shows_its_owner() {
     rig.nudge();
     rig.pump();
     let before = rig.desk().tabs().len();
-    rig.click_label("Close Tab");
+    let close = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|node| node.label() == "Close Tab")
+        .map(|node| node.rect())
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the right pane's close button");
+    rig.click(close.x + close.w / 2.0, close.y + close.h / 2.0);
     rig.pump();
     assert_eq!(rig.desk().tabs().len(), before);
     assert_eq!(rig.desk().active_key(), Some(&owner));

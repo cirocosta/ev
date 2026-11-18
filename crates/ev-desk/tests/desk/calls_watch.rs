@@ -1,6 +1,6 @@
 //! The call index is kept by the data plane only while the Details tab
 //! lists a tool's calls: opening a tool watches it, and closing the tool,
-//! showing the conversation and closing the tab leave it.
+//! hiding Details or closing the tab leaves it.
 
 use crate::common;
 
@@ -128,15 +128,21 @@ fn the_index_is_watched_while_a_tool_is_open_in_the_visible_tab() {
 }
 
 #[test]
-fn showing_the_conversation_leaves_the_index() {
+fn the_index_stays_until_the_details_pane_shows_another_view() {
     let mut rig = rig();
     click(&mut rig, "Tools");
     click(&mut rig, &ev_live::row::tool_label("read_file"));
     rig.settle("watched", |desk| {
         desk.feed().is_some_and(|f| f.facts().summary.calls_watched)
     });
-    // Cmd-R on the Details view shows the conversation again
+    // the conversation takes focus while Details is still visible
     rig.desk().toggle_details();
+    rig.nudge();
+    assert!(rig.desk().conversation_shown());
+    barrier(&mut rig);
+    assert!(watched(&mut rig));
+
+    rig.desk().open_files_view();
     rig.nudge();
     rig.settle("the index is dropped", |desk| {
         desk.feed()

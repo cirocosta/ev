@@ -99,6 +99,15 @@ fn new_terminal_starts_another_shell_and_each_keeps_its_own_screen() {
     live(&mut rig);
     let second = rig.desk().terms().shown.expect("shown");
     assert_eq!((rig.desk().terms().len(), source.stats().starts), (2, 2));
+    let panes = rig.desk().panes();
+    assert_eq!(panes.panes().len(), 2);
+    let right = panes.panes()[1].id();
+    for serial in [first, second] {
+        assert_eq!(
+            panes.placement(ev_desk::panes::Resource::View(serial)),
+            Some(right)
+        );
+    }
     // both exist: what is typed goes to the one on screen only
     rig.type_text("echo from-second");
     rig.enter(false);
@@ -537,8 +546,13 @@ fn a_paste_is_sent_as_a_paste_and_a_composition_only_when_committed() {
 
 fn wheel(rig: &mut Rig, dy: f32) {
     let mut scroll = ev_host::Scroll::new((0.0, dy), ev_host::ScrollUnit::Lines);
-    // over the grid
-    scroll.position = (600.0, 400.0);
+    let grid = rig
+        .desk()
+        .terms()
+        .shown_tab()
+        .and_then(|tab| tab.view().rect())
+        .expect("the terminal grid");
+    scroll.position = (grid.x + grid.w / 2.0, grid.y + grid.h / 2.0);
     rig.send(ev_host::Event::Scroll(scroll));
     rig.pump();
 }
@@ -759,6 +773,10 @@ fn split_panes_move_and_merge_the_live_terminal_without_starting_a_shell() {
     open_terminal(&mut rig);
     live(&mut rig);
     let serial = rig.desk().terms().shown.unwrap();
+    // arrange one pane first so this test exercises the explicit move
+    rig.desk().run(Action::Pane(PaneAction::Merge));
+    rig.nudge();
+    live(&mut rig);
     rig.type_text("echo pane identity");
     rig.desk().run(Action::Pane(PaneAction::Beside));
     rig.nudge();
@@ -782,7 +800,6 @@ fn split_panes_move_and_merge_the_live_terminal_without_starting_a_shell() {
 
 #[test]
 fn pane_repairs_secondary_grid_click_keeps_the_composer_command_owner() {
-    use ev_desk::keys::{Action, PaneAction};
     use ev_host::{Button, Event, Pointer, PointerKind};
     let (mut rig, _source) = rig();
     let first = rig.desk().active_key().cloned().unwrap();
@@ -791,11 +808,10 @@ fn pane_repairs_secondary_grid_click_keeps_the_composer_command_owner() {
         .find(|key| *key != first)
         .unwrap();
     rig.desk().open_session(&second);
+    rig.nudge();
     open_terminal(&mut rig);
     live(&mut rig);
     let serial = rig.desk().terms().shown.unwrap();
-    rig.desk().run(Action::Pane(PaneAction::Beside));
-    rig.nudge();
     rig.desk().open_session(&first);
     rig.nudge();
     rig.type_text("still first");

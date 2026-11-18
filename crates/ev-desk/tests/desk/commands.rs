@@ -7,6 +7,7 @@ use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::keys::Keys;
+use ev_desk::panes::Resource;
 use ev_desk::shortcuts::{Chord, Keymap};
 use ev_desk::showcase;
 use ev_host::{Key, Modifiers, code};
@@ -48,17 +49,23 @@ fn a_key_runs_the_action_of_its_command() {
 fn toggle_details_shows_the_sessions_details_and_returns_to_the_conversation() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
+    let origin = rig.desk().panes().command();
+    let conversation = rig.desk().panes().pane(origin).unwrap().selected();
     rig.cmd('r', code::R);
-    let shown = rig.desk().views().shown.expect("Details is on screen");
+    let shown = rig.desk().views().shown.expect("Details has focus");
+    let panes = rig.desk().panes();
+    assert_eq!(panes.panes().len(), 2);
+    assert_eq!(panes.panes()[0].selected(), conversation);
+    assert_eq!(panes.panes()[1].selected(), Some(Resource::View(shown)));
+    assert_eq!(panes.command(), panes.panes()[1].id());
     assert!(matches!(
         rig.desk().views().get(shown).map(|v| &v.body),
         Some(ev_desk::views::Body::Details)
     ));
     rig.cmd('r', code::R);
-    assert!(
-        rig.desk().conversation_shown(),
-        "Details showing: it leaves"
-    );
+    let panes = rig.desk().panes();
+    assert_eq!(panes.command(), origin);
+    assert_eq!(panes.panes()[1].selected(), Some(Resource::View(shown)));
     rig.cmd('r', code::R);
     assert_eq!(rig.desk().views().shown, Some(shown), "the same view");
     assert_eq!(rig.desk().views().len(), 1);
@@ -68,17 +75,29 @@ fn toggle_details_shows_the_sessions_details_and_returns_to_the_conversation() {
 fn toggle_files_opens_the_files_view_and_returns_to_the_conversation_from_it() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
-    assert!(rig.desk().conversation_shown());
+    let origin = rig.desk().panes().command();
+    let conversation = rig.desk().panes().pane(origin).unwrap().selected();
     rig.cmd('e', code::E);
-    let files = rig.desk().views().shown.expect("Files is on screen");
+    let files = rig.desk().views().shown.expect("Files has focus");
     assert!(rig.desk().views().files_view(files).is_some());
-    assert!(!rig.desk().conversation_shown());
+    let panes = rig.desk().panes();
+    assert_eq!(panes.panes().len(), 2);
+    let right = panes.panes()[1].id();
+    assert_eq!(panes.panes()[0].selected(), conversation);
+    assert_eq!(panes.panes()[1].selected(), Some(Resource::View(files)));
+    assert_eq!(panes.command(), right);
     rig.cmd('e', code::E);
-    assert!(rig.desk().conversation_shown(), "Files showing: it leaves");
+    assert_eq!(rig.desk().panes().command(), origin);
     assert_eq!(rig.desk().views().len(), 1, "the view stays open");
     rig.cmd('e', code::E);
     assert_eq!(rig.desk().views().shown, Some(files), "the same view");
-    assert_eq!(rig.desk().views().len(), 1);
+
+    rig.cmd('r', code::R);
+    let details = rig.desk().views().shown.expect("Details has focus");
+    let panes = rig.desk().panes();
+    assert_eq!(panes.panes().len(), 2, "companions share the right pane");
+    assert_eq!(panes.placement(Resource::View(details)), Some(right));
+    assert_eq!(panes.placement(Resource::View(files)), Some(right));
 }
 
 #[test]

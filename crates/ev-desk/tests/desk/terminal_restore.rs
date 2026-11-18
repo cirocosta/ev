@@ -56,10 +56,13 @@ fn workbench(records: &Records) -> Value {
 }
 
 fn tabs_of(file: &Value) -> Vec<Value> {
-    file["content"]["state"]["workbench"]["columns"][0]["tabs"]
+    file["content"]["state"]["workbench"]["columns"]
         .as_array()
-        .expect("tabs")
-        .clone()
+        .expect("columns")
+        .iter()
+        .flat_map(|column| column["tabs"].as_array().expect("tabs"))
+        .cloned()
+        .collect()
 }
 
 fn screen_has(rig: &mut Rig, text: &str) -> bool {

@@ -55,7 +55,11 @@ fn wait(what: &str, mut check: impl FnMut() -> bool) {
 
 #[test]
 fn the_session_under_a_shown_terminal_is_not_watched_or_synced_and_catches_up_when_shown() {
+    use ev_desk::keys::{Action, PaneAction};
+
     let (mut rig, _source) = covered(false);
+    rig.desk().run(Action::Pane(PaneAction::Merge));
+    rig.nudge();
     // the covered feed is not watched, so its publishes wake nobody; the
     // window also keeps showing the snapshot it had when it was covered
     // (the sidebar's own traffic still wakes it, so wakes are not counted)

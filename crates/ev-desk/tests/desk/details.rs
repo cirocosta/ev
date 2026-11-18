@@ -317,10 +317,14 @@ fn a_batched_rename_never_submits_as_chat() {
 
 #[test]
 fn a_rename_reply_keeps_typing_queued_for_its_pane() {
+    use ev_desk::keys::{Action, PaneAction};
+
     let journal = session_with_title();
     let neighbor = ev_live::SessionKey::new("alpha", "neighbor");
     let (mut rig, bus) = Rig::with_children(&journal, "", &[("neighbor", &journal)]);
     rig.desk().open_details_view();
+    // keep the first session's Details and conversation in the left pane
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.nudge();
     let left = rig.desk().panes().command();
     rig.desk().open_session_beside(left, &neighbor);

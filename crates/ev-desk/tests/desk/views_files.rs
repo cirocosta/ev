@@ -173,7 +173,9 @@ fn a_hidden_files_view_asks_nothing_and_a_shown_one_lists_again() {
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
     bus.answer_dir(0, Ok(&["a.txt"]));
     rig.settle("the listing is shown", |desk| desk.listings_consumed() == 1);
-    // hidden: a turn that ends, frames that pass; no request is made
+    // switch tabs in the same pane so Files is no longer visible
+    use ev_desk::keys::{Action, PaneAction};
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.desk().activate_tab(0);
     rig.pump();
     rig.pump();

@@ -174,6 +174,7 @@ fn split_panes_move_and_merge_a_dirty_file_without_reloading_it() {
     let serial = rig.desk().file_tabs().shown.unwrap();
     let text = shown_text(&mut rig).unwrap();
     assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.desk().run(Action::Pane(PaneAction::Beside));
     rig.nudge();
     assert_eq!(rig.desk().panes().panes().len(), 2);

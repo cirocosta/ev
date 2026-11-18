@@ -308,11 +308,18 @@ fn a_command_for_the_controller_asks_first_when_another_client_has_control() {
 #[test]
 fn local_commands_run_and_clear_the_box() {
     let mut rig = Rig::with_journal(&calm());
-    // /files shows the Files view
+    let origin = rig.desk().panes().command();
+    // /files shows the Files view beside the conversation
     typed(&mut rig, "/files");
     rig.enter(false);
     let files = rig.desk().views().shown.expect("a view is on screen");
     assert!(rig.desk().views().files_view(files).is_some());
+    let panes = rig.desk().panes();
+    assert_eq!(panes.panes()[0].id(), origin);
+    assert_eq!(
+        panes.panes()[1].selected(),
+        Some(ev_desk::panes::Resource::View(files))
+    );
     rig.desk().activate_tab(0);
     rig.pump();
     // /search opens the search bar

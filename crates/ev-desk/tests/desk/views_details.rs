@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::{Rig, journal_titled};
+use ev_desk::keys::{Action, PaneAction};
 use ev_desk::views::Body;
 
 fn rig() -> Rig {
@@ -22,6 +23,7 @@ fn rect_of(rig: &Rig, label: &str) -> ev_draw::geom::Rect {
 fn the_sections_start_their_text_where_the_feeds_text_starts() {
     let mut rig = rig();
     rig.desk().show_details();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.nudge();
     // the window is 1200 wide with a sidebar of 272: the page is 928, and
     // the feed's text starts where its column says; a section's row has
@@ -80,6 +82,7 @@ fn a_hidden_details_view_declares_nothing() {
         geometry(&rig, "Instructions"),
         "shown: its sections are declared"
     );
+    rig.desk().run(Action::Pane(PaneAction::Merge));
     rig.desk().activate_tab(0);
     rig.nudge();
     rig.pump();

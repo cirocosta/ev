@@ -121,7 +121,16 @@ fn text_typed_while_a_reload_is_out_is_kept_and_the_files_text_is_offered() {
     click_label(&mut rig, "Reload from disk");
     rig.settle("the reload is sent", |_| bus.file_calls().len() == 3);
     // typed while it is out: the editor takes the keys back with a click
-    rig.click(500.0, 300.0);
+    let node = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .expect("the open file")
+        .host
+        .editor()
+        .node();
+    let rect = rig.script.handler().geometry().rect(node).expect("editor");
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
     press(&mut rig, 'i');
     rig.type_text("Y");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
