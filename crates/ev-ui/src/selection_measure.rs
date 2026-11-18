@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use ev_draw::render::RenderTiming;
 use ev_host::{FrameTime, Pointer, Time, WindowId};
 
 use crate::{Id, PhaseTimes, Presenter};
@@ -42,6 +43,7 @@ pub struct Draw {
     pub end: Time,
     pub serial: Option<u64>,
     pub skipped: bool,
+    pub render_timing: Option<RenderTiming>,
     pub highlight: Option<Highlight>,
     pub presented: Option<Time>,
 }
@@ -130,6 +132,7 @@ pub(crate) fn observing(window: WindowId, surface: Option<Id>) -> bool {
     })
 }
 
+#[allow(clippy::unnecessary_wraps)] // only macOS provides the measurement clock
 fn clock() -> Option<Time> {
     #[cfg(target_os = "macos")]
     return Some(ev_host::mac::measurement_now());
