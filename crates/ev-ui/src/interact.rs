@@ -63,6 +63,12 @@ struct DragState {
     payload: Option<u64>,
 }
 
+impl DragState {
+    fn started_at(&self, at: Point, threshold: f32) -> bool {
+        self.started || distance(self.start, at) > if self.immediate { 0.0 } else { threshold }
+    }
+}
+
 #[derive(PartialEq)]
 struct Snapshot {
     hover: Option<Id>,
@@ -210,7 +216,7 @@ impl Interaction {
                 input.pointer = Some(at);
                 if let (Some(_), Some(d)) = (self.pressed, &mut self.drag) {
                     d.current = at;
-                    d.started |= distance(d.start, at) > if d.immediate { 0.0 } else { threshold };
+                    d.started = d.started_at(at, threshold);
                 }
                 self.retarget(table, at);
             }
@@ -297,13 +303,23 @@ impl Interaction {
         }
     }
 
+    pub fn primary_click(&self, target: Option<Id>, at: Point, threshold: f32) -> Option<Id> {
+        self.pressed.filter(|id| {
+            target == Some(*id)
+                && !self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.started_at(at, threshold))
+        })
+    }
+
     fn release(&mut self, table: &Table, at: Point, threshold: f32) {
         let Some(pressed) = self.pressed.take() else {
             return;
         };
         let started = self.drag.as_mut().is_some_and(|d| {
             d.current = at;
-            d.started |= distance(d.start, at) > if d.immediate { 0.0 } else { threshold };
+            d.started = d.started_at(at, threshold);
             d.ended = true;
             d.started
         });
