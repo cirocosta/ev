@@ -136,11 +136,6 @@ fn paint_code(p: Option<Paint>) -> u64 {
     }
 }
 
-/// Whether a clip shows nothing.
-fn empty(r: Rect) -> bool {
-    !(r.w > 0.0 && r.h > 0.0)
-}
-
 fn decorated(table: &Table, i: usize) -> bool {
     let s = table.style(i);
     s.fill.is_some() || s.border.is_some() || s.shadow.is_some()
@@ -352,7 +347,7 @@ impl Painter {
             }
             // `Slot` reads an empty clip as no clip: skip what nothing shows
             self.slots[u] = SKIPPED;
-            if empty(unit.clip) {
+            if unit.clip.is_empty() {
                 continue;
             }
             let slot = frame.slot(Slot::new(unit.origin, unit.clip, 1.0));
@@ -478,7 +473,7 @@ impl Painter {
         let unit = t.decl[i].unit as usize;
         let o = t.units[unit].origin;
         let slot = self.slots[unit];
-        if slot == SKIPPED || empty(t.clip[i]) {
+        if slot == SKIPPED || t.clip[i].is_empty() {
             return None;
         }
         Some((
