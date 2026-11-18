@@ -1131,6 +1131,20 @@ impl crate::RemoteChildren for Machines {
             None => json!({"turn":"pending"}),
         })
     }
+    fn observe_stopped(
+        &self,
+        handle: &crate::RemoteHandle,
+        _parent: &Value,
+        _input: &Input,
+        finish_stop: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
+        let snapshot = self.observe(handle, cancel)?;
+        if finish_stop && snapshot["turn"].is_string() {
+            self.stop(handle, cancel)?;
+        }
+        Ok(snapshot)
+    }
     fn report(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<Option<String>> {
         self.manager(&handle.machine)?.task_report(&handle.session)
     }

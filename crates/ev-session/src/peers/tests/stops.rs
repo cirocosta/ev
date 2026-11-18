@@ -609,6 +609,168 @@ fn stop_after_admission_requires_evidence_even_when_the_child_exists() {
 }
 
 #[test]
+fn a_failed_remote_stop_record_still_interrupts_the_running_task() {
+    let remote = TwoServers::new();
+    let child = id_of(&remote.child);
+    wait(|| status_of(&remote.parent, &child) == "running");
+    lock(&remote.parent.inner).journal.fail_next_sync();
+    let result = remote
+        .parent
+        .stop_child(&child, false, &AtomicBool::new(false), &Instant::now)
+        .unwrap();
+    assert!(
+        result
+            .text
+            .contains("unable to record the stop for reconnect")
+    );
+    assert_eq!(remote.machines.5.load(Ordering::Acquire), 1);
+    wait(|| turn_ends(&remote.child) == ["interrupted"]);
+    remote.close();
+}
+
+#[test]
+fn an_offline_stop_only_observes_when_the_target_returns() {
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+
+    for (immediate, restart) in [(false, false), (true, false), (false, true), (true, true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let online = Arc::new(AtomicBool::new(!restart));
+        let connected = online.clone();
+        let remote = Arc::new(crate::RemotePool::new(
+            Arc::new(move |_| {
+                if !connected.load(Ordering::Acquire) {
+                    return Err(SessionError::unavailable("far is offline"));
+                }
+                Ok(ev_client::Client::from_url(&url, "fixture").unwrap())
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        ));
+        let attach = |config: &mut Config| {
+            config.machine = Some(Arc::new(|| "near".into()));
+            config.remote_children = Some(remote.clone());
+        };
+        let fixture = Fixture::with(attach);
+        let id = new_id();
+        let parent = fixture.session("root", &id, None);
+        let child = ev_protocol::child_id(&id, "worker");
+        {
+            let mut owner = lock(&parent.inner);
+            let mut intent = json!({"action":"start","child":child,"call":"worker","task":"wait","machine":"far","source_machine":"near","tree_budget":true,"permissions":"full-access","status":"starting"});
+            if !restart {
+                intent["remote_launch"] = json!("pending");
+            }
+            parent
+                .append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    intent,
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            if !restart {
+                parent
+                    .append(
+                        &mut owner,
+                        "delegation",
+                        "delegation",
+                        json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"}),
+                        AppendClass::Normal,
+                    )
+                    .unwrap();
+            }
+        }
+        let cancel = AtomicBool::new(false);
+        assert!(
+            parent
+                .reserve_subagent_intent(
+                    PeerAddress {
+                        session: child.clone(),
+                        machine: "far".into()
+                    },
+                    "worker",
+                    &cancel
+                )
+                .unwrap()
+                .unwrap()
+                .holds_slot()
+        );
+        let next_request = || {
+            let mut accepted = None;
+            wait(|| match listener.accept() {
+                Ok((stream, _)) => {
+                    accepted = Some(stream);
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+                Err(error) => panic!("accept: {error}"),
+            });
+            let mut stream = accepted.unwrap();
+            let (line, _) = crate::remote_children::tests::request(&mut stream);
+            (stream, line)
+        };
+        let reply = |mut stream: TcpStream, status: &str, body: &str| {
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let creating = if restart {
+            None
+        } else {
+            parent.resume_delegations();
+            let (stream, line) = next_request();
+            assert!(line.starts_with("POST /v1/sessions "), "{line}");
+            online.store(false, Ordering::Release);
+            Some(stream)
+        };
+        let error = parent
+            .stop_child(&child, immediate, &cancel, &Instant::now)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        if let Some(stream) = creating {
+            // this refusal must not replace the Stop already in the journal.
+            reply(
+                stream,
+                "409 Conflict",
+                r#"{"code":"conflict","error":"create refused"}"#,
+            );
+        }
+        let manager = if restart {
+            fixture.manager.shutdown().unwrap();
+            drop(parent);
+            let mut restarted = config(&fixture.root, fixture.router.clone());
+            attach(&mut restarted);
+            Manager::open(restarted).unwrap()
+        } else {
+            fixture.manager.clone()
+        };
+        online.store(true, Ordering::Release);
+        let parent = manager.get(&id).unwrap();
+        for _ in 0..2 {
+            let (stream, line) = next_request();
+            assert!(
+                line.starts_with(&format!("GET /v1/sessions/{child}/events?after=0 ")),
+                "Stop (now={immediate}, restart={restart}) used {line}"
+            );
+            reply(
+                stream,
+                "404 Not Found",
+                r#"{"code":"not_found","error":"child journal is absent"}"#,
+            );
+        }
+        assert!(!delegation_terminal(&parent, &child));
+        assert!(parent.subagent_budget_snapshot().unwrap().reservations[&child].holds_slot());
+        manager.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn a_lost_launch_reply_can_resume_from_admitting_without_relaunching_the_task() {
     let machines = Arc::new(Machines::default());
     machines.1.store(true, Ordering::Release);
@@ -822,9 +984,9 @@ fn a_parent_that_restarts_leaves_a_later_turn_of_its_child_alone() {
         wait(|| worker.requests().len() == asked + 1);
     });
     let (parent, child) = (&remote.parent, &remote.child);
-    // the follower tried its one interrupt before it saw the task done.
+    // the follower saw the task was done and left the later turn alone.
     wait(|| status_of(parent, &id) == "done");
-    assert_eq!(remote.machines.5.load(Ordering::Acquire), 1);
+    assert_eq!(remote.machines.5.load(Ordering::Acquire), 0);
     assert!(lock(&child.inner).state.turn.is_some());
     assert_eq!(turn_ends(child), ["done"]);
     release(&worker);
