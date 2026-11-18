@@ -796,13 +796,12 @@ impl Ui<'_> {
             .flatten()
     }
 
-    /// Compares activations of controls declared in different orders.
-    /// Larger indices are later in this frame's input.
+    /// The last activation's order for a full id, comparable to [`UiEvent::order`].
     pub fn last_click_order(&self, id: Id) -> Option<usize> {
         if self.core.input_suppressed {
             return None;
         }
-        self.core.inter.last_click_order(self.scoped(id))
+        self.core.inter.last_click_order(id)
     }
 
     /// The current press cancellation epoch. Widgets with private capture

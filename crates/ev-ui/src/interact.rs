@@ -110,7 +110,7 @@ pub(crate) struct Interaction {
     /// Where the last drag ended: the node, and the payload.
     dropped: Option<(Id, u64)>,
     last_click: Option<Id>,
-    edges: Vec<(Id, Edge)>,
+    edges: Vec<(Id, Edge, usize)>,
     /// Where pointer buttons went down since the last frame.
     downs: Vec<Point>,
     /// What the text fields of the frame being built ask the painter to
@@ -207,6 +207,7 @@ impl Interaction {
         input: &mut Input,
         p: &Pointer,
         threshold: f32,
+        order: usize,
     ) -> bool {
         let before = self.snapshot();
         let at = point(p.position);
@@ -244,18 +245,18 @@ impl Interaction {
             PointerKind::Up => {
                 input.pointer = Some(at);
                 match p.button {
-                    Some(Button::Left) | None => self.release(table, at, threshold),
+                    Some(Button::Left) | None => self.release(table, at, threshold, order),
                     Some(Button::Right) => {
                         let under = Self::target(table, at);
                         if let Some(id) = self.secondary.take().filter(|&s| Some(s) == under) {
-                            self.edges.push((id, Edge::Secondary));
+                            self.edges.push((id, Edge::Secondary, order));
                         }
                         self.retarget(table, at);
                     }
                     Some(Button::Other(2)) => {
                         let under = Self::target(table, at);
                         if let Some(id) = self.middle.take().filter(|&m| Some(m) == under) {
-                            self.edges.push((id, Edge::Middle));
+                            self.edges.push((id, Edge::Middle, order));
                         }
                         self.retarget(table, at);
                     }
@@ -313,7 +314,7 @@ impl Interaction {
         })
     }
 
-    fn release(&mut self, table: &Table, at: Point, threshold: f32) {
+    fn release(&mut self, table: &Table, at: Point, threshold: f32, order: usize) {
         let Some(pressed) = self.pressed.take() else {
             return;
         };
@@ -330,9 +331,9 @@ impl Interaction {
         } else {
             self.drag = None;
             if Self::target(table, at) == Some(pressed) {
-                self.edges.push((pressed, Edge::Click));
+                self.edges.push((pressed, Edge::Click, order));
                 if self.press_clicks >= 2 && self.last_click == Some(pressed) {
-                    self.edges.push((pressed, Edge::Double));
+                    self.edges.push((pressed, Edge::Double, order));
                 }
                 self.last_click = Some(pressed);
             }
@@ -393,7 +394,7 @@ impl Interaction {
     /// A key event: Tab moves focus, Enter and Space click the focused
     /// node, Escape dismisses a modal float, the rest is for the
     /// application.
-    pub fn key(&mut self, table: &Table, input: &mut Input, k: &KeyEvent) -> Routed {
+    pub fn key(&mut self, table: &Table, input: &mut Input, k: &KeyEvent, order: usize) -> Routed {
         let before = self.snapshot();
         input.modifiers = k.modifiers;
         let down = k.state == KeyState::Down;
@@ -436,7 +437,7 @@ impl Interaction {
                     }) =>
             {
                 if let (true, Some(id)) = (down && !k.repeat, focus) {
-                    self.edges.push((id, Edge::Click));
+                    self.edges.push((id, Edge::Click, order));
                     self.last_click = Some(id);
                 }
             }
@@ -615,14 +616,14 @@ impl Interaction {
         inside(self.hover)
             || inside(self.pressed)
             || inside(self.focus)
-            || self.edges.iter().any(|&(id, _)| inside(Some(id)))
+            || self.edges.iter().any(|&(id, _, _)| inside(Some(id)))
     }
 
     /// The order of the node's last activation within the frame.
     pub(crate) fn last_click_order(&self, id: Id) -> Option<usize> {
-        self.edges
-            .iter()
-            .rposition(|&(target, edge)| target == id && edge == Edge::Click)
+        self.edges.iter().rev().find_map(|&(target, edge, order)| {
+            (target == id && edge == Edge::Click).then_some(order)
+        })
     }
 
     /// The response for a node, from the state the events produced.
@@ -631,7 +632,7 @@ impl Interaction {
             let n = self
                 .edges
                 .iter()
-                .filter(|&&(i, k)| i == id && k == e)
+                .filter(|&&(i, k, _)| i == id && k == e)
                 .count();
             u32::try_from(n).unwrap_or(u32::MAX)
         };

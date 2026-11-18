@@ -185,8 +185,6 @@ pub struct FeedTab {
 pub struct Hovered {
     /// The message's first row.
     pub head: u64,
-    /// A row of the message, to find it again in a newer snapshot.
-    pub at: usize,
     /// Whose message it is.
     pub role: Role,
 }
@@ -712,11 +710,14 @@ impl FeedTab {
         changed
     }
 
-    /// Declares the code headers in the active feed and copies the block
-    /// associated with an activation from the same presented session.
-    pub(crate) fn copy_code_controls(&mut self, ui: &mut Ui, styles: &Styles) {
+    /// Declares code headers and returns the latest block copy request.
+    pub(crate) fn copy_code_controls(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+    ) -> Option<(usize, String)> {
         let feed = Id::new("feed");
-        let Some(area) = ui.rect(feed) else { return };
+        let area = ui.rect(feed)?;
         let surface = self.view.surface();
         let rows = self.list.rows();
         let mut copy_at: Option<(usize, usize)> = None;
@@ -753,7 +754,7 @@ impl FeedTab {
                 };
                 let control = Id::new("copy");
                 if controls::button(ui, styles, None, control, button)
-                    && let Some(order) = ui.last_click_order(control)
+                    && let Some(order) = ui.last_click_order(ui.scoped(control))
                     && copy_at.is_none_or(|(last, _)| order > last)
                     && surface.hit_is_current(&SurfaceHit {
                         index: header.index,
@@ -767,11 +768,8 @@ impl FeedTab {
                 }
             });
         }
-        if let Some((_, at)) = copy_at
-            && let Some(text) = copy::code_text(rows, at)
-        {
-            ui.clipboard_set(&text);
-        }
+        let (order, at) = copy_at?;
+        Some((order, copy::code_text(rows, at)?))
     }
 
     /// The scroll anchor, for the records: the recorded one while it
@@ -870,7 +868,7 @@ impl FeedTab {
         let found = over.and_then(|at| {
             let (range, role) = self.message(at)?;
             let head = self.list.rows().get(range.start)?.id.0;
-            Some(Hovered { head, at, role })
+            Some(Hovered { head, role })
         });
         if found.is_some() {
             self.hovered = found;
@@ -881,13 +879,15 @@ impl FeedTab {
         self.hovered.as_ref()
     }
 
+    /// The message whose controls were declared before updating hover.
+    pub(crate) fn hovered_message(&self) -> Option<u64> {
+        self.hovered.as_ref().map(|hovered| hovered.head)
+    }
+
     /// The window rectangle of the first row of the message `hovered`
     /// names, as far as it is laid out.
     pub fn head_rect(&self, hovered: &Hovered) -> Option<ev_draw::geom::Rect> {
-        let (range, _) = self.message(hovered.at)?;
-        self.view
-            .surface()
-            .row_rect(self.list.rows().get(range.start)?.id.0)
+        self.view.surface().row_rect(hovered.head)
     }
 
     /// What answering the approval that waits asks of the reader, one

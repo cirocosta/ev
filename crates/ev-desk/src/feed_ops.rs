@@ -451,8 +451,7 @@ impl Desk {
     }
 
     pub(crate) fn copy_shell_at(&mut self, tab_index: usize, index: usize) -> bool {
-        use std::sync::Arc;
-        let Some(tab) = self.tabs.get_mut(tab_index) else {
+        let Some(tab) = self.tabs.get(tab_index) else {
             return false;
         };
         let Some(row) = tab.data.row(index) else {
@@ -461,14 +460,17 @@ impl Desk {
         if !matches!(&*row.body, RowBody::Tool(line) if &*line.name == "shell") {
             return false;
         }
-        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        self.wiring
-            .hub()
-            .shell_transcript(&tab.key, ev_live::RowId(row.id.0), move |answer| {
-                let answer = answer.map(|t| t.transcript).map_err(|e| e.to_string());
-                inbox.push(crate::wiring::Mail::Copy(answer), &waker);
-            });
+        self.request_shell_copy(&tab.key, row.id);
         true
+    }
+
+    pub(crate) fn request_shell_copy(&self, key: &SessionKey, row: ev_live::RowId) {
+        use std::sync::Arc;
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring.hub().shell_transcript(key, row, move |answer| {
+            let answer = answer.map(|t| t.transcript).map_err(|e| e.to_string());
+            inbox.push(crate::wiring::Mail::Copy(answer), &waker);
+        });
     }
 
     /// Whether the Prompt page has its blocks.

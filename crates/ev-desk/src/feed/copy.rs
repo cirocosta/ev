@@ -2,7 +2,28 @@
 //! hovered row's text; selecting text across rows is a later task.
 
 use ev_live::row::model::BlockKind;
-use ev_live::{Row, RowBody, Tree};
+use ev_live::{Row, RowBody, RowId, SessionKey, Tree};
+
+pub(crate) enum FeedCopy {
+    Text(String),
+    Shell { key: SessionKey, row: RowId },
+}
+
+/// The latest clipboard request across the feeds in this frame.
+#[derive(Default)]
+pub(crate) struct FeedClipboard(Option<(usize, FeedCopy)>);
+
+impl FeedClipboard {
+    pub(crate) fn offer(&mut self, order: usize, copy: FeedCopy) {
+        if self.0.as_ref().is_none_or(|(latest, _)| order > *latest) {
+            self.0 = Some((order, copy));
+        }
+    }
+
+    pub(crate) fn latest(self) -> Option<FeedCopy> {
+        self.0.map(|(_, copy)| copy)
+    }
+}
 
 /// The reserved position of the live control in a prepared code chunk.
 pub(super) const CODE_HEADER: u64 = 1;
