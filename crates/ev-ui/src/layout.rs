@@ -349,12 +349,12 @@ fn shrink(t: &mut Table, i: usize, a: usize, excess: f32) -> f32 {
 /// flexbox resolves flexible lengths. Each round gives every unfrozen
 /// child its share and clamps it; when the clamps add space (positive
 /// violation) only the children that hit their minimum freeze, when they
-/// take space only those that hit their maximum, and when they cancel
-/// all freeze. The space of frozen children leaves the pool and the
-/// rest share what remains, until none is left unfrozen.
+/// take space only those that hit their maximum. The space of frozen
+/// children leaves the pool and the rest share what remains. When the
+/// violations cancel, the current sizes are final.
 fn grow(t: &mut Table, frozen: &mut [bool], i: usize, a: usize, mut space: f32, mut weight: f32) {
     loop {
-        let (mut violation, mut open) = (0.0f32, false);
+        let mut violation = 0.0f32;
         let mut kids = Kids::of(t, i);
         while let Some(c) = kids.advance(t) {
             let Sizing::Grow {
@@ -376,9 +376,10 @@ fn grow(t: &mut Table, frozen: &mut [bool], i: usize, a: usize, mut space: f32, 
             let v = clamp(share, min, max);
             t.size[c][a] = v;
             violation += v - share;
-            open = true;
         }
-        if !open {
+        let freeze_min = violation > EPS;
+        let freeze_max = violation < -EPS;
+        if !freeze_min && !freeze_max {
             return;
         }
         let (mut taken, mut gone) = (0.0f32, 0.0f32);
@@ -401,12 +402,10 @@ fn grow(t: &mut Table, frozen: &mut [bool], i: usize, a: usize, mut space: f32, 
             } else {
                 0.0
             };
-            let freeze = if violation > EPS {
+            let freeze = if freeze_min {
                 v > share && (v - min).abs() <= EPS
-            } else if violation < -EPS {
-                v < share && (v - max).abs() <= EPS
             } else {
-                true
+                v < share && (v - max).abs() <= EPS
             };
             if freeze {
                 frozen[c] = true;
