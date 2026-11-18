@@ -427,7 +427,7 @@ impl Buffer {
         if first.revision > since + 1 {
             return None;
         }
-        let skip = self.log.iter().take_while(|c| c.revision <= since).count();
+        let skip = self.log.partition_point(|c| c.revision <= since);
         Some(self.log.iter().skip(skip))
     }
 
@@ -1043,6 +1043,13 @@ mod tests {
             b.replace(0..0, &i.to_string());
         }
         assert!(b.changes_since(r0).is_none());
+        let latest = b.revision();
+        let before_log = latest - LOG as u64;
+        assert!(b.changes_since(before_log - 1).is_none());
+        let revisions = b.changes_since(before_log).unwrap().map(|c| c.revision);
+        assert!(revisions.eq(before_log + 1..=latest));
+        let last = b.changes_since(latest - 1).unwrap().map(|c| c.revision);
+        assert!(last.eq([latest]));
     }
 
     /// Small deterministic generator for the model test.
