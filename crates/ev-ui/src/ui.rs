@@ -437,6 +437,24 @@ impl Ui<'_> {
         self.core.close();
     }
 
+    /// A clipped floating control over scrollable content. Its buttons
+    /// take pointer and keyboard input, and the surface below takes the wheel.
+    pub fn floating_control(
+        &mut self,
+        id: Id,
+        anchor: Anchor,
+        clip_to: Id,
+        style: &Style,
+        children: impl FnOnce(&mut Ui),
+    ) {
+        let mut spec = Self::spec(id, Role::None, flag::PASS_WHEEL, style, "");
+        spec.anchor = Some(anchor);
+        spec.clip_to = Some(clip_to);
+        self.core.open(&spec);
+        children(self);
+        self.core.close();
+    }
+
     /// A button that draws its own states: a pointer target that Tab
     /// reaches, like [`Ui::clickable`], without the toolkit's hover and
     /// press overlay. Read [`Ui::hovered`] and [`Ui::pressed`] to choose
@@ -776,6 +794,15 @@ impl Ui<'_> {
         (!self.core.input_suppressed)
             .then_some(self.core.inter.pressed)
             .flatten()
+    }
+
+    /// Compares activations of controls declared in different orders.
+    /// Larger indices are later in this frame's input.
+    pub fn last_click_order(&self, id: Id) -> Option<usize> {
+        if self.core.input_suppressed {
+            return None;
+        }
+        self.core.inter.last_click_order(self.scoped(id))
     }
 
     /// The current press cancellation epoch. Widgets with private capture
