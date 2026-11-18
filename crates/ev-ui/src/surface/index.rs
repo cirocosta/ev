@@ -271,9 +271,9 @@ impl<T> HeightIndex<T> {
         self.top_of(&self.cursor(index))
     }
 
-    /// The visible row whose span contains `y`: the first row whose bottom
-    /// is below `y`, so rows of zero height never match. A `y` below zero
-    /// gives the first visible row, one past the end the last.
+    /// The visible row whose span contains `y`, skipping zero-height rows.
+    /// Negative and NaN offsets mean zero. At or beyond the end, returns
+    /// the last visible row, if any.
     pub fn row_at(&self, y: f64) -> Option<usize> {
         self.cursor_at(y).map(|cursor| cursor.index())
     }
@@ -284,13 +284,14 @@ impl<T> HeightIndex<T> {
         if root.vis == 0 {
             return None;
         }
+        let y = y.max(0.0);
         let (chunk, at) = if y >= root.sum {
             let leaf = self.tree.last_leaf(self.chunks.len() - 1, |n| n.vis > 0)?;
             let chunk = &self.chunks[leaf];
             let at = (0..chunk.core.len()).rev().find(|&k| chunk.visible(k))?;
             (leaf, at)
         } else {
-            let (leaf, mut rest) = self.tree.leaf_at_offset(y.max(0.0));
+            let (leaf, mut rest) = self.tree.leaf_at_offset(y);
             let chunk = &self.chunks[leaf];
             let mut last = None;
             for (k, r) in chunk.core.iter().enumerate() {
