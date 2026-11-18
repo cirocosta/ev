@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use ev_live::{Act, Hub, Notifications, NotificationsWatch, SessionKey, Slot};
+use ev_live::{Act, Hub, MachineSnap, Notifications, NotificationsWatch, SessionKey, Slot};
 use ev_ui::Id;
 use rustc_hash::FxHashMap;
 
@@ -186,10 +186,11 @@ impl Notices {
     /// Follows the notifications of each machine the directory lists, and
     /// stops following those it no longer lists.
     /// Returns the machines it started following.
-    pub fn follow(&mut self, hub: &Hub, machines: &[Arc<str>]) -> Vec<Arc<str>> {
-        self.watches.retain(|name, _| machines.contains(name));
+    pub fn follow(&mut self, hub: &Hub, machines: &[MachineSnap]) -> Vec<Arc<str>> {
+        self.watches
+            .retain(|name, _| machines.iter().any(|machine| &machine.name == name));
         let mut started = Vec::new();
-        for name in machines {
+        for name in machines.iter().map(|machine| &machine.name) {
             if !self.watches.contains_key(name) {
                 self.watches
                     .insert(Arc::clone(name), hub.watch_notifications(name));

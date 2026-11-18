@@ -1525,11 +1525,12 @@ impl Desk {
                 .is_some_and(|sent| crate::chrome::side::same_selection(sent, &next.filter));
             self.hub_rows.expand = self.hub_rows.expand.filter(|&at| generation <= at);
             self.texts.update(&next);
-            self.side_machines = machine_choices(&next);
-            let names: Vec<Arc<str>> = next.machines.iter().map(|m| Arc::clone(&m.name)).collect();
-            // a machine seen for the first time is asked for its projects
-            for machine in self.notices.follow(self.wiring.hub(), &names) {
-                self.wiring.hub().refresh_projects(&machine);
+            if !Arc::ptr_eq(&next.machines, &self.sidebar.snapshot().machines) {
+                self.side_machines = machine_choices(&next);
+                // a machine seen for the first time is asked for its projects
+                for machine in self.notices.follow(self.wiring.hub(), &next.machines) {
+                    self.wiring.hub().refresh_projects(&machine);
+                }
             }
             self.sidebar.apply(next, generation, self.wiring.hub());
         } else if generation != self.dir_taken
