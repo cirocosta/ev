@@ -3,7 +3,9 @@
 //! main queue, outside any handler callback, so events reach the handler
 //! synchronously and the log is complete when the call returns.
 
-use ev_host::{Command, Event, FrameKind, KeyState, PointerKind, TextEvent, Time, code};
+use ev_host::{
+    Command, Event, FrameKind, KeyState, PointerKind, ScrollPhase, TextEvent, Time, code,
+};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -11,7 +13,7 @@ use objc2_app_kit::{
     NSApplicationDelegate, NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
     NSTextInputClient, NSView, NSWindow, NSWindowButton,
 };
-use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit, CGScrollPhase};
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
 
@@ -444,9 +446,14 @@ pub fn pending_resize_then_hide(env: &Env) {
     env.view.setHidden(false);
 }
 
-fn wheel(env: &Env, pixels: i32, seconds: f64) {
-    let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, pixels, 0, 0)
+fn wheel(env: &Env, (x, y): (i32, i32), phase: CGScrollPhase, seconds: f64) {
+    let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, y, x, 0)
         .expect("a scroll wheel event");
+    CGEvent::set_integer_value_field(
+        Some(&event),
+        CGEventField::ScrollWheelEventScrollPhase,
+        i64::from(phase.0),
+    );
     CGEvent::set_timestamp(Some(&event), host_time(seconds).as_nanos());
     let event = NSEvent::eventWithCGEvent(&event).expect("a native scroll wheel event");
     env.view.scrollWheel(&event);
@@ -455,35 +462,43 @@ fn wheel(env: &Env, pixels: i32, seconds: f64) {
 pub fn overdue_wheel_burst(env: &Env) {
     let stamp = CACurrentMediaTime() - 1.0;
     let mark = log_len();
-    wheel(env, 3, stamp);
+    wheel(env, (0, 3), CGScrollPhase::Began, stamp);
     let first = frames_since(mark);
     check(
         first.len() == 1 && first[0].kind == FrameKind::Immediate,
         || format!("first wheel frame after idle: {first:?}"),
     );
     let continuation = log_len();
-    wheel(env, 7, stamp + 0.001);
-    wheel(env, 11, stamp + 0.002);
+    wheel(env, (5, -7), CGScrollPhase::Changed, stamp + 0.001);
+    wheel(env, (-9, 11), CGScrollPhase::Changed, stamp + 0.002);
+    wheel(env, (0, 0), CGScrollPhase::Ended, stamp + 0.003);
     check(frames_since(continuation).is_empty(), || {
         "overdue wheel continuation drew inside delivery".into()
     });
-    let deltas: Vec<_> = since(mark)
+    let scroll: Vec<_> = since(mark)
         .into_iter()
         .filter_map(|e| match e {
-            Event::Scroll(scroll) => Some(scroll.delta.1.abs()),
+            Event::Scroll(scroll) => Some((scroll.delta, scroll.phase)),
             _ => None,
         })
         .collect();
-    check(deltas == [3.0, 7.0, 11.0], || {
-        format!("wheel order: {deltas:?}")
-    });
+    check(
+        scroll
+            == [
+                ((0.0, 3.0), ScrollPhase::Began),
+                ((5.0, -7.0), ScrollPhase::Changed),
+                ((-9.0, 11.0), ScrollPhase::Changed),
+                ((0.0, 0.0), ScrollPhase::Ended),
+            ],
+        || format!("wheel order: {scroll:?}"),
+    );
 }
 
 pub fn pending_wheel_then_hide_during_live_resize(env: &Env) {
     let stamp = CACurrentMediaTime();
-    wheel(env, 3, stamp);
+    wheel(env, (0, 3), CGScrollPhase::Began, stamp);
     let mark = log_len();
-    wheel(env, 7, stamp - 1.0);
+    wheel(env, (0, 7), CGScrollPhase::Changed, stamp - 1.0);
     env.view.viewWillStartLiveResize();
     env.view.setHidden(true);
     check(frames_since(mark).is_empty(), || {

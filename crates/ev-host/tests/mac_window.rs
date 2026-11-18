@@ -114,6 +114,7 @@ mod window_test {
         OneFrame,
         Waking,
         Wheel,
+        WheelIdle,
         WheelHide,
         Probing,
     }
@@ -914,6 +915,14 @@ mod window_test {
                             .eq([FrameKind::Immediate, FrameKind::Clock]),
                         || format!("overdue wheel burst frames: {frames:?}"),
                     );
+                    self.phase = Phase::WheelIdle;
+                    self.log_mark = log_len();
+                    host.set_timer(host.now() + IDLE, 100);
+                }
+                Phase::WheelIdle => {
+                    check(frames_since(self.log_mark).is_empty(), || {
+                        "the display link kept drawing after the final wheel frame".into()
+                    });
                     self.phase = Phase::WheelHide;
                     Self::probe(host, probes::pending_wheel_then_hide_during_live_resize);
                 }
@@ -1003,7 +1012,7 @@ mod window_test {
                     let waker = host.waker();
                     thread::spawn(move || waker.wake());
                 }
-                100 if self.phase == Phase::Wheel => self.wake(host),
+                100 if matches!(self.phase, Phase::Wheel | Phase::WheelIdle) => self.wake(host),
                 100 => self.step(host),
                 99 => {
                     check(false, || format!("timed out in phase {}", self.phase as u8));
