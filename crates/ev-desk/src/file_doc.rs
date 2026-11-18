@@ -96,18 +96,25 @@ impl Adapter for FileAdapter {
     }
 }
 
-fn snapshot(file: &FileContent) -> Loaded {
-    Loaded {
-        text: file.content.clone(),
-        version: Some(file.version.clone()),
-        head: file.git_head.clone(),
+fn snapshot(file: Arc<FileContent>) -> Loaded {
+    match Arc::try_unwrap(file) {
+        Ok(file) => Loaded {
+            text: file.content,
+            version: Some(file.version),
+            head: file.git_head,
+        },
+        Err(file) => Loaded {
+            text: file.content.clone(),
+            version: Some(file.version.clone()),
+            head: file.git_head.clone(),
+        },
     }
 }
 
 /// What a read's answer means to the host.
 pub fn loaded(answer: Result<Arc<FileContent>, FileReadError>) -> Result<Loaded, LoadFailure> {
     match answer {
-        Ok(file) => Ok(snapshot(&file)),
+        Ok(file) => Ok(snapshot(file)),
         Err(FileReadError::Unsupported {
             kind: Unsupported::Other,
             message,
@@ -124,7 +131,7 @@ pub fn saved(answer: Result<Arc<FileContent>, SaveError>) -> Result<Option<Strin
     match answer {
         Ok(file) => Ok(Some(file.version.clone())),
         Err(SaveError::Conflict { server }) => Err(SaveFailure::Conflict {
-            now: server.as_deref().map(snapshot),
+            now: server.map(snapshot),
         }),
         Err(SaveError::NotController) => Err(SaveFailure::Control),
         Err(SaveError::Uncertain(message)) => Err(SaveFailure::Uncertain(message.to_string())),
@@ -156,7 +163,10 @@ mod tests {
 
     #[test]
     fn a_read_gives_the_text_the_version_and_the_baseline() {
-        let got = loaded(Ok(file("x", "v1"))).unwrap();
+        let file = file("x", "v1");
+        let text = file.content.as_ptr();
+        let got = loaded(Ok(file)).unwrap();
+        assert_eq!(got.text.as_ptr(), text, "the read reuses the file's text");
         assert_eq!(got.text, "x");
         assert_eq!(got.version.as_deref(), Some("v1"));
         assert_eq!(got.head.as_deref(), Some("old"));
@@ -181,9 +191,10 @@ mod tests {
     #[test]
     fn a_save_failure_keeps_its_kind() {
         assert_eq!(saved(Ok(file("x", "v2"))), Ok(Some("v2".into())));
+        let server = file("theirs", "v9");
         assert_eq!(
             saved(Err(SaveError::Conflict {
-                server: Some(file("theirs", "v9"))
+                server: Some(Arc::clone(&server))
             })),
             Err(SaveFailure::Conflict {
                 now: Some(Loaded {
@@ -193,6 +204,7 @@ mod tests {
                 })
             })
         );
+        assert_eq!(server.content, "theirs");
         assert_eq!(
             saved(Err(SaveError::NotController)),
             Err(SaveFailure::Control)
