@@ -483,9 +483,84 @@ impl Document {
             }
             "w" | "b" | "e" => return Some(self.word_motion(key, n, operator)),
             "{" | "}" => return self.paragraph_motion(key == "}", n, operator),
+            "%" => return self.delimiter_motion(count, operator),
             _ => return self.character_motion(key, n),
         };
         Some(Motion { to, extent })
+    }
+
+    fn delimiter_motion(&self, count: Option<usize>, operator: Option<char>) -> Option<Motion> {
+        if let Some(percent) = count {
+            if percent > 100 {
+                return None;
+            }
+            let line = self.buf.line_count().checked_mul(percent)?.div_ceil(100) - 1;
+            return Some(Motion {
+                to: self.first_nonblank(line),
+                extent: Extent::Line,
+            });
+        }
+
+        let mut bytes = self.buf.bytes_at(self.cursor);
+        let rest = self.buf.end_of_line(self.cursor) - self.cursor;
+        let (offset, delimiter) = bytes
+            .by_ref()
+            .take(rest)
+            .enumerate()
+            .find(|&(_, b)| b"()[]{}".contains(&b))?;
+        let origin = self.cursor + offset;
+        let (partner, forward) = match delimiter {
+            b'(' => (b')', true),
+            b'[' => (b']', true),
+            b'{' => (b'}', true),
+            b')' => (b'(', false),
+            b']' => (b'[', false),
+            b'}' => (b'{', false),
+            _ => unreachable!("only delimiters are selected"),
+        };
+        if !forward {
+            bytes = self.buf.bytes_at(origin);
+            bytes.reverse();
+        }
+        let mut depth = 1_usize;
+        let distance = bytes.position(|b| {
+            if b == delimiter {
+                depth += 1;
+            } else if b == partner {
+                depth -= 1;
+            }
+            depth == 0
+        })? + 1;
+        let to = self.buf.floor_boundary(if forward {
+            origin + distance
+        } else {
+            origin - distance
+        });
+        if operator == Some('d') {
+            let low = self.cursor.min(to);
+            let high = self.cursor.max(to);
+            let first = self.buf.line_of(low);
+            let last = self.buf.line_of(high);
+            let after = self.buf.next_boundary(high);
+            if first != last
+                && low <= self.first_nonblank(first)
+                && self
+                    .buf
+                    .bytes_at(after)
+                    .take(self.buf.line_end(last).saturating_sub(after))
+                    .all(|b| matches!(b, b' ' | b'\t'))
+            {
+                // a delete covering the content of both outer lines is linewise
+                return Some(Motion {
+                    to,
+                    extent: Extent::Line,
+                });
+            }
+        }
+        Some(Motion {
+            to,
+            extent: Extent::Inclusive,
+        })
     }
 
     fn character_motion(&mut self, key: &str, n: usize) -> Option<Motion> {
