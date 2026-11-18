@@ -475,7 +475,7 @@ fn footer_history_clicks_precede_a_stroke_in_the_same_frame() {
 }
 
 #[test]
-fn line_and_rectangle_use_the_same_geometry_in_preview_and_png() {
+fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     rig.script.resize(rig.window, (640.0, 420.0), 2.0);
     rig.pump();
@@ -504,6 +504,12 @@ fn line_and_rectangle_use_the_same_geometry_in_preview_and_png() {
     draw_between(&mut rig, (0.125, 0.25), (0.875, 0.25));
     assert_eq!(segments(&rig), 5);
 
+    rig.key(Key::char('e'), Modifiers::NONE, code::E);
+    draw_between(&mut rig, (0.9375, 0.375), (0.75, 0.375));
+    assert_eq!(segments(&rig), 5, "a flat ellipse is rejected");
+    draw_between(&mut rig, (0.9375, 0.4375), (0.75, 0.3125));
+    assert!((21..=97).contains(&segments(&rig)));
+
     rig.click_label("Attach drawing");
     rig.settle("the source accepted the drawing", |desk| {
         desk.feed()
@@ -521,4 +527,8 @@ fn line_and_rectangle_use_the_same_geometry_in_preview_and_png() {
     assert_eq!(pixel(512, 320), &[239, 68, 68, 255]);
     assert_eq!(pixel(256, 440), &[239, 68, 68, 255]);
     assert_eq!(pixel(512, 440), &[255; 4]);
+    assert_eq!(pixel(864, 200), &[239, 68, 68, 255]);
+    assert_eq!(pixel(960, 240), &[239, 68, 68, 255]);
+    assert_eq!(pixel(864, 240), &[255; 4]);
+    assert_eq!(pixel(768, 200), &[255; 4]);
 }
