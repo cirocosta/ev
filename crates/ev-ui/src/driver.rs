@@ -772,8 +772,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     // moves that change nothing are not worth queueing
                     let target = hit.and_then(|i| Interaction::target_for_hit(&core.prev, i));
                     let epoch = core.press_epoch;
+                    let dragging = core.inter.dragging(press_owner);
                     let queued = self.queue(event, target, used);
                     queued.pointer_press = press_owner;
+                    queued.pointer_dragging = dragging;
                     queued.pointer_epoch = epoch;
                     wanted |= urgent;
                 }

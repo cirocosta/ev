@@ -1,0 +1,240 @@
+//! Selection uses displayed geometry for hit testing and the current row
+//! model for copying, including rows outside the retained paint window.
+
+use std::ops::Range;
+
+use ev_draw::color::Paint;
+use ev_draw::frame::{Frame, Slot};
+use ev_draw::geom::{Point, Rect};
+use ev_draw::instance::Instance;
+use ev_host::{Button, Pointer, PointerKind};
+
+use super::{Prepare, RowList, Surface};
+use crate::input::UiEvent;
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub(crate) struct TextPoint {
+    row: u64,
+    rev: u32,
+    byte: u32,
+}
+
+pub(crate) type CopyRow<R> = fn(&R, Option<&R>, Range<u32>, &mut String) -> bool;
+type IndexedPoint = (usize, u32);
+
+pub(crate) struct TextSelection<R> {
+    anchor: Option<TextPoint>,
+    focus: Option<TextPoint>,
+    pub(crate) clip: Rect,
+    pub(crate) tracking: bool,
+    extending: bool,
+    pub(crate) press_epoch: u64,
+    paint: Paint,
+    copy_row: CopyRow<R>,
+    rects: Vec<Rect>,
+}
+
+impl<R> TextSelection<R> {
+    pub(crate) fn new(paint: Paint, copy_row: CopyRow<R>) -> Self {
+        Self {
+            anchor: None,
+            focus: None,
+            clip: Rect::default(),
+            tracking: false,
+            extending: false,
+            press_epoch: 0,
+            paint,
+            copy_row,
+            rects: Vec::new(),
+        }
+    }
+
+    pub(crate) fn has_range(&self) -> bool {
+        self.anchor.zip(self.focus).is_some_and(|(a, b)| a != b)
+    }
+
+    /// Returns whether a Shift-click belongs to the selection.
+    pub(crate) fn pointer<L: RowList<Row = R>, P: Prepare<Row = R>>(
+        &mut self,
+        surface: &Surface<L, P>,
+        event: &UiEvent,
+        pointer: &Pointer,
+        owner: crate::id::Id,
+    ) -> bool {
+        if self.press_epoch != event.press_epoch() || event.press_owner() != Some(owner) {
+            self.tracking = false;
+        }
+        self.press_epoch = event.press_epoch();
+        let primary = matches!(pointer.button, Some(Button::Left) | None);
+        let point = Point::new(pointer.position.0, pointer.position.1);
+        if pointer.kind == PointerKind::Down && primary && event.target == Some(owner) {
+            self.focus = surface.text_point(point, self.clip, false);
+            self.extending =
+                pointer.modifiers.shift() && self.anchor.is_some() && self.focus.is_some();
+            if !self.extending {
+                self.anchor = self.focus;
+            }
+            self.tracking = self.focus.is_some();
+        } else if self.tracking
+            && event.pointer_dragging
+            && (pointer.kind == PointerKind::Moved || pointer.kind == PointerKind::Up && primary)
+        {
+            self.focus = surface.text_point(point, self.clip, true).or(self.focus);
+        }
+        pointer.kind == PointerKind::Up
+            && primary
+            && std::mem::take(&mut self.tracking)
+            && self.extending
+    }
+
+    fn range<L: RowList<Row = R>, P: Prepare<Row = R>>(
+        &self,
+        surface: &Surface<L, P>,
+    ) -> Option<(IndexedPoint, IndexedPoint)> {
+        let resolve = |point: TextPoint| {
+            let at = surface.index.find(point.row)?;
+            let row = surface.index.get(at)?;
+            (!row.hidden && row.data.rev == point.rev).then_some((at, point.byte))
+        };
+        let a = resolve(self.anchor?)?;
+        let b = resolve(self.focus?)?;
+        (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    pub(crate) fn copy<L: RowList<Row = R>, P: Prepare<Row = R>>(
+        &self,
+        surface: &Surface<L, P>,
+    ) -> Option<String> {
+        let ((first, start), (last, end)) = self.range(surface)?;
+        let rows = surface.rows.as_ref()?;
+        let mut text = String::new();
+        let mut previous = None;
+        for at in first..=last {
+            if surface.index.get(at).is_none_or(|row| row.hidden) {
+                continue;
+            }
+            let Some(row) = rows.get(at) else { continue };
+            let from = if at == first { start } else { 0 };
+            let to = if at == last { end } else { u32::MAX };
+            let before = text.len();
+            if (self.copy_row)(&row, previous.as_ref(), from..to, &mut text) {
+                previous = Some(row);
+            } else {
+                text.truncate(before);
+            }
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
+    pub(crate) fn paint<L: RowList<Row = R>, P: Prepare<Row = R>>(
+        &mut self,
+        surface: &Surface<L, P>,
+        frame: &mut Frame,
+    ) {
+        let Some(((first, start), (last, end))) = self.range(surface) else {
+            return;
+        };
+        for row in surface.shown_rows() {
+            let Some(chunk) = row.chunk else { continue };
+            if row.index < first || row.index > last {
+                continue;
+            }
+            let clip = self.clip.intersect(row.rect);
+            if clip.is_empty() {
+                continue;
+            }
+            let from = if row.index == first { start } else { 0 };
+            let to = if row.index == last { end } else { u32::MAX };
+            let mut slot = None;
+            for text in chunk.texts() {
+                let Some(base) = text.selection_start else {
+                    continue;
+                };
+                text.lines.selection(
+                    &text.shaped,
+                    from.saturating_sub(base)..to.saturating_sub(base),
+                    &mut self.rects,
+                );
+                for rect in &self.rects {
+                    if rect.is_empty() {
+                        continue;
+                    }
+                    let slot = *slot.get_or_insert_with(|| {
+                        frame.slot(Slot::new(Point::new(row.rect.x, row.rect.y), clip, 1.0))
+                    });
+                    let rect = Rect::new(
+                        text.origin.x + rect.x,
+                        text.origin.y + rect.y,
+                        rect.w,
+                        rect.h,
+                    );
+                    frame.mid(Instance::quad(rect, self.paint), slot);
+                }
+            }
+        }
+    }
+}
+
+impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
+    /// Walks only the presented rows. A press must touch a text line. A
+    /// captured drag may extend through whitespace to its nearest text.
+    pub(crate) fn text_point(&self, point: Point, clip: Rect, nearest: bool) -> Option<TextPoint> {
+        if clip.is_empty() || !nearest && !clip.contains(point) {
+            return None;
+        }
+        let mut best = None;
+        let mut distance = (f32::INFINITY, f32::INFINITY);
+        for row in &self.shown {
+            let Some(held) = &row.held else { continue };
+            if !nearest && (point.y < row.rect.y || point.y >= row.rect.y + row.rect.h) {
+                continue;
+            }
+            let Some(cursor) = self.index.find_cursor(row.id) else {
+                continue;
+            };
+            let current = self.index.row(&cursor);
+            if current.hidden || current.data.rev != held.rev {
+                continue;
+            }
+            for text in held.chunk.texts() {
+                let Some(base) = text.selection_start else {
+                    continue;
+                };
+                let x = row.rect.x + text.origin.x;
+                let y = row.rect.y + text.origin.y;
+                for line in &text.lines.lines {
+                    let bounds = Rect::new(
+                        x + line.left,
+                        y + line.top,
+                        line.width.max(1.0),
+                        line.height,
+                    )
+                    .intersect(clip);
+                    if bounds.is_empty() || !nearest && !bounds.contains(point) {
+                        continue;
+                    }
+                    let dx = (point.x - point.x.clamp(bounds.x, bounds.x + bounds.w)).abs();
+                    let dy = (point.y - point.y.clamp(bounds.y, bounds.y + bounds.h)).abs();
+                    let score = (dy, dx);
+                    if score >= distance {
+                        continue;
+                    }
+                    let (byte, _) = text.lines.index_at(
+                        &text.shaped,
+                        Point::new(point.x - x, line.top + line.height / 2.0),
+                    );
+                    best = Some(TextPoint {
+                        row: row.id,
+                        rev: held.rev,
+                        byte: base + byte,
+                    });
+                    if score == (0.0, 0.0) {
+                        return best;
+                    }
+                    distance = score;
+                }
+            }
+        }
+        best
+    }
+}

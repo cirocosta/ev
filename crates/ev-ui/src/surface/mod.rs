@@ -56,6 +56,7 @@ pub mod index;
 mod layout;
 mod pool;
 mod schedule;
+pub(crate) mod selection;
 mod state;
 mod tree;
 
