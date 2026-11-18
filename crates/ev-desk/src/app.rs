@@ -400,7 +400,7 @@ pub struct Desk {
     /// not do yet.
     pub(crate) notice: Option<Notice>,
     /// The image the preview over the window shows.
-    pub(crate) preview: Option<crate::preview::Preview>,
+    pub(crate) preview: Option<(crate::preview::Preview, Option<crate::pane_ops::Origin>)>,
     /// Where the last frame declared the preview and where it drew it.
     pub(crate) preview_frame: crate::preview::Placed,
     /// The command palette, while it is open.
@@ -428,6 +428,9 @@ impl Drop for Desk {
         // also cover a host that tears down without a quit callback;
         // the hub and prepare pool still live while these are handed off
         self.retire_file_previews();
+        if let Some(canvas) = &self.canvas {
+            canvas.drop_photo(&self.pictures);
+        }
         #[cfg(feature = "probe")]
         self.md_retirement.hold(false);
     }
@@ -1719,6 +1722,7 @@ impl App for Desk {
     }
 
     fn paint_float(&mut self, cx: &mut PaintCx, float: Id) {
+        self.paint_preview(cx, float);
         self.paint_expansion(cx, float);
         if let Some(canvas) = &mut self.canvas {
             canvas.paint(cx, float, &self.cx.arena);
@@ -1731,6 +1735,10 @@ impl App for Desk {
     fn wake(&mut self) -> bool {
         self.wiring.take_wake();
         let expanded = self.observe_expansion();
+        let photo = self
+            .canvas
+            .as_mut()
+            .is_some_and(|canvas| canvas.sync_photo(&self.pictures));
         #[cfg(feature = "probe")]
         {
             self.labels_mail_pumps.last_wake = 0;
@@ -1784,6 +1792,7 @@ impl App for Desk {
         };
         note(self.again, "changed");
         note(expanded, "expanded-diagram");
+        note(photo, "canvas-image");
         note(self.directory_wants_frame(), "directory");
         note(self.notices.stale(), "notices");
         note(

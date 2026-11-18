@@ -2936,14 +2936,20 @@ impl Auto {
                     })
                 });
                 if let Some((session, item)) = item {
-                    desk.open_preview(crate::preview::Preview {
-                        session,
-                        blob: item.blob,
-                        name: item.name,
-                        size: item.size,
-                        width: item.width,
-                        height: item.height,
-                    });
+                    let origin = desk
+                        .command_resource()
+                        .and_then(|resource| desk.resource_origin(resource));
+                    desk.open_preview_in(
+                        crate::preview::Preview {
+                            session,
+                            blob: item.blob,
+                            name: item.name,
+                            size: item.size,
+                            width: item.width,
+                            height: item.height,
+                        },
+                        origin,
+                    );
                 }
             }
             Pose::Diagram(n) | Pose::DiagramSource(n) => {

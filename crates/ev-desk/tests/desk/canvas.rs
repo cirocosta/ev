@@ -8,7 +8,7 @@ use ev_host::{
 };
 use ev_live::Command;
 
-fn draw_arrow(rig: &mut Rig) {
+pub(super) fn draw_arrow(rig: &mut Rig) {
     let (x, y, w, h) = rig
         .rect_of("Drawing surface")
         .expect("the sheet is presented");
@@ -38,7 +38,7 @@ fn segments(rig: &Rig) -> usize {
 
 #[test]
 fn changing_a_stroke_keeps_the_clock_alive_for_one_frame() {
-    let (mut rig, _) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    let (mut rig, _) = Rig::with_bus_at(&journal_titled("Canvas", &[("hi", "hello")]), 1_000);
     rig.cmd('l', code::L);
     rig.type_text("/draw");
     rig.enter(false);

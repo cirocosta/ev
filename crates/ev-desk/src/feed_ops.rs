@@ -103,7 +103,9 @@ impl Desk {
                         width: item.width,
                         height: item.height,
                     };
-                    self.open_preview(preview);
+                    let resource = crate::panes::Resource::Session(tab.serial);
+                    let origin = self.resource_origin(resource);
+                    self.open_preview_in(preview, origin);
                 }
             }
             Hit::Source => tab.data.toggle_source(index),
