@@ -213,7 +213,8 @@ struct Slot {
     /// while it is this one, and checks it under the same lock that it
     /// publishes under.
     requested: u64,
-    done: Option<(u64, MatchSet)>,
+    /// The requested scan's result. A new request clears it under this lock.
+    done: Option<MatchSet>,
 }
 
 /// What the worker leaves for the UI.
@@ -368,7 +369,7 @@ impl Search {
                     let published = shared.slot.lock().is_ok_and(|mut slot| {
                         let current = slot.requested == generation;
                         if current {
-                            slot.done = Some((generation, set));
+                            slot.done = Some(set);
                             shared.ready.store(true, Ordering::Release);
                         }
                         current
@@ -396,11 +397,7 @@ impl Search {
         if !self.shared.ready.swap(false, Ordering::Acquire) {
             return None;
         }
-        let (generation, set) = self.shared.slot.lock().ok()?.done.take()?;
-        if generation != self.generation {
-            // an older query's scan: nothing to show
-            return None;
-        }
+        let set = self.shared.slot.lock().ok()?.done.take()?;
         self.scanning = false;
         let old = std::mem::replace(&mut self.set, Arc::new(set));
         // a newer scan of the same query (the snapshot moved) keeps the
