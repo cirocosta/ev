@@ -194,7 +194,7 @@ impl Desk {
         let inbox = Arc::clone(&self.inbox);
         let waker = self.cx.waker.clone();
         self.wiring.hub().compute(work, move |result| {
-            inbox.push(Mail::Canvas(ticket, Answer::Exported(result)), &waker)
+            inbox.push(Mail::Canvas(ticket, Answer::Exported(result)), &waker);
         });
         self.again = true;
     }
