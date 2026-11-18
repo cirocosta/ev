@@ -681,20 +681,37 @@ fn scrollback_motions_are_local_and_ordered_with_live_terminal_input() {
 
 #[test]
 fn the_scrollback_button_works_when_its_shortcut_is_taken() {
+    use ev_host::{Event, Pointer, PointerKind, TextEvent, Time};
+
     let keymap =
         ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.sidebar":"cmd-shift-y"}"#)).unwrap();
     let (mut rig, source) = rig_with_keys(ev_desk::keys::Keys::new(keymap));
     open_terminal(&mut rig);
     live(&mut rig);
     assert!(rig.rect_of("Browse Scrollback ⌘⇧Y").is_none());
+    let sidebar = rig.desk().sidebar_open();
     rig.key(Key::char('y'), Modifiers::META | Modifiers::SHIFT, code::Y);
-    assert!(rig.rect_of("Browse Scrollback").is_some());
-    rig.click_label("Browse Scrollback");
+    assert_ne!(rig.desk().sidebar_open(), sidebar);
+    let button = rig.center_of("Browse Scrollback").expect("browse button");
+    rig.send(Event::Text(
+        TextEvent::Commit("before".into()),
+        Time::default(),
+    ));
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(Pointer::new(kind, (button.x, button.y))));
+    }
+    rig.pump();
     assert!(rig.rect_of("Scrollback · Esc to return live").is_some());
     rig.key(Key::Escape, Modifiers::NONE, 0);
     assert!(rig.rect_of("Browse Scrollback").is_some());
     rig.key(Key::char('e'), Modifiers::CTRL, code::E);
-    assert_eq!(received_n(&mut rig, &source, 1), [key("e", 4)]);
+    assert_eq!(
+        received_n(&mut rig, &source, 2),
+        [
+            ev_live::terminal::WireInput::Text("before".into()),
+            key("e", 4)
+        ]
+    );
 }
 
 #[test]

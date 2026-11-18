@@ -559,14 +559,18 @@ impl GridView {
         self.focused = focused;
 
         let line_h = metrics.map_or(16.0, |m| m.line_h);
-        let mut copy = false;
+        // the footer can take focus after earlier input targeted this grid
+        let takes_input = focused || toggle.is_some();
+        let mut copy: Option<String> = None;
         let mut pasted = false;
         self.unpress.clear();
         let mut pointer_events = 0;
         for e in ui.events() {
             let mine = e.target == Some(self.full);
             match &e.event {
-                Event::Key(k) if k.state == KeyState::Down && focused && mine && !e.consumed() => {
+                Event::Key(k)
+                    if k.state == KeyState::Down && takes_input && mine && !e.consumed() =>
+                {
                     if self.scrollback_key(lines, k, toggle) {
                         self.unpress.push((k.key, k.modifiers, k.repeat));
                         e.consume();
@@ -574,10 +578,12 @@ impl GridView {
                         // Command belongs to the application, except the
                         // copy and the paste of the grid's own
                         if k.key.base_char() == Some('c') && self.has_selection() {
-                            copy = true;
+                            copy = self.selection_text(lines);
                             e.consume();
                         } else if crate::text_field::is_paste(k) {
-                            if !pasted && let Some(text) = ui.clipboard_get() {
+                            if !pasted
+                                && let Some(text) = copy.as_deref().or_else(|| ui.clipboard_get())
+                            {
                                 self.push(GridEvent::Paste(text.to_owned()), now);
                             }
                             pasted = true;
@@ -592,7 +598,7 @@ impl GridView {
                 Event::Key(k) if k.key == Key::Escape && k.state == KeyState::Up => {
                     self.scrollback.release_escape();
                 }
-                Event::Text(t, _) if focused && mine && !e.consumed() => {
+                Event::Text(t, _) if takes_input && mine && !e.consumed() => {
                     let text = match t {
                         TextEvent::Commit(text) | TextEvent::CommitReplacing { text, .. } => {
                             Some(text.as_str())
@@ -634,7 +640,7 @@ impl GridView {
         }
         self.press_epoch = ui.press_epoch();
         let _ = pointer_events;
-        if copy && let Some(text) = self.selection_text(lines) {
+        if let Some(text) = copy {
             ui.clipboard_set(&text);
         }
         for (key, modifiers, repeat) in self.unpress.drain(..) {

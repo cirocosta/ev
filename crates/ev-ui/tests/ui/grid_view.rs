@@ -441,6 +441,18 @@ fn command_v_hands_over_the_clipboard_and_a_copy_without_selection_is_not_taken(
         g.rig.app().events.len() > seen,
         "with nothing selected Cmd-C is the application's"
     );
+
+    // The driver reads the old clipboard before the grid handles its copy.
+    g.drag((0, 0), (2, 0));
+    let selection = g
+        .view
+        .borrow_mut()
+        .selection_text(&*g.lines.borrow())
+        .unwrap();
+    g.rig.send(key_char('c', Modifiers::META));
+    g.rig.send(key_char('v', Modifiers::META));
+    g.settle();
+    assert_eq!(g.events(), [GridEvent::Paste(selection)]);
 }
 
 #[test]
