@@ -23,6 +23,79 @@ fn start(s: &mut AuthoritativeState) {
 }
 
 #[test]
+fn open_calls_keep_positional_calls_and_their_arguments() {
+    let mut values = state();
+    let mut lines = values.clone();
+    start(&mut values);
+    start(&mut lines);
+    for message in [
+        json!({"role":"assistant","tool_calls":[
+            ["z", "shell", {"command":"printf hello"}],
+            {"id":"a","name":"read_file","arguments":{"path":"/work/README.md"}}
+        ]}),
+        json!({"role":"tool","text":"result without a call id"}),
+    ] {
+        let raw = event(&values, "message", "message", message);
+        let line = Bytes::from(serde_json::to_vec(&raw).unwrap());
+        values.apply(&raw).unwrap();
+        lines.apply_line(&raw, &line).unwrap();
+    }
+    let expected = vec![
+        model::ToolCall {
+            id: "z".into(),
+            name: "shell".into(),
+            arguments: json!({"command":"printf hello"}),
+        },
+        model::ToolCall {
+            id: "a".into(),
+            name: "read_file".into(),
+            arguments: json!({"path":"/work/README.md"}),
+        },
+    ];
+    assert_eq!(values.open_calls(), expected);
+    assert_eq!(lines.open_calls(), expected);
+
+    let raw = event(
+        &values,
+        "message",
+        "message",
+        json!({"role":"tool","tool_call_id":"a","text":"answered"}),
+    );
+    let line = Bytes::from(serde_json::to_vec(&raw).unwrap());
+    values.apply(&raw).unwrap();
+    lines.apply_line(&raw, &line).unwrap();
+    assert_eq!(values.open_calls(), &expected[..1]);
+    assert_eq!(lines.open_calls(), &expected[..1]);
+}
+
+#[test]
+fn open_calls_use_answers_from_the_retained_model_messages() {
+    let mut state = state();
+    start(&mut state);
+    apply(
+        &mut state,
+        "message",
+        "message",
+        json!({"role":"assistant","tool_calls":[{"id":"a","name":"shell","arguments":{}}]}),
+    );
+    // the Value fallback unwraps the raw payload; the model line decoder
+    // ignores the wrapper as an unknown message field.
+    let text = r#"{"seq":4,"time":"2026-10-23T12:00:00Z","type":"message","message":{"$serde_json::private::RawValue":"{\"role\":\"tool\",\"tool_call_id\":\"a\"}"}}"#;
+    state
+        .apply_text(text, &Bytes::from_static(text.as_bytes()))
+        .unwrap();
+    assert!(state.turn_answered.contains("a"));
+    assert_eq!(
+        state
+            .open_calls()
+            .into_iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        ["a"]
+    );
+}
+
+#[test]
 fn turn_notices_are_explicit_durable_boundaries() {
     let mut s = state();
     start(&mut s);
@@ -2041,12 +2114,23 @@ mod admission_tests {
     }
     /// The turn's tracked calls match a scan of its decoded messages.
     fn check_turn_calls(state: &AuthoritativeState) {
-        let open: BTreeSet<_> = state
-            .open_calls()
-            .into_iter()
-            .map(|call| (call.id, call.name))
+        let messages: Vec<_> = state.turn_messages().collect();
+        let answered: BTreeSet<_> = messages
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.tool_call_id.as_str())
             .collect();
-        assert_eq!(state.turn_open, open);
+        let open: Vec<_> = messages
+            .iter()
+            .flat_map(|m| &m.tool_calls)
+            .filter(|call| !answered.contains(call.id.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(state.open_calls(), open);
+        assert_eq!(
+            state.turn_open,
+            open.into_iter().map(|call| (call.id, call.name)).collect()
+        );
         let ids: BTreeSet<_> = state
             .turn_messages()
             .flat_map(|m| {

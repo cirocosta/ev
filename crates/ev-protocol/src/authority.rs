@@ -554,19 +554,18 @@ impl AuthoritativeState {
         (start.min(self.message_records.len()), replay)
     }
 
+    /// Unanswered calls of the turn, in journal order.
     pub fn open_calls(&self) -> Vec<model::ToolCall> {
-        let messages: Vec<_> = self.turn_messages().collect();
-        let answered: BTreeSet<_> = messages
-            .iter()
-            .filter(|m| m.role == "tool")
-            .map(|m| m.tool_call_id.as_str())
-            .collect();
-        messages
-            .iter()
-            .flat_map(|m| &m.tool_calls)
-            .filter(|call| !answered.contains(call.id.as_str()))
-            .cloned()
-            .collect()
+        let mut calls = Vec::new();
+        let mut answered = BTreeSet::new();
+        for message in self.turn_messages() {
+            if message.role == "tool" {
+                answered.insert(message.tool_call_id);
+            }
+            calls.extend(message.tool_calls);
+        }
+        calls.retain(|call| !answered.contains(&call.id));
+        calls
     }
 
     /// Open nested calls in admission order, each with its parent id.
