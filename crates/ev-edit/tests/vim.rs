@@ -82,6 +82,38 @@ fn motions_take_counts() {
 }
 
 #[test]
+fn paragraph_motions_skip_empty_runs_and_keep_whitespace_rows_in_the_paragraph() {
+    let mut d = doc("first\r\n \r\nsecond\r\n\r\n\r\nthird\r\n\r\nlasté\r\n");
+    d.vim_keys("}");
+    assert_eq!((d.line(), d.column()), (3, 0));
+    d.vim_keys("}");
+    assert_eq!((d.line(), d.column()), (6, 0));
+    d.vim_keys("{");
+    assert_eq!((d.line(), d.column()), (4, 0));
+    d.vim_keys("2}");
+    assert_eq!((d.line(), d.column()), (7, 4));
+    d.vim_keys("2{");
+    assert_eq!((d.line(), d.column()), (4, 0));
+    d.vim_keys("3}");
+    assert_eq!((d.line(), d.column()), (4, 0));
+}
+
+#[test]
+fn paragraph_edges_work_with_operators_and_visual_selection() {
+    let text = "  one\nwrap\n\nnext";
+    let mut d = doc(text);
+    d.vim_keys("2ly}");
+    assert_eq!(d.take_copy().as_deref(), Some("  one\nwrap\n"));
+    assert_eq!(run(text, "3ld}"), "  o\n\nnext");
+    assert_eq!(run(text, "Gd{"), "  one\nwrap\nnext");
+    let mut d = doc(text);
+    d.vim_keys("v}y");
+    assert_eq!(d.take_copy().as_deref(), Some("  one\nwrap\n\n"));
+    assert_eq!(run("top\n\n  one\ntwo", "3Gd}"), "top\n");
+    assert_eq!(run("tail", "$d}"), "tai");
+}
+
+#[test]
 fn vertical_motion_keeps_its_column_across_short_lines() {
     let mut d = doc("abcd\nx\nabcdef");
     d.vim_keys("$jj");
