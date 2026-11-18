@@ -767,21 +767,6 @@ impl Composer {
                     .collect()
             })
             .unwrap_or_default();
-        let labels: Vec<_> = qualified
-            .iter()
-            .map(|m| format!("{} / {}", m.provider, m.model))
-            .collect();
-        let choices = Choices {
-            models: if labels.is_empty() {
-                lists.map_or(none, |m| m.of(&provider))
-            } else {
-                &labels
-            },
-            efforts: lists.map_or(none, |m| m.efforts_of(&provider)),
-            model: &model,
-            effort: &effort,
-            goal: stand,
-        };
         self.slash.items = if let Some(typed) = self
             .field
             .text()
@@ -794,6 +779,21 @@ impl Composer {
                 (&provider, &model),
             ))
         } else {
+            let labels: Vec<_> = qualified
+                .iter()
+                .map(|m| format!("{} / {}", m.provider, m.model))
+                .collect();
+            let choices = Choices {
+                models: if labels.is_empty() {
+                    lists.map_or(none, |m| m.of(&provider))
+                } else {
+                    &labels
+                },
+                efforts: lists.map_or(none, |m| m.efforts_of(&provider)),
+                model: &model,
+                effort: &effort,
+                goal: stand,
+            };
             slash::suggest(self.field.text(), &choices)
         };
         if typed {
