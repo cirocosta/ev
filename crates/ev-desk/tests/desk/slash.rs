@@ -484,7 +484,12 @@ fn duplicate_model_names_keep_the_actual_provider_when_switching() {
 fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
     use ev_host::{Event, KeyEvent, KeyState, TextEvent, Time};
     use std::sync::Arc;
-    for command in ["/model next", "/effort high"] {
+    for (command, modifiers) in [
+        ("/model next", Modifiers::NONE),
+        ("/effort high", Modifiers::NONE),
+        ("/model next", Modifiers::META),
+        ("/effort high", Modifiers::META),
+    ] {
         let (mut rig, bus) = Rig::with_bus(&calm());
         composer(&mut rig).models = Some(Arc::new(ev_live::Models {
             models: vec!["next".into()],
@@ -492,9 +497,23 @@ fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
             providers: vec![],
         }));
         typed(&mut rig, command);
+        if modifiers.meta() {
+            rig.send(Event::Key(
+                KeyEvent::new(KeyState::Down, Key::Meta)
+                    .with_modifiers(Modifiers::META)
+                    .with_code(55),
+            ));
+        }
         rig.send(Event::Key(
-            KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+            KeyEvent::new(KeyState::Down, Key::Enter)
+                .with_modifiers(modifiers)
+                .with_code(code::RETURN),
         ));
+        if modifiers.meta() {
+            rig.send(Event::Key(
+                KeyEvent::new(KeyState::Up, Key::Meta).with_code(55),
+            ));
+        }
         rig.send(Event::Text(
             TextEvent::Commit("first line".into()),
             Time::default(),
