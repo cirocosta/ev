@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ev_host::{Button, Event, Key, KeyState};
+use ev_host::{Button, Event, Key, KeyState, Modifiers, code};
 use ev_live::UploadError;
 use ev_protocol::Attachment;
 use ev_ui::{EventCx, Id, Ui};
@@ -159,10 +159,13 @@ impl Desk {
                     }
                     cx.handled();
                     cx.request_frame();
-                } else if (key.key == Key::char('z') || key.code == ev_host::code::Z)
-                    && key.modifiers == ev_host::Modifiers::META
-                {
-                    if canvas.undo() {
+                } else if key.code == code::Z || matches!(key.key.base_char(), Some('z' | 'Z')) {
+                    let changed = match key.modifiers {
+                        Modifiers::META => canvas.undo(),
+                        mods if mods == (Modifiers::META | Modifiers::SHIFT) => canvas.redo(),
+                        _ => return true,
+                    };
+                    if changed {
                         cx.request_frame();
                     }
                     cx.handled();
@@ -191,6 +194,7 @@ impl Desk {
         canvas.sync_photo(&self.pictures);
         match canvas.declare(ui, &self.styles) {
             Some(Action::Undo) => self.again |= canvas.undo(),
+            Some(Action::Redo) => self.again |= canvas.redo(),
             Some(Action::Apply) => self.apply_canvas(),
             Some(Action::RetryImage) => {
                 canvas.retry_photo(&self.pictures);
