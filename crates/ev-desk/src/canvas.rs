@@ -260,7 +260,8 @@ impl Canvas {
                     let mut sheet = Style::column()
                         .size(Sizing::Fixed(paper.w), Sizing::Fixed(paper.h))
                         .align(Align::Center, Align::Center)
-                        .fill(PAPER);
+                        .fill(PAPER)
+                        .border(1.0, Paint::indexed(role::LINE));
                     if !self.save.busy() && self.arrows.len() < MAX_ARROWS {
                         sheet = sheet.cursor(Cursor::Crosshair);
                     }
