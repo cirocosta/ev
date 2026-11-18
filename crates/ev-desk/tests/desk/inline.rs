@@ -214,9 +214,19 @@ fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent(
     );
     settle_image(&mut rig, Pictures::key(BLOB, Variant::Full));
     let destination = rig.desk().active_key().expect("parent session").clone();
-    rig.click_label("Annotate");
-    settle_canvas(&mut rig);
+
+    retry_after_blocked_gestures(&mut rig, &bus, source, BLOB);
+    let attach_enabled = |rig: &Rig| {
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.label() == "Attach copy" && node.interactive())
+    };
+    assert!(rig.center_of("Attach copy").is_some());
+    assert!(!attach_enabled(&rig), "neither blocked drag left a mark");
     crate::canvas::draw_arrow(&mut rig);
+    assert!(attach_enabled(&rig), "the ready photo accepts a mark");
     rig.click_label("Attach copy");
     rig.settle("the parent composer has an annotated copy", |desk| {
         desk.feed().is_some_and(|feed| {
@@ -261,6 +271,28 @@ fn settle_canvas(rig: &mut Rig) {
         rig.pump();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+fn retry_after_blocked_gestures(rig: &mut Rig, bus: &common::Bus, source: SessionKey, blob: &str) {
+    // the preview already has its texture. withhold the bytes from the
+    // fresh canvas fetch until the first gesture has gone through.
+    assert!(bus.blobs.lock().expect("blobs").remove(blob).is_some());
+    rig.click_label("Annotate");
+    assert!(rig.center_of("Loading image…").is_some());
+    crate::canvas::draw_arrow(rig);
+
+    bus.fail_blob(blob, "fixture photo unavailable");
+    assert!(
+        rig.images.wait_idle(std::time::Duration::from_secs(20)),
+        "the canvas source refused the fetch"
+    );
+    rig.pump();
+    assert!(rig.center_of("fixture photo unavailable").is_some());
+    crate::canvas::draw_arrow(rig);
+
+    bus.set_blob_for(source, blob, png(320, 160));
+    rig.click_label("Retry image");
+    settle_canvas(rig);
 }
 
 fn settle_image(rig: &mut Rig, key: ev_draw::image::ImageKey) {
