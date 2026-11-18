@@ -1,6 +1,8 @@
 //! The composer's blank drawing sheet. Preview and export use the same
 //! image-space arrow geometry.
 
+mod export;
+
 use ev_draw::arena::Arena;
 use ev_draw::chunk::{Chunk, ChunkBuilder};
 use ev_draw::color::{Paint, Rgba};
@@ -68,39 +70,7 @@ impl Arrow {
 
 /// Makes the PNG on the Hub's worker. The display's fit does not affect it.
 pub(crate) fn export(arrows: &[Arrow]) -> Result<Image, String> {
-    use tiny_skia::{Color, LineCap, PathBuilder, Pixmap, Stroke, Transform};
-
-    let mut paper = Pixmap::new(u32::from(WIDTH), u32::from(HEIGHT))
-        .ok_or_else(|| "Could not create the drawing".to_owned())?;
-    paper.fill(Color::WHITE);
-    let mut paint = tiny_skia::Paint::default();
-    paint.set_color_rgba8(INK.r, INK.g, INK.b, INK.a);
-    let stroke = Stroke {
-        width: STROKE,
-        line_cap: LineCap::Round,
-        ..Stroke::default()
-    };
-    for arrow in arrows {
-        let Some(segments) = arrow.segments() else {
-            continue;
-        };
-        let mut path = PathBuilder::new();
-        for (from, to) in segments {
-            path.move_to(from.x, from.y);
-            path.line_to(to.x, to.y);
-        }
-        if let Some(path) = path.finish() {
-            paper.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-        }
-    }
-    let bytes = paper
-        .encode_png()
-        .map_err(|error| format!("Could not encode the drawing: {error}"))?;
-    Ok(Image {
-        name: "Drawing.png".into(),
-        mime: "image/png".into(),
-        bytes: bytes.into(),
-    })
+    export::png("Drawing.png".into(), None, arrows)
 }
 
 #[derive(Default)]
