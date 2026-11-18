@@ -45,6 +45,7 @@ pub(crate) struct CharFind {
     till: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum VimScroll {
     Lines(isize),
     HalfPage { down: bool, count: Option<usize> },
