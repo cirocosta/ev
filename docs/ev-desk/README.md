@@ -423,6 +423,27 @@ Tests do not assert on wall-clock limits or on the text of a backtrace
 (a build without debug info has none). A test builds its rig paused
 (`Rig::new_paused`) when its meaning depends on nothing arriving.
 
+### Native selection timing
+
+On macOS, run the same drag in the Desk showcase with the trace off and on.
+Use the same visible display and window size for both runs.
+
+```sh
+cargo build --release -p ev-desk --features native-measure
+EV_DESK_SELECTION_MEASURE=off target/release/ev-view showcase
+EV_DESK_SELECTION_MEASURE=on target/release/ev-view showcase
+```
+
+The fixture drags across history while a second visible pane follows its
+streaming tail. Both runs verify the exact selected text and report frame
+cadence and CPU cost. The trace also matches each new painted selection to
+its earliest reported Metal presentation. It counts effective inputs that
+never produced a new paint separately from missing drawable reports. The
+timing starts on the synthetic input producer and ends at Metal's drawable
+timestamp. It omits hardware input, window-server input delivery and scanout
+measurement. Set `EV_DESK_SELECTION_MEASURE_STAY=1` to leave the window open
+after the report for a visual check.
+
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
