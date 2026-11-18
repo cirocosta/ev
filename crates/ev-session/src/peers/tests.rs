@@ -2294,6 +2294,87 @@ fn an_unresolved_remote_target_finishes_without_reserving_capacity() {
 }
 
 #[test]
+fn stopping_while_resolving_prevents_admission_and_survives_restart() {
+    for immediate in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (enter, entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let released = Mutex::new(released);
+        let remote = Arc::new(crate::RemotePool::new(
+            Arc::new(move |_| {
+                enter.send(()).unwrap();
+                lock(&released)
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|error| SessionError::unavailable(error.to_string()))?;
+                Ok(ev_client::Client::from_url(&url, "fixture").unwrap())
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        ));
+        let attach = |config: &mut Config| {
+            config.machine = Some(Arc::new(|| "near".into()));
+            config.remote_children = Some(remote.clone());
+        };
+        let fixture = Fixture::with(attach);
+        let id = new_id();
+        let parent = fixture.session("root", &id, None);
+        let child = ev_protocol::child_id(&id, "pending");
+        let launched = delegate(&parent, "pending", json!({"task":"wait","machine":"far"}));
+        assert!(!launched.failed, "{}", launched.text);
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let admission = parent.reserve_subagent_intent(
+            PeerAddress {
+                session: child.clone(),
+                machine: "far".into(),
+            },
+            "pending",
+            &AtomicBool::new(false),
+        );
+        assert_eq!(admission.unwrap_err().code, ErrorCode::Conflict);
+        assert!(
+            lock(&parent.inner)
+                .state
+                .view
+                .subagent_budget
+                .reservations
+                .is_empty()
+        );
+        let result = parent
+            .stop_child(&child, immediate, &AtomicBool::new(false), &Instant::now)
+            .unwrap();
+        assert!(result.text.contains("cancelled before remote admission"));
+        assert!(delegation_terminal(&parent, &child));
+        release.send(()).unwrap();
+
+        fixture.manager.shutdown().unwrap();
+        drop(parent);
+        let mut restarted = config(&fixture.root, fixture.router.clone());
+        attach(&mut restarted);
+        let reopened = Manager::open(restarted).unwrap();
+        let parent = reopened.get(&id).unwrap();
+        assert!(delegation_terminal(&parent, &child));
+        assert!(
+            lock(&parent.inner)
+                .state
+                .view
+                .subagent_budget
+                .reservations
+                .is_empty()
+        );
+        reopened.archive(&id, "client", true, false).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(
+            entered.try_recv().is_err(),
+            "the terminal child was resolved again"
+        );
+    }
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "two servers exercise nested launch, lost reply, and released recovery in one lifecycle"
