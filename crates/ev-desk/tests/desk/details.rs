@@ -497,15 +497,17 @@ fn a_newer_title_before_the_receipt_cannot_rebase_the_draft() {
     settled(&mut rig);
     assert!(labelled(&rig, "External"));
 
-    bus.refuse("session title changed; reload before saving");
     rig.enter(false);
-    rig.settle("A! reached the source", |_| metas(&bus) == ["A", "A!"]);
-    settled(&mut rig);
-    assert!(says(&rig, "session title changed"));
+    assert_eq!(
+        metas(&bus),
+        ["A"],
+        "a known conflict needs explicit confirmation"
+    );
+    assert!(says(&rig, "Review the current title"));
     let save_over = node_from(&rig, "Save over this title", 272.0).expect("conflict action");
     click_at(&mut rig, save_over);
     rig.settle("explicit retry reached the source", |_| {
-        metas(&bus) == ["A", "A!", "A!"]
+        metas(&bus) == ["A", "A!"]
     });
     let expected: Vec<_> = bus
         .sent()
@@ -515,7 +517,7 @@ fn a_newer_title_before_the_receipt_cannot_rebase_the_draft() {
             _ => None,
         })
         .collect();
-    assert_eq!(expected, [ExpectTitle { title: None }, committed, changed]);
+    assert_eq!(expected, [ExpectTitle { title: None }, changed]);
 }
 
 #[test]

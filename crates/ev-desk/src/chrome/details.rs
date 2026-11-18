@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
+use ev_host::{Event, KeyState};
 use ev_live::status::Tone;
 use ev_live::{SessionFacts, SessionKey, SessionSnap, Status};
 use ev_protocol::Time;
@@ -827,12 +828,39 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
             }
         });
     }
-    if details.edit.is(Field::Title) {
-        edit_box(ui, look, &mut details.edit, "Name this session", out);
+    if let Some(edit) = details
+        .edit
+        .open
+        .as_ref()
+        .filter(|edit| edit.field == Field::Title)
+    {
+        let current = snap.facts.meta_title.as_deref();
+        let offer = snap.status == Status::Live
+            && snap.seq >= edit.title_through
+            && edit
+                .title_base
+                .as_ref()
+                .is_none_or(|base| base.title.as_ref() != current);
+        let blocked = if offer || edit.offered_title.is_some() {
+            Some("Review the current title \u{b7} Esc to cancel")
+        } else if edit.awaits_title() {
+            Some("Waiting for the current title \u{b7} Esc to cancel")
+        } else {
+            None
+        };
+        edit_box(
+            ui,
+            look,
+            &mut details.edit,
+            "Name this session",
+            blocked,
+            out,
+        );
         if let Some(edit) = details.edit.open.as_mut()
             && !edit.saving
+            && title_conflict(ui, look, edit, snap, offer, out)
         {
-            title_conflict(ui, look, edit, snap, out);
+            details.edit.open = None;
         }
         return;
     }
@@ -893,29 +921,50 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
     }
 }
 
-fn title_conflict(ui: &mut Ui, look: &Look, edit: &mut Edit, snap: &SessionSnap, out: &mut Out) {
+fn title_conflict(
+    ui: &mut Ui,
+    look: &Look,
+    edit: &mut Edit,
+    snap: &SessionSnap,
+    offer: bool,
+    out: &mut Out,
+) -> bool {
     const CONFLICT: Id = Id::new("title-conflict");
     const SAVE: Id = Id::new("save-over");
     if let Some(seen) = edit.offered_title.take() {
         let mut clicked = false;
-        ui.scope(CONFLICT, |ui| clicked = ui.response(SAVE).clicked());
+        let mut cancel = false;
+        ui.scope(CONFLICT, |ui| {
+            clicked = ui.response(SAVE).clicked();
+            let button = ui.scoped(SAVE);
+            for event in ui.events() {
+                if event.target == Some(button)
+                    && !event.consumed()
+                    && matches!(&event.event, Event::Key(key) if key.state == KeyState::Down && key.key == ev_host::Key::Escape)
+                {
+                    event.consume();
+                    cancel = true;
+                }
+            }
+        });
+        if cancel {
+            out.rename_return = edit.rename_origin;
+            return true;
+        }
         if clicked {
             edit.title_base = Some(seen);
             edit.focus =
                 !ui.focus_requests_allowed() || edit.node.is_none_or(|node| !ui.focus_node(node));
             out.save = Some(edit.save());
-            return;
+            return false;
+        }
+        if !offer {
+            // the field still saw the last presented review hint this frame
+            ui.request_frame();
         }
     }
-    let current = snap.facts.meta_title.as_deref();
-    if snap.status != Status::Live
-        || snap.seq < edit.title_through
-        || edit
-            .title_base
-            .as_ref()
-            .is_some_and(|base| base.title.as_ref() == current)
-    {
-        return;
+    if !offer {
+        return false;
     }
     let style = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
@@ -934,8 +983,9 @@ fn title_conflict(ui: &mut Ui, look: &Look, edit: &mut Edit, snap: &SessionSnap,
         );
     });
     edit.offered_title = Some(ExpectTitle {
-        title: current.cloned(),
+        title: snap.facts.meta_title.as_deref().cloned(),
     });
+    false
 }
 
 /// "Automatic", or "Edited · Reset to auto".
@@ -984,6 +1034,7 @@ pub(super) fn edit_box(
     look: &Look,
     editor: &mut Editor,
     placeholder: &str,
+    blocked: Option<&str>,
     out: &mut Out,
 ) {
     let Some(edit) = editor.open.as_mut() else {
@@ -1016,7 +1067,7 @@ pub(super) fn edit_box(
             ui.focus(Id::new("field"));
         }
         let response = ui.text_field(Id::new("field"), &mut edit.state, placeholder, &field);
-        if response.submitted && !edit.saving && !edit.awaits_title() {
+        if response.submitted && !edit.saving && blocked.is_none() {
             done = Some(true);
         } else if response.escaped {
             done = Some(false);
@@ -1025,10 +1076,8 @@ pub(super) fn edit_box(
         ui.container(Id::new("hint"), &pad, |ui| {
             let text = if edit.saving {
                 "Saving"
-            } else if edit.awaits_title() {
-                "Review the current title before saving \u{b7} Esc to cancel"
             } else {
-                "Enter to save \u{b7} Esc to cancel"
+                blocked.unwrap_or("Enter to save \u{b7} Esc to cancel")
             };
             ui.label(Id::new("h"), text, &look.small, false);
         });

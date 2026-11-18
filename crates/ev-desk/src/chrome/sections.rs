@@ -1127,14 +1127,14 @@ fn goal(
 ) {
     let Some(goal) = explicit else {
         if edit.is(Field::Description) {
-            edit_box(ui, look, edit, "What is this session for?", out);
+            edit_box(ui, look, edit, "What is this session for?", None, out);
             return;
         }
         purpose(ui, look, edit, snap, out);
         return;
     };
     if edit.is(Field::Goal) {
-        edit_box(ui, look, edit, "What should the session reach?", out);
+        edit_box(ui, look, edit, "What should the session reach?", None, out);
         return;
     }
     let (word, paint, active, paused) = stand(&goal.status, snap.running);
