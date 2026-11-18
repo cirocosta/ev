@@ -188,9 +188,9 @@ impl<L: RowList> TextSelection<L> {
         surface: &Surface<L, P>,
     ) -> Option<(IndexedPoint, IndexedPoint)> {
         let resolve = |point: TextPoint| {
-            let at = surface.index.find(point.row)?;
-            let row = surface.index.get(at)?;
-            (!row.hidden && row.data.rev == point.rev).then_some((at, point.byte))
+            let cursor = surface.index.find_cursor(point.row)?;
+            let row = surface.index.row(&cursor);
+            (!row.hidden && row.data.rev == point.rev).then_some((cursor.index(), point.byte))
         };
         let a = resolve(self.anchor?)?;
         let b = resolve(self.focus?)?;

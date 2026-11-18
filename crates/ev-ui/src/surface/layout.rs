@@ -178,8 +178,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 // the result is in: the parked row's slot is free again
                 self.exchange.discard(&mut self.tokens, out.token);
             }
-            let at = self.index.find(key.id);
-            let current = at.map(|i| self.index.cursor(i)).filter(|c| {
+            let current = self.index.find_cursor(key.id).filter(|c| {
                 self.index.row(c).data.rev == key.rev && key.width == width && key.scale == scale
             });
             if let Some(cursor) = current {
@@ -496,9 +495,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             return false;
         };
         self.index
-            .find(hit.id)
-            .and_then(|at| self.index.get(at))
-            .is_some_and(|row| held.rev == row.data.rev)
+            .find_cursor(hit.id)
+            .is_some_and(|cursor| held.rev == self.index.row(&cursor).data.rev)
     }
 
     /// The rows the last layout presented, in order, with the chunks they
