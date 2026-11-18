@@ -227,20 +227,23 @@ impl Observation {
                 .state
                 .apply(&event)
                 .map_err(|e| SessionError::invalid(format!("invalid remote child history: {e}")))?;
-            if candidate.state.session.id != handle.session {
-                return Err(SessionError::invalid(
-                    "remote child journal identity changed",
-                ));
-            }
-            if !candidate.parent.is_null()
-                && (candidate.state.session.companion.is_some()
-                    || serde_json::to_value(&candidate.state.session.parent)
-                        .map_err(|e| SessionError::invalid(e.to_string()))?
-                        != candidate.parent)
-            {
-                return Err(SessionError::conflict(
-                    "remote child journal belongs to another parent",
-                ));
+            // identity is fixed by the single session event at seq 1.
+            if event.kind == ev_protocol::TYPE_SESSION {
+                if candidate.state.session.id != handle.session {
+                    return Err(SessionError::invalid(
+                        "remote child journal identity changed",
+                    ));
+                }
+                if !candidate.parent.is_null()
+                    && (candidate.state.session.companion.is_some()
+                        || serde_json::to_value(&candidate.state.session.parent)
+                            .map_err(|e| SessionError::invalid(e.to_string()))?
+                            != candidate.parent)
+                {
+                    return Err(SessionError::conflict(
+                        "remote child journal belongs to another parent",
+                    ));
+                }
             }
             if event.kind == "message" && raw["message"]["input"] == candidate.task {
                 candidate.task_turn.clone_from(&candidate.state.turn);
@@ -1415,9 +1418,13 @@ pub(crate) mod tests {
     #[test]
     fn a_new_route_replays_without_the_old_route_turn_or_cursor() {
         let (handle, events) = running_child();
+        let parent = &events[0]["session"]["parent"];
+        let mut wrong_header = events[0].clone();
+        wrong_header["session"]["parent"]["call"] = json!("another call");
         let (first, first_server) = serve(vec![(200, stream(events.clone()))]);
         let (second, second_server) = serve(vec![(200, stream(vec![events[0].clone()]))]);
-        let endpoints = Mutex::new([first, second].into_iter());
+        let (third, third_server) = serve(vec![(200, stream(vec![wrong_header]))]);
+        let endpoints = Mutex::new([first, second, third].into_iter());
         let pool = RemotePool::new(
             Arc::new(move |_| {
                 Ok(Client::from_url(&lock(&endpoints).next().unwrap(), "fixture").unwrap())
@@ -1425,6 +1432,13 @@ pub(crate) mod tests {
             Arc::new(|_| Ok(json!([]))),
         );
         let cancel = AtomicBool::new(false);
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        pool.expect_task(&handle, parent, &input).unwrap();
         assert_eq!(pool.observe(&handle, &cancel).unwrap()["turn"], "turn");
         let error = pool.stop(&handle, &cancel).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unavailable);
@@ -1434,6 +1448,14 @@ pub(crate) mod tests {
         );
         assert_eq!(first_server.join().unwrap().len(), 1);
         let requests = second_server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.contains("events?after=0"));
+        let error = pool.stop(&handle, &cancel).unwrap_err();
+        assert_eq!(
+            error.message,
+            "remote child journal belongs to another parent"
+        );
+        let requests = third_server.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].0.contains("events?after=0"));
     }
@@ -1700,8 +1722,8 @@ pub(crate) mod tests {
     }
     #[test]
     fn large_replay_advances_cursor_without_exposing_partial_approvals() {
-        let handle = fixture_handle();
-        let mut events = awaiting_events(&handle.session, &Value::Null, &task_id(&handle.session));
+        let (handle, mut events) = running_child();
+        let parent = events[0]["session"]["parent"].clone();
         for seq in 7..=260 {
             events.push(event(
                 seq,
@@ -1737,6 +1759,13 @@ pub(crate) mod tests {
             Arc::new(|_| Ok(json!([]))),
         );
         let cancel = AtomicBool::new(false);
+        let input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        pool.expect_task(&handle, &parent, &input).unwrap();
         let partial = pool.observe(&handle, &cancel).unwrap_err();
         assert_eq!(partial.code, ErrorCode::Unavailable);
         let live = pool.observe(&handle, &cancel).unwrap();
