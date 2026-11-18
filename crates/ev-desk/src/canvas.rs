@@ -379,8 +379,9 @@ enum PhotoState {
 }
 
 struct Photo {
-    session: SessionKey,
+    session: Option<SessionKey>,
     blob: Arc<str>,
+    local: Option<Arc<[u8]>>,
     name: String,
     texture: ImageKey,
     raster: Arc<OnceLock<Raster>>,
@@ -391,9 +392,17 @@ struct Photo {
 impl Photo {
     fn load(&mut self, pictures: &Pictures) {
         self.state = PhotoState::Loading;
+        if let Some(bytes) = &self.local {
+            pictures.request_local_canvas(
+                self.texture,
+                Arc::clone(bytes),
+                Arc::clone(&self.raster),
+            );
+            return;
+        }
         pictures.request_canvas_image(
             self.texture,
-            self.session.clone(),
+            self.session.clone().expect("server photo"),
             Arc::clone(&self.blob),
             Arc::clone(&self.raster),
             self.replacing.is_some(),
@@ -440,9 +449,17 @@ struct Settled {
     raster: Option<settled::Raster>,
 }
 
+pub(crate) enum Destination {
+    Session(SessionKey),
+    Home {
+        owner: u64,
+        original: crate::chrome::attach::LocalImage,
+    },
+}
+
 pub(crate) struct Canvas {
     pub origin: Origin,
-    pub key: SessionKey,
+    pub destination: Destination,
     pub ticket: u64,
     pub save: Save,
     pub cancel: bool,
@@ -469,9 +486,13 @@ pub(crate) struct Canvas {
 
 impl Canvas {
     pub(crate) fn new(origin: Origin, key: SessionKey, ticket: u64) -> Self {
+        Self::at(origin, Destination::Session(key), ticket)
+    }
+
+    pub(crate) fn at(origin: Origin, destination: Destination, ticket: u64) -> Self {
         Self {
             origin,
-            key,
+            destination,
             ticket,
             save: Save::Idle,
             tool: Tool::default(),
@@ -509,8 +530,9 @@ impl Canvas {
             .filter(|name| !name.is_empty())
             .unwrap_or("Image");
         let mut photo = Photo {
-            session: preview.session,
+            session: Some(preview.session),
             blob: preview.blob,
+            local: None,
             name: if replacing.is_some() {
                 format!("{stem}.png")
             } else {
@@ -520,6 +542,28 @@ impl Canvas {
             raster: Arc::default(),
             state: PhotoState::Loading,
             replacing,
+        };
+        photo.load(pictures);
+        self.photo = Some(photo);
+    }
+
+    pub(crate) fn key(&self) -> Option<&SessionKey> {
+        match &self.destination {
+            Destination::Session(key) => Some(key),
+            Destination::Home { .. } => None,
+        }
+    }
+
+    pub(crate) fn load_local(&mut self, name: String, bytes: Arc<[u8]>, pictures: &Pictures) {
+        let mut photo = Photo {
+            session: None,
+            blob: Arc::from(""),
+            local: Some(bytes),
+            name,
+            texture: ImageKey::of(b"canvas-image").derive(&[self.ticket]),
+            raster: Arc::default(),
+            state: PhotoState::Loading,
+            replacing: None,
         };
         photo.load(pictures);
         self.photo = Some(photo);
@@ -567,7 +611,8 @@ impl Canvas {
 
     pub(crate) fn export_job(&self) -> impl FnOnce() -> Result<Exported, String> + use<> {
         let marks = self.marks.clone();
-        let thumbnail = self.replacing().is_some();
+        let thumbnail =
+            self.replacing().is_some() || matches!(self.destination, Destination::Home { .. });
         let source = self
             .photo
             .as_ref()
@@ -1012,6 +1057,9 @@ impl Canvas {
                 (true, _, _, _) => "Retry image",
                 (_, Save::Failed { .. }, _, _) => "Retry",
                 (_, _, Some(_), _) => "Replace attachment",
+                (_, _, _, Some(_)) if matches!(self.destination, Destination::Home { .. }) => {
+                    "Replace attachment"
+                }
                 (_, _, _, Some(_)) => "Attach copy",
                 _ => "Attach drawing",
             };

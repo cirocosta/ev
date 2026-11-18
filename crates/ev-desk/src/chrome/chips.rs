@@ -153,7 +153,7 @@ pub fn show(
                         out.retry = Some(chip.id);
                     }
                 }
-                if free && chip.annotatable().is_some() {
+                if free && (chip.annotatable().is_some() || chip.state == State::Local) {
                     ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
                     if button(ui, marks, "annotate", "Annotate", Icon::Pencil) {
                         out.annotate = Some(chip.id);

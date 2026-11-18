@@ -133,6 +133,7 @@ pub enum Mail {
     /// A step of an image above the composer's box ended: the session, the
     /// ticket of the step, and how it ended.
     Attach(Asked, crate::attach_ops::Step),
+    HomeAttach(u64, u64, crate::attach_ops::Step),
     /// Export or upload of a drawing associated with one open canvas.
     Canvas(u64, crate::canvas_ops::Answer),
     /// What a draft editor's adapter answered: the session tab's serial,

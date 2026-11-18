@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ev_client::Create;
-use ev_live::{Command, Models, SessionKey, SubmitMode};
+use ev_live::{Models, SessionKey};
 use ev_ui::{TextFieldState, Ui};
 
 use crate::app::Desk;
@@ -314,6 +314,11 @@ impl Desk {
             (None, Kind::Home) => "home",
             (None, Kind::Directory) => "directory",
         })
+    }
+
+    /// The images retained by the local Home draft.
+    pub fn home_chips(&self) -> &[crate::chrome::attach::Chip] {
+        self.home_images.chips()
     }
 
     /// The words of Home's mentions, as their chips read, in order.
@@ -975,23 +980,37 @@ impl Desk {
                     return;
                 }
                 let text = start.message.text().trim().to_owned();
+                let home = start.kind == Kind::Home;
                 self.start = None;
                 self.panes.focus(origin);
                 self.derive_selection();
                 self.open_session(&key);
-                if !text.is_empty() {
-                    // the tab's follow opened with the session
-                    let mode = SubmitMode::Queue;
-                    self.wiring.hub().request(
-                        &key,
-                        Command::Submit {
-                            text,
-                            id,
-                            mode,
-                            attachments: Vec::new(),
-                        },
-                    );
+                let mut images = if home {
+                    self.home_owner = crate::attach_ops::home_owner();
+                    self.home_image_notice = None;
+                    self.home_thumbs.clear();
+                    std::mem::replace(
+                        &mut self.home_images,
+                        crate::chrome::attach::Attachments::local(),
+                    )
+                } else {
+                    crate::chrome::attach::Attachments::default()
+                };
+                let uploads = images.start_uploads();
+                if let Some(at) = self.tabs.find(&key)
+                    && let Some(tab) = self.tabs.get_mut(at)
+                {
+                    tab.data.composer.field.set_text(&text);
+                    tab.data.composer.attach = images;
+                    if !text.is_empty() || !tab.data.composer.attach.is_empty() {
+                        tab.data.composer.initial = Some(id);
+                        tab.data.composer.initial_auto = true;
+                    }
                 }
+                for work in uploads {
+                    self.attach_start(&key, work);
+                }
+                self.again = true;
             }
             Err(why) => {
                 prep.failed = Some(why);
@@ -1052,18 +1071,31 @@ impl Desk {
             retry,
         });
         let busy = start.busy();
+        let no_images = crate::chrome::attach::Attachments::default();
+        let images = if start.kind == Kind::Home {
+            &self.home_images
+        } else {
+            &no_images
+        };
         let facts = empty::HomeFacts {
+            images,
             height: ui.input().size.h,
             mentions: &start.mentions,
             line: &start.line,
             picker,
-            notice: start.notice,
+            notice: if start.kind == Kind::Home {
+                self.home_image_notice.as_deref().or(start.notice)
+            } else {
+                start.notice
+            },
             prep,
             // while a session is made, the page says where instead
             show_line: !(busy || start.kind == Kind::Directory && prep.is_some()),
             locked,
             can_start: !busy
-                && (prep.is_some_and(|p| p.retry) || !start.message.text().trim().is_empty()),
+                && (prep.is_some_and(|p| p.retry)
+                    || !start.message.text().trim().is_empty()
+                    || !images.is_empty()),
         };
         let out = empty::home(
             ui,
@@ -1074,7 +1106,9 @@ impl Desk {
             &mut start.message,
             &mut start.focus,
             &mut self.marks,
+            &mut self.home_thumbs,
         );
+        self.home_images_out(start.kind, &out);
         if !locked {
             if self.apply_home(start, &out) {
                 // the picker and the line follow in the next frame
@@ -1092,12 +1126,20 @@ impl Desk {
             start.retry = false;
             self.again = true;
         }
+        self.home_action(start, &out, retry)
+    }
+
+    fn home_action(&self, start: &Start, out: &empty::HomeOut, retry: bool) -> HomeDid {
         if (out.submitted && !out.keys.take) || out.start {
             return match &start.prep {
                 // the server is still asked: Start waits
                 Some(prep) if prep.failed.is_none() => HomeDid::Nothing,
                 Some(_) if retry => HomeDid::Retry,
-                _ if start.message.text().trim().is_empty() => HomeDid::Nothing,
+                _ if start.message.text().trim().is_empty()
+                    && (start.kind != Kind::Home || self.home_images.is_empty()) =>
+                {
+                    HomeDid::Nothing
+                }
                 _ => HomeDid::Send,
             };
         }
@@ -1109,6 +1151,28 @@ impl Desk {
             };
         }
         HomeDid::Nothing
+    }
+
+    fn home_images_out(&mut self, kind: Kind, out: &empty::HomeOut) {
+        if kind != Kind::Home {
+            return;
+        }
+        if let Some(image) = out.pasted.clone() {
+            let work = self.home_images.paste(image);
+            self.home_work(work);
+        }
+        if let Some(id) = out.images.remove {
+            self.home_images.remove(id);
+            self.again = true;
+        }
+        if let Some(id) = out.images.retry
+            && let Some(work) = self.home_images.retry(id)
+        {
+            self.home_work(work);
+        }
+        if let Some(id) = out.images.annotate {
+            self.begin_home_canvas(id);
+        }
     }
 
     /// Takes what the pickers picked into Home's settings; whether one

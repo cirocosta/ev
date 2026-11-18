@@ -1,0 +1,312 @@
+//! Home images stay local until creation, then use composer acceptance.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::common::{Rig, calm, png};
+use ev_desk::app::Setup;
+use ev_desk::chrome::attach::State;
+use ev_host::code;
+use ev_live::{
+    Command, Create, DirectoryUpdate, Firehose, Image, Params, RequestError, SessionKey, Source,
+    UploadError,
+};
+
+#[derive(Default)]
+struct Ledger {
+    creates: Mutex<Vec<Create>>,
+    uploads: Mutex<Vec<(SessionKey, Image)>>,
+    sent: Mutex<Vec<(SessionKey, Command)>>,
+    create_hold: AtomicBool,
+    upload_hold: AtomicBool,
+    send_hold: AtomicBool,
+    refuse: AtomicBool,
+    unknown: AtomicBool,
+}
+struct Starter(Arc<Ledger>);
+async fn wait(flag: &AtomicBool) {
+    while flag.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+}
+impl Source for Starter {
+    fn follow(
+        &self,
+        _: SessionKey,
+        _: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: "alpha".into(),
+                    sessions: Vec::new(),
+                })
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+    fn create_session(
+        &self,
+        machine: Arc<str>,
+        create: Create,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        self.0.creates.lock().unwrap().push(create);
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            wait(&ledger.create_hold).await;
+            Ok(SessionKey {
+                machine,
+                id: "created".into(),
+            })
+        })
+    }
+    fn upload(
+        &self,
+        key: SessionKey,
+        image: Image,
+        _: Arc<dyn Fn(usize) + Send + Sync>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, UploadError>> {
+        self.0.uploads.lock().unwrap().push((key, image.clone()));
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            wait(&ledger.upload_hold).await;
+            Ok(ev_protocol::Attachment {
+                reference: "owned-reference".into(),
+                name: image.name,
+                mime: image.mime,
+                size: image.bytes.len() as u64,
+                width: 320,
+                height: 160,
+            })
+        })
+    }
+    fn request(
+        &self,
+        key: SessionKey,
+        command: Command,
+    ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
+        self.0.sent.lock().unwrap().push((key, command));
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            wait(&ledger.send_hold).await;
+            if ledger.unknown.swap(false, Ordering::SeqCst) {
+                Err(RequestError::Uncertain("lost".into()))
+            } else if ledger.refuse.swap(false, Ordering::SeqCst) {
+                Err(RequestError::new("try again"))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+fn rig() -> (Rig, Arc<Ledger>) {
+    let ledger = Arc::new(Ledger::default());
+    let setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("machine known", |d| {
+        !d.sidebar().snapshot().machines.is_empty()
+    });
+    (rig, ledger)
+}
+fn paste(rig: &mut Rig) {
+    rig.script.host_mut().clipboard_image = Some(png(320, 160));
+    rig.cmd('v', code::V);
+    rig.settle("prepared local image", |d| {
+        d.home_chips()
+            .first()
+            .is_some_and(|c| c.state == State::Local)
+    });
+}
+fn local_only(ledger: &Ledger) {
+    assert!(ledger.creates.lock().unwrap().is_empty());
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(ledger.sent.lock().unwrap().is_empty());
+}
+fn submissions(ledger: &Ledger) -> Vec<(SessionKey, String, String, Vec<ev_protocol::Attachment>)> {
+    ledger
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(key, command)| match command {
+            Command::Submit {
+                text,
+                id,
+                attachments,
+                ..
+            } => Some((key.clone(), text.clone(), id.clone(), attachments.clone())),
+            _ => None,
+        })
+        .collect()
+}
+#[test]
+fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    local_only(&ledger);
+    let id = rig.desk().home_chips()[0].id;
+    let ticket = rig.desk().home_chips()[0].ticket();
+    rig.click_label("Annotate");
+    rig.settle("local canvas loaded", |_| true);
+    rig.click_label("Cancel");
+    assert_eq!(rig.desk().home_chips()[0].ticket(), ticket);
+    rig.click_label("Annotate");
+    let start = std::time::Instant::now();
+    while rig.center_of("Loading image…").is_some() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    super::canvas::draw_arrow(&mut rig);
+    rig.click_label("Replace attachment");
+    rig.settle("annotation replaced locally", |d| {
+        d.home_chips()[0].ticket() != ticket
+    });
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+    assert_eq!(rig.desk().home_chips()[0].state, State::Local);
+    local_only(&ledger);
+}
+#[test]
+fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    ledger.upload_hold.store(true, Ordering::SeqCst);
+    ledger.send_hold.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("creation entered", |_| {
+        ledger.creates.lock().unwrap().len() == 1
+    });
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("upload entered", |_| {
+        ledger.uploads.lock().unwrap().len() == 1
+    });
+    assert_eq!(submissions(&ledger), []);
+    let owner = ledger.uploads.lock().unwrap()[0].0.clone();
+    assert_eq!(owner.id.as_ref(), "created");
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("initial submit entered", |_| {
+        submissions(&ledger).len() == 1
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].0, owner);
+    assert_eq!(sent[0].1, "");
+    assert_ne!(sent[0].2, "");
+    assert_eq!(sent[0].3[0].reference, "owned-reference");
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
+    ledger.send_hold.store(false, Ordering::SeqCst);
+    rig.settle("accepted input clears chips", |d| {
+        d.feed().unwrap().composer.attach.is_empty()
+    });
+    rig.cmd('n', code::N);
+    assert!(rig.desk().home_chips().is_empty());
+}
+#[test]
+fn initial_refusal_keeps_text_images_and_input_identity_for_manual_retry() {
+    retry_input(false);
+}
+#[test]
+fn initial_unknown_keeps_text_images_and_input_identity_for_manual_retry() {
+    retry_input(true);
+}
+fn retry_input(unknown: bool) {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    rig.type_text("look here");
+    if unknown {
+        ledger.unknown.store(true, Ordering::SeqCst);
+    } else {
+        ledger.refuse.store(true, Ordering::SeqCst);
+    }
+    rig.enter(false);
+    rig.settle("initial refusal", |d| {
+        d.feed().is_some_and(|f| f.composer.retry_id().is_some())
+    });
+    let first = submissions(&ledger);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "look here"
+    );
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    rig.settle("retry accepted", |d| {
+        d.feed().unwrap().composer.attach.is_empty()
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(first[0].2, sent[1].2);
+    assert_eq!(ledger.creates.lock().unwrap().len(), 1);
+    assert_eq!(ledger.uploads.lock().unwrap().len(), 1);
+}
+#[test]
+fn home_images_and_text_survive_close_reopen_without_network_work() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    rig.type_text("draft");
+    let id = rig.desk().home_chips()[0].id;
+    rig.key(ev_host::Key::Escape, ev_host::Modifiers::NONE, code::ESCAPE);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_message(), Some("draft"));
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+    assert_eq!(rig.desk().home_chips()[0].state, State::Local);
+    local_only(&ledger);
+}
+
+#[test]
+fn directory_creation_does_not_consume_or_send_the_retained_home_draft() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    let id = rig.desk().home_chips()[0].id;
+    rig.desk().open_directory_page();
+    rig.nudge();
+    rig.click_label("Start without a project");
+    rig.settle("directory session opened", |d| d.start_page().is_none());
+    assert_eq!(ledger.creates.lock().unwrap().len(), 1);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert_eq!(submissions(&ledger), []);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+}
+
+#[test]
+fn a_creation_callback_for_a_closed_origin_preserves_local_images_without_upload() {
+    use ev_desk::keys::{Action, PaneAction};
+    let (mut rig, ledger) = rig();
+    let first = SessionKey::new("alpha", "first");
+    let second = SessionKey::new("alpha", "second");
+    rig.desk().open_session(&first);
+    rig.desk().open_session(&second);
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    rig.cmd('n', code::N);
+    paste(&mut rig);
+    let id = rig.desk().home_chips()[0].id;
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("create entered", |_| {
+        ledger.creates.lock().unwrap().len() == 1
+    });
+    let at = rig.desk().tabs().find(&second).unwrap();
+    rig.desk().close_tab(at);
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("stale origin rejected", |d| d.start_page().is_none());
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert_eq!(submissions(&ledger), []);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+}

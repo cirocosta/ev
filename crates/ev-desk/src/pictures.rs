@@ -214,6 +214,28 @@ impl Pictures {
 
     /// Loads the exact session blob for a canvas. The worker keeps the
     /// straight pixels for export and makes the texture from the same decode.
+    pub(crate) fn request_local_canvas(
+        &self,
+        key: ImageKey,
+        bytes: Arc<[u8]>,
+        source: Arc<OnceLock<Raster>>,
+    ) {
+        let _ = self.store.request_isolated(key, move |ctx| {
+            if let Some(raster) = source.get() {
+                return pixels_of(raster.clone());
+            }
+            let raster = decode::decode_still(
+                &bytes,
+                &decode::Limits::default(),
+                decode::Target::default(),
+                |w, h| ctx.set_size(w, h),
+            )?;
+            let pixels = pixels_of(raster.clone())?;
+            let _ = source.set(raster);
+            Ok(pixels)
+        });
+    }
+
     pub(crate) fn request_canvas_image(
         &self,
         key: ImageKey,

@@ -251,6 +251,10 @@ pub struct Desk {
     /// What was typed on Home and on the directory page when the page was
     /// put away, for the page that opens next.
     pub(crate) start_kept: (String, String),
+    pub(crate) home_images: crate::chrome::attach::Attachments,
+    pub(crate) home_owner: u64,
+    pub(crate) home_thumbs: Vec<crate::chrome::chips::Thumb>,
+    pub(crate) home_image_notice: Option<String>,
     /// Home's mentions and the machine its directory was named on, kept
     /// with its words.
     pub(crate) start_context_kept: (Vec<crate::mention::Mention>, Option<String>),
@@ -610,6 +614,10 @@ impl Desk {
             catalog_failed: Vec::new(),
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
+            home_images: crate::chrome::attach::Attachments::local(),
+            home_owner: crate::attach_ops::home_owner(),
+            home_thumbs: Vec::new(),
+            home_image_notice: None,
             start_context_kept: (Vec::new(), None),
             unknown_views: Vec::new(),
             strip_widths: crate::chrome::titlebar::Widths::default(),
@@ -1974,7 +1982,9 @@ impl App for Desk {
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
             Event::FilesDropped { paths, .. } => {
-                if let Some(resource) = self.presented_resource(cx, target)
+                if self.home_visible() {
+                    self.home_files(paths);
+                } else if let Some(resource) = self.presented_resource(cx, target)
                     && let Some(index) = self
                         .resource_owner(resource)
                         .and_then(|key| self.tabs.find(key))
