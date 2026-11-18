@@ -144,8 +144,7 @@ impl Desk {
         }
         let window = (ui.input().size.w, ui.input().size.h);
         let (w, h) = fitted(self.preview_pixels(&preview), window);
-        let t = ui.theme();
-        let (caption, body) = (t.caption, t.body);
+        let caption = ui.theme().caption;
         let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
         let failed = match self.pictures.store().peek(key) {
             ImageState::Failed(reason) => Some(reason),
@@ -169,7 +168,7 @@ impl Desk {
                 y: Align::Start,
                 offset: Point::default(),
             },
-            &covering.clone().fill(SCRIM),
+            &covering.fill(SCRIM),
             |ui| {
                 // the scrim: a click on it dismisses
                 let scrim = ui.clickable(
@@ -192,34 +191,7 @@ impl Desk {
                             "Preview",
                             &panel,
                             |ui, _| {
-                                let line = Style::row()
-                                    .size(Sizing::GROW, Sizing::FIT)
-                                    .gap(12.0)
-                                    .align(Align::Start, Align::Center);
-                                ui.container(Id::new("caption"), &line, |ui| {
-                                    let text = format!(
-                                        "{} \u{b7} {}\u{d7}{} \u{b7} {}",
-                                        preview.name,
-                                        preview.width,
-                                        preview.height,
-                                        fmt::bytes(preview.size)
-                                    );
-                                    ui.label_truncated(Id::new("text"), &text, &body);
-                                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                                    placed.dismiss[1] =
-                                        Some(ui.button(Id::new("close"), "Close").id());
-                                    if annotatable {
-                                        let id = Id::new("annotate");
-                                        placed.annotate = Some(ui.scoped(id));
-                                        button(
-                                            ui,
-                                            &self.styles,
-                                            None,
-                                            id,
-                                            Button::new(Kind::Primary, "Annotate"),
-                                        );
-                                    }
-                                });
+                                self.declare_image_caption(ui, &preview, annotatable, &mut placed);
                                 // the id as the panel's scope makes it
                                 picture = Some(ui.scoped(Id::new("picture")));
                                 ui.reserve(
@@ -246,6 +218,43 @@ impl Desk {
             },
         );
         self.preview_frame = placed;
+    }
+
+    fn declare_image_caption(
+        &self,
+        ui: &mut Ui,
+        preview: &Preview,
+        annotatable: bool,
+        placed: &mut Placed,
+    ) {
+        let line = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(12.0)
+            .align(Align::Start, Align::Center);
+        let body = ui.theme().body;
+        ui.container(Id::new("caption"), &line, |ui| {
+            let text = format!(
+                "{} \u{b7} {}\u{d7}{} \u{b7} {}",
+                preview.name,
+                preview.width,
+                preview.height,
+                fmt::bytes(preview.size)
+            );
+            ui.label_truncated(Id::new("text"), &text, &body);
+            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            placed.dismiss[1] = Some(ui.button(Id::new("close"), "Close").id());
+            if annotatable {
+                let id = Id::new("annotate");
+                placed.annotate = Some(ui.scoped(id));
+                button(
+                    ui,
+                    &self.styles,
+                    None,
+                    id,
+                    Button::new(Kind::Primary, "Annotate"),
+                );
+            }
+        });
     }
 
     /// Draws the image over the modal's panel and below its controls.
