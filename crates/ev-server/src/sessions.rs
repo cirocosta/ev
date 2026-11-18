@@ -107,6 +107,7 @@ pub(crate) fn command(call: &Call) -> Reply {
     let command: Command = serde_json::from_slice(&call.body)
         .map_err(|e| ServerError::invalid(format!("invalid command: {e}")))?;
     let client = call.client.as_str();
+    let mut title_edit = None;
     match command {
         Command::Claim(_) => session.claim(client)?,
         Command::Input(input) => session.submit(client, input.into())?,
@@ -130,8 +131,7 @@ pub(crate) fn command(call: &Call) -> Reply {
                 description: meta.description,
                 ..MetaChange::default()
             };
-            let expected = meta.expect.as_ref().map(|expect| &expect.title);
-            session.set_meta_if_title(client, change, expected)?;
+            title_edit = session.set_meta_if_title(client, change, meta.expect.as_ref())?;
         }
         Command::Planning(planning) => session.planning(client, planning.enabled)?,
         Command::GoalSet(goal) => session.goal(client, goal_change("set", &goal)?)?,
@@ -149,13 +149,15 @@ pub(crate) fn command(call: &Call) -> Reply {
             return Ok(json_response(Accepted {
                 seq,
                 project: Some(ack),
+                ..Accepted::default()
             }));
         }
         Command::Voice(voice) => session.record_voice(client, encode(&voice)?)?,
     }
     Ok(json_response(Accepted {
         seq: session.last_seq(),
-        project: None,
+        title_edit,
+        ..Accepted::default()
     }))
 }
 fn goal_change(action: &str, fields: &impl serde::Serialize) -> Result<Value, ServerError> {

@@ -137,7 +137,7 @@ async fn send(transport: &Transport, session: &str, command: Command) -> Result<
             let meta = command::Meta {
                 title,
                 description,
-                expect: expect_title.map(|title| command::ExpectTitle { title }),
+                expect: expect_title.map(|title| command::ExpectTitle { title: Some(title) }),
             };
             transport.set_meta(session, &meta).await
         }
@@ -400,7 +400,7 @@ pub(super) async fn refresh_label(
         Some(title) => {
             let reset = command::Meta {
                 title: Some(String::new()),
-                expect: Some(command::ExpectTitle { title }),
+                expect: Some(command::ExpectTitle { title: Some(title) }),
                 ..command::Meta::default()
             };
             transport

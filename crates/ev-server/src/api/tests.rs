@@ -768,6 +768,41 @@ async fn commands_check_their_preconditions_after_the_session() {
 }
 
 #[tokio::test]
+async fn a_guarded_title_save_returns_the_edit_it_committed() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"general":true}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let commands = format!("/v1/sessions/{id}/commands");
+    let save = |change: Value| {
+        let (app, commands) = (app.clone(), commands.clone());
+        async move { request(app, "POST", &commands, &change.to_string()).await }
+    };
+
+    let malformed = save(json!({"type":"meta.change","title":"ignored","expect":{}})).await;
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    let first = json!({"type":"meta.change","title":"First","expect":{"title":null}});
+    let accepted = save(first.clone()).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = value(accepted).await;
+    let title = &accepted["title_edit"]["title"];
+    assert_eq!(title["text"], "First");
+    assert_eq!(title["client"], "test");
+    assert!(!title["time"].is_null());
+
+    let stale = save(first).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let listed = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
+    assert_eq!(&listed[0]["meta"]["title"], title);
+    assert_eq!(listed[0]["last_seq"], accepted["seq"]);
+
+    let reset = save(json!({"type":"meta.change","title":"","expect":{"title":title}})).await;
+    assert_eq!(reset.status(), StatusCode::OK);
+    assert_eq!(value(reset).await["title_edit"], json!({"title":null}));
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn a_compaction_request_reaches_the_session() {
     let (_root, app) = fixture(true);
     let id = "e".repeat(32);

@@ -1196,11 +1196,11 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
         title: Some("Mine".into()),
         description: Some(String::new()),
         expect: Some(command::ExpectTitle {
-            title: ev_protocol::Edited {
+            title: Some(ev_protocol::Edited {
                 text: "Old".into(),
                 client: "c".into(),
                 time: None,
-            },
+            }),
         }),
     };
     let goal = Command::GoalEdit(command::GoalEdit {

@@ -43,6 +43,7 @@ pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::{AuthoritativeState, text};
+use ev_protocol::command::ExpectTitle;
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
@@ -1930,18 +1931,18 @@ impl Session {
         )
     }
     pub fn set_meta(&self, client: &str, change: MetaChange) -> Result<()> {
-        self.set_meta_if_title(client, change, None)
+        self.set_meta_if_title(client, change, None).map(drop)
     }
     pub fn set_meta_if_title(
         &self,
         client: &str,
         mut change: MetaChange,
-        expected: Option<&ev_protocol::Edited>,
-    ) -> Result<()> {
+        expected: Option<&ExpectTitle>,
+    ) -> Result<Option<ExpectTitle>> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         if let Some(expected) = expected
-            && owner.state.view.meta.title.as_ref() != Some(expected)
+            && owner.state.view.meta.title != expected.title
         {
             return Err(SessionError::conflict(
                 "session title changed; reload before saving",
@@ -1959,13 +1960,17 @@ impl Session {
             return Err(SessionError::invalid("session metadata is too long"));
         }
         client.clone_into(&mut change.client);
+        let guarded_title = expected.is_some() && change.title.is_some();
         self.append(
             &mut owner,
             "meta",
             "meta",
             serde_json::to_value(change)?,
             AppendClass::Normal,
-        )
+        )?;
+        Ok(guarded_title.then(|| ExpectTitle {
+            title: owner.state.view.meta.title.clone(),
+        }))
     }
     pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
         let mut owner = lock(&self.inner);

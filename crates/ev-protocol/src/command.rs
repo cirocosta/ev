@@ -211,7 +211,9 @@ pub struct Meta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExpectTitle {
-    pub title: Edited,
+    /// Explicit null means there was no custom title. The member is required.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub title: Option<Edited>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +301,10 @@ pub struct Accepted {
     /// the association as the log records it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectAssociationAck>,
+    /// The exact custom-title version written by a guarded title save.
+    /// Clearing the title records an explicit null inside the receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_edit: Option<ExpectTitle>,
 }
 
 #[cfg(test)]
