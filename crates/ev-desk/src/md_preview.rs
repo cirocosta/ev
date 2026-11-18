@@ -753,10 +753,12 @@ impl MdPreview {
                             .and_then(|at| rows.get(at))
                             .is_some_and(|row| crate::feed::copy::code_head(&row.body))
                 })?;
-        Some((
-            order,
-            crate::feed::copy::code_text(rows, self.list.feed_index(at)?)?,
-        ))
+        let doc = self.list.document();
+        let code = doc
+            .full_code_source(*doc.ids.get(at)?)
+            .map(str::to_owned)
+            .or_else(|| crate::feed::copy::code_text(rows, self.list.feed_index(at)?))?;
+        Some((order, code))
     }
 
     /// The buffer revision of the installed rows, within their file load.

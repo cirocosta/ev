@@ -1968,6 +1968,15 @@ fn a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it() {
             && i.border_width() > 0.0
     }));
     assert_eq!(painted.chunk.images().len(), 0);
+    assert_eq!(
+        painted
+            .chunk
+            .texts()
+            .iter()
+            .filter(|t| t.selection_start == Some(0))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -2025,6 +2034,15 @@ fn an_svg_fence_is_a_picture_with_its_label_and_a_source_switch() {
     let source = bench.paint(&row.clone().showing_source(), 780.0, 2.0);
     assert!(source.has_text("<svg"), "{:?}", source.texts());
     assert_eq!(source.chunk.images().len(), 0);
+    assert_eq!(
+        source
+            .chunk
+            .texts()
+            .iter()
+            .filter(|t| t.selection_start == Some(0))
+            .count(),
+        1
+    );
     // a picture shows at most 600 points tall
     let tall = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"2000\"><rect width=\"100\" height=\"2000\"/></svg>\n```\n";
     let tall = only(&markdown(tall, Role::Answer));
@@ -2048,6 +2066,15 @@ fn an_svg_that_cannot_be_drawn_shows_its_source_and_the_reason() {
         painted.texts()
     );
     assert_eq!(painted.chunk.images().len(), 0);
+    assert_eq!(
+        painted
+            .chunk
+            .texts()
+            .iter()
+            .filter(|t| t.selection_start == Some(0))
+            .count(),
+        1
+    );
 }
 
 #[test]
