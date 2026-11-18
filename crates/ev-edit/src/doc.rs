@@ -1100,7 +1100,7 @@ impl Document {
     pub(crate) fn visual_row(&mut self, from: usize, down: bool, n: usize) -> usize {
         let wrap = self.wrap;
         let mut line = self.buf.line_of(from);
-        let map = LineMap::build(&self.buf, line);
+        let mut map = LineMap::build(&self.buf, line);
         let col = map.col_at_byte(&self.buf, from);
         let (mut row, col_in_row) = map.row_col(col, wrap);
         let goal = *self.goal_row.get_or_insert(col_in_row);
@@ -1112,7 +1112,8 @@ impl Document {
                 } else if line < self.last_line() {
                     line += 1;
                     row = 0;
-                    rows = LineMap::build(&self.buf, line).rows(wrap);
+                    map = LineMap::build(&self.buf, line);
+                    rows = map.rows(wrap);
                 } else {
                     return self.buf.end_of_line(from).max(from);
                 }
@@ -1120,13 +1121,13 @@ impl Document {
                 row -= 1;
             } else if line > 0 {
                 line -= 1;
-                rows = LineMap::build(&self.buf, line).rows(wrap);
+                map = LineMap::build(&self.buf, line);
+                rows = map.rows(wrap);
                 row = rows - 1;
             } else {
                 return 0;
             }
         }
-        let map = LineMap::build(&self.buf, line);
         let target = wrap.map_or(goal, |w| row * w + goal);
         map.byte_at_col(&self.buf, target).0
     }

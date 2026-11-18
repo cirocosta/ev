@@ -131,7 +131,8 @@ fn a_drag_selects_and_double_click_selects_a_word() {
 
 #[test]
 fn long_lines_wrap_and_arrow_keys_walk_rows() {
-    let text = format!("{}\nshort\n", "abcdefghij".repeat(30));
+    let line = "abcdefghij".repeat(30);
+    let text = format!("{line}\nshort\n");
     let mut rig = Rig::new("a.txt", &text, 400.0, 300.0);
     rig.nudge();
     let rows = |rig: &Rig| rig.editor().visible_lines();
@@ -142,6 +143,13 @@ fn long_lines_wrap_and_arrow_keys_walk_rows() {
     assert!(c > 10 && c < 100, "went down one row, not one line: {c}");
     rig.key(Key::Up, Modifiers::NONE);
     assert_eq!(rig.editor().document().cursor(), 0);
+
+    let last_row = (line.len() - 1) / c * c;
+    rig.editor_mut().document_mut().place_cursor(last_row);
+    rig.key(Key::Down, Modifiers::NONE);
+    assert_eq!(rig.editor().document().cursor(), line.len() + 1);
+    rig.key(Key::Up, Modifiers::NONE);
+    assert_eq!(rig.editor().document().cursor(), last_row);
 }
 
 #[test]
