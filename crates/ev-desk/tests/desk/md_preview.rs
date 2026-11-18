@@ -186,6 +186,76 @@ fn fenced_code_uses_the_editor_syntax_palette() {
 }
 
 #[test]
+fn retained_code_repaints_when_syntax_admission_changes() {
+    use ev_desk::theme::slots::CODE_TEXT;
+    use ev_draw::color::Paint;
+    use ev_edit::{highlight::Role, palette::role_slot};
+
+    let source = format!(
+        "Lead.\n\n```rust\nfn example() {{}}\n{}```\n",
+        "// more\n".repeat(39)
+    );
+    let block = format!("```rust\n// {}\n```\n\n", "x".repeat(16 * 1024 - 3));
+    let full_budget = block.repeat(8);
+    let syntax = Paint::indexed(role_slot(Role::Keyword));
+    for (line, edit) in [
+        (1, full_budget.as_str()),
+        (source.lines().count(), "// continuation\n"),
+    ] {
+        let (mut rig, _) = with_file("example.md", &source);
+        toggle(&mut rig);
+        shown(&mut rig);
+        let target = rig
+            .desk()
+            .shown_preview()
+            .unwrap()
+            .document()
+            .rows
+            .get(1)
+            .unwrap()
+            .id
+            .0;
+        let ink = |rig: &mut Rig| {
+            let preview = rig.desk().shown_preview().unwrap();
+            let row = preview
+                .view
+                .surface()
+                .shown_rows()
+                .find(|row| row.id == target)
+                .expect("the unchanged fence row stays visible");
+            let shaped = &row.chunk.unwrap().texts()[0].shaped;
+            shaped.style(shaped.glyphs()[0].run).paint
+        };
+        assert_eq!(ink(&mut rig), syntax);
+
+        rig.desk()
+            .shown_file_tab_mut()
+            .unwrap()
+            .host
+            .editor_mut()
+            .document_mut()
+            .goto_line(line);
+        type_in_editor(&mut rig, edit);
+        rig.nudge();
+        shown(&mut rig);
+        assert_eq!(
+            ink(&mut rig),
+            Paint::indexed(CODE_TEXT),
+            "edit at line {line}"
+        );
+
+        let editor = rig.desk().shown_file_tab_mut().unwrap().host.editor_mut();
+        let undo = KeyEvent::new(KeyState::Down, Key::char('u')).with_text("u");
+        editor
+            .document_mut()
+            .key(&undo, &ev_edit::doc::Cx::default());
+        rig.nudge();
+        shown(&mut rig);
+        assert_eq!(ink(&mut rig), syntax, "undo at line {line}");
+    }
+}
+
+#[test]
 fn the_preview_shows_unsaved_edits_and_follows_edits_made_while_it_shows() {
     let (mut rig, _bus) = with_file("notes.md", "first\n");
     type_in_editor(&mut rig, "unsaved line\n\n");
