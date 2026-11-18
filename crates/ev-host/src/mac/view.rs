@@ -293,7 +293,7 @@ define_class!(
     unsafe impl NSTextInputClient for EvView {
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, string: &objc2::runtime::AnyObject, range: NSRange) {
-            guard(|| input::insert_text(self.ivars(), &input::string_of(string), range));
+            guard(|| input::insert_text(self.ivars(), input::string_of(string), range));
         }
 
         #[unsafe(method(doCommandBySelector:))]
