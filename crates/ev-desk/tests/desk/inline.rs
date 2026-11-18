@@ -136,24 +136,28 @@ fn a_click_on_a_child_row_opens_the_child_in_place_and_a_second_closes_it() {
     });
 }
 
-#[test]
-fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent() {
-    const BLOB: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let (root, child) = parent("fixture", "beta");
-    let (middle, leaf) = parent(&child, "gamma");
-    let picture = [
-        line(1, "session", &json!({"id": leaf, "cwd": "/w"})),
+fn picture_journal(id: &str, reference: &str) -> String {
+    [
+        line(1, "session", &json!({"id": id, "cwd": "/w"})),
         line(2, "turn.start", &json!({"id": "leaf"})),
         line(
             3,
             "message",
             &json!({"role":"user","text":"leaf image","attachments":[{
-                "ref":BLOB,"name":"leaf.png","mime":"image/png","size":256,
+                "ref":reference,"name":"leaf.png","mime":"image/png","size":256,
                 "width":320,"height":160
             }]}),
         ),
     ]
-    .join("\n");
+    .join("\n")
+}
+
+#[test]
+fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent() {
+    const BLOB: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let (root, child) = parent("fixture", "beta");
+    let (middle, leaf) = parent(&child, "gamma");
+    let picture = picture_journal(&leaf, BLOB);
     let (mut rig, bus) = Rig::with_children(&root, "", &[(&child, &middle), (&leaf, &picture)]);
     let source = SessionKey::new("gamma", &leaf);
     bus.set_blob_for(source.clone(), BLOB, png(320, 160));
@@ -211,19 +215,7 @@ fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent(
     settle_image(&mut rig, Pictures::key(BLOB, Variant::Full));
     let destination = rig.desk().active_key().expect("parent session").clone();
     rig.click_label("Annotate");
-    let started = std::time::Instant::now();
-    while rig.center_of("Loading image…").is_some()
-        || !rig
-            .rect_of("Drawing surface")
-            .is_some_and(|(_, _, w, h)| (w - 2.0 * h).abs() < 1.0)
-    {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "source canvas is ready"
-        );
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    settle_canvas(&mut rig);
     crate::canvas::draw_arrow(&mut rig);
     rig.click_label("Attach copy");
     rig.settle("the parent composer has an annotated copy", |desk| {
@@ -253,6 +245,22 @@ fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent(
     assert!(rig.desk().feed().unwrap().snapshot().rows.iter().any(|row| {
         matches!(&*row.body, RowBody::Attachments(row) if row.items[0].blob.as_ref() == BLOB)
     }));
+}
+
+fn settle_canvas(rig: &mut Rig) {
+    let started = std::time::Instant::now();
+    while rig.center_of("Loading image…").is_some()
+        || !rig
+            .rect_of("Drawing surface")
+            .is_some_and(|(_, _, w, h)| (w - 2.0 * h).abs() < 1.0)
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "source canvas is ready"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 fn settle_image(rig: &mut Rig, key: ev_draw::image::ImageKey) {
