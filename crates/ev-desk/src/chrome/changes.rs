@@ -14,12 +14,12 @@
 
 use std::sync::Arc;
 
-use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers};
 use ev_live::RowId;
 use ev_ui::{Align, Edges, Id, Sizing, Style, Truncate, Ui};
 
 use super::controls::{Button, Kind, button};
+use super::page_shell::typed;
 use crate::changes::{ChangesView, DIFF_EDGE, Fetch, LIST_WIDTH, Mode, WIDE};
 use crate::feed::hit::Hit;
 use crate::icons::Mark;
@@ -111,17 +111,6 @@ fn keys(ui: &Ui, node: Id) -> Keys {
     keys
 }
 
-/// A role's text style in palette slot `slot`, regular weight.
-fn style(kind: Type, slot: u8, styles: &Styles) -> TextStyle {
-    TextStyle {
-        font: styles.fonts.regular,
-        size: kind.size,
-        line_height: kind.line,
-        paint: ev_draw::color::Paint::indexed(slot),
-        ..styles.row_title
-    }
-}
-
 /// Declares the page of `view`, `width` wide; `grab` gives it the
 /// keyboard.
 pub fn show(
@@ -160,7 +149,7 @@ pub fn show(
                 ui.label(
                     Id::new("changes-none"),
                     "No changes yet",
-                    &style(Type::UI, role::TEXT_3, styles),
+                    &typed(styles, Type::UI, role::TEXT_3),
                     false,
                 );
             });
@@ -309,14 +298,14 @@ fn diff_column(
                     ui.label_truncating(
                         Id::new("dir"),
                         dir,
-                        &style(Type::UI, role::TEXT_3, styles),
+                        &typed(styles, Type::UI, role::TEXT_3),
                         Truncate::Middle,
                     );
                 }
                 ui.label_truncating(
                     Id::new("name"),
                     file.name(),
-                    &style(Type::UI, role::TEXT, styles),
+                    &typed(styles, Type::UI, role::TEXT),
                     Truncate::End,
                 );
             });
@@ -382,7 +371,7 @@ fn status(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut Change
         })
         .gap(space::S8)
         .align(Align::Start, Align::Start);
-    let quiet = style(Type::UI, role::TEXT_3, styles);
+    let quiet = typed(styles, Type::UI, role::TEXT_3);
     // shared or static words: a steady frame makes no text
     let failed: Option<Arc<str>> = match view.mode {
         Mode::Net => match &view.net {
@@ -422,7 +411,7 @@ fn status(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut Change
             ui.label(
                 Id::new("why"),
                 why,
-                &style(Type::UI, role::TEXT_2, styles),
+                &typed(styles, Type::UI, role::TEXT_2),
                 true,
             );
             if button(

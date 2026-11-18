@@ -17,12 +17,11 @@
 
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
-use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use super::controls::{self, Button, Kind, button};
-use super::page_shell::{self, Shell};
+use super::page_shell::{self, Shell, typed, words};
 use super::popup::Popup;
 use crate::archives::{Banner, Library, Stage, describe};
 use crate::theme::{Styles, Type, bleed, height, page, radius, role, side, space};
@@ -90,17 +89,6 @@ fn record_action(
         Id::new(id).with(scope),
         Button::new(kind, label),
     )
-}
-
-/// The text style of a type role in `slot`.
-fn typed(styles: &Styles, kind: Type, slot: u8) -> TextStyle {
-    page_shell::typed(styles, kind, slot)
-}
-
-/// Words on the list's text edge (`pad` a chrome bleed in from a fill's
-/// box) or the record's (a reading bleed).
-fn words(ui: &mut Ui, id: Id, text: &str, style: &TextStyle, (pad, wrap): (f32, bool)) {
-    page_shell::words(ui, id, text, style, (pad, wrap));
 }
 
 /// Declares the page for one frame, `width` wide (the window's less the

@@ -35,6 +35,7 @@ use crate::settings::Tab;
 use crate::theme::{Styles, Type, bleed, height, page, radius, role, space};
 
 pub use super::page_shell::Edge;
+pub(super) use super::page_shell::typed;
 
 /// What the reader did in the frame of the page.
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -48,11 +49,6 @@ pub struct Out {
     /// The page is scrolled: content sits under the strip, which shows
     /// its scroll edge.
     pub scrolled: bool,
-}
-
-/// The text style of a type role in palette slot `slot`.
-pub(super) fn typed(styles: &Styles, kind: Type, slot: u8) -> TextStyle {
-    page_shell::typed(styles, kind, slot)
 }
 
 /// Words on the column's text edge: one reading bleed inside the box on
