@@ -138,16 +138,28 @@ fn memory_index_keeps_first_recall_last_write_and_order() {
             json!({"role": "tool", "tool_call_id": "write-b", "failed": true,
             "facts": {"memory": {"action": "add", "facts": [fact("b", "must not replace")]}}}),
         ),
+        event(
+            8,
+            "message",
+            json!({"role": "assistant", "tool_calls": [
+            {"id": "find", "name": "memory", "arguments": {}}]}),
+        ),
+        event(
+            9,
+            "message",
+            json!({"role": "tool", "tool_call_id": "find", "text": "search results",
+            "facts": {"memory": {"action": "search", "facts": [fact("a", "latest"), fact("e", "search match")]}}}),
+        ),
     ];
     let transcript = Transcript::from_events(&events);
-    assert_eq!(transcript.state.last_seq, 7);
+    assert_eq!(transcript.state.last_seq, 9);
     assert_eq!(
         transcript
             .memory
             .iter()
             .map(|seen| seen.fact.id.as_str())
             .collect::<Vec<_>>(),
-        ["a", "b", "c", "d"]
+        ["a", "b", "c", "d", "e"]
     );
     let first = &transcript.memory[0];
     assert_eq!(first.fact.text, "latest");
@@ -158,6 +170,11 @@ fn memory_index_keeps_first_recall_last_write_and_order() {
     assert_eq!(transcript.memory[1].written, None);
     assert_eq!(transcript.memory[2].recalled, None);
     assert_eq!(transcript.memory[2].written, Some((0, 0)));
+    let found = &transcript.memory[4];
+    assert_eq!(found.fact.text, "search match");
+    assert_eq!(found.recalled, Some((0, 4)));
+    assert_eq!(found.written, None);
+    assert_eq!(found.action, "");
 }
 
 #[test]
