@@ -37,6 +37,36 @@ fn segments(rig: &Rig) -> usize {
 }
 
 #[test]
+fn changing_a_stroke_keeps_the_clock_alive_for_one_frame() {
+    let (mut rig, _) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    let (x, y, w, h) = rig.rect_of("Drawing surface").expect("the sheet");
+    let from = (x + w * 0.25, y + h * 0.25);
+    let to = (x + w * 0.75, y + h * 0.75);
+    let event = |kind, point| Event::Pointer(Pointer::new(kind, point).with_button(Button::Left));
+    rig.send(event(PointerKind::Down, from));
+    rig.pump();
+
+    rig.send(event(PointerKind::Moved, to));
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(segments(&rig), 3);
+    assert!(rig.script.frame(rig.window), "motion keeps the clock alive");
+    assert_eq!(rig.script.handler().stats().cause.kind, "paint");
+    assert!(!rig.script.frame(rig.window), "a held still stroke idles");
+
+    rig.send(event(PointerKind::Moved, from));
+    rig.send(event(PointerKind::Up, to));
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(segments(&rig), 3, "release settles the arrow");
+    assert!(
+        !rig.script.frame(rig.window),
+        "release stops the clock tail"
+    );
+}
+
+#[test]
 fn a_drawing_retries_upload_and_preserves_the_next_composer_draft() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     let session = rig.desk().active_key().unwrap().clone();
