@@ -111,6 +111,8 @@ fn paragraph_edges_work_with_operators_and_visual_selection() {
     assert_eq!(d.take_copy().as_deref(), Some("  one\nwrap\n\n"));
     assert_eq!(run("top\n\n  one\ntwo", "3Gd}"), "top\n");
     assert_eq!(run("tail", "$d}"), "tai");
+    assert_eq!(run("one\n\n\n", "jc}X<esc>"), "one\nX\n\n");
+    assert_eq!(run("one\r\n\r\n\r\n", "jc}X<esc>"), "one\r\nX\r\n\r\n");
 }
 
 #[test]
