@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use ev_draw::geom::{Point, Rect};
+use ev_draw::render::{RenderInterval, RenderTiming};
 use ev_draw::text::Affinity;
 use ev_host::mac::{DragEvent, PointerInjector, PointerReceipt};
 use ev_host::{Button, FrameTime, Modifiers, PointerKind, Time};
@@ -502,55 +503,9 @@ fn display_report(
 ) {
     validate_packets(trace, receipts, points);
     let end = *input.end();
-    let painted: HashSet<_> = trace
-        .draws
-        .iter()
-        .filter_map(|draw| draw.highlight.map(|h| h.input))
-        .collect();
-    let changed = trace.applied.iter().filter(|input| input.changed).count();
     let first = trace.first_presentations();
-    let submitted = trace
-        .draws
-        .iter()
-        .filter(|draw| draw.serial.is_some())
-        .count();
-    let presented = trace
-        .draws
-        .iter()
-        .filter(|draw| draw.presented.is_some())
-        .count();
-    let skipped = trace.draws.iter().filter(|draw| draw.skipped).count();
-    let no_serial = trace
-        .draws
-        .iter()
-        .filter(|draw| !draw.skipped && draw.serial.is_none())
-        .count();
-    let active_submitted = trace
-        .draws
-        .iter()
-        .filter(|draw| input.contains(&draw.time.now) && draw.serial.is_some());
-    let active_missing = active_submitted
-        .clone()
-        .filter(|draw| draw.presented.is_none())
-        .count();
-    println!(
-        "draws={} skipped={skipped} no serial={no_serial} submitted={submitted} reported={presented} missing={} evicted={} overflow={}",
-        trace.draws.len(),
-        submitted - presented,
-        trace.evicted,
-        trace.overflow
-    );
-    println!(
-        "active submissions={} active missing={active_missing}",
-        active_submitted.count()
-    );
-    println!(
-        "changed={changed} changed without a new highlighted paint={} painted={} first reported={} painted without a report={}",
-        changed - painted.len(),
-        painted.len(),
-        first.len(),
-        painted.len() - first.len()
-    );
+    coverage(trace, first.len(), &input);
+    metal_report(&trace.draws, &first, &input);
     if first.is_empty()
         || trace.overflow != 0
         || first
@@ -612,6 +567,137 @@ fn display_report(
             }),
         );
     }
+}
+
+fn coverage(
+    trace: &selection_measure::Report,
+    displayed: usize,
+    input: &std::ops::RangeInclusive<Time>,
+) {
+    let painted: HashSet<_> = trace
+        .draws
+        .iter()
+        .filter_map(|draw| draw.highlight.map(|h| h.input))
+        .collect();
+    let changed = trace.applied.iter().filter(|input| input.changed).count();
+    let submitted = trace
+        .draws
+        .iter()
+        .filter(|draw| draw.serial.is_some())
+        .count();
+    let presented = trace
+        .draws
+        .iter()
+        .filter(|draw| draw.presented.is_some())
+        .count();
+    let skipped = trace.draws.iter().filter(|draw| draw.skipped).count();
+    let no_serial = trace
+        .draws
+        .iter()
+        .filter(|draw| !draw.skipped && draw.serial.is_none())
+        .count();
+    let active_submitted = trace
+        .draws
+        .iter()
+        .filter(|draw| input.contains(&draw.time.now) && draw.serial.is_some());
+    let active_missing = active_submitted
+        .clone()
+        .filter(|draw| draw.presented.is_none())
+        .count();
+    println!(
+        "draws={} skipped={skipped} no serial={no_serial} submitted={submitted} reported={presented} missing={} evicted={} overflow={}",
+        trace.draws.len(),
+        submitted - presented,
+        trace.evicted,
+        trace.overflow
+    );
+    println!(
+        "active submissions={} active missing={active_missing}",
+        active_submitted.count()
+    );
+    println!(
+        "changed={changed} changed without a new highlighted paint={} painted={} first reported={} painted without a report={}",
+        changed - painted.len(),
+        painted.len(),
+        displayed,
+        painted.len() - displayed
+    );
+}
+
+fn metal_report(
+    draws: &[selection_measure::Draw],
+    first: &[&selection_measure::Draw],
+    input: &std::ops::RangeInclusive<Time>,
+) {
+    type Stage = fn(&RenderTiming) -> Option<RenderInterval>;
+    let stages: [(&str, Stage); 6] = [
+        ("Metal atlas (ns)", |t| t.atlas),
+        ("Metal drawable acquisition (ns)", |t| t.drawable),
+        ("Metal command buffer creation (ns)", |t| t.command_buffer),
+        ("Metal encoding (ns)", |t| t.encode),
+        ("Metal commit call (ns)", |t| t.commit),
+        ("Metal transactional scheduling wait (ns)", |t| {
+            t.resize_wait
+        }),
+    ];
+    let mut active = Vec::new();
+    for draw in draws {
+        let Some(timing) = &draw.render_timing else {
+            fail("native render timing missing from a draw attempt");
+        };
+        if timing.commit.is_some() != draw.serial.is_some()
+            || (draw.skipped && timing.drawable.is_none())
+        {
+            fail("Metal timing and submission disagreed");
+        }
+        let start = Duration::from_nanos(draw.begin.as_nanos());
+        let end = Duration::from_nanos(draw.end.as_nanos());
+        let mut previous = start;
+        let mut named = Duration::ZERO;
+        for stage in stages.iter().filter_map(|(_, read)| read(timing)) {
+            if stage.begin < previous || stage.end < stage.begin || end < stage.end {
+                fail("Metal stages overlap or fall outside the render call");
+            }
+            previous = stage.end;
+            named += stage.end.saturating_sub(stage.begin);
+        }
+        if input.contains(&draw.time.now) {
+            active.push((timing, end.saturating_sub(start).saturating_sub(named)));
+        }
+    }
+    for (label, stage) in stages {
+        metrics(
+            label,
+            active.iter().filter_map(|(timing, _)| {
+                let interval = stage(timing)?;
+                Some((interval.end.saturating_sub(interval.begin)).as_nanos())
+            }),
+        );
+    }
+    metrics(
+        "Metal atlas lock wait, inside atlas (ns)",
+        active.iter().map(|(t, _)| t.atlas_lock_wait.as_nanos()),
+    );
+    metrics(
+        "Metal atlas bytes uploaded",
+        active.iter().map(|(t, _)| t.atlas_uploaded_bytes as u128),
+    );
+    metrics(
+        "render call outside named Metal stages (ns)",
+        active.iter().map(|(_, residual)| residual.as_nanos()),
+    );
+    metrics(
+        "Metal commit entry to displayed selection during input (ns)",
+        first.iter().filter_map(|draw| {
+            let presented = draw.presented?;
+            let commit = draw.render_timing?.commit?;
+            let at = Duration::from_nanos(presented.as_nanos());
+            let Some(delay) = at.checked_sub(commit.begin) else {
+                fail("drawable presented before its commit call");
+            };
+            input.contains(&presented).then_some(delay.as_nanos())
+        }),
+    );
 }
 
 fn metrics(label: &str, samples: impl Iterator<Item = u128>) {
