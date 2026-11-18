@@ -506,14 +506,31 @@ fn display_report(
     let first = trace.first_presentations();
     coverage(trace, first.len(), &input);
     metal_report(&trace.draws, &first, &input);
-    if first.is_empty()
-        || trace.overflow != 0
-        || first
-            .iter()
-            .all(|draw| draw.highlight.unwrap().input != end)
-    {
-        fail("expected complete trace storage and a presentation of the final selection");
+    if trace.overflow != 0 {
+        fail("selection trace storage overflowed");
     }
+    // The release can return to an extent that was already displayed.
+    let final_applied = trace
+        .applied
+        .last()
+        .and_then(|input| input.at)
+        .expect("final application timestamp");
+    let final_highlight = trace
+        .draws
+        .last()
+        .filter(|draw| draw.begin >= final_applied)
+        .and_then(|draw| draw.highlight)
+        .unwrap_or_else(|| fail("final draw did not paint a selection"));
+    if first.iter().all(|draw| {
+        draw.highlight.expect("displayed highlight").generation != final_highlight.generation
+    }) {
+        fail("no presentation report for the final painted generation");
+    }
+    println!(
+        "final painted generation={} attributed to final release={}",
+        final_highlight.generation,
+        final_highlight.input == end
+    );
     for draw in &first {
         let h = draw.highlight.expect("first paint");
         if !(Some(h.input) <= h.applied
@@ -675,7 +692,7 @@ fn metal_report(
         );
     }
     metrics(
-        "Metal atlas lock wait, inside atlas (ns)",
+        "Metal atlas batch lock wait, inside atlas (ns)",
         active.iter().map(|(t, _)| t.atlas_lock_wait.as_nanos()),
     );
     metrics(
