@@ -1,5 +1,4 @@
-//! Search follows only accepted preview revisions, including edits made
-//! while the preview is visible and a superseded derivation is pending.
+//! Search follows the installed preview, even while a newer build is pending.
 
 use crate::common::Rig;
 use crate::md_preview::{shown, toggle, with_file};
@@ -28,7 +27,7 @@ fn scan_finished(rig: &mut Rig) {
 }
 
 #[test]
-fn search_rescans_accepted_edits_and_ignores_a_superseded_document() {
+fn search_follows_an_intermediate_preview_and_the_latest_edit() {
     let (mut rig, _bus) = with_file("README.md", "needle old\n");
     toggle(&mut rig);
     shown(&mut rig);
@@ -57,22 +56,19 @@ fn search_rescans_accepted_edits_and_ignores_a_superseded_document() {
     insert(&mut rig, "needle ");
     let consumed = rig.desk().md_previews_consumed();
     rig.desk().md_gate().pass(1);
-    rig.settle("the superseded answer was consumed", |desk| {
+    rig.settle("the intermediate answer was consumed", |desk| {
         desk.md_previews_consumed() > consumed
     });
-    {
-        let search = rig
-            .desk()
-            .shown_preview_mut()
-            .and_then(|p| p.search())
-            .expect("search");
-        assert_eq!(
-            search.set().epoch(),
-            epoch,
-            "a rejected document cannot invalidate the search"
-        );
-        assert_eq!(search.set().get(0).expect("match").row, row);
-    }
+    scan_finished(&mut rig);
+    let preview = rig.desk().shown_preview_mut().expect("preview");
+    assert!(preview.asking(), "the latest preview build remains held");
+    let intermediate_row = preview.document().rows.get(0).expect("paragraph").id.0;
+    let search = preview.search().expect("search");
+    assert_ne!(search.set().epoch(), epoch);
+    assert_ne!(intermediate_row, row);
+    assert_eq!(search.set().len(), 2);
+    assert_eq!(search.set().get(0).expect("match").row, intermediate_row);
+    let intermediate_epoch = search.set().epoch();
     rig.desk().md_gate().hold(false);
     shown(&mut rig);
     scan_finished(&mut rig);
@@ -84,7 +80,7 @@ fn search_rescans_accepted_edits_and_ignores_a_superseded_document() {
         3,
         "accepted edits refresh the match count"
     );
-    assert_ne!(search.set().epoch(), epoch);
+    assert_ne!(search.set().epoch(), intermediate_epoch);
     for at in 0..search.set().len() {
         let found = search.set().get(at).expect("match");
         assert_ne!(found.row, row, "the old content id must not survive");

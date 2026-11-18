@@ -264,23 +264,56 @@ fn foreign_generation_answer_never_adopts_its_keys() {
 }
 
 #[test]
-fn an_accepted_refusal_clears_keys_and_retires_the_old_map() {
+fn only_a_current_refusal_clears_keys_and_retires_the_old_map() {
     let mut f = Fixture::new();
     let first = f.answer(SOURCE, 1);
     let old = map_end(&first);
     f.install(first, 1);
+    let invalid = "line\n".repeat(4001);
+    let superseded = f.answer(&invalid, 2);
+    assert!(superseded.result.is_err());
+    let rejected = map_end(&superseded);
     f.retirement.hold(true);
-    let refusal = f.answer(&"line\n".repeat(4001), 2);
+    f.install(superseded, 3);
+    assert_eq!(f.preview.shown(), Some(1));
+    assert!(Arc::ptr_eq(
+        &f.preview.diagram_keys,
+        &old.0.upgrade().unwrap()
+    ));
+    f.release(&rejected);
+
+    f.retirement.hold(true);
+    let refusal = f.answer(&invalid, 3);
     assert!(refusal.result.is_err());
     let empty = map_end(&refusal);
-    f.install(refusal, 2);
-    assert_eq!(f.preview.shown(), Some(2));
+    f.install(refusal, 3);
+    assert_eq!(f.preview.shown(), Some(3));
     assert!(f.preview.diagram_keys.map.is_empty());
     assert!(Arc::ptr_eq(
         &f.preview.diagram_keys,
         &empty.0.upgrade().expect("empty map")
     ));
     f.release(&old);
+}
+
+#[test]
+fn revisions_outside_the_editor_and_preview_interval_cannot_replace_keys() {
+    let mut f = Fixture::new();
+    let first = f.answer(SOURCE, 2);
+    f.install(first, 2);
+    let current = Arc::downgrade(&f.preview.diagram_keys);
+    for revision in [1, 4] {
+        let other = f.answer("No diagrams.\n", revision);
+        let end = map_end(&other);
+        f.retirement.hold(true);
+        f.install(other, 3);
+        assert_eq!(f.preview.shown(), Some(2));
+        assert!(Arc::ptr_eq(
+            &f.preview.diagram_keys,
+            &current.upgrade().unwrap()
+        ));
+        f.release(&end);
+    }
 }
 
 #[test]
