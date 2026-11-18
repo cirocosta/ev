@@ -56,6 +56,11 @@ pub(crate) struct CharFind {
     till: bool,
 }
 
+pub(crate) enum VimScroll {
+    Lines(isize),
+    HalfPage { down: bool, count: Option<usize> },
+}
+
 const CHAR_FIND_KEYS: [char; 4] = ['f', 'F', 't', 'T'];
 
 fn motion_pending(key: &str) -> bool {
@@ -80,7 +85,7 @@ impl Document {
     }
 
     /// A counted viewport command, applied by the editor once it has a view.
-    pub(crate) fn vim_scroll(&mut self, k: &KeyEvent) -> Option<isize> {
+    pub(crate) fn vim_scroll(&mut self, k: &KeyEvent) -> Option<VimScroll> {
         let m = k.modifiers;
         if !m.ctrl()
             || m.alt()
@@ -91,17 +96,24 @@ impl Document {
         {
             return None;
         }
-        let step = match k.key.base_char()?.to_ascii_lowercase() {
-            'e' => 1,
-            'y' => -1,
-            _ => return None,
-        };
         let (count, rest) = count_prefix(&self.pending);
         if !rest.is_empty() {
             return None;
         }
+        let key = k.key.base_char()?.to_ascii_lowercase();
+        let scroll = match key {
+            'e' | 'y' => {
+                let n = isize::try_from(count.unwrap_or(1)).expect("bounded Vim count");
+                VimScroll::Lines(if key == 'e' { n } else { -n })
+            }
+            'd' | 'u' => VimScroll::HalfPage {
+                down: key == 'd',
+                count,
+            },
+            _ => return None,
+        };
         self.pending.clear();
-        Some(step * isize::try_from(count.unwrap_or(1)).expect("bounded Vim count"))
+        Some(scroll)
     }
 
     /// A key that may be a Vim command. Returns whether it was used.

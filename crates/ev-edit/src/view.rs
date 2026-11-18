@@ -297,29 +297,64 @@ impl View {
 
     /// Scrolls by `dy` pixels (positive moves down the text).
     pub fn scroll_by(&mut self, buf: &Buffer, dy: f32) {
+        (self.top_line, self.top_px) = self.shift_anchor(buf, self.top_line, self.top_px + dy);
+    }
+
+    /// Normalizes a vertical pixel offset into its line and in-line offset.
+    fn shift_anchor(&mut self, buf: &Buffer, mut line: usize, mut px: f32) -> (usize, f32) {
         let n = buf.line_count();
-        self.top_px += dy;
         loop {
-            let h = self.line_px(buf, self.top_line);
-            if self.top_px >= h && self.top_line + 1 < n {
-                self.top_px -= h;
-                self.top_line += 1;
+            let h = self.line_px(buf, line);
+            if px >= h && line + 1 < n {
+                px -= h;
+                line += 1;
             } else {
-                if self.top_line + 1 >= n {
+                if line + 1 >= n {
                     // the last line may scroll until its last row is at the top
-                    self.top_px = self.top_px.min((h - self.lh).max(0.0));
+                    px = px.min((h - self.lh).max(0.0));
                 }
                 break;
             }
         }
-        while self.top_px < 0.0 {
-            if self.top_line == 0 {
-                self.top_px = 0.0;
+        while px < 0.0 {
+            if line == 0 {
+                px = 0.0;
                 break;
             }
-            self.top_line -= 1;
-            self.top_px += self.line_px(buf, self.top_line);
+            line -= 1;
+            px += self.line_px(buf, line);
         }
+        (line, px)
+    }
+
+    /// Moves by display rows and lands on the first nonblank of the reached row.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn cursor_after_scroll(&mut self, buf: &Buffer, offset: usize, dy: f32) -> usize {
+        let line = buf.line_of(offset);
+        let map = &self.lines.entry(buf, line).map;
+        let (row, _) = map.row_col(map.col_at_byte(buf, offset), self.wrap);
+        let (target, px) = self.shift_anchor(buf, line, row as f32 * self.lh + dy);
+        let target_row = (px / self.lh).round() as usize;
+        if (target, target_row) == (line, row) {
+            return offset;
+        }
+        let map = &self.lines.entry(buf, target).map;
+        let (start, end) = self.wrap.map_or((map.start, map.end), |w| {
+            (
+                map.byte_at_col(buf, target_row * w).0,
+                map.byte_at_col(buf, (target_row + 1) * w).0,
+            )
+        });
+        let at = buf
+            .bytes_at(start)
+            .take(end - start)
+            .position(|b| !matches!(b, b' ' | b'\t'))
+            .map_or_else(|| buf.prev_boundary(end).max(start), |n| start + n);
+        buf.floor_boundary(at)
     }
 
     fn line_px(&mut self, buf: &Buffer, line: usize) -> f32 {
