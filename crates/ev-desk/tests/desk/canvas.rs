@@ -22,6 +22,11 @@ fn draw_between(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
         .expect("the sheet is presented");
     let from = (x + from.0 * w, y + from.1 * h);
     let to = (x + to.0 * w, y + to.1 * h);
+    queue_stroke(rig, from, to);
+    rig.pump();
+}
+
+fn queue_stroke(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
     for (kind, position) in [
         (PointerKind::Down, from),
         (PointerKind::Moved, to),
@@ -31,7 +36,6 @@ fn draw_between(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
             Pointer::new(kind, position).with_button(Button::Left),
         ));
     }
-    rig.pump();
 }
 
 fn segments(rig: &Rig) -> usize {
@@ -472,6 +476,77 @@ fn footer_history_clicks_precede_a_stroke_in_the_same_frame() {
         draw_between(&mut rig, (0.125, 0.25), (0.875, 0.25));
         assert_eq!(segments(&rig), expected, "{label} applies before the line");
     }
+}
+
+#[test]
+fn cached_marks_follow_backing_scale_undo_and_close() {
+    use ev_draw::render::Drawn;
+    use std::time::{Duration, Instant};
+
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    let size = (1100.0, 760.0);
+    rig.script.resize(rig.window, size, 1.0);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    rig.key(Key::char('e'), Modifiers::NONE, code::E);
+    let (x, y, w, h) = rig.rect_of("Drawing surface").expect("presented sheet");
+    for _ in 0..192 {
+        queue_stroke(
+            &mut rig,
+            (x + w * 0.02, y + h * 0.05),
+            (x + w * 0.98, y + h * 0.93),
+        );
+    }
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    draw_between(&mut rig, (0.125, 0.5), (0.875, 0.5));
+
+    let cached = |rig: &mut Rig| {
+        let started = Instant::now();
+        loop {
+            rig.pump();
+            let driver = rig.script.handler();
+            if driver.stats().render.images == 1 {
+                let draws = driver.presenter().0.resolved_all();
+                let key = draws.iter().find_map(|draw| match draw {
+                    Drawn::Image(_, _, key) => Some(*key),
+                    Drawn::Instance(..) => None,
+                });
+                assert_eq!(segments(rig), 0, "the image replaces the settled vectors");
+                return key.expect("a resolved cache image");
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "cache wake");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let center = |rig: &Rig, key| -> [u8; 4] {
+        let image = rig.images.resolve(key).expect("cached pixels");
+        let (w, h) = image.size();
+        let at = ((h / 2 * w + w / 2) * 4) as usize;
+        image.pixels().unwrap().data()[at..at + 4]
+            .try_into()
+            .unwrap()
+    };
+    let first = cached(&mut rig);
+    assert_eq!(center(&rig, first), [239, 68, 68, 255]);
+
+    rig.script.resize(rig.window, size, 3.0);
+    rig.pump();
+    assert_eq!(rig.script.handler().stats().render.images, 0);
+    assert!(rig.images.size(first).is_none());
+    let vectors = segments(&rig);
+    assert!(vectors > 192);
+    rig.cmd('z', code::Z);
+    assert_eq!(segments(&rig), vectors - 1);
+
+    rig.script.resize(rig.window, size, 1.0);
+    let next = cached(&mut rig);
+    assert_ne!(next, first);
+    assert_eq!(center(&rig, next), [0, 0, 0, 0]);
+    rig.click_label("Cancel");
+    assert!(rig.images.size(next).is_none());
+    assert_eq!(rig.script.handler().stats().render.images, 0);
 }
 
 #[test]

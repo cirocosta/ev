@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 
+use ev_draw::geom::Size;
 use ev_live::Image;
 use ev_raster::Raster;
 use tiny_skia::{Color, LineCap, PathBuilder, Pixmap, Stroke, Transform};
@@ -18,7 +19,7 @@ pub(super) fn png(
     if source.is_none() {
         layer.fill(Color::WHITE);
     }
-    stroke_marks(&mut layer, marks);
+    stroke_marks(&mut layer, marks, Size::new(1.0, 1.0), STROKE);
     let merged = source.map(|raster| {
         debug_assert!(!raster.premultiplied);
         let mut rgba = raster.rgba.clone();
@@ -50,19 +51,24 @@ pub(super) fn png(
     })
 }
 
-fn stroke_marks(layer: &mut Pixmap, marks: &[Mark]) {
+pub(super) fn stroke_marks<'a>(
+    layer: &mut Pixmap,
+    marks: impl IntoIterator<Item = &'a Mark>,
+    scale: Size,
+    width: f32,
+) {
     let mut paint = tiny_skia::Paint::default();
     paint.set_color_rgba8(INK.r, INK.g, INK.b, INK.a);
     let stroke = Stroke {
-        width: STROKE,
+        width,
         line_cap: LineCap::Round,
         ..Stroke::default()
     };
     for mark in marks {
         let mut path = PathBuilder::new();
         for (from, to) in mark.segments() {
-            path.move_to(from.x, from.y);
-            path.line_to(to.x, to.y);
+            path.move_to(from.x * scale.w, from.y * scale.h);
+            path.line_to(to.x * scale.w, to.y * scale.h);
         }
         if let Some(path) = path.finish() {
             layer.stroke_path(&path, &paint, &stroke, Transform::identity(), None);

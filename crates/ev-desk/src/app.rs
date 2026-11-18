@@ -1725,7 +1725,7 @@ impl App for Desk {
         self.paint_preview(cx, float);
         self.paint_expansion(cx, float);
         if let Some(canvas) = &mut self.canvas {
-            canvas.paint(cx, float, &self.cx.arena);
+            canvas.paint(cx, float, &self.cx.arena, self.pictures.store());
         }
         for marks in self.float_marks.of(float) {
             self.icons.paint(cx, marks);
@@ -1735,10 +1735,10 @@ impl App for Desk {
     fn wake(&mut self) -> bool {
         self.wiring.take_wake();
         let expanded = self.observe_expansion();
-        let photo = self
-            .canvas
-            .as_mut()
-            .is_some_and(|canvas| canvas.sync_photo(&self.pictures));
+        let canvas_image = self.canvas.as_mut().is_some_and(|canvas| {
+            let photo = canvas.sync_photo(&self.pictures);
+            canvas.sync_settled() || photo
+        });
         #[cfg(feature = "probe")]
         {
             self.labels_mail_pumps.last_wake = 0;
@@ -1791,7 +1791,7 @@ impl App for Desk {
         };
         note(self.again, "changed");
         note(expanded, "expanded-diagram");
-        note(photo, "canvas-image");
+        note(canvas_image, "canvas-image");
         note(self.directory_wants_frame(), "directory");
         note(self.notices.stale(), "notices");
         note(
