@@ -129,6 +129,7 @@ pub struct SidebarRow {
     /// that carries the parent's key and nothing else.
     pub summary: Arc<Summary>,
     pub(super) project_name: Option<Arc<str>>,
+    pub(super) project_assigned: bool,
     /// How deep the row nests in this view: the filter changes it, so it
     /// is not the summary's own depth.
     pub depth: u8,
@@ -191,7 +192,7 @@ impl SidebarRow {
         multi: bool,
         marks: (bool, bool, &[Option<u64>; 2]),
         branch: (Hidden, u32, Fold),
-        project_name: Option<Arc<str>>,
+        (project_assigned, project_name): (bool, Option<Arc<str>>),
     ) -> Self {
         let (hidden, descendants, fold) = branch;
         let (offline, unread, lit) = marks;
@@ -209,7 +210,7 @@ impl SidebarRow {
         summary.updated_ms.hash(&mut hasher);
         summary.title.hash(&mut hasher);
         summary.activity.hash(&mut hasher);
-        (summary.project.is_some(), &project_name).hash(&mut hasher);
+        (project_assigned, &project_name).hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
         multi.hash(&mut hasher);
         (hidden.count, hidden.strongest, descendants, fold).hash(&mut hasher);
@@ -219,6 +220,7 @@ impl SidebarRow {
         Self {
             summary,
             project_name,
+            project_assigned,
             depth,
             more,
             offline,
@@ -418,7 +420,7 @@ impl RowList for SidebarList {
             && summary.status == SessionStatus::Idle
             && summary.parent.is_none()
             && self.seen.unread(&summary.key, summary.updated_ms);
-        let project_name = summary.project.as_ref().and_then(|id| {
+        let project_name = shown.project.as_ref().and_then(|id| {
             let at = self
                 .project_names
                 .binary_search_by(|(key, _)| key.cmp(id))
@@ -431,7 +433,7 @@ impl RowList for SidebarList {
             self.multi,
             (offline, unread, &self.lit),
             (shown.hidden, shown.descendants, self.fold_of(shown)),
-            project_name,
+            (shown.project.is_some(), project_name),
         ))
     }
 }

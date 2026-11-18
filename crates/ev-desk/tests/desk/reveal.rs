@@ -8,9 +8,12 @@ use crate::common;
 use std::sync::{Arc, Mutex};
 
 use common::{Rig, calm};
-use ev_desk::app::Setup;
+use ev_desk::app::{Desk, Setup};
 use ev_desk::record::Seen;
-use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary};
+use ev_host::{Event, Pointer, PointerKind};
+use ev_live::{
+    DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary, SummaryChange,
+};
 
 /// Before the record of what was seen began: nothing is new.
 const OLD: i64 = 1_700_000_000_000;
@@ -131,6 +134,62 @@ fn a_project_word_in_the_search_matches_the_sessions_of_that_project() {
     rig.settle("the search keeps one", |desk| desk.sidebar().len() == 1);
     assert_eq!(ids(&mut rig), ["a"]);
     assert_eq!(rig.desk().sidebar().snapshot().filter.query, "atlas");
+}
+
+#[test]
+fn a_search_result_shows_the_project_of_its_hidden_parent() {
+    let (mut rig, later) = rig(vec![
+        summary("parent", None, Some("p1")),
+        summary("worker", Some("parent"), None),
+    ]);
+    rig.desk().set_projects(vec![
+        ("p1".into(), "Atlas".into()),
+        ("p2".into(), "Cedar".into()),
+    ]);
+    rig.nudge();
+    search(&mut rig, "worker");
+
+    let worker = ev_desk::sidebar::row_id(&SessionKey::new("alpha", "worker"));
+    let painted = |desk: &mut Desk| {
+        let row = desk
+            .sidebar()
+            .view()
+            .surface()
+            .shown_rows()
+            .find(|row| row.id == worker)?;
+        let detail = row
+            .chunk?
+            .texts()
+            .last()?
+            .shaped
+            .glyphs()
+            .iter()
+            .filter_map(|glyph| char::from_u32(glyph.glyph))
+            .collect::<String>();
+        Some((row.rect, detail))
+    };
+    rig.settle("only the worker paints", |desk| {
+        desk.sidebar().len() == 1 && painted(desk).is_some()
+    });
+    let (row, detail) = painted(rig.desk()).expect("worker row");
+    assert_eq!(detail, "Atlas \u{b7} alpha");
+
+    // hovering holds the row order while the parent changes projects.
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (row.x + row.w / 2.0, row.y + row.h / 2.0),
+    )));
+    rig.pump();
+    later
+        .lock()
+        .expect("later")
+        .push(DirectoryUpdate::Changes(vec![SummaryChange::Upsert(
+            summary("parent", None, Some("p2")),
+        )]));
+    rig.settle("the worker label follows its parent's project", |desk| {
+        painted(desk).is_some_and(|(_, detail)| detail == "Cedar \u{b7} alpha")
+    });
+    assert_eq!(ids(&mut rig), ["worker"]);
 }
 
 #[test]

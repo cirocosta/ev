@@ -164,6 +164,8 @@ pub struct SidebarRow {
     rank: u8,
     updated_ms: i64,
     pub body: SidebarBody,
+    /// The original branch root's project, including when it is filtered out.
+    pub project: Option<Arc<str>>,
     /// The reader folded this session's children: none shows. Never set
     /// for a session with no children.
     pub folded: bool,
@@ -175,13 +177,14 @@ pub struct SidebarRow {
 }
 
 impl SidebarRow {
-    fn new(depth: u8, root: Arc<Summary>, body: SidebarBody) -> Self {
+    fn new(depth: u8, root: Arc<Summary>, body: SidebarBody, project: Option<Arc<str>>) -> Self {
         Self {
             depth,
             rank: root.status.rank(),
             updated_ms: root.updated_ms,
             root,
             body,
+            project,
             folded: false,
             hidden: Hidden::NONE,
             descendants: 0,
@@ -204,6 +207,7 @@ impl SidebarRow {
             && self.folded == other.folded
             && self.hidden == other.hidden
             && self.descendants == other.descendants
+            && self.project == other.project
             && Arc::ptr_eq(&self.root, &other.root)
             && match (&self.body, &other.body) {
                 (
@@ -373,6 +377,7 @@ fn leaf(summary: &Arc<Summary>) -> SidebarRow {
             summary: Arc::clone(summary),
             children: 0,
         },
+        summary.project.clone(),
     )
 }
 
@@ -477,13 +482,14 @@ impl<'a> Builder<'a> {
                         hidden: frame.children - PREVIEW,
                         expanded,
                     },
+                    None,
                 ));
             }
         }
     }
 
     /// Adds the next session, at `depth` in this view.
-    pub fn push(&mut self, summary: &Arc<Summary>, depth: u8) {
+    pub fn push(&mut self, summary: &Arc<Summary>, depth: u8, project: Option<&Arc<str>>) {
         if let Some(below) = self.skip_below {
             if depth > below {
                 // the open parent nearest to it leaves it out; a child
@@ -525,6 +531,7 @@ impl<'a> Builder<'a> {
                 summary: Arc::clone(summary),
                 children: 0,
             },
+            project.cloned(),
         ));
         self.stack.push(Frame {
             depth,
@@ -583,7 +590,7 @@ pub(super) fn filtered(
                 && (summary.status == SessionStatus::Closed
                     || chain.last().is_some_and(|top| top.2));
             if !gone && filter.matches(&summary, project.as_deref(), &words) {
-                builder.push(&summary, above);
+                builder.push(&summary, above, project.as_ref());
                 kept += 1;
                 chain.push((summary.depth, above.saturating_add(1), false));
             } else {
@@ -709,7 +716,7 @@ impl super::Directory {
                     if hide && hider.hides(summary) {
                         continue;
                     }
-                    builder.push(summary, summary.depth);
+                    builder.push(summary, summary.depth, root.project.as_ref());
                     shown += 1;
                 }
                 builder.finish();
@@ -801,7 +808,11 @@ impl super::Directory {
         {
             let mut builder = Builder::new(&mut out, true, &self.expanded, &self.folded);
             let mut hider = Hider::default();
+            let mut project = None;
             for summary in &self.rows {
+                if summary.depth == 0 {
+                    project = summary.project.as_ref();
+                }
                 if hide {
                     if hider.hides(summary) {
                         continue;
@@ -813,7 +824,7 @@ impl super::Directory {
                         tree.1 += 1;
                     }
                 }
-                builder.push(summary, summary.depth);
+                builder.push(summary, summary.depth, project);
             }
             builder.finish();
         }
