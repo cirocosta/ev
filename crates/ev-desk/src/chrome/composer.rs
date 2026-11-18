@@ -750,23 +750,19 @@ impl Composer {
         let lists = self.models.as_deref();
         let none: &[String] = &[];
         let qualified: Vec<_> = lists
-            .map(|lists| {
-                lists
-                    .providers
+            .into_iter()
+            .flat_map(|lists| &lists.providers)
+            .flat_map(|p| {
+                let provider = if p.name.is_empty() {
+                    "codex"
+                } else {
+                    p.name.as_str()
+                };
+                p.models
                     .iter()
-                    .flat_map(|p| {
-                        p.models.iter().map(|model| slash::ModelChoice {
-                            provider: if p.name.is_empty() {
-                                "codex".into()
-                            } else {
-                                p.name.clone()
-                            },
-                            model: model.clone(),
-                        })
-                    })
-                    .collect()
+                    .map(move |model| slash::ModelChoice { provider, model })
             })
-            .unwrap_or_default();
+            .collect();
         self.slash.items = if let Some(typed) = self
             .field
             .text()
