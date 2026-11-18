@@ -851,6 +851,10 @@ impl Composer {
                 self.set_box("/");
                 None
             }
+            Pick::Run(Slashed::Rename) => {
+                self.clear_box();
+                Some((Slashed::Rename, None))
+            }
             Pick::Run(command) => Some((command, None)),
             Pick::With(Slashed::Model, model) => {
                 let (provider, ..) = self.picked();
@@ -868,6 +872,10 @@ impl Composer {
                     ..picker::Out::default()
                 });
                 None
+            }
+            Pick::With(Slashed::Rename, title) => {
+                self.clear_box();
+                Some((Slashed::Rename, Some(title)))
             }
             Pick::With(command, value) => Some((command, Some(value))),
             Pick::Model { provider, model } => {
@@ -1619,25 +1627,22 @@ pub fn show(
             if !pressed {
                 composer.eaten = false;
             }
-            let mut keyboard_pick = None;
+            let taken = slash_keys(ui, field_id, view.keys, slash_on);
+            let mut keyboard_pick = taken.pick;
             if slash_on {
                 let clear = clear_hint(view.keys);
-                let taken = slash_keys(ui, field_id, view.keys, &style);
                 if taken.clear {
                     composer.clear_box();
                     composer.eaten = true;
-                } else if taken.pick && taken.field_input_before_pick {
-                    keyboard_pick = Some(taken.moved);
-                } else {
+                } else if keyboard_pick.is_none() {
                     composer.move_slash(taken.moved);
-                    if taken.pick {
-                        out.command = composer.pick_slash(composer.slash.at, clear);
-                    }
                 }
-                out.redraw |= taken.moved != 0 || taken.clear || taken.pick;
+                out.redraw |= taken.moved != 0 || taken.clear;
                 composer.refresh_slash(view.stand);
                 if let Some(at) = chips(ui, styles, composer, marks) {
-                    keyboard_pick = None;
+                    if let Some(key) = keyboard_pick.take() {
+                        ui.events().nth(key).expect("slash key").consume();
+                    }
                     composer.slash.at = at;
                     out.command = composer.pick_slash(at, clear);
                     out.redraw = true;
@@ -1649,35 +1654,77 @@ pub fn show(
                 composer.focus = false;
                 ui.focus(Id::new("field"));
             }
-            let field = ui.text_field(Id::new("field"), &mut composer.field, placeholder, &style);
+            let id = Id::new("field");
+            let mut picked = false;
+            let mut revision = composer.field.revision();
+            let field = if let Some(at) = keyboard_pick {
+                // A later replacement range still refers to the pre-pick text.
+                let replaces = ui.events().skip(at + 1).any(|e| {
+                    e.target == Some(field_id)
+                        && !e.consumed()
+                        && matches!(
+                            e.event,
+                            Event::Text(
+                                ev_host::TextEvent::CommitReplacing { .. }
+                                    | ev_host::TextEvent::Compose {
+                                        replacement: Some(_),
+                                        ..
+                                    },
+                                _
+                            )
+                        )
+                });
+                let mut field = std::mem::take(&mut composer.field);
+                let response =
+                    ui.text_field_with_key(id, &mut field, placeholder, &style, at, |field| {
+                        // A full Rename can arrive before its chips are ever shown.
+                        if !slash_on && slash::rename_title(field.text()).is_none() {
+                            return false;
+                        }
+                        picked = true;
+                        if replaces || field.composition().is_some() {
+                            return true;
+                        }
+                        std::mem::swap(field, &mut composer.field);
+                        if composer.field.revision() != revision {
+                            composer.confirm = None;
+                            composer.dismiss();
+                        }
+                        composer.refresh_slash(view.stand);
+                        composer.move_slash(taken.moved);
+                        out.command = composer.pick_slash(composer.slash.at, clear_hint(view.keys));
+                        revision = composer.field.revision();
+                        std::mem::swap(field, &mut composer.field);
+                        out.redraw = true;
+                        true
+                    });
+                composer.field = field;
+                response
+            } else {
+                ui.text_field(id, &mut composer.field, placeholder, &style)
+            };
             // images alone are a message too
             let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
             let asked = asked_of(ui, field_id, view.keys);
             let send = field.submitted || asked.send;
-            if !slash_on && has_text && (send || asked.queue) {
-                // the title may have arrived in this same batch, before
-                // its command chip could be shown
-                if slash::rename_title(composer.field.text()).is_some() {
-                    keyboard_pick = Some(0);
-                } else {
-                    out.submitted = Some(!send);
-                }
+            if !slash_on
+                && !picked
+                && has_text
+                && (send || asked.queue)
+                && slash::rename_title(composer.field.text()).is_none()
+            {
+                out.submitted = Some(!send);
             }
             // a copied image pasted while the box has the keyboard
             if ui.focused() == Some(field_id) {
                 out.pasted = ui.take_pasted_image();
             }
-            if field.changed {
+            if composer.field.revision() != revision {
                 composer.confirm = None;
-                composer.notice = None;
-                composer.armed = None;
-                composer.refresh_slash(view.stand);
+                composer.dismiss();
                 out.redraw = true;
             }
-            if let Some(moved) = keyboard_pick {
-                // the field may have edited the command text before Enter
-                composer.move_slash(moved);
-                out.command = composer.pick_slash(composer.slash.at, clear_hint(view.keys));
+            if field.changed {
                 composer.refresh_slash(view.stand);
             }
             if !slash_on && !composer.eaten {
@@ -1708,23 +1755,21 @@ fn clear_hint(keys: &Keys) -> &'static str {
 #[derive(Default)]
 struct SlashKeys {
     moved: isize,
-    pick: bool,
-    field_input_before_pick: bool,
+    pick: Option<usize>,
     clear: bool,
 }
 
 /// The keys of the box while it holds a command: Up and Down move the
 /// highlight, Enter, Cmd-Enter and Tab take it, Esc clears the box. They
-/// are consumed, so the field neither sends nor moves focus.
-fn slash_keys(ui: &Ui, field: Id, keys: &Keys, style: &TextFieldStyle) -> SlashKeys {
+/// are consumed. The field handles the first activation after it applies
+/// the preceding edits. Later text edits belong to the resulting draft.
+fn slash_keys(ui: &Ui, field: Id, keys: &Keys, slash_on: bool) -> SlashKeys {
     let mut taken = SlashKeys::default();
-    let mut field_input = false;
-    for e in ui.events() {
+    for (at, e) in ui.events().enumerate() {
         if e.consumed() || e.target != Some(field) {
             continue;
         }
         let Event::Key(key) = &e.event else {
-            field_input |= matches!(e.event, Event::Text(..));
             continue;
         };
         if key.state != ev_host::KeyState::Down {
@@ -1732,22 +1777,29 @@ fn slash_keys(ui: &Ui, field: Id, keys: &Keys, style: &TextFieldStyle) -> SlashK
         }
         let m = key.modifiers;
         let plain = !(m.ctrl() || m.alt() || m.meta() || m.shift());
-        let mut pick = false;
-        match (key.key, keys.composer_action(key)) {
+        let action = keys.composer_action(key);
+        if matches!(action, Some(ComposerAction::Send | ComposerAction::Queue))
+            || (slash_on && plain && key.key == ev_host::Key::Tab)
+        {
+            if taken.clear || taken.pick.is_some() {
+                e.consume();
+            } else {
+                taken.pick = Some(at);
+            }
+            if !slash_on {
+                break;
+            }
+            continue;
+        }
+        if !slash_on || taken.pick.is_some() {
+            continue;
+        }
+        match (key.key, action) {
             (ev_host::Key::Up, _) if plain => taken.moved -= 1,
             (ev_host::Key::Down, _) if plain => taken.moved += 1,
-            (ev_host::Key::Tab, _) if plain => pick = true,
             (ev_host::Key::Escape, _) if plain => taken.clear = true,
-            (_, Some(ComposerAction::Send | ComposerAction::Queue)) => pick = true,
             (_, Some(ComposerAction::Interrupt)) => taken.clear = true,
-            _ => {
-                field_input |= style.key_may_edit(key);
-                continue;
-            }
-        }
-        if pick && !taken.pick {
-            taken.pick = true;
-            taken.field_input_before_pick = field_input;
+            _ => continue,
         }
         e.consume();
     }

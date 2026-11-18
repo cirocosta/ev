@@ -120,14 +120,19 @@ impl Desk {
     #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
         if command == Command::Rename {
-            if let Some(tab) = self.tabs.get(tab_index)
-                && let Some(origin) = self.resource_origin(Resource::Session(tab.serial))
-            {
+            if let Some(tab) = self.tabs.get(tab_index) {
                 let key = tab.key.clone();
-                if self.begin_rename(origin, &key, value)
+                let opened = self
+                    .resource_origin(Resource::Session(tab.serial))
+                    .is_some_and(|origin| self.begin_rename(origin, &key, value));
+                if !opened
                     && let Some(tab) = self.tabs.get_mut(tab_index)
+                    && tab.data.composer.field.text().is_empty()
                 {
-                    tab.data.composer.clear_box();
+                    let command = command.name();
+                    let again =
+                        value.map_or_else(|| command.to_owned(), |v| format!("{command} {v}"));
+                    tab.data.composer.set_box(&again);
                 }
             }
             return;

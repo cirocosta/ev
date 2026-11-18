@@ -102,14 +102,6 @@ fn enter(m: Modifiers, rules: Rules) -> Option<Cmd> {
     }
 }
 
-/// Text supplied by a bare native key when it has no field command.
-pub(super) fn bare_text(key: &KeyEvent) -> Option<&str> {
-    if key.modifiers.ctrl() || key.modifiers.meta() {
-        return None;
-    }
-    key.text.as_deref()
-}
-
 /// The command a key press is, if it is one.
 pub(super) fn resolve(k: &KeyEvent, rules: Rules) -> Option<Cmd> {
     let m = k.modifiers;
