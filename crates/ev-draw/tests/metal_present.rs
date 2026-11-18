@@ -120,6 +120,68 @@ fn a_layer_target_gets_its_drawable_late_and_skips_when_it_has_none() {
     wait_for(&env, "the frame after a skip");
 }
 
+#[cfg(feature = "native-measure")]
+#[test]
+fn measured_stages_belong_to_one_render_attempt() {
+    let Some(mut env) = env(1 << 10, 64) else {
+        return;
+    };
+    let layer = layer(&env, 16.0, 16.0);
+    let _chunk = scene(&mut env);
+    let palette = Palette::default();
+    let (stats, drawn) =
+        env.renderer
+            .render_measured(&env.frame, &palette, Target::Layer(&layer), Present::Now);
+    assert!(!stats.skipped);
+    assert_eq!(stats.draw_calls, 1);
+    assert!(drawn.resize_wait.is_none());
+    let order = [
+        drawn.atlas,
+        drawn.drawable,
+        drawn.command_buffer,
+        drawn.encode,
+        drawn.commit,
+    ]
+    .map(Option::unwrap);
+    assert!(order.iter().all(|stage| stage.begin <= stage.end));
+    assert!(order.windows(2).all(|pair| pair[0].end <= pair[1].begin));
+    wait_for(&env, "measured frame");
+    let serial = env.renderer.submitted_serial();
+
+    let unconfigured = CAMetalLayer::new();
+    let (stats, skipped) = env.renderer.render_measured(
+        &env.frame,
+        &palette,
+        Target::Layer(&unconfigured),
+        Present::Now,
+    );
+    assert!(stats.skipped);
+    assert_eq!(env.renderer.submitted_serial(), serial);
+    assert!(skipped.atlas.unwrap().end <= skipped.drawable.unwrap().begin);
+    assert!(skipped.command_buffer.is_none());
+    assert!(skipped.encode.is_none());
+    assert!(skipped.commit.is_none());
+    assert!(skipped.resize_wait.is_none());
+
+    layer.setPresentsWithTransaction(true);
+    let held = layer.nextDrawable().expect("held drawable");
+    let (stats, resize) = env.renderer.render_measured(
+        &env.frame,
+        &palette,
+        Target::Drawable(&held),
+        Present::InTransaction,
+    );
+    assert!(!stats.skipped);
+    assert_eq!(stats.draw_calls, 1);
+    assert!(resize.drawable.is_none());
+    let commit = resize.commit.unwrap();
+    let wait = resize.resize_wait.unwrap();
+    assert!(resize.encode.unwrap().end <= commit.begin);
+    assert!(commit.end <= wait.begin && wait.begin <= wait.end);
+    assert!(env.renderer.submitted_serial() > serial);
+    wait_for(&env, "measured resize frame");
+}
+
 #[test]
 fn presentation_tracking_is_off_until_asked() {
     let Some(mut env) = env(1 << 10, 64) else {

@@ -53,6 +53,28 @@ pub struct RenderStats {
     pub skipped: bool,
 }
 
+/// Marks around one call on the render thread, in the native display timebase.
+#[cfg(feature = "native-measure")]
+#[derive(Copy, Clone, Debug)]
+pub struct RenderInterval {
+    pub begin: std::time::Duration,
+    pub end: std::time::Duration,
+}
+
+/// Render-thread stages from one diagnostic attempt. Absent stages did not run.
+#[cfg(feature = "native-measure")]
+#[derive(Copy, Clone, Debug, Default)]
+pub struct RenderTiming {
+    pub atlas: Option<RenderInterval>,
+    pub atlas_lock_wait: std::time::Duration,
+    pub atlas_uploaded_bytes: usize,
+    pub drawable: Option<RenderInterval>,
+    pub command_buffer: Option<RenderInterval>,
+    pub encode: Option<RenderInterval>,
+    pub commit: Option<RenderInterval>,
+    pub resize_wait: Option<RenderInterval>,
+}
+
 /// A backend that draws a [`Frame`].
 pub trait Renderer {
     fn render(&mut self, frame: &Frame, palette: &Palette) -> RenderStats;

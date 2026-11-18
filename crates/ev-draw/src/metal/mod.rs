@@ -67,6 +67,8 @@ use objc2_metal::{
     MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor,
     MTLRenderPassDescriptor, MTLStoreAction, MTLTexture,
 };
+#[cfg(feature = "native-measure")]
+use objc2_quartz_core::CACurrentMediaTime;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use self::atlas_pages::AtlasPages;
@@ -86,9 +88,43 @@ use crate::frame::Frame;
 use crate::image::{FrameImages, ImageStore};
 use crate::instance::Instance;
 use crate::render::RenderStats;
+#[cfg(feature = "native-measure")]
+use crate::render::{RenderInterval, RenderTiming};
+
+#[cfg(feature = "native-measure")]
+fn mark(timing: &Option<&mut RenderTiming>) -> Option<Duration> {
+    timing
+        .as_ref()
+        .map(|_| Duration::from_secs_f64(CACurrentMediaTime()))
+}
+
+#[cfg(feature = "native-measure")]
+fn record(
+    timing: &mut Option<&mut RenderTiming>,
+    field: impl FnOnce(&mut RenderTiming) -> &mut Option<RenderInterval>,
+    begin: Option<Duration>,
+) {
+    if let (Some(timing), Some(begin)) = (timing.as_deref_mut(), begin) {
+        *field(timing) = Some(RenderInterval {
+            begin,
+            end: Duration::from_secs_f64(CACurrentMediaTime()),
+        });
+    }
+}
 
 /// A command buffer, the fence of the frame it carries.
 type CommandBuffer = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
+
+fn commit(
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    #[cfg(feature = "native-measure")] timing: &mut Option<&mut RenderTiming>,
+) {
+    #[cfg(feature = "native-measure")]
+    let begin = mark(timing);
+    command_buffer.commit();
+    #[cfg(feature = "native-measure")]
+    record(timing, |t| &mut t.commit, begin);
+}
 
 /// A Metal device.
 pub type Device = Retained<ProtocolObject<dyn MTLDevice>>;
@@ -482,9 +518,47 @@ impl MetalRenderer {
         target: Target<'_>,
         present: Present,
     ) -> RenderStats {
-        let mut target = target;
-        autoreleasepool(
-            |_| match self.encode(frame, palette, &mut target, present) {
+        self.render_to_inner(
+            frame,
+            palette,
+            target,
+            present,
+            #[cfg(feature = "native-measure")]
+            None,
+        )
+    }
+
+    /// Draws through the normal renderer and returns timing for this attempt.
+    #[cfg(feature = "native-measure")]
+    pub fn render_measured(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        target: Target<'_>,
+        present: Present,
+    ) -> (RenderStats, RenderTiming) {
+        let mut timing = RenderTiming::default();
+        let stats = self.render_to_inner(frame, palette, target, present, Some(&mut timing));
+        (stats, timing)
+    }
+
+    fn render_to_inner(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        mut target: Target<'_>,
+        present: Present,
+        #[cfg(feature = "native-measure")] timing: Option<&mut RenderTiming>,
+    ) -> RenderStats {
+        autoreleasepool(|_| {
+            match self.encode(
+                frame,
+                palette,
+                &mut target,
+                present,
+                #[cfg(feature = "native-measure")]
+                timing,
+            ) {
                 Ok((stats, fence)) => {
                     if let (Some(fence), Target::Offscreen(offscreen)) = (fence, &mut target) {
                         // the target tracks its own latest submission
@@ -496,8 +570,8 @@ impl MetalRenderer {
                     self.error = Some(error);
                     RenderStats::default()
                 }
-            },
-        )
+            }
+        })
     }
 
     fn sync_blocks(&mut self) {
@@ -569,6 +643,7 @@ impl MetalRenderer {
         palette: &Palette,
         target: &mut Target<'_>,
         present: Present,
+        #[cfg(feature = "native-measure")] mut timing: Option<&mut RenderTiming>,
     ) -> Result<(RenderStats, Option<CommandBuffer>), MetalError> {
         let completed = self.completion.serial.load(Ordering::Acquire);
         // the completion handlers recorded this serial after the GPU
@@ -577,7 +652,18 @@ impl MetalRenderer {
         self.sync_blocks();
 
         self.images.collect(completed);
-        let uploaded_bytes = self.upload_atlas(frame)?;
+        #[cfg(feature = "native-measure")]
+        let atlas = mark(&timing);
+        let uploaded = self.upload_atlas(frame);
+        #[cfg(feature = "native-measure")]
+        {
+            record(&mut timing, |t| &mut t.atlas, atlas);
+            if let Some(timing) = timing.as_deref_mut() {
+                timing.atlas_lock_wait = self.atlas_cost.lock_wait;
+                timing.atlas_uploaded_bytes = self.atlas_cost.uploaded_bytes;
+            }
+        }
+        let uploaded_bytes = uploaded?;
         let (reused, index_written) = self.update_lists(frame, completed)?;
 
         // the per-frame buffer: palette, uniforms, slots, transient entries
@@ -593,7 +679,12 @@ impl MetalRenderer {
 
         // as late as possible: the drawable is held only from here on
         let acquired = if let Target::Layer(layer) = &*target {
-            let Some(drawable) = layer.nextDrawable() else {
+            #[cfg(feature = "native-measure")]
+            let acquire = mark(&timing);
+            let drawable = layer.nextDrawable();
+            #[cfg(feature = "native-measure")]
+            record(&mut timing, |t| &mut t.drawable, acquire);
+            let Some(drawable) = drawable else {
                 let skipped = RenderStats {
                     skipped: true,
                     ..RenderStats::default()
@@ -620,51 +711,23 @@ impl MetalRenderer {
 
         self.attachment.setTexture(Some(&texture));
         self.attachment.setClearColor(clear_color(frame.clear()));
-        let command_buffer = self
-            .queue
-            .commandBuffer()
-            .ok_or_else(|| MetalError::new("creating a command buffer"))?;
+        #[cfg(feature = "native-measure")]
+        let buffer_start = mark(&timing);
+        let command_buffer = self.queue.commandBuffer();
+        #[cfg(feature = "native-measure")]
+        record(&mut timing, |t| &mut t.command_buffer, buffer_start);
+        let command_buffer =
+            command_buffer.ok_or_else(|| MetalError::new("creating a command buffer"))?;
         let encoder = command_buffer
             .renderCommandEncoderWithDescriptor(&self.pass)
             .ok_or_else(|| MetalError::new("creating a render encoder"))?;
 
-        encoder.setRenderPipelineState(&self.pipeline);
-        // SAFETY: the frame buffer holds the slot table, palette, and
-        // uniforms at these offsets (see `Layout`), and the entry table is
-        // a live buffer; all stay alive through the command buffer, which
-        // retains what it binds.
-        unsafe {
-            encoder.setVertexBuffer_offset_atIndex(Some(&frame_buffer), SLOTS_OFFSET, 2);
-            encoder.setVertexBuffer_offset_atIndex(Some(&frame_buffer), PALETTE_OFFSET, 3);
-            encoder.setVertexBuffer_offset_atIndex(Some(&frame_buffer), UNIFORMS_OFFSET, 4);
-            encoder.setVertexBuffer_offset_atIndex(Some(&self.pages.entries().buffer), 0, 5);
-        }
-        self.pages.bind(&encoder);
-
-        let mut draws = Draws {
-            encoder: &encoder,
-            quads: &self.pipeline,
-            images: &self.image_pipeline,
-            imaging: false,
-            instances: None,
-            index: None,
-            calls: 0,
-            images_drawn: 0,
-        };
-        let list = self.lists.current();
-        let list_buffer = list.map(|l| &l.buffer);
-        let mut instances = 0;
-        self.draw_layers(
-            &mut draws,
-            frame,
-            list_buffer,
-            (&frame_buffer, &layout),
-            #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
-            (texture.width() as f32, texture.height() as f32),
-            &mut instances,
-        );
-        encoder.endEncoding();
-        let (draw_calls, images_drawn) = (draws.calls, draws.images_drawn);
+        #[cfg(feature = "native-measure")]
+        let encode = mark(&timing);
+        let (draw_calls, instances, images_drawn) =
+            self.encode_commands(&encoder, frame, (&frame_buffer, &layout), &texture);
+        #[cfg(feature = "native-measure")]
+        record(&mut timing, |t| &mut t.encode, encode);
 
         // the frame is certain now: only a submitted frame gets a serial,
         // and with it the buffers it reads. A skipped or failed one took
@@ -674,7 +737,13 @@ impl MetalRenderer {
         self.images.retain(self.serial);
         self.ring.mark_taken(self.serial);
         self.lists.mark_current(self.serial);
-        self.finish(&command_buffer, drawable, present);
+        self.finish(
+            &command_buffer,
+            drawable,
+            present,
+            #[cfg(feature = "native-measure")]
+            timing,
+        );
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let (_, missing) = self.images.counts();
         let stats = RenderStats {
@@ -690,6 +759,52 @@ impl MetalRenderer {
             skipped: false,
         };
         Ok((stats, Some(command_buffer)))
+    }
+
+    fn encode_commands(
+        &self,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        frame: &Frame,
+        (buffer, layout): (&Buffer, &Layout),
+        texture: &ProtocolObject<dyn MTLTexture>,
+    ) -> (u32, u32, u32) {
+        encoder.setRenderPipelineState(&self.pipeline);
+        // SAFETY: the frame buffer holds the slot table, palette, and
+        // uniforms at these offsets (see `Layout`), and the entry table is
+        // a live buffer; all stay alive through the command buffer, which
+        // retains what it binds.
+        unsafe {
+            encoder.setVertexBuffer_offset_atIndex(Some(buffer), SLOTS_OFFSET, 2);
+            encoder.setVertexBuffer_offset_atIndex(Some(buffer), PALETTE_OFFSET, 3);
+            encoder.setVertexBuffer_offset_atIndex(Some(buffer), UNIFORMS_OFFSET, 4);
+            encoder.setVertexBuffer_offset_atIndex(Some(&self.pages.entries().buffer), 0, 5);
+        }
+        self.pages.bind(encoder);
+
+        let mut draws = Draws {
+            encoder,
+            quads: &self.pipeline,
+            images: &self.image_pipeline,
+            imaging: false,
+            instances: None,
+            index: None,
+            calls: 0,
+            images_drawn: 0,
+        };
+        let list = self.lists.current();
+        let list_buffer = list.map(|l| &l.buffer);
+        let mut instances = 0;
+        self.draw_layers(
+            &mut draws,
+            frame,
+            list_buffer,
+            (buffer, layout),
+            #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
+            (texture.width() as f32, texture.height() as f32),
+            &mut instances,
+        );
+        encoder.endEncoding();
+        (draws.calls, instances, draws.images_drawn)
     }
 
     /// Draws every layer, bottom first: its back spans, mid transients,
@@ -759,6 +874,7 @@ impl MetalRenderer {
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
         drawable: Option<&ProtocolObject<dyn CAMetalDrawable>>,
         present: Present,
+        #[cfg(feature = "native-measure")] mut timing: Option<&mut RenderTiming>,
     ) {
         let completion = Arc::clone(&self.completion);
         let serial = self.serial;
@@ -797,14 +913,30 @@ impl MetalRenderer {
         match (drawable, present) {
             (Some(drawable), Present::Now) => {
                 command_buffer.presentDrawable(ProtocolObject::from_ref(drawable));
-                command_buffer.commit();
+                commit(
+                    command_buffer,
+                    #[cfg(feature = "native-measure")]
+                    &mut timing,
+                );
             }
             (Some(drawable), Present::InTransaction) => {
-                command_buffer.commit();
+                commit(
+                    command_buffer,
+                    #[cfg(feature = "native-measure")]
+                    &mut timing,
+                );
+                #[cfg(feature = "native-measure")]
+                let wait = mark(&timing);
                 command_buffer.waitUntilScheduled();
+                #[cfg(feature = "native-measure")]
+                record(&mut timing, |t| &mut t.resize_wait, wait);
                 drawable.present();
             }
-            (None, _) => command_buffer.commit(),
+            (None, _) => commit(
+                command_buffer,
+                #[cfg(feature = "native-measure")]
+                &mut timing,
+            ),
         }
     }
 }
