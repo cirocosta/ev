@@ -7,8 +7,12 @@ use ev_live::{Row, RowBody, RowId, SessionKey, Tree};
 use ev_ui::surface::{Prepare, RowList, Surface, SurfaceHit};
 use ev_ui::{Align, Id, Sizing, Style, Ui};
 
-use crate::chrome::controls::{self, Button, Kind};
-use crate::theme::Styles;
+use crate::chrome::controls::{IconButton, icon_button};
+use crate::icons::{FloatMarks, Icon};
+use crate::theme::{height, space};
+
+pub(super) const CODE_ACTION_SIZE: f32 = height::INLINE;
+pub(super) const CODE_ACTION_INSET: f32 = space::S4;
 
 pub(crate) enum FeedCopy {
     Text(String),
@@ -41,14 +45,14 @@ struct CodeHeader {
 impl CodeHeader {
     /// The header's float rectangle relative to the surface, when fully visible.
     fn position(&self, row: Rect, area: Rect) -> Option<Rect> {
-        let x = row.x - area.x + self.local.x;
-        let y = row.y - area.y + self.local.y;
+        let x = row.x - area.x + self.local.x + self.local.w - CODE_ACTION_INSET - CODE_ACTION_SIZE;
+        let y = row.y - area.y + self.local.y + CODE_ACTION_INSET;
         (x >= 0.0
             && y >= 0.0
-            && x + self.local.w <= area.w
-            && y + self.local.h <= area.h
-            && row.h >= self.local.y + self.local.h)
-            .then_some(Rect::new(x, y, self.local.w, self.local.h))
+            && x + CODE_ACTION_SIZE <= area.w
+            && y + CODE_ACTION_SIZE <= area.h
+            && row.h >= self.local.y + CODE_ACTION_INSET + CODE_ACTION_SIZE)
+            .then_some(Rect::new(x, y, CODE_ACTION_SIZE, CODE_ACTION_SIZE))
     }
 }
 
@@ -97,7 +101,7 @@ impl CodeHeaders {
     pub(crate) fn declare<L: RowList, P: Prepare<Row = L::Row>>(
         &mut self,
         ui: &mut Ui,
-        styles: &Styles,
+        marks: &mut FloatMarks,
         surface: &Surface<L, P>,
         feed: Id,
         is_code: impl Fn(usize, u64) -> bool,
@@ -127,13 +131,32 @@ impl CodeHeaders {
                 offset: Point::new(rect.x, rect.y),
             };
             let style = Style::row().size(Sizing::Fixed(rect.w), Sizing::Fixed(rect.h));
-            ui.floating_control(Id::new("code-copy").with(id), anchor, feed, &style, |ui| {
-                let button = Button {
-                    truncate: true,
-                    ..Button::new(Kind::Ghost, "Copy code")
-                };
+            let clip = Rect::new(
+                row_rect.x + header.local.x,
+                row_rect.y + header.local.y,
+                header.local.w,
+                header.local.h,
+            )
+            .intersect(area);
+            let hover = ui.input().pointer.is_some_and(|point| clip.contains(point));
+            let float = Id::new("code-copy").with(id);
+            let full = ui.scoped(float);
+            ui.floating_control(float, anchor, feed, &style, |ui| {
                 let control = Id::new("copy");
-                if controls::button(ui, styles, None, control, button)
+                let first_mark = marks.marks().len();
+                let clicked = icon_button(
+                    ui,
+                    marks.marks(),
+                    control,
+                    "Copy code",
+                    Icon::Copy,
+                    IconButton::INLINE,
+                );
+                let keyboard = ui.focus_visible() && ui.focused() == Some(ui.scoped(control));
+                if !hover && !keyboard {
+                    marks.marks().truncate(first_mark);
+                }
+                if clicked
                     && let Some(order) = ui.last_click_order(ui.scoped(control))
                     && copy_at.is_none_or(|(last, _)| order > last)
                     && surface.hit_is_current(&SurfaceHit {
@@ -147,6 +170,7 @@ impl CodeHeaders {
                     copy_at = Some((order, at));
                 }
             });
+            marks.seal(full);
         }
         copy_at
     }

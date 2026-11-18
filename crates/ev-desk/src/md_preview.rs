@@ -737,13 +737,13 @@ impl MdPreview {
     pub(crate) fn copy_code_controls(
         &mut self,
         ui: &mut ev_ui::Ui,
-        styles: &Styles,
+        marks: &mut crate::icons::FloatMarks,
         view: Id,
     ) -> Option<(usize, String)> {
         let rows = self.list.feed().rows();
         let (order, at) =
             self.code_headers
-                .declare(ui, styles, self.view.surface(), view, |at, id| {
+                .declare(ui, marks, self.view.surface(), view, |at, id| {
                     self.list.document().ids.get(at) == Some(&id)
                         && self
                             .list

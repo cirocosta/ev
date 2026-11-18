@@ -540,7 +540,7 @@ impl Desk {
                     }
                     Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
                         Some(crate::views::Body::File(_)) => {
-                            self.file_page(ui, serial, width, clipboard)
+                            self.file_page(ui, serial, width, clipboard);
                         }
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
                         Some(_) => self.view_page(ui, serial),
@@ -624,16 +624,18 @@ impl Desk {
                     .as_ref()
                     .filter(|h| h.present)
                     .map(|h| h.index);
-                let hot = message::pointer_on(ui);
+                let copy_focused = tab.data.hovered_message().is_some_and(|head| message::copy_focused(ui, head));
+                let hot = message::pointer_on(ui) || copy_focused;
+                let over = if copy_focused { None } else { over };
                 let hovered = tab.data.track_hover(over, hot).cloned();
                 if let Some(hovered) = hovered
                     && let Some(rect) = tab.data.head_rect(&hovered)
-                    && let Some(area) = ui.rect(Id::new("feed"))
                 {
                     let (left, width) = crate::feed::paint::column(rect.w);
-                    let at = (rect.x + left + width, rect.y.max(area.y));
+                    let at = (rect.x + left + width, rect.y);
                     message::controls(
                         ui,
+                        &mut self.float_marks,
                         Id::new("feed"),
                         at,
                         hovered.head,
@@ -653,7 +655,7 @@ impl Desk {
                     };
                     clipboard.offer(order, copy);
                 }
-                if let Some((order, text)) = tab.data.copy_code_controls(ui, &self.styles) {
+                if let Some((order, text)) = tab.data.copy_code_controls(ui, &mut self.float_marks) {
                     clipboard.offer(order, FeedCopy::Text(text));
                 }
                 if below && let Some(area) = ui.rect(Id::new("feed")) {

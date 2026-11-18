@@ -661,12 +661,12 @@ impl FeedTab {
     pub(crate) fn copy_code_controls(
         &mut self,
         ui: &mut Ui,
-        styles: &Styles,
+        marks: &mut crate::icons::FloatMarks,
     ) -> Option<(usize, String)> {
         let rows = self.list.rows();
         let (order, at) = self.code_headers.declare(
             ui,
-            styles,
+            marks,
             self.view.surface(),
             Id::new("feed"),
             |at, id| {

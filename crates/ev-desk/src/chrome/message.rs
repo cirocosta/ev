@@ -8,7 +8,11 @@
 //! ev-desk yet, so its control is shown and cannot be clicked.
 
 use ev_draw::geom::{Point, Rect};
-use ev_ui::{Align, Anchor, Edges, Id, Role, Style, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, Style, Ui};
+
+use crate::chrome::controls::{IconButton, icon_button};
+use crate::icons::{FloatMarks, Icon};
+use crate::theme::{radius, space};
 
 /// The id of the floating controls.
 const CONTROLS: &str = "message-controls";
@@ -19,7 +23,15 @@ fn copy_id(head: u64) -> Id {
 
 /// Activation of the copy button for the message on screen.
 pub fn copy_order(ui: &Ui, head: u64) -> Option<usize> {
-    ui.last_click_order(Id::within(ui.scoped(Id::new(CONTROLS)), copy_id(head)))
+    ui.last_click_order(full_copy_id(ui, head))
+}
+
+fn full_copy_id(ui: &Ui, head: u64) -> Id {
+    Id::within(ui.scoped(Id::new(CONTROLS)), copy_id(head))
+}
+
+pub fn copy_focused(ui: &Ui, head: u64) -> bool {
+    ui.focus_visible() && ui.focused() == Some(full_copy_id(ui, head))
 }
 
 /// Whether the pointer is on the controls of the frame on screen: the
@@ -30,36 +42,44 @@ pub fn pointer_on(ui: &Ui) -> bool {
         .is_some_and(|(rect, at): (Rect, Point)| rect.contains(at))
 }
 
-/// The controls' height: a 14 point caption and a hairline each side, so
-/// they fit the 16 points of gap above a message.
-pub const HEIGHT: f32 = 16.0;
-/// The controls' width, for the room they need beside the column.
-const WIDTH: f32 = 84.0;
+// the narrower fallback fits the reserved 16-point gap above a message
+const ACTION: IconButton = IconButton {
+    size: (space::S24, space::S16),
+    ..IconButton::INLINE
+};
+const WIDTH: f32 = 2.0 * ACTION.size.0 + 3.0 * space::S2;
 /// The air between the column's edge and the controls beside it.
-const AIR: f32 = 8.0;
+const AIR: f32 = space::S8;
 
 /// Where the controls float: `top` is the window y of the message's top,
 /// where its gap above begins (or the feed's, while the message is
 /// scrolled under it) and `right` the window x of the column's right
 /// edge; `feed` is the node that clips them.
-pub fn controls(ui: &mut Ui, feed: Id, (right, top): (f32, f32), head: u64, answer: bool) {
+pub fn controls(
+    ui: &mut Ui,
+    marks: &mut FloatMarks,
+    feed: Id,
+    (right, top): (f32, f32),
+    head: u64,
+    answer: bool,
+) {
     let t = ui.theme();
-    let (raised, border, caption) = (t.raised, t.border, t.caption);
-    let dim = ev_draw::text::TextStyle {
-        paint: ev_draw::color::Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..caption
-    };
+    let (raised, border) = (t.raised, t.border);
     let Some(area) = ui.rect(feed) else {
         return;
     };
     let room = area.x + area.w - right;
-    let corner = if room >= WIDTH + 2.0 * AIR {
+    let in_gutter = room >= WIDTH + 2.0 * AIR;
+    if !in_gutter && top < area.y {
+        return;
+    }
+    let corner = if in_gutter {
         // outside the column, level with the message's first line
         Anchor::Inside {
             id: feed,
             x: Align::Start,
             y: Align::Start,
-            offset: Point::new(right + AIR - area.x, top - area.y),
+            offset: Point::new(right + AIR - area.x, (top - area.y).max(0.0)),
         }
     } else {
         Anchor::Inside {
@@ -70,31 +90,35 @@ pub fn controls(ui: &mut Ui, feed: Id, (right, top): (f32, f32), head: u64, answ
         }
     };
     let style = Style::row()
-        .padding(Edges::xy(4.0, 0.0))
-        .gap(2.0)
-        .radius(6.0)
+        .padding(Edges::xy(space::S2, 0.0))
+        .gap(space::S2)
+        .radius(radius::CONTROL)
         .fill(raised)
         .border(1.0, border)
         .align(Align::Center, Align::Center);
-    ui.floating_clipped(Id::new(CONTROLS), corner, feed, &style, |ui| {
-        let button = Style::row()
-            .padding(Edges::xy(4.0, 0.0))
-            .radius(4.0)
-            .align(Align::Center, Align::Center);
-        ui.clickable(
+    let float = Id::new(CONTROLS);
+    let full = ui.scoped(float);
+    ui.floating_control(float, corner, feed, &style, |ui| {
+        icon_button(
+            ui,
+            marks.marks(),
             copy_id(head),
-            Role::Button,
             if answer {
                 "Copy answer"
             } else {
                 "Copy message"
             },
-            &button,
-            |ui, _| ui.label(Id::new("l"), "Copy", &caption, false),
+            Icon::Copy,
+            ACTION,
         );
-        // forks do not exist yet: the control is there and dim
-        ui.container(Id::new("fork"), &button, |ui| {
-            ui.label(Id::new("l"), "Fork", &dim, false);
-        });
+        icon_button(
+            ui,
+            marks.marks(),
+            Id::new("fork"),
+            "Fork",
+            Icon::GitFork,
+            ACTION.enabled(false),
+        );
     });
+    marks.seal(full);
 }
