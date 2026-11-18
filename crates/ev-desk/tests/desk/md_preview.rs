@@ -329,6 +329,34 @@ fn the_preview_shows_unsaved_edits_and_follows_edits_made_while_it_shows() {
 }
 
 #[test]
+fn split_shows_an_unsaved_paragraph_inserted_at_the_top() {
+    let text = format!("# Existing heading\n\n{}", "Body paragraph.\n\n".repeat(80));
+    let (mut rig, _bus) = with_file("long.md", &text);
+    rig.resize(1400.0, 800.0);
+    rig.click_label("Split");
+    shown(&mut rig);
+
+    let preview = rig.desk().shown_preview().expect("a preview");
+    let heading = preview.document().ids[0];
+    let layout = preview.view.layout().expect("a painted preview");
+    assert!(layout.content_height > preview.view.surface().shown_viewport().h);
+    assert_eq!(layout.scroll, 0.0);
+
+    rig.type_text("Unsaved first paragraph.\n\n");
+    shown(&mut rig);
+
+    let texts = painted(&mut rig);
+    assert_eq!(
+        texts.first().map(String::as_str),
+        Some("Unsaved first paragraph.")
+    );
+    let preview = rig.desk().shown_preview().expect("a preview");
+    assert_eq!(preview.document().ids.get(1), Some(&heading));
+    assert_eq!(preview.view.layout().unwrap().scroll, 0.0);
+    assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
+}
+
+#[test]
 fn split_previews_real_unsaved_edits_and_routes_find_by_surface() {
     let (mut rig, bus) = with_file("notes.md", "Original paragraph.\n\nSearch target.\n");
     rig.resize(1400.0, 800.0);

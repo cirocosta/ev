@@ -109,6 +109,7 @@ impl Fixture {
         self.preview.accept(
             candidate,
             Self::revision(revision),
+            false,
             self.geometry,
             &self.hub,
             &self.retirement,
