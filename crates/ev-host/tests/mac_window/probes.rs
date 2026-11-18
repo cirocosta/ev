@@ -557,27 +557,34 @@ pub fn pending_wheel_then_hide_during_live_resize(env: &Env) {
 }
 
 /// Called inside wheel delivery, so the resize and fallback share the inbox.
-pub fn queue_resize_then_wheel_fallback() {
+pub fn queue_resize_then_wheel_fallback(width: f64, requeue: bool) {
     let Some(env) = Env::new() else {
         fail("no primary window for the queued resize".into());
         return;
     };
     env.view.viewWillStartLiveResize();
     env.window
-        .setContentSize(objc2_foundation::NSSize::new(405.0, 305.0));
+        .setContentSize(objc2_foundation::NSSize::new(width, 305.0));
     env.view.viewDidEndLiveResize();
+    if requeue {
+        // this scroll will run between the resize and the obsolete fallback.
+        wheel(&env, (0, 11), CGScrollPhase(0), CACurrentMediaTime() - 1.0);
+    }
     env.view.setHidden(true);
+    if requeue {
+        env.view.setHidden(false);
+    }
 }
 
-pub fn stale_wheel_fallback(env: &Env) {
+pub fn stale_wheel_fallback(env: &Env, want: &[FrameKind]) {
     let stamp = CACurrentMediaTime() - 1.0;
     wheel(env, (0, 3), CGScrollPhase::Began, stamp);
     let mark = log_len();
     wheel(env, (0, 7), CGScrollPhase::Changed, stamp + 0.001);
     let frames = frames_since(mark);
     check(
-        frames.len() == 1 && frames[0].kind == FrameKind::Resize,
-        || format!("queued wheel fallback after resize: {frames:?}"),
+        frames.iter().map(|f| f.kind).eq(want.iter().copied()),
+        || format!("queued wheel fallback after resize: {frames:?}, wanted {want:?}"),
     );
     env.view.setHidden(false);
 }

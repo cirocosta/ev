@@ -92,10 +92,9 @@ fn wheel_waits_for_clock(
 enum Deferred {
     /// The resize waits for the clock even when an immediate frame was queued earlier.
     Resize,
-    /// Requested by an overdue wheel continuation. Other demand can share its tick.
-    Wheel,
-    /// The view may no longer tick. One callback will answer the pending wheel request.
-    WheelFallback,
+    /// Requested by an overdue wheel continuation. A hidden view uses the
+    /// queued fallback identified by its ticket.
+    Wheel { fallback: Option<u64> },
 }
 
 /// The state of one window's frame clock. See the module contract.
@@ -110,6 +109,7 @@ pub(super) struct Clock {
     /// Most recent wheel demand and whether its burst has switched to the clock.
     last_wheel_request: Cell<Option<(Time, bool)>>,
     wheel_dispatch: Cell<Option<(Time, ScrollPhase)>>,
+    next_wheel_fallback: Cell<u64>,
     in_frame: Cell<bool>,
     /// one no-clock follow-up is queued; cleared only when it is delivered.
     fallback_pending: Cell<bool>,
@@ -134,6 +134,7 @@ impl Clock {
             deferred: Cell::new(None),
             last_wheel_request: Cell::new(None),
             wheel_dispatch: Cell::new(None),
+            next_wheel_fallback: Cell::new(0),
             in_frame: Cell::new(false),
             fallback_pending: Cell::new(false),
             fresh_request: Cell::new(false),
@@ -287,7 +288,7 @@ impl WindowShared {
             return;
         }
         if clock.link.borrow().is_some() && defer_wheel() {
-            clock.deferred.set(Some(Deferred::Wheel));
+            clock.deferred.set(Some(Deferred::Wheel { fallback: None }));
             self.resume();
             return;
         }
@@ -394,12 +395,16 @@ impl WindowShared {
                 clock.deferred.set(None);
                 self.post_resize_frame();
             }
-            Some(Deferred::Wheel) if !clock.live_resize.get() => {
-                clock.deferred.set(Some(Deferred::WheelFallback));
+            Some(Deferred::Wheel { fallback: None }) if !clock.live_resize.get() => {
+                let ticket = clock.next_wheel_fallback.get();
+                clock.next_wheel_fallback.set(ticket.wrapping_add(1));
+                clock.deferred.set(Some(Deferred::Wheel {
+                    fallback: Some(ticket),
+                }));
                 post(Queued::FallbackFrame(
                     self.id,
                     self.frame_time(FrameKind::Immediate),
-                    Fallback::Wheel,
+                    Fallback::Wheel(ticket),
                 ));
             }
             _ => {}
@@ -407,13 +412,17 @@ impl WindowShared {
     }
 
     /// A queued callback cannot consume demand that an earlier frame already answered.
-    pub(super) fn begin_wheel_fallback(&self) -> bool {
+    pub(super) fn begin_wheel_fallback(&self, ticket: u64) -> bool {
         let clock = &self.clock;
-        if clock.deferred.get() != Some(Deferred::WheelFallback) {
+        if clock.deferred.get()
+            != Some(Deferred::Wheel {
+                fallback: Some(ticket),
+            })
+        {
             return false;
         }
         if clock.live_resize.get() {
-            clock.deferred.set(Some(Deferred::Wheel));
+            clock.deferred.set(Some(Deferred::Wheel { fallback: None }));
             return false;
         }
         true
@@ -438,10 +447,7 @@ impl WindowShared {
             FrameKind::Immediate if clock.deferred.get() == Some(Deferred::Resize) => return false,
             FrameKind::Clock
                 if clock.live_resize.get()
-                    && matches!(
-                        clock.deferred.get(),
-                        Some(Deferred::Wheel | Deferred::WheelFallback)
-                    ) =>
+                    && matches!(clock.deferred.get(), Some(Deferred::Wheel { .. })) =>
             {
                 return false;
             }
@@ -509,10 +515,8 @@ impl WindowShared {
         {
             return;
         }
-        if !matches!(
-            clock.deferred.get(),
-            Some(Deferred::Wheel | Deferred::WheelFallback)
-        ) && let Some(lead) = clock.lead.get()
+        if !matches!(clock.deferred.get(), Some(Deferred::Wheel { .. }))
+            && let Some(lead) = clock.lead.get()
         {
             let at = target.since(now).saturating_sub(lead);
             if at > MIN_ARM {

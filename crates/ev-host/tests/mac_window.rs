@@ -135,6 +135,7 @@ mod window_test {
         WheelQuiet,
         WheelHide,
         WheelStale,
+        WheelRequeued,
         Probing,
     }
 
@@ -255,10 +256,21 @@ mod window_test {
                 Event::Scroll(_) if matches!(self.phase, Phase::Wheel | Phase::WheelHide) => {
                     self.request(host);
                 }
-                Event::Scroll(scroll) if self.phase == Phase::WheelStale => {
+                Event::Scroll(scroll)
+                    if matches!(self.phase, Phase::WheelStale | Phase::WheelRequeued) =>
+                {
                     self.request(host);
-                    if scroll.phase == ev_host::ScrollPhase::Changed {
-                        probes::queue_resize_then_wheel_fallback();
+                    match (self.phase, scroll.phase) {
+                        (Phase::WheelStale, ev_host::ScrollPhase::Changed) => {
+                            probes::queue_resize_then_wheel_fallback(405.0, false);
+                        }
+                        (Phase::WheelRequeued, ev_host::ScrollPhase::Changed) => {
+                            probes::queue_resize_then_wheel_fallback(410.0, true);
+                        }
+                        (Phase::WheelRequeued, ev_host::ScrollPhase::None) => {
+                            probes::queue_resize_then_wheel_fallback(415.0, false);
+                        }
+                        _ => {}
                     }
                 }
                 Event::Frame(frame)
@@ -1063,13 +1075,21 @@ mod window_test {
                     self.phase = Phase::WheelStale;
                     self.log_mark = log_len();
                     self.polls = 0;
-                    Self::probe(host, probes::stale_wheel_fallback);
+                    Self::probe(host, |env| {
+                        probes::stale_wheel_fallback(env, &[FrameKind::Resize]);
+                    });
                 }
                 Phase::WheelStale => {
                     let want = [FrameKind::Immediate, FrameKind::Resize, FrameKind::Clock];
                     if !self.wheel_frames_arrived(host, &want) {
                         return;
                     }
+                    self.phase = Phase::WheelRequeued;
+                    Self::probe(host, |env| {
+                        probes::stale_wheel_fallback(env, &[FrameKind::Resize, FrameKind::Resize]);
+                    });
+                }
+                Phase::WheelRequeued => {
                     self.phase = Phase::Probing;
                     self.step(host);
                 }
