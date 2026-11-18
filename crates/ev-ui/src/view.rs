@@ -289,20 +289,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                 _ => {}
             }
         }
-        if let Some(selection) = &mut self.selection
-            && (selection.press_epoch != ui.press_epoch()
-                || ui.pressed() != Some(self.full)
-                || !selection.can_extend(&self.surface))
-        {
-            selection.tracking = false;
-        }
-        self.selection_pointer = response
-            .drag()
-            .filter(|drag| !drag.ended && self.selection.as_ref().is_some_and(|s| s.tracking))
-            .map(|drag| drag.current);
-        if self.selection_pointer.is_some() {
-            self.surface.hold_tail();
-        }
+        self.track_selection_drag(ui, &response);
         self.pointer = if response.hovered() {
             ui.input().pointer
         } else {
@@ -338,6 +325,23 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             click,
             selection_copy,
             selection_dragging: self.selection_pointer.is_some(),
+        }
+    }
+
+    fn track_selection_drag(&mut self, ui: &Ui<'_>, response: &Response) {
+        if let Some(selection) = &mut self.selection
+            && (selection.press_epoch != ui.press_epoch()
+                || ui.pressed() != Some(self.full)
+                || !selection.can_extend(&self.surface))
+        {
+            selection.tracking = false;
+        }
+        self.selection_pointer = response
+            .drag()
+            .filter(|drag| !drag.ended && self.selection.as_ref().is_some_and(|s| s.tracking))
+            .map(|drag| drag.current);
+        if self.selection_pointer.is_some() {
+            self.surface.hold_tail();
         }
     }
 
