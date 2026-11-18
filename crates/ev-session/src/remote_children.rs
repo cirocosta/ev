@@ -68,6 +68,18 @@ pub trait RemoteChildren: Send + Sync {
         }))
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value>;
+    /// Follow an exact existing task after its parent fenced new launches.
+    /// On replay only, finish a Stop that was cut short by restart.
+    fn observe_stopped(
+        &self,
+        _handle: &RemoteHandle,
+        _parent: &Value,
+        _input: &Input,
+        _finish_stop: bool,
+        _cancel: &AtomicBool,
+    ) -> Result<Value> {
+        Err(peers_unavailable())
+    }
     /// What the child's delegated task reported, whole, read from the
     /// child's journal: `None` until the task ends. An observation holds
     /// at most 64 KiB of it.
@@ -134,6 +146,25 @@ struct Observation {
     tools: HashMap<String, Value>,
 }
 impl Observation {
+    fn expect_task(&mut self, parent: &Value, input: &Input) -> Result<()> {
+        if let Some(expected) = &self.expected_text {
+            if expected != &input.text || self.task != input.id || &self.parent != parent {
+                return Err(SessionError::conflict(
+                    "remote child task or parent changed for the same identity",
+                ));
+            }
+        } else {
+            // a stop may have cached events before it knew the binding.
+            // replay them with the binding before trusting their outcome.
+            *self = Self {
+                task: input.id.clone(),
+                expected_text: Some(input.text.clone()),
+                parent: parent.clone(),
+                ..Default::default()
+            };
+        }
+        Ok(())
+    }
     fn bind_endpoint(&mut self, endpoint: &Endpoint) {
         if self.endpoint.as_ref() != Some(endpoint) {
             // a cursor only describes the journal read from its own endpoint.
@@ -178,10 +209,9 @@ impl Observation {
             let turn = candidate.state.turn.clone();
             if event.kind == "input"
                 && raw["input"]["id"] == candidate.task
-                && candidate
-                    .expected_text
-                    .as_ref()
-                    .is_some_and(|expected| raw["input"]["text"] != *expected)
+                && candidate.expected_text.as_ref().is_some_and(|expected| {
+                    raw["input"]["text"] != *expected || raw["input"]["mode"] != "queue"
+                })
             {
                 return Err(SessionError::conflict(
                     "remote child already accepted a different task",
@@ -197,9 +227,10 @@ impl Observation {
                 ));
             }
             if !candidate.parent.is_null()
-                && serde_json::to_value(&candidate.state.session.parent)
-                    .map_err(|e| SessionError::invalid(e.to_string()))?
-                    != candidate.parent
+                && (candidate.state.session.companion.is_some()
+                    || serde_json::to_value(&candidate.state.session.parent)
+                        .map_err(|e| SessionError::invalid(e.to_string()))?
+                        != candidate.parent)
             {
                 return Err(SessionError::conflict(
                     "remote child journal belongs to another parent",
@@ -435,6 +466,12 @@ impl RemotePool {
         }
         Ok(observation.snapshot(handle))
     }
+    fn expect_task(&self, handle: &RemoteHandle, parent: &Value, input: &Input) -> Result<()> {
+        lock(&self.observations)
+            .entry((handle.machine.clone(), handle.session.clone()))
+            .or_default()
+            .expect_task(parent, input)
+    }
 }
 impl RemoteChildren for RemotePool {
     fn coordinate(
@@ -560,24 +597,7 @@ impl RemoteChildren for RemotePool {
         let client = self.client(&handle, cancel)?;
         Ok(Box::new(move |cancel| {
             check(cancel)?;
-            {
-                let mut cache = lock(&self.observations);
-                let observation = cache
-                    .entry((handle.machine.clone(), handle.session.clone()))
-                    .or_default();
-                if observation
-                    .expected_text
-                    .as_ref()
-                    .is_some_and(|text| text != &input.text)
-                {
-                    return Err(SessionError::conflict(
-                        "remote child task changed for the same identity",
-                    ));
-                }
-                observation.task.clone_from(&input.id);
-                observation.expected_text = Some(input.text.clone());
-                observation.parent = description["parent"].clone();
-            }
+            self.expect_task(&handle, &description["parent"], &input)?;
             self.ensure_created(&client, &handle, &description, cancel)?;
             self.ensure_submitted(&client, &handle, &input, cancel)?;
             check(cancel)?;
@@ -587,6 +607,22 @@ impl RemoteChildren for RemotePool {
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value> {
         let client = self.client(handle, cancel)?;
         self.observe_on(&client, handle, cancel)
+    }
+    fn observe_stopped(
+        &self,
+        handle: &RemoteHandle,
+        parent: &Value,
+        input: &Input,
+        finish_stop: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
+        let client = self.client(handle, cancel)?;
+        self.expect_task(handle, parent, input)?;
+        let snapshot = self.observe_on(&client, handle, cancel)?;
+        if finish_stop && snapshot["turn"].is_string() {
+            self.stop_observed(&client, handle, &snapshot, cancel)?;
+        }
+        Ok(snapshot)
     }
     fn report(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Option<String>> {
         let client = self.client(handle, cancel)?;
@@ -655,6 +691,18 @@ impl RemoteChildren for RemotePool {
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()> {
         let client = self.client(handle, cancel)?;
         let snapshot = self.observe_on(&client, handle, cancel)?;
+        self.stop_observed(&client, handle, &snapshot, cancel)
+    }
+}
+
+impl RemotePool {
+    fn stop_observed(
+        &self,
+        client: &Client,
+        handle: &RemoteHandle,
+        snapshot: &Value,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         if snapshot["controller"]
             .as_str()
             .is_some_and(|owner| !owner.is_empty() && owner != handle.client)
@@ -668,7 +716,7 @@ impl RemoteChildren for RemotePool {
         let task_ended =
             |observation: &Value| observation["ended"].is_object() || observation["closed"] == true;
         let Some(turn) = snapshot["turn"].as_str() else {
-            return if task_ended(&snapshot) {
+            return if task_ended(snapshot) {
                 Ok(())
             } else {
                 Err(SessionError::unavailable(
@@ -677,13 +725,14 @@ impl RemoteChildren for RemotePool {
             };
         };
         // naming the turn, the interrupt is refused if it ended meanwhile.
+        check(cancel)?;
         match client
             .child_interrupt(&handle.session, turn, CALL_TIMEOUT)
             .map_err(|error| remote_error(&error))
         {
             Ok(()) => check(cancel),
             Err(error) if error.code == ErrorCode::Conflict => {
-                if task_ended(&self.observe_on(&client, handle, cancel)?) {
+                if task_ended(&self.observe_on(client, handle, cancel)?) {
                     Ok(())
                 } else {
                     Err(error)
@@ -1360,10 +1409,61 @@ mod tests {
         assert_eq!(pool.observe(&handle, &cancel).unwrap()["turn"], "turn");
         let error = pool.stop(&handle, &cancel).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(
+            error.message,
+            "the remote task has no confirmed turn or outcome yet"
+        );
         assert_eq!(first_server.join().unwrap().len(), 1);
         let requests = second_server.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].0.contains("events?after=0"));
+    }
+    #[test]
+    fn a_replayed_stop_requires_the_original_parent_and_input() {
+        let (handle, events) = running_child();
+        let parent = events[0]["session"]["parent"].clone();
+        let mut input = Input {
+            id: task_id(&handle.session),
+            text: "work".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let (endpoint, server) = serve(vec![(200, stream(events.clone())), (200, "{}".into())]);
+        let observation = pool(endpoint)
+            .observe_stopped(&handle, &parent, &input, true, &cancel)
+            .unwrap();
+        assert_eq!(observation["turn"], "turn");
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[1].1,
+            json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
+        );
+
+        let mut other_parent = parent.clone();
+        other_parent["call"] = json!("other");
+        let (endpoint, server) = serve(vec![(200, stream(events.clone()))]);
+        let error = pool(endpoint)
+            .observe_stopped(&handle, &other_parent, &input, true, &cancel)
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "remote child journal belongs to another parent"
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        input.text = "other work".into();
+        let (endpoint, server) = serve(vec![(200, stream(events.clone())), (200, stream(events))]);
+        let pool = pool(endpoint);
+        assert_eq!(pool.observe(&handle, &cancel).unwrap()["turn"], "turn");
+        let error = pool
+            .observe_stopped(&handle, &parent, &input, true, &cancel)
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "remote child already accepted a different task"
+        );
+        assert!(server.join().unwrap()[1].0.contains("events?after=0"));
     }
     #[test]
     fn a_stop_that_finds_the_task_ended_meanwhile_stops_nothing() {
