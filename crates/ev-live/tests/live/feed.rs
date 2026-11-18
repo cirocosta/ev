@@ -1074,6 +1074,25 @@ fn a_delta_changes_only_the_last_rows() {
 }
 
 #[test]
+fn a_link_definition_removes_its_tentative_stream_row() {
+    let mut feed = Feed::new();
+    let before = feed.snap();
+    feed.push("text", json!({"turn":"t1","offset":0,"delta":"[ref]"}));
+    assert_eq!(feed.snap().rows.len(), before.rows.len() + 1);
+
+    feed.push("text", json!({"turn":"t1","offset":5,"delta":": /page\n"}));
+    let after = feed.snap();
+    assert_eq!(after.rows.len(), before.rows.len());
+    assert!(
+        before
+            .rows
+            .iter()
+            .zip(after.rows.iter())
+            .all(|(a, b)| a.same(b))
+    );
+}
+
+#[test]
 fn a_turn_ends_with_its_time_tokens_error_or_missing_key() {
     let end = |payload: Value| {
         let mut feed = Feed::new();
