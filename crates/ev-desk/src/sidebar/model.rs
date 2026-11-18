@@ -310,11 +310,6 @@ impl SidebarList {
         }
     }
 
-    /// Whether a search opens every branch.
-    pub fn searching(&self) -> bool {
-        self.searching
-    }
-
     fn fold_of(&self, row: &Shown) -> Fold {
         match (row.descendants > 0 && !self.searching, row.folded) {
             (false, _) => Fold::None,
@@ -386,9 +381,13 @@ impl SidebarList {
         self.now_ms
     }
 
-    /// Whether rows name their machine.
-    pub fn multi(&self) -> bool {
-        self.multi
+    /// The same list with ages measured to `now_ms`.
+    #[must_use]
+    pub fn with_now_ms(&self, now_ms: i64) -> Self {
+        Self {
+            now_ms,
+            ..self.clone()
+        }
     }
 }
 

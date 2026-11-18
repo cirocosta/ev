@@ -186,22 +186,7 @@ impl Sidebar {
     /// The reader has seen more: the rows near the view paint again with
     /// the new marks.
     pub fn set_seen(&mut self, seen: Arc<SeenIndex>) {
-        let len = self.list.len();
-        let view = self
-            .view
-            .layout()
-            .map_or(0..len.min(2 * RETIME_MARGIN), |l| l.rows_in_view.clone());
-        let range = view.start.saturating_sub(RETIME_MARGIN)..(view.end + RETIME_MARGIN).min(len);
-        let list = self.list.with_marks(Arc::clone(self.list.offline()), seen);
-        self.changes.clear();
-        self.changes.push(Change {
-            old: range.clone(),
-            new: range,
-        });
-        self.view
-            .surface_mut()
-            .set_rows(list.clone(), &self.changes);
-        self.list = list;
+        self.refresh_near_view(self.list.with_marks(Arc::clone(self.list.offline()), seen));
     }
 
     /// Puts the rows of `ids` on a card (the session on screen and the
@@ -292,19 +277,11 @@ impl Sidebar {
         if now_ms / 60_000 == self.list.now_ms() / 60_000 {
             return;
         }
-        let len = self.list.len();
-        let view = self
-            .view
-            .layout()
-            .map_or(0..len.min(2 * RETIME_MARGIN), |l| l.rows_in_view.clone());
-        let range = view.start.saturating_sub(RETIME_MARGIN)..(view.end + RETIME_MARGIN).min(len);
-        let list = SidebarList::new(self.list.rows().clone(), now_ms, self.list.multi())
-            .with_marks(
-                Arc::clone(self.list.offline()),
-                Arc::clone(self.list.seen()),
-            )
-            .with_searching(self.list.searching())
-            .with_lit(self.list.lit());
+        self.refresh_near_view(self.list.with_now_ms(now_ms));
+    }
+
+    fn refresh_near_view(&mut self, list: SidebarList) {
+        let range = self.near_view();
         self.changes.clear();
         self.changes.push(Change {
             old: range.clone(),
