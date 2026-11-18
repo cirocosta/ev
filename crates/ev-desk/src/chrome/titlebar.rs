@@ -137,8 +137,6 @@ struct One<'a> {
     label: &'a str,
     lead: Lead,
     selected: bool,
-    activate: TabAction,
-    close: TabAction,
     entry: Resource,
     /// The end of the name matters (a file): cut in the middle.
     middle: bool,
@@ -190,8 +188,6 @@ fn one_of<'a>(
                     dot => Lead::Dot(dot),
                 },
                 selected: selected == Some(entry),
-                activate: TabAction::Activate(entry),
-                close: TabAction::Close(entry),
                 entry,
                 middle: false,
                 counts: None,
@@ -212,8 +208,6 @@ fn one_of<'a>(
                         Lead::Icon(Icon::FileText)
                     },
                     selected,
-                    activate: TabAction::Activate(entry),
-                    close: TabAction::Close(entry),
                     entry,
                     middle: true,
                     counts: None,
@@ -223,8 +217,6 @@ fn one_of<'a>(
                     label: tab.label(),
                     lead: Lead::Icon(Icon::Terminal),
                     selected,
-                    activate: TabAction::Activate(entry),
-                    close: TabAction::Close(entry),
                     entry,
                     middle: false,
                     counts: None,
@@ -244,8 +236,6 @@ fn one_of<'a>(
                         _ => Icon::MessageSquareText,
                     }),
                     selected,
-                    activate: TabAction::Activate(entry),
-                    close: TabAction::Close(entry),
                     entry,
                     middle: false,
                     counts: match &view.body {
@@ -548,6 +538,7 @@ fn one_tab(
         }));
     }
     let (selected, lead) = (tab.selected, tab.lead);
+    let close_action = TabAction::Close(tab.entry);
     let r = ui.clickable(tab.id, Role::Tab, tab.label, &style, |ui, response| {
         match lead {
             Lead::None => {}
@@ -615,17 +606,17 @@ fn one_tab(
         // kept on the others
         if response.hovered() || selected {
             if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
-                out.push(tab.close);
+                out.push(close_action);
             }
         } else if width >= CLOSE_ROOM {
             ui.spacer(Sizing::Fixed(CLOSE), Sizing::Fixed(CLOSE));
         }
     });
-    if r.clicked() && !out.contains(&tab.close) {
-        out.push(tab.activate);
+    if r.clicked() && !out.contains(&close_action) {
+        out.push(TabAction::Activate(tab.entry));
     }
     if r.middle_clicked() {
-        out.push(tab.close);
+        out.push(close_action);
     }
     if r.secondary_clicked() {
         out.push(TabAction::Context(tab.entry));
