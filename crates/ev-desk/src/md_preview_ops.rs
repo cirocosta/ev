@@ -36,6 +36,8 @@ pub struct PageOut {
     /// A link that responds was clicked: a web or mail link, or a heading
     /// of the document.
     pub link: Option<Arc<str>>,
+    /// Clipboard contents requested by the preview.
+    pub(crate) copy: Option<(usize, String)>,
 }
 
 /// The shared mode control at the right of a Markdown file tab.
@@ -120,7 +122,15 @@ pub(crate) fn page(
         if focus {
             ui.focus(surface);
         }
-        let declared = preview.view.declare(ui);
+        let mut declared = preview.view.declare(ui);
+        if let Some((order, text)) = preview.copy_code_controls(ui, styles, surface)
+            && declared
+                .selection_copy
+                .as_ref()
+                .is_none_or(|(last, _)| order > *last)
+        {
+            declared.selection_copy = Some((order, text));
+        }
         preview.presented_node = Some(declared.response.id());
         response = Some(declared);
     });
@@ -154,6 +164,7 @@ pub(crate) fn page(
     let Some(response) = response else {
         return out;
     };
+    out.copy = response.selection_copy;
     if let Some(click) = response.click
         // a worker adoption may follow the last paint: the hit still
         // belongs to that presented row, not its replacement at index

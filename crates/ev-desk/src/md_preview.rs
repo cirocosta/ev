@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_draw::chunk::Chunk;
+use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Size};
 use ev_draw::text::TextStyle;
 use ev_edit::highlight::Span;
@@ -617,6 +618,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 pub struct MdPreview {
     pub view: SurfaceView<PreviewList, PreviewPrepare>,
     list: PreviewList,
+    code_headers: crate::feed::copy::CodeHeaders,
     diagram_keys: Arc<DiagramKeys>,
     pub(crate) expanded: Option<Box<expanded::Expanded>>,
     pub(crate) presented_node: Option<Id>,
@@ -678,10 +680,24 @@ impl MdPreview {
         let mut surface = Surface::new(Arc::clone(&prepare), &cx.pool);
         surface.set_rows(list.clone(), &[]);
         let mut view = SurfaceView::new(Id::new("md-preview"), surface);
+        view.enable_selection(
+            Paint::indexed(ev_edit::palette::slot::SELECTION),
+            |row, previous, range, out| match row {
+                PreviewRow::Feed(row, _) => {
+                    let previous = match previous {
+                        Some(PreviewRow::Feed(row, _)) => Some(row),
+                        _ => None,
+                    };
+                    crate::feed::paint::text::append_selected(row, previous, range, out)
+                }
+                _ => false,
+            },
+        );
         view.set_line_height(40.0);
         Self {
             view,
             list,
+            code_headers: crate::feed::copy::CodeHeaders::default(),
             diagram_keys: Arc::default(),
             expanded: None,
             presented_node: None,
@@ -716,6 +732,29 @@ impl MdPreview {
     /// The list the surface shows.
     pub fn list(&self) -> &PreviewList {
         &self.list
+    }
+
+    pub(crate) fn copy_code_controls(
+        &mut self,
+        ui: &mut ev_ui::Ui,
+        styles: &Styles,
+        view: Id,
+    ) -> Option<(usize, String)> {
+        let rows = self.list.feed().rows();
+        let (order, at) =
+            self.code_headers
+                .declare(ui, styles, self.view.surface(), view, |at, id| {
+                    self.list.document().ids.get(at) == Some(&id)
+                        && self
+                            .list
+                            .feed_index(at)
+                            .and_then(|at| rows.get(at))
+                            .is_some_and(|row| crate::feed::copy::code_head(&row.body))
+                })?;
+        Some((
+            order,
+            crate::feed::copy::code_text(rows, self.list.feed_index(at)?)?,
+        ))
     }
 
     /// The buffer revision of the installed rows, within their file load.

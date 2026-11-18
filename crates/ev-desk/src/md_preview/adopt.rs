@@ -352,6 +352,9 @@ impl MdPreview {
         };
         if self.declared_content {
             self.view.paint(cx);
+            if self.code_headers.track(self.view.surface()) {
+                cx.request_frame();
+            }
         }
         if self
             .expanded

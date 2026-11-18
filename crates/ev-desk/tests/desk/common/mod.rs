@@ -268,6 +268,18 @@ impl Rig {
         self.script.send(self.window, event);
     }
 
+    /// Drags a range and releases through the native pointer event path.
+    pub fn drag_text(&mut self, start: Point, end: Point) {
+        for (kind, point) in [
+            (PointerKind::Down, start),
+            (PointerKind::Moved, end),
+            (PointerKind::Up, end),
+        ] {
+            self.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+            self.pump();
+        }
+    }
+
     /// A click at a window point.
     pub fn click(&mut self, x: f32, y: f32) {
         let at = |kind| {
@@ -1394,4 +1406,20 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
     writer.write_image_data(&data).expect("png data");
     drop(writer);
     out
+}
+pub fn text_point(row: ev_ui::surface::ShownRow<'_>, byte: u32) -> Point {
+    let text = row
+        .chunk
+        .expect("prepared row")
+        .texts()
+        .iter()
+        .find(|text| text.selection_start == Some(0))
+        .expect("selectable text at the start of a row");
+    let caret = text
+        .lines
+        .caret(&text.shaped, byte, ev_draw::text::Affinity::Downstream);
+    Point::new(
+        row.rect.x + text.origin.x + caret.x + 0.1,
+        row.rect.y + text.origin.y + caret.y + caret.h / 2.0,
+    )
 }

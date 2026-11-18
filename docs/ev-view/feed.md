@@ -301,8 +301,9 @@ to 4 KiB.
 - **Copy code** in a text code block copies the full block as plain text,
   including code outside the viewport. It keeps indentation and blank lines
   and uses LF line endings.
-- Select text in an answer or an output panel with the pointer and press
-  Cmd-C.
+- Drag across rendered prose, code, or tool output and press Cmd-C to copy
+  the selected text. Drag selection and **Copy code** also work in
+  Markdown file previews.
 - Use **Copy transcript** and **Copy original result** on shell output,
   and **Copy original arguments** and **Copy original result** on calls
   to external tools.

@@ -87,6 +87,42 @@ fn type_in_editor(rig: &mut Rig, text: &str) {
 }
 
 #[test]
+fn drag_selects_rendered_markdown_in_split_mode() {
+    let (mut rig, _) = with_file(
+        "README.md",
+        "# Top heading\n\nSome **bold** and `literal` text.\n",
+    );
+    rig.resize(1400.0, 800.0);
+    rig.click_label("Split");
+    shown(&mut rig);
+    let (start, end) = {
+        let preview = rig.desk().shown_preview().expect("preview");
+        let mut rows = preview.view.surface().shown_rows();
+        (
+            common::text_point(rows.next().unwrap(), 4),
+            common::text_point(rows.next().unwrap(), 21),
+        )
+    };
+    rig.drag_text(start, end);
+    rig.cmd('c', code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("heading\nSome bold and literal"),
+    );
+}
+
+#[test]
+fn markdown_preview_copies_a_whole_code_block() {
+    let code = format!("\tlet café = 1;  \n{}", "next line\n".repeat(43));
+    let source = format!("```text\n{code}\n```\n\n```text\nsecond\n```\n");
+    let (mut rig, _) = with_file("README.md", &source);
+    toggle(&mut rig);
+    shown(&mut rig);
+    rig.click_label("Copy code");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(code.as_str()));
+}
+
+#[test]
 fn toggle_file_preview_renders_the_editors_text_with_the_feeds_rows() {
     let (mut rig, _bus) = with_file("README.md", "# Title\n\nHello *world*.\n\n- one\n- two\n");
     assert!(rig.desk().shown_preview().is_none(), "the editor first");

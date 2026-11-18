@@ -511,7 +511,13 @@ impl Desk {
 
     /// Declares the file's editor, preview, or both.
     #[allow(clippy::too_many_lines)] // one declaration of the page, top to bottom
-    pub(crate) fn file_page(&mut self, ui: &mut Ui, serial: u64, width: f32) {
+    pub(crate) fn file_page(
+        &mut self,
+        ui: &mut Ui,
+        serial: u64,
+        width: f32,
+        clipboard: &mut crate::feed::copy::FeedClipboard,
+    ) {
         // the key is the window's even while the editor has the keyboard
         if self.command_resource() == Some(crate::panes::Resource::View(serial))
             && self.take_preview_key(ui)
@@ -630,6 +636,9 @@ impl Desk {
         }
         if let Some(mode) = picked {
             self.set_file_mode(serial, mode);
+        }
+        if let Some((order, text)) = preview_out.copy.take() {
+            clipboard.offer(order, crate::feed::copy::FeedCopy::Text(text));
         }
         self.file_preview_out(serial, &preview_out);
     }
