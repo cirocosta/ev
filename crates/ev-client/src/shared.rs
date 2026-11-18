@@ -232,17 +232,17 @@ impl Transport {
     }
 
     /// Posts a command body once.
-    async fn post(&self, session: &str, body: &[u8]) -> Result<(), Error> {
+    async fn post(&self, session: &str, body: Bytes) -> Result<(), Error> {
         self.post_answer(session, body).await.map(drop)
     }
 
     /// Posts a command body once and returns the server's answer.
-    async fn post_answer(&self, session: &str, body: &[u8]) -> Result<Bytes, Error> {
+    async fn post_answer(&self, session: &str, body: Bytes) -> Result<Bytes, Error> {
         let path = commands(session);
         let request = self
             .request(reqwest::Method::POST, &path)
             .header("Content-Type", "application/json")
-            .body(body.to_vec());
+            .body(body);
         let reply = self.exchange(request, 16 << 20).await?;
         if reply.status == 200 {
             Ok(reply.body)
@@ -259,7 +259,7 @@ impl Transport {
         session: &str,
         command: &Command,
     ) -> Result<command::Accepted, Error> {
-        let answer = self.post_answer(session, &encode(command)?).await?;
+        let answer = self.post_answer(session, encode(command)?.into()).await?;
         crate::decode(&commands(session), &answer)
     }
 
@@ -267,7 +267,7 @@ impl Transport {
     /// [`Client::set_meta`] does: `None` keeps a field and an empty one
     /// clears it, unless a newer title than `expect` replaced it.
     pub async fn set_meta(&self, session: &str, meta: &command::Meta) -> Result<(), Error> {
-        self.post(session, &encode(&Command::Meta(meta.clone()))?)
+        self.post(session, encode(&Command::Meta(meta.clone()))?.into())
             .await
     }
 
@@ -432,10 +432,10 @@ impl Transport {
     /// failed in transit is sent again with the same id, up to three
     /// times, as [`Client::submit`] does.
     pub async fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        let body = encode(&Command::Input(input.into()))?;
+        let body = Bytes::from(encode(&Command::Input(input.into()))?);
         let mut tries = 0u32;
         loop {
-            match self.post(session, &body).await {
+            match self.post(session, body.clone()).await {
                 Err(Error::Io(_)) if tries < 2 => tries += 1,
                 Err(Error::Refused { status, .. })
                     if tries < 2 && crate::follow::transient(status) =>
@@ -451,10 +451,10 @@ impl Transport {
     /// Takes control of a session; claiming again is harmless, so a cut
     /// request is sent again as [`Client::claim`] does.
     pub async fn claim(&self, session: &str) -> Result<(), Error> {
-        let body = encode(&Command::Claim(command::Empty {}))?;
+        let body = Bytes::from(encode(&Command::Claim(command::Empty {}))?);
         let mut tries = 0u32;
         loop {
-            match self.post(session, &body).await {
+            match self.post(session, body.clone()).await {
                 Err(Error::Io(_)) if tries < 2 => tries += 1,
                 result => return result,
             }
@@ -463,7 +463,7 @@ impl Transport {
 
     /// Answers an approval, once: a lost answer is reported, not resent.
     pub async fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
-        self.post(session, &encode(&decide(decision))?).await
+        self.post(session, encode(&decide(decision))?.into()).await
     }
 
     /// Answers a question, once.
@@ -473,19 +473,20 @@ impl Transport {
             answers: answer.answers.clone(),
             reason: answer.reason.clone(),
         };
-        self.post(session, &encode(&Command::Answer(answer))?).await
+        self.post(session, encode(&Command::Answer(answer))?.into())
+            .await
     }
 
     /// Removes accepted input a turn has not delivered yet, like
     /// [`Client::discard`]: input already delivered or discarded succeeds
     /// and changes nothing, so a cut request is sent again.
     pub async fn discard(&self, session: &str, input: &str) -> Result<(), Error> {
-        let body = encode(&Command::Discard(command::Discard {
+        let body = Bytes::from(encode(&Command::Discard(command::Discard {
             input: input.to_owned(),
-        }))?;
+        }))?);
         let mut tries = 0u32;
         loop {
-            match self.post(session, &body).await {
+            match self.post(session, body.clone()).await {
                 Err(Error::Io(_)) if tries < 2 => tries += 1,
                 result => return result,
             }
@@ -503,7 +504,7 @@ impl Transport {
             model: change.model.clone(),
             effort: change.effort.clone(),
         };
-        self.post(session, &encode(&Command::Configure(configure))?)
+        self.post(session, encode(&Command::Configure(configure))?.into())
             .await
     }
 
@@ -595,7 +596,7 @@ impl Transport {
 
     /// Stops a turn (empty `turn`: whichever runs), once.
     pub async fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
-        self.post(session, &encode(&interrupt(turn))?).await
+        self.post(session, encode(&interrupt(turn))?.into()).await
     }
 
     /// The local server and the machines it knows, as [`crate::discover`]

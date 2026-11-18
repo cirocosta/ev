@@ -1038,11 +1038,10 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
     server.join().unwrap();
 }
 
-/// Answers each request on `listener` in turn, returning the request line
-/// and body of each.
+/// Records each request's line and body, then replies or drops the connection.
 fn answer_in_turn(
     listener: std::net::TcpListener,
-    statuses: Vec<&'static str>,
+    statuses: Vec<Option<&'static str>>,
 ) -> std::thread::JoinHandle<Vec<(String, Vec<u8>)>> {
     listener.set_nonblocking(true).unwrap();
     std::thread::spawn(move || {
@@ -1067,7 +1066,11 @@ fn answer_in_turn(
             let mut length = 0;
             loop {
                 let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
+                assert_ne!(
+                    reader.read_line(&mut line).unwrap(),
+                    0,
+                    "request headers ended early"
+                );
                 if line == "\r\n" {
                     break;
                 }
@@ -1078,11 +1081,13 @@ fn answer_in_turn(
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             seen.push((request.trim_end().to_owned(), body));
-            write!(
-                conn,
-                "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-            )
-            .unwrap();
+            if let Some(status) = status {
+                write!(
+                    conn,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
+            }
         }
         seen
     })
@@ -1098,10 +1103,10 @@ fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
     let server = answer_in_turn(
         listener,
         vec![
-            "502 Bad Gateway",
-            "200 OK",
-            "503 Service Unavailable",
-            "200 OK",
+            Some("502 Bad Gateway"),
+            Some("200 OK"),
+            Some("503 Service Unavailable"),
+            Some("200 OK"),
         ],
     );
     let input = Input {
@@ -1125,7 +1130,7 @@ fn submit_gives_up_on_a_proxy_status_after_its_attempts() {
         Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
         "cli",
     );
-    let server = answer_in_turn(listener, vec!["504 Gateway Timeout"; 3]);
+    let server = answer_in_turn(listener, vec![Some("504 Gateway Timeout"); 3]);
     let error = client.submit("s", &Input::default()).unwrap_err();
     assert!(
         matches!(error, Error::Refused { status: 504, .. }),
@@ -1141,6 +1146,46 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         .build()
         .unwrap()
         .block_on(future)
+}
+
+#[test]
+fn async_command_retries_send_identical_bodies() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let transport = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "cli",
+    )
+    .transport()
+    .unwrap();
+    let ok = Some("200 OK");
+    let server = answer_in_turn(
+        listener,
+        vec![Some("502 Bad Gateway"), ok, None, ok, None, ok],
+    );
+    let input = Input {
+        id: "stable".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    block_on(async {
+        transport.submit("s", &input).await.unwrap();
+        transport.claim("s").await.unwrap();
+        transport.discard("s", &input.id).await.unwrap();
+    });
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 6);
+    let expected = [
+        Command::Input((&input).into()),
+        Command::Claim(command::Empty {}),
+        Command::Discard(command::Discard { input: input.id }),
+    ];
+    let (pairs, _) = seen.as_chunks::<2>();
+    for (pair, expected) in pairs.iter().zip(expected) {
+        let (request, body) = &pair[0];
+        assert_eq!(request, "POST /v1/sessions/s/commands HTTP/1.1");
+        assert_eq!(&pair[0], &pair[1], "retry of {expected:?}");
+        assert_eq!(serde_json::from_slice::<Command>(body).unwrap(), expected);
+    }
 }
 
 #[test]
