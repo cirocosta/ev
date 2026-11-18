@@ -17,7 +17,11 @@ pub(super) fn ready(desk: &mut Desk) -> bool {
     // sampling comes before the current-revision check, just as it does
     // before ordinary declaration and mail's empty-queue early return.
     desk.observe_expansion();
-    let Some(tab) = desk.views.shown_file().filter(|tab| tab.previewing) else {
+    let Some(tab) = desk
+        .views
+        .shown_file()
+        .filter(|tab| tab.mode.shows_preview())
+    else {
         return false;
     };
     let serial = tab.serial;
