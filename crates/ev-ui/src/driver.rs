@@ -1078,9 +1078,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
     }
 
     /// Hands the frame to the presenter and does the latency accounting;
-    /// returns the oldest input the frame showed.
+    /// returns the oldest input the frame processed.
     fn present(&mut self, host: &mut dyn Host, window: WindowId, time: &FrameTime) -> Option<Time> {
         let palette = &self.core.theme.palette;
+        let previous = self.presenter.serial();
         self.stats.render = match host.window(window) {
             Some(w) => self.presenter.present(&self.frame, palette, w, time),
             None => RenderStats::default(),
@@ -1088,7 +1089,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let serial = self.presenter.serial();
         let oldest = self.oldest_input.take();
         let (presenter, latency) = (&self.presenter, &mut self.core.latency);
-        latency.submit(serial, oldest);
+        if serial != previous {
+            latency.submit(serial, oldest);
+        }
         latency.poll(|s| presenter.presented_at(s));
         self.stats.gpu_time = presenter.gpu_time();
         self.stats.presented =
