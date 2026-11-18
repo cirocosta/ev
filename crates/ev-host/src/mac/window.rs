@@ -110,8 +110,12 @@ impl WindowShared {
             self.post(Event::Visibility(visible));
         }
         if !visible {
-            self.release_deferred_resize();
+            self.release_deferred_frame();
         }
+    }
+
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible.get()
     }
 
     fn teardown(&self) {
@@ -423,7 +427,10 @@ impl Window for MacWindow {
     }
 
     fn request_frame(&mut self) {
-        self.shared.request_frame();
+        let wait = self.shared.clock.wheel_demand_waits();
+        self.shared.request_frame(|| {
+            wait && self.shared.is_visible() && self.view.display_link_can_tick()
+        });
     }
 
     fn set_display_sync(&mut self, enabled: bool) {
