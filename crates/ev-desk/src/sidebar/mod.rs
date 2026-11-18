@@ -29,6 +29,8 @@ pub use seen::copied as seen_copies;
 
 use crate::theme::Styles;
 
+type ProjectNames = Arc<[(Arc<str>, Arc<str>)]>;
+
 /// How many rows around the view get a fresh age when the minute turns.
 const RETIME_MARGIN: usize = 60;
 
@@ -164,10 +166,11 @@ impl Sidebar {
         // ages move on their own clock (`retime`), not with snapshots
         let searching = !next.filter.query.trim().is_empty()
             || next.filter.project != ev_live::ProjectFilter::Any;
-        let list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
+        let mut list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
             .with_marks(offline, Arc::clone(self.list.seen()))
             .with_searching(searching)
             .with_lit(self.list.lit());
+        list.project_names = Arc::clone(&self.list.project_names);
         diff(&self.list, &list, &mut self.changes);
         let pinned = self.view.layout().is_none_or(|l| l.scroll <= 0.5);
         if !self.changes.is_empty() {
@@ -181,6 +184,22 @@ impl Sidebar {
         self.list = list;
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
+    }
+
+    /// Relabels the current rows when the catalog changes on its own.
+    pub(crate) fn set_project_names(&mut self, names: ProjectNames) {
+        if self.list.project_names == names {
+            return;
+        }
+        self.list.project_names = names;
+        let range = 0..self.list.len();
+        self.view.surface_mut().set_rows(
+            self.list.clone(),
+            &[Change {
+                old: range.clone(),
+                new: range,
+            }],
+        );
     }
 
     /// The reader has seen more: the rows near the view paint again with

@@ -58,7 +58,7 @@ pub const FOLD: u64 = LINK | 1;
 const CHEVRON: f32 = icon::SMALL;
 /// Between the chevron and the count.
 const FOLD_GAP: f32 = space::S4;
-/// What the row says of the project: the directory carries none yet.
+/// What the row says when the session has no project.
 pub const PROJECT: &str = "Unassigned";
 
 /// How far in the row's card starts, for a row `depth` levels deep.
@@ -255,7 +255,12 @@ impl SidebarPrepare {
             self.text(cx, text, style, Point::new(right - width, y));
             width
         });
-        let detail = format!("{PROJECT} \u{b7} {}", row.summary.key.machine);
+        let project = match (&row.project_name, &row.summary.project) {
+            (Some(name), _) => name.as_ref(),
+            (None, Some(_)) => "Project unavailable",
+            (None, None) => PROJECT,
+        };
+        let detail = format!("{project} \u{b7} {}", row.summary.key.machine);
         // the gap before the state word is there even when it is empty
         let room = right - word_w - GAP - x;
         let shown = clip(&self.shapes, cx.shaper, &detail, meta, room);
