@@ -180,6 +180,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         &mut self.surface
     }
 
+    /// Reads the same selection text that the copy command would offer.
+    #[cfg(feature = "native-measure")]
+    pub fn measured_selection(&mut self) -> Option<String> {
+        self.selection.as_mut()?.copy(&self.surface)
+    }
+
     /// Sets what a line is: the step of a notched wheel and of the arrow
     /// keys.
     pub fn set_line_height(&mut self, height: f32) {
