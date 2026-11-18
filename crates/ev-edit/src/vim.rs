@@ -4,7 +4,7 @@
 //! | Keys | Effect |
 //! | --- | --- |
 //! | `i` `a` `I` `A` `o` `O` | enter INSERT at the usual places |
-//! | `h` `j` `k` `l` `w` `b` `e` `0` `^` `$` `gg` `G` | move; `5j` repeats |
+//! | `h` `j` `k` `l` `w` `b` `e` `{` `}` `0` `^` `$` `gg` `G` | move; `5j` repeats |
 //! | `d` `c` `y` + motion, `dd` `cc` `yy` | delete, change, yank |
 //! | `x` `s` `D` `C` `S` `J` `r` | single-key edits |
 //! | `p` `P` | paste from the system clipboard |
@@ -40,6 +40,7 @@ enum Extent {
     Exclusive,
     Inclusive,
     Line,
+    LineBeforeBoundary,
 }
 
 #[derive(Copy, Clone)]
@@ -71,7 +72,15 @@ impl Document {
             return false;
         }
         let m = k.modifiers;
-        if m.meta() || m.alt() {
+        // some layouts need Option to type a brace
+        let brace = matches!(
+            k.key,
+            Key::Char {
+                typed: '{' | '}',
+                ..
+            }
+        );
+        if m.meta() || (m.alt() && (m.ctrl() || !brace)) {
             return false;
         }
         let name = match k.key {
@@ -413,8 +422,66 @@ impl Document {
                 (self.first_nonblank(row), Extent::Line)
             }
             "w" | "b" | "e" => return Some(self.word_motion(key, n, operator)),
+            "{" | "}" => return self.paragraph_motion(key == "}", n, operator),
             _ => return None,
         };
+        Some(Motion { to, extent })
+    }
+
+    fn paragraph_motion(&self, forward: bool, n: usize, operator: Option<char>) -> Option<Motion> {
+        let empty = |line| self.buf.line_start(line) == self.buf.line_end(line);
+        let mut line = self.line();
+        let edge = if forward { self.last_line() } else { 0 };
+        let step = if forward { 1 } else { -1 };
+        let mut extent = Extent::Exclusive;
+        let mut to = self.cursor;
+        for i in 0..n {
+            let mut crossed_text = !empty(line);
+            while line != edge {
+                line = line.saturating_add_signed(step);
+                if empty(line) {
+                    if crossed_text {
+                        break;
+                    }
+                } else {
+                    crossed_text = true;
+                }
+            }
+            to = self.buf.line_start(line);
+            if line == edge && !(crossed_text && empty(line)) {
+                if i + 1 < n {
+                    return None;
+                }
+                if forward {
+                    to = self.clamp_line_end(self.buf.line_end(line));
+                    extent = Extent::Inclusive;
+                }
+            }
+        }
+        if operator.is_some() {
+            let start = self.cursor.min(to);
+            let end = self.cursor.max(to);
+            let first = self.buf.line_of(start);
+            let last = self.buf.line_of(end);
+            let from_indent = start <= self.first_nonblank(first);
+            if first != last && extent == Extent::Exclusive && end == self.buf.line_start(last) {
+                if from_indent {
+                    // the exclusive paragraph edge at column zero is outside the edit
+                    // for a backwards motion it is the original cursor that is excluded
+                    return Some(Motion {
+                        to,
+                        extent: Extent::LineBeforeBoundary,
+                    });
+                }
+                to = self.buf.line_end(last - 1);
+            } else if first != last
+                && extent == Extent::Inclusive
+                && operator == Some('d')
+                && from_indent
+            {
+                extent = Extent::Line;
+            }
+        }
         Some(Motion { to, extent })
     }
 
@@ -569,11 +636,15 @@ impl Document {
 
     fn operate(&mut self, op: char, motion: Motion) {
         let mut range = self.cursor.min(motion.to)..self.cursor.max(motion.to);
+        let linewise = matches!(motion.extent, Extent::Line | Extent::LineBeforeBoundary);
         match motion.extent {
             Extent::Line => {
                 range.start = self.buf.start_of_line(range.start);
                 let last = self.buf.line_of(range.end);
                 range.end = self.buf.line_start(last + 1);
+            }
+            Extent::LineBeforeBoundary => {
+                range.start = self.buf.start_of_line(range.start);
             }
             Extent::Inclusive => {
                 let end = self.buf.end_of_line(range.end);
@@ -583,12 +654,12 @@ impl Document {
         }
         if !range.is_empty() {
             let text = self.buf.slice(range.clone()).into_owned();
-            self.set_yank(text, motion.extent == Extent::Line);
+            self.set_yank(text, linewise);
         }
         if op == 'y' {
             return;
         }
-        if motion.extent == Extent::Line {
+        if linewise {
             self.line_edit_range(&mut range, op);
         }
         if op == 'c' {

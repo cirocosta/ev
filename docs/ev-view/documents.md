@@ -170,6 +170,7 @@ file`.
 | --- | --- |
 | `i` `a` `I` `A` `o` `O` | Enter INSERT mode at the usual Vim positions |
 | `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G` | Move; a count such as `5j` repeats |
+| `{` `}` | Move to the previous or next paragraph boundary at an empty line |
 | `d` `c` `y` with a motion, `dd` `cc` `yy` | Delete, change, yank |
 | `x` `s` `D` `C` `S` `J` `r` | Single-key edits |
 | `p` `P` | Paste from the system clipboard, where yanked and deleted text goes |
