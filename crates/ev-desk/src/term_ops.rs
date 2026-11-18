@@ -22,16 +22,28 @@ impl Desk {
     /// Whether the session is closed (archived): its own journal says so
     /// when its tab is open (read from the slot: a covered feed is not
     /// synced), and the directory when it lists it.
-    fn session_closed(&self, key: &SessionKey) -> bool {
-        self.tabs
+    pub(crate) fn session_closed(&self, key: &SessionKey) -> bool {
+        if self
+            .tabs
             .iter()
             .find(|tab| tab.key == *key)
             .is_some_and(|tab| tab.data.slot().load().closed)
-            || self
-                .sidebar
-                .snapshot()
+        {
+            return true;
+        }
+        let closed = |directory: &ev_live::DirectorySnap| {
+            directory
                 .session(key)
                 .is_some_and(|s| s.status == ev_live::SessionStatus::Closed)
+        };
+        let directory = self.wiring.directory();
+        if directory.generation() == self.dir_taken {
+            return closed(self.sidebar.snapshot());
+        }
+        let current = directory.load();
+        let result = closed(&current);
+        self.wiring.hub().retire(current);
+        result
     }
 
     /// Open Terminal: shows the live terminal of the session on screen,
