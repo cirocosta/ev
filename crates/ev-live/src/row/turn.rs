@@ -335,10 +335,10 @@ impl Deriver<'_> {
                 self.form_group(entry, st, turn, group as usize);
             }
             // a stream's rows become the message's: equal ones are kept.
-            let streamed: Vec<Row> = if self.index.stream.id() == Some(id) {
-                self.index.stream.rows().to_vec()
+            let streamed = if self.index.stream.id() == Some(id) {
+                self.index.stream.rows()
             } else {
-                Vec::new()
+                &[]
             };
             let mut rows = Vec::with_capacity(built.pieces.len());
             materialize(
@@ -346,7 +346,7 @@ impl Deriver<'_> {
                 id,
                 1 + u8::from(active),
                 scratch.drain(..),
-                &streamed,
+                streamed,
                 &mut rows,
             );
             self.index.pieces = scratch;
