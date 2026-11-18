@@ -407,3 +407,41 @@ fn a_batched_draw_and_escape_do_not_interrupt_the_turn() {
     assert!(rig.center_of("Stopping…").is_none());
     assert_eq!(bus.sent(), [] as [Command; 0]);
 }
+
+#[test]
+fn annotating_can_redo_until_a_new_arrow_is_drawn() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.script.resize(rig.window, (640.0, 420.0), 2.0);
+    rig.pump();
+    let original = annotate_ready_chip(&mut rig, &bus);
+    let shifted_z = Key::Char {
+        base: 'z',
+        typed: 'Z',
+    };
+    let redo_keys = Modifiers::META | Modifiers::SHIFT;
+
+    rig.click_label("Undo");
+    assert_eq!(segments(&rig), 0);
+    rig.click_label("Redo");
+    assert_eq!(segments(&rig), 3);
+
+    rig.cmd('z', code::Z);
+    assert_eq!(segments(&rig), 0);
+    rig.key(shifted_z, redo_keys, code::Z);
+    assert_eq!(segments(&rig), 3);
+
+    rig.cmd('z', code::Z);
+    draw_arrow(&mut rig);
+    rig.key(shifted_z, redo_keys, code::Z);
+    assert_eq!(segments(&rig), 3, "the new arrow replaced the redo branch");
+
+    rig.click_label("Cancel");
+    assert!(rig.rect_of("Drawing surface").is_none());
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert!(matches!(
+        composer.attach.chips(),
+        [chip] if chip.id == original
+            && matches!(&chip.state, State::Ready(image) if image.reference == ORIGINAL)
+    ));
+    assert_eq!(bus.uploads_entered(), 0);
+}

@@ -131,6 +131,7 @@ impl Save {
 
 pub(crate) enum Action {
     Undo,
+    Redo,
     Apply,
     RetryImage,
 }
@@ -142,6 +143,7 @@ pub(crate) struct Canvas {
     pub save: Save,
     pub cancel: bool,
     arrows: Vec<Arrow>,
+    redo: Vec<Arrow>,
     photo: Option<Photo>,
     cancel_button: Option<Id>,
     live: Option<Arrow>,
@@ -160,6 +162,7 @@ impl Canvas {
             ticket,
             save: Save::Idle,
             arrows: Vec::new(),
+            redo: Vec::new(),
             cancel: false,
             photo: None,
             cancel_button: None,
@@ -285,15 +288,35 @@ impl Canvas {
     }
 
     pub(crate) fn undo(&mut self) -> bool {
-        if self.save.busy() || self.live.is_some() || self.arrows.pop().is_none() {
+        if !self.can_change_marks() {
             return false;
         }
+        let Some(arrow) = self.arrows.pop() else {
+            return false;
+        };
+        self.redo.push(arrow);
+        self.changed();
+        true
+    }
+
+    pub(crate) fn redo(&mut self) -> bool {
+        if !self.can_change_marks() {
+            return false;
+        }
+        let Some(arrow) = self.redo.pop() else {
+            return false;
+        };
+        self.arrows.push(arrow);
         self.changed();
         true
     }
 
     pub(crate) fn can_apply(&self) -> bool {
-        self.editable() && !self.save.busy() && self.live.is_none() && !self.arrows.is_empty()
+        self.can_change_marks() && !self.arrows.is_empty()
+    }
+
+    fn can_change_marks(&self) -> bool {
+        self.editable() && !self.save.busy() && self.live.is_none()
     }
 
     fn changed(&mut self) {
@@ -334,6 +357,7 @@ impl Canvas {
                 };
                 arrow.to = to;
                 if arrow.segments().is_some() {
+                    self.redo.clear();
                     self.arrows.push(arrow);
                     self.changed();
                 }
@@ -351,7 +375,8 @@ impl Canvas {
         let pixels = self.pixels();
         let fit = (room_w / pixels.w).min(room_h / pixels.h).min(1.0);
         let paper = Size::new(pixels.w * fit, pixels.h * fit);
-        let content_width = paper.w.max(320.0_f32.min(room_w));
+        // leave room for all four footer controls, including Replace attachment.
+        let content_width = paper.w.max(384.0_f32.min(room_w));
         let cover = Style::column()
             .size(Sizing::Fixed(size.w), Sizing::Fixed(size.h))
             .align(Align::Center, Align::Center)
@@ -451,6 +476,16 @@ impl Canvas {
                 Button::new(Kind::Secondary, "Undo").enabled(can_edit),
             ) {
                 action = Some(Action::Undo);
+            }
+            if button(
+                ui,
+                styles,
+                None,
+                Id::new("redo"),
+                Button::new(Kind::Secondary, "Redo")
+                    .enabled(self.can_change_marks() && !self.redo.is_empty()),
+            ) {
+                action = Some(Action::Redo);
             }
             if self.cancel_button.is_none() {
                 ui.focus(Id::new("cancel"));
