@@ -201,8 +201,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
 
     /// Enables read-only drag selection. The callback appends the separator
     /// after the previous selectable row, if any, and this row's byte range.
-    /// It receives whether the row was hit at either endpoint and reports
-    /// whether the row participates in copying.
+    /// It receives whether conditional text was presented for this row and
+    /// reports whether the row participates in copying.
     pub fn enable_selection(&mut self, paint: Paint, copy_row: CopyRow<L::Row>) {
         self.selection = Some(TextSelection::new(paint, copy_row));
     }

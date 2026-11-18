@@ -458,7 +458,7 @@ pub(crate) fn append_selected(
     row: &FeedRow,
     previous: Option<&FeedRow>,
     bytes: Range<u32>,
-    endpoint: bool,
+    displayed: bool,
     document: bool,
     out: &mut String,
 ) -> bool {
@@ -499,13 +499,13 @@ pub(crate) fn append_selected(
             BlockKind::Code { lang, first_line }
                 if visual::is_svg(lang) && *first_line == 1 && row.next() != Next::CodeMore =>
             {
-                if !row.source() && !endpoint {
+                if !row.source() && !displayed {
                     return false;
                 }
                 visual::source_excerpt(&block.text, document)
             }
             BlockKind::Code { .. } => &block.text,
-            BlockKind::Diagram { .. } if row.source() || endpoint => {
+            BlockKind::Diagram { .. } if row.source() || displayed => {
                 visual::source_excerpt(&block.text, document)
             }
             BlockKind::TableRow { cells, .. } => {

@@ -130,6 +130,9 @@ fn source_panel(
     if !source.is_empty() {
         at += c.put(source, mono, ev_draw::geom::Point::new(x + PAD, at), room);
         c.cx.builder.select_last_text(0);
+        if reason.is_some() {
+            c.cx.builder.mark_conditional_copy();
+        }
     }
     if source.len() < b.text.len() {
         let (text, style) = if c.document {
