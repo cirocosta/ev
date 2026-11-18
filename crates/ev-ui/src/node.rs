@@ -158,6 +158,11 @@ impl IdMap {
         if (self.len + 1) * 2 > self.slots.len() {
             self.grow();
         }
+        self.insert_reserved(key, index)
+    }
+
+    fn insert_reserved(&mut self, key: u64, index: u32) -> Option<u32> {
+        debug_assert!(self.len < self.slots.len() / 2);
         let mask = self.slots.len() - 1;
         let mut at = self.home(key);
         loop {
@@ -345,8 +350,7 @@ impl Table {
         }
     }
 
-    /// Makes room for `more` nodes: in the arrays, and in the id map, so
-    /// that the pushes of a copied range do not check for growth each.
+    /// Makes room for `more` nodes in the arrays and in the id map.
     pub fn reserve(&mut self, more: usize) {
         self.hot.reserve(more);
         self.decl.reserve(more);
@@ -356,9 +360,22 @@ impl Table {
     /// Stores a node's declaration; returns its index and the index of an
     /// earlier node with the same id, which keeps the id.
     pub fn push(&mut self, hot: Hot, decl: Decl) -> (usize, Option<usize>) {
+        self.push_node::<false>(hot, decl)
+    }
+
+    /// Stores a node in a range for which `reserve` already made room.
+    pub fn push_reserved(&mut self, hot: Hot, decl: Decl) -> (usize, Option<usize>) {
+        self.push_node::<true>(hot, decl)
+    }
+
+    fn push_node<const RESERVED: bool>(&mut self, hot: Hot, decl: Decl) -> (usize, Option<usize>) {
         let at = self.hot.len();
         let index = u32::try_from(at).unwrap_or(u32::MAX - 1);
-        let first = self.map.insert(decl.id.raw(), index);
+        let first = if RESERVED {
+            self.map.insert_reserved(decl.id.raw(), index)
+        } else {
+            self.map.insert(decl.id.raw(), index)
+        };
         self.hot.push(hot);
         self.decl.push(decl);
         (at, first.map(|f| f as usize))
