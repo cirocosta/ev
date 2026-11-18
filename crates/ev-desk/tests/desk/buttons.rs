@@ -7,7 +7,7 @@ use crate::common;
 use common::{Rig, calm, journal_titled};
 use ev_desk::chrome::controls::{Kind, Look, State, look};
 use ev_desk::theme::{role, slots};
-use ev_draw::color::{Paint, Rgba};
+use ev_draw::color::{Paint, PaletteIndex, Rgba};
 use ev_draw::geom::Rect;
 use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 
@@ -150,7 +150,13 @@ fn a_primary_button_is_ink_and_28_tall_at_rest_hover_and_pressed() {
     let at = node(&rig, "New directory session");
     assert!(near(at.h, 28.0), "{at:?}");
     let (fill, radius) = fill_at(&rig, at).expect("the ink fill");
-    assert_eq!(fill, Paint::indexed(role::TEXT));
+    assert_eq!(
+        fill,
+        Paint::Indexed {
+            index: PaletteIndex(role::TEXT),
+            alpha: 255,
+        }
+    );
     assert!(near(radius, 6.0), "{radius}");
     let center = (at.x + at.w / 2.0, at.y + at.h / 2.0);
     rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, center)));
