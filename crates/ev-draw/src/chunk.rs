@@ -438,8 +438,7 @@ impl ChunkBuilder {
             .back
             .iter()
             .chain(&self.fore)
-            .filter_map(Instance::glyph_slot)
-            .map(|slot| slot.0.saturating_add(1))
+            .map(|instance| instance.glyph)
             .max()
             .unwrap_or(0);
         let back = arena.upload(&self.back);

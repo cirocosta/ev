@@ -313,9 +313,7 @@ impl Frame {
     }
 
     fn note_glyph(&mut self, instance: &Instance) {
-        if let Some(glyph) = instance.glyph_slot() {
-            self.slot_limit = self.slot_limit.max(glyph.0.saturating_add(1));
-        }
+        self.slot_limit = self.slot_limit.max(instance.glyph);
     }
 
     /// One more than the highest atlas slot id any chunk or transient of
