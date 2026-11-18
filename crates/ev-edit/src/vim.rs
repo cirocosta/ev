@@ -1,18 +1,7 @@
 //! The Vim grammar of NORMAL and VISUAL mode: `[count] [operator [count]]
 //! motion`, the single-key edits, and the `:` commands.
 //!
-//! | Keys | Effect |
-//! | --- | --- |
-//! | `i` `a` `I` `A` `o` `O` | enter INSERT at the usual places |
-//! | `h` `j` `k` `l` `w` `b` `e` `{` `}` `0` `^` `$` `gg` `G` | move; `5j` repeats |
-//! | `d` `c` `y` + motion, `dd` `cc` `yy` | delete, change, yank |
-//! | `x` `s` `D` `C` `S` `J` `r` | single-key edits |
-//! | `p` `P` | paste from the system clipboard |
-//! | `v` `V` Ctrl-V | VISUAL, VISUAL LINE, VISUAL BLOCK |
-//! | `u` Ctrl-R | undo, redo |
-//! | `/` `n` `N` | search, next, previous |
-//! | `:w` `:q` `:wq` `:x` `:q!` | save, close |
-//! | Enter | save (in NORMAL mode, with nothing pending) |
+//! See `docs/ev-view/documents.md` for the supported keys.
 //!
 //! Everything a command deletes or yanks also goes to the system clipboard.
 //! In VISUAL mode `d` `x` `y` `c` `s` act on the selection, `u` and `U`
