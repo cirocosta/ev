@@ -663,13 +663,13 @@ pub fn tests(facts: &TestFacts, depth: u8, out: &mut Vec<Piece>) {
 
 /// Why a case failed, without the location it starts with when the
 /// location shows on its own.
-fn case_message(case: &ev_protocol::TestCase) -> String {
+fn case_message(case: &ev_protocol::TestCase) -> &str {
     let text = case.message.trim_end();
     let text = match text.strip_prefix(case.location.as_str()) {
         Some(rest) if !case.location.is_empty() => rest.strip_prefix(':').unwrap_or(rest),
         _ => text,
     };
-    text.trim_start().to_string()
+    text.trim_start()
 }
 
 #[cfg(test)]
