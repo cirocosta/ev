@@ -3,6 +3,7 @@
 use crate::common::{Bus, Rig, journal_titled, png};
 use ev_desk::chrome::attach::State;
 use ev_desk::chrome::composer::Outcome;
+use ev_draw::color::{Paint, Rgba};
 use ev_draw::instance::SEGMENT;
 use ev_host::{
     Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, TextEvent, Time, code,
@@ -500,6 +501,8 @@ fn cached_marks_follow_backing_scale_undo_and_close() {
         );
     }
     rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    rig.click_label("Blue ink");
+    rig.click_label("Thick");
     draw_between(&mut rig, (0.125, 0.5), (0.875, 0.5));
 
     let cached = |rig: &mut Rig| {
@@ -520,16 +523,17 @@ fn cached_marks_follow_backing_scale_undo_and_close() {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
-    let center = |rig: &Rig, key| -> [u8; 4] {
+    let center = |rig: &Rig, key, rows_below: u32| -> [u8; 4] {
         let image = rig.images.resolve(key).expect("cached pixels");
         let (w, h) = image.size();
-        let at = ((h / 2 * w + w / 2) * 4) as usize;
+        let at = (((h / 2 + rows_below) * w + w / 2) * 4) as usize;
         image.pixels().unwrap().data()[at..at + 4]
             .try_into()
             .unwrap()
     };
     let first = cached(&mut rig);
-    assert_eq!(center(&rig, first), [239, 68, 68, 255]);
+    assert_eq!(center(&rig, first, 0), [59, 130, 246, 255]);
+    assert_eq!(center(&rig, first, 3), [59, 130, 246, 255]);
 
     rig.script.resize(rig.window, size, 3.0);
     rig.pump();
@@ -543,7 +547,7 @@ fn cached_marks_follow_backing_scale_undo_and_close() {
     rig.script.resize(rig.window, size, 1.0);
     let next = cached(&mut rig);
     assert_ne!(next, first);
-    assert_eq!(center(&rig, next), [0, 0, 0, 0]);
+    assert_eq!(center(&rig, next, 0), [0, 0, 0, 0]);
     rig.click_label("Cancel");
     assert!(rig.images.size(next).is_none());
     assert_eq!(rig.script.handler().stats().render.images, 0);
@@ -585,6 +589,33 @@ fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
     draw_between(&mut rig, (0.9375, 0.4375), (0.75, 0.3125));
     assert!((21..=97).contains(&segments(&rig)));
 
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    // the brush clicks and the drag are dispatched before the frame builds.
+    for label in ["Blue ink", "Thick"] {
+        let at = rig.center_of(label).expect("brush control");
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(
+                Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+            ));
+        }
+    }
+    draw_between(&mut rig, (0.125, 0.9375), (0.875, 0.9375));
+    rig.cmd('z', code::Z);
+    rig.click_label("Green ink");
+    rig.click_label("Thin");
+    rig.key(Key::char('Z'), Modifiers::META | Modifiers::SHIFT, code::Z);
+    let blue = Paint::Literal(Rgba::new(59, 130, 246, 255));
+    assert!(
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .any(|(instance, _)| {
+                instance.flags() & SEGMENT != 0 && instance.fill_paint() == blue
+            })
+    );
+
     rig.click_label("Attach drawing");
     rig.settle("the source accepted the drawing", |desk| {
         desk.feed()
@@ -599,6 +630,7 @@ fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
     assert_eq!((frame.width, frame.height), (1024, 640));
     let pixel = |x: usize, y: usize| &pixels[(y * 1024 + x) * 4..][..4];
     assert_eq!(pixel(512, 160), &[239, 68, 68, 255]);
+    assert_eq!(pixel(512, 163), &[255; 4]);
     assert_eq!(pixel(512, 320), &[239, 68, 68, 255]);
     assert_eq!(pixel(256, 440), &[239, 68, 68, 255]);
     assert_eq!(pixel(512, 440), &[255; 4]);
@@ -606,4 +638,7 @@ fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
     assert_eq!(pixel(960, 240), &[239, 68, 68, 255]);
     assert_eq!(pixel(864, 240), &[255; 4]);
     assert_eq!(pixel(768, 200), &[255; 4]);
+    assert_eq!(pixel(512, 600), &[59, 130, 246, 255]);
+    assert_eq!(pixel(512, 603), &[59, 130, 246, 255]);
+    assert_eq!(pixel(512, 606), &[255; 4]);
 }
