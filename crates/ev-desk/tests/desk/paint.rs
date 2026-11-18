@@ -737,6 +737,48 @@ fn code_chunks_join_and_fit_their_text_with_no_language_label() {
 }
 
 #[test]
+fn a_split_preview_fence_has_one_width_and_square_joins() {
+    use ev_desk::theme::{bleed, palette, slots};
+    use ev_draw::color::{Paint, PaletteIndex};
+
+    let mut bench = Bench::new();
+    bench.prepare.document = true;
+    let source = format!(
+        "```rust\n// The first chunk has a wider line\n{}x\n```\n",
+        "x\n".repeat(79),
+    );
+    let width = 400.0;
+    let rows = painted_rows(&markdown(&source, Role::Answer), &bench, width);
+    assert_eq!(rows.len(), 3);
+    let (left, measure) = bench.prepare.column(width);
+    let slot = slots::PREVIEW_CODE_BG;
+    for dark in [false, true] {
+        assert_eq!(palette(dark).get(PaletteIndex(slot)).a, 255);
+    }
+    for (index, (_, row)) in rows.iter().enumerate() {
+        let middle = index == 1;
+        assert_eq!(row.back.len(), if middle { 1 } else { 2 });
+        for quad in &row.back {
+            let rect = quad.rect();
+            assert_eq!(quad.fill_paint(), Paint::indexed(slot));
+            assert!((rect.x - (left - bleed::READING)).abs() < 0.01);
+            assert!((rect.w - (measure + bleed::READING)).abs() < 0.01);
+        }
+        let radius = if middle { 0.0 } else { 8.0 };
+        assert!((row.back[0].corner_radius() - radius).abs() < 0.01);
+        let square = row.back.last().unwrap();
+        assert!(square.corner_radius().abs() < 0.01);
+        let rect = square.rect();
+        if index > 0 {
+            assert!(rect.y.abs() < 0.01);
+        }
+        if index < 2 {
+            assert!((rect.y + rect.h - row.height).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
 fn a_call_is_an_18_point_line_with_icons_in_the_gutter_of_its_level() {
     let bench = Bench::new();
     let nested = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 2);

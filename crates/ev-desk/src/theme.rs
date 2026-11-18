@@ -28,6 +28,8 @@ pub mod slots {
     pub const BUBBLE: u8 = FILL_1;
     /// Code and tool output blocks: [`FILL_1`].
     pub const CODE_BG: u8 = FILL_1;
+    /// The code fill over the preview background, opaque across chunk joins.
+    pub const PREVIEW_CODE_BG: u8 = 48;
     /// A running turn.
     pub const RUNNING: u8 = 19;
     /// An approval waits.
@@ -220,6 +222,12 @@ pub fn palette(dark: bool) -> Palette {
         palette.set(PaletteIndex(slot), Rgba::hex(rgba));
     }
     palette.set(PaletteIndex(slots::PLACEHOLDER), Rgba::hex(0x8088_8f40));
+    let code = palette.get(PaletteIndex(slots::CODE_BG));
+    let background = palette.get(PaletteIndex(role::BG));
+    palette.set(
+        PaletteIndex(slots::PREVIEW_CODE_BG),
+        mix(background, code, f32::from(code.a) / 255.0),
+    );
     solid_states(&mut palette);
     // the file editor's slots, clear of the window's
     ev_edit::palette::set_palette(&mut palette, dark);
