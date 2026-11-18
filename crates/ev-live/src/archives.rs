@@ -267,23 +267,33 @@ fn snapshot(
             .map(|(record, _)| record.clone())
             .collect()
     };
-    let mut index: Vec<(SessionKey, u32)> = rows
-        .iter()
-        .enumerate()
-        .map(|(at, r)| (r.summary.key.clone(), u32::try_from(at).unwrap_or(u32::MAX)))
-        .collect();
-    index.sort_by(|a, b| a.0.cmp(&b.0));
-    let machines = rows.split_first().is_some_and(|(first, rest)| {
-        rest.iter()
-            .any(|r| r.summary.key.machine != first.summary.key.machine)
-    });
     let changed = region(&before.rows, &rows);
+    let (rows, index, machines) = if changed.is_none() {
+        // the row identities and order also determine the index and machines
+        (
+            Arc::clone(&before.rows),
+            Arc::clone(&before.index),
+            before.machines,
+        )
+    } else {
+        let mut index: Vec<(SessionKey, u32)> = rows
+            .iter()
+            .enumerate()
+            .map(|(at, r)| (r.summary.key.clone(), u32::try_from(at).unwrap_or(u32::MAX)))
+            .collect();
+        index.sort_by(|a, b| a.0.cmp(&b.0));
+        let machines = rows.split_first().is_some_and(|(first, rest)| {
+            rest.iter()
+                .any(|r| r.summary.key.machine != first.summary.key.machine)
+        });
+        (rows.into(), index.into(), machines)
+    };
     ArchiveSnap {
         total: u32::try_from(all.len()).unwrap_or(u32::MAX),
         query: Arc::clone(query),
         machines,
-        rows: rows.into(),
-        index: index.into(),
+        rows,
+        index,
         built,
         prev: before.built,
         changed,
