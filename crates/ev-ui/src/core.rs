@@ -477,7 +477,7 @@ impl Core {
                 flags: h.flags,
                 style: *style,
             };
-            let (at, first) = self.table.push(hot, dd);
+            let (at, first) = self.table.push_reserved(hot, dd);
             if let Some(first) = first {
                 dups.push((at, first));
             }
