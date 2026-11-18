@@ -4,6 +4,8 @@
 use super::subagents::{child_of, hold, recorded, release, spawn};
 use super::*;
 use crate::delegation::STOP_GRACE;
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::AtomicUsize;
 
 /// A clock a test moves, which counts how often it is read.
@@ -713,26 +715,55 @@ fn stop_releases_an_undispatched_reservation_after_restart() {
     }
 }
 
+fn loopback_remote(
+    listener: &TcpListener,
+    reachable: bool,
+) -> (Arc<AtomicBool>, Arc<crate::RemotePool>) {
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let online = Arc::new(AtomicBool::new(reachable));
+    let connected = online.clone();
+    let remote = Arc::new(crate::RemotePool::new(
+        Arc::new(move |_| {
+            if !connected.load(Ordering::Acquire) {
+                return Err(SessionError::unavailable("far is offline"));
+            }
+            Ok(ev_client::Client::from_url(&url, "fixture").unwrap())
+        }),
+        Arc::new(|_| Ok(json!([]))),
+    ));
+    (online, remote)
+}
+
+fn next_remote_request(listener: &TcpListener) -> (TcpStream, String) {
+    let mut accepted = None;
+    wait(|| match listener.accept() {
+        Ok((stream, _)) => {
+            accepted = Some(stream);
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("accept: {error}"),
+    });
+    let mut stream = accepted.unwrap();
+    let (line, _) = crate::remote_children::tests::request(&mut stream);
+    (stream, line)
+}
+
+fn reply_to_remote(mut stream: TcpStream, status: &str, body: &str) {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+}
+
 #[test]
 fn an_offline_stop_only_observes_when_the_target_returns() {
-    use std::io::Write;
-    use std::net::{TcpListener, TcpStream};
-
     for (immediate, restart) in [(false, false), (true, false), (false, true), (true, true)] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let online = Arc::new(AtomicBool::new(!restart));
-        let connected = online.clone();
-        let remote = Arc::new(crate::RemotePool::new(
-            Arc::new(move |_| {
-                if !connected.load(Ordering::Acquire) {
-                    return Err(SessionError::unavailable("far is offline"));
-                }
-                Ok(ev_client::Client::from_url(&url, "fixture").unwrap())
-            }),
-            Arc::new(|_| Ok(json!([]))),
-        ));
+        let (online, remote) = loopback_remote(&listener, !restart);
         let attach = |config: &mut Config| {
             config.machine = Some(Arc::new(|| "near".into()));
             config.remote_children = Some(remote.clone());
@@ -748,32 +779,10 @@ fn an_offline_stop_only_observes_when_the_target_returns() {
             ev_protocol::child_id(&id, "worker")
         };
         let cancel = AtomicBool::new(false);
-        let next_request = || {
-            let mut accepted = None;
-            wait(|| match listener.accept() {
-                Ok((stream, _)) => {
-                    accepted = Some(stream);
-                    true
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
-                Err(error) => panic!("accept: {error}"),
-            });
-            let mut stream = accepted.unwrap();
-            let (line, _) = crate::remote_children::tests::request(&mut stream);
-            (stream, line)
-        };
-        let reply = |mut stream: TcpStream, status: &str, body: &str| {
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        };
         let creating = if restart {
             None
         } else {
-            let (stream, line) = next_request();
+            let (stream, line) = next_remote_request(&listener);
             assert!(line.starts_with("POST /v1/sessions "), "{line}");
             {
                 let owner = lock(&parent.inner);
@@ -793,7 +802,7 @@ fn an_offline_stop_only_observes_when_the_target_returns() {
         assert_eq!(error.code, ErrorCode::Unavailable);
         if let Some(stream) = creating {
             // this refusal must not replace the Stop already in the journal.
-            reply(
+            reply_to_remote(
                 stream,
                 "409 Conflict",
                 r#"{"code":"conflict","error":"create refused"}"#,
@@ -811,17 +820,92 @@ fn an_offline_stop_only_observes_when_the_target_returns() {
         online.store(true, Ordering::Release);
         let parent = manager.get(&id).unwrap();
         for _ in 0..2 {
-            let (stream, line) = next_request();
+            let (stream, line) = next_remote_request(&listener);
             assert!(
                 line.starts_with(&format!("GET /v1/sessions/{child}/events?after=0 ")),
                 "Stop (now={immediate}, restart={restart}) used {line}"
             );
-            reply(
+            reply_to_remote(
                 stream,
                 "404 Not Found",
                 r#"{"code":"not_found","error":"child journal is absent"}"#,
             );
         }
+        assert!(!delegation_terminal(&parent, &child));
+        assert!(parent.subagent_budget_snapshot().unwrap().reservations[&child].holds_slot());
+        manager.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_recovered_dispatch_marker_keeps_the_stopped_slot_without_sending() {
+    for fail_sync in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (online, remote) = loopback_remote(&listener, true);
+        let attach = |config: &mut Config| {
+            config.machine = Some(Arc::new(|| "near".into()));
+            config.remote_children = Some(remote.clone());
+        };
+        let fixture = Fixture::with(attach);
+        let id = new_id();
+        let parent = fixture.session("root", &id, None);
+        let child = admitted_remote_fixture(&parent, true);
+        if fail_sync {
+            lock(&parent.inner).journal.fail_next_sync();
+            parent.resume_delegations();
+            wait(|| lock(&parent.inner).broken.is_some());
+            assert!(lock(&parent.inner).state.view.delegations[0].remote_reservation_ready);
+        } else {
+            // recreate a committed claim immediately before a crash, with no worker to send it.
+            parent.append(
+                &mut lock(&parent.inner),
+                "delegation",
+                "delegation",
+                json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"}),
+                AppendClass::Normal,
+            ).unwrap();
+        }
+        online.store(false, Ordering::Release);
+        fixture.manager.shutdown().unwrap();
+        drop(parent);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let mut restarted = config(&fixture.root, fixture.router.clone());
+        attach(&mut restarted);
+        let manager = Manager::open(restarted).unwrap();
+        let parent = manager.get(&id).unwrap();
+        {
+            let owner = lock(&parent.inner);
+            assert_eq!(
+                owner.state.view.delegations[0].remote_launch,
+                Some(ev_protocol::RemoteLaunch::Admitting)
+            );
+            assert!(!owner.state.view.delegations[0].remote_reservation_ready);
+        }
+        let error = parent
+            .stop_child(&child, true, &AtomicBool::new(false), &Instant::now)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        online.store(true, Ordering::Release);
+        let (stream, line) = next_remote_request(&listener);
+        assert!(
+            line.starts_with(&format!("GET /v1/sessions/{child}/events?after=0 ")),
+            "{line}"
+        );
+        reply_to_remote(
+            stream,
+            "404 Not Found",
+            r#"{"code":"not_found","error":"child journal is absent"}"#,
+        );
+        wait(|| {
+            lock(&parent.inner).state.view.delegations[0]
+                .text
+                .contains("child journal is absent")
+        });
         assert!(!delegation_terminal(&parent, &child));
         assert!(parent.subagent_budget_snapshot().unwrap().reservations[&child].holds_slot());
         manager.shutdown().unwrap();
