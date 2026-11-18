@@ -135,8 +135,10 @@ fn an_animated_png_cannot_be_replaced_with_one_frame() {
     encoder.set_color(png::ColorType::Grayscale);
     encoder.set_animated(2, 0).unwrap();
     let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(&[255; 320 * 160]).unwrap();
-    writer.write_image_data(&[0; 320 * 160]).unwrap();
+    let mut pixels = vec![255; 320 * 160];
+    writer.write_image_data(&pixels).unwrap();
+    pixels.fill(0);
+    writer.write_image_data(&pixels).unwrap();
     writer.finish().unwrap();
     stage_ready_chip(&mut rig, &bus, bytes);
 
