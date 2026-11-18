@@ -148,23 +148,18 @@ impl Sidebar {
             return;
         }
         let multi = next.machines.len() > 1;
-        // the machines out of reach: the same list while they are the same
-        let unreachable: Vec<Arc<str>> = next
-            .machines
-            .iter()
-            .filter(|m| matches!(m.status, MachineStatus::Lost(_)))
-            .map(|m| Arc::clone(&m.name))
-            .collect();
         self.lost.clear();
         self.lost
             .extend(next.machines.iter().filter_map(|m| match &m.status {
                 MachineStatus::Lost(why) => Some((Arc::clone(&m.name), Arc::clone(why))),
                 MachineStatus::Connected => None,
             }));
-        let offline = if unreachable[..] == self.list.offline()[..] {
+        // keep the list of names while only the reasons change
+        let names = self.lost.iter().map(|(name, _)| name);
+        let offline = if names.clone().eq(self.list.offline().iter()) {
             Arc::clone(self.list.offline())
         } else {
-            Arc::from(unreachable)
+            names.cloned().collect()
         };
         // ages move on their own clock (`retime`), not with snapshots
         let searching = !next.filter.query.trim().is_empty()
