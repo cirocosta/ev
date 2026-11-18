@@ -178,6 +178,43 @@ fn percent_skips_brackets_in_character_literals_in_both_directions() {
 }
 
 #[test]
+fn percent_skips_balanced_strings_with_escaped_quotes() {
+    for text in [
+        r#"f(")")"#,
+        r#"f("a\") bracket", x)"#,
+        r#"f("\\", ")", x)"#,
+        "f(\r\n    \")\",\r\n    x\r\n)",
+        r#"f('"', ")")"#,
+    ] {
+        let mut d = doc(text);
+        d.vim_keys("l%");
+        assert_eq!(d.cursor(), text.len() - 1, "{text}");
+        d.vim_keys("%");
+        assert_eq!(d.cursor(), 1, "{text}");
+        assert_eq!(run(text, "ld%"), "f", "{text}");
+    }
+}
+
+#[test]
+fn percent_started_inside_a_string_stays_in_that_string() {
+    let mut d = doc(r#"f("(x)", ")")"#);
+    d.vim_keys("lll");
+    let start = d.cursor();
+    d.vim_keys("%");
+    assert_eq!(d.cursor(), start + 2);
+    d.vim_keys("%");
+    assert_eq!(d.cursor(), start);
+    d.vim_keys("2f)");
+    let unmatched = d.cursor();
+    d.vim_keys("%");
+    assert_eq!(d.cursor(), unmatched);
+
+    let mut d = doc(r#"Please "see (one) and (two)."#);
+    d.vim_keys("%");
+    assert_eq!(d.column(), 16);
+}
+
+#[test]
 fn backward_yanks_land_at_the_motion_target() {
     for (text, keys, target, copied) in [
         ("a.x.y", "$yFx", 2, "x."),

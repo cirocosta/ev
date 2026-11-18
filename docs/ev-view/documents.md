@@ -177,7 +177,7 @@ second comma on the line and `dt,` deletes up to the next comma.
 | `t{char}` `T{char}` | Stop just before or after the target, respectively |
 | `;` `,` | Repeat the last character find in the same or opposite direction |
 | `{` `}` | Move to the previous or next paragraph boundary at an empty line |
-| `%` | Match the first `() [] {}` delimiter at or after the cursor on the line, skipping character literals such as `')'` during the match. With a count, jump to that percentage of the file. |
+| `%` | Match the first bracket at or after the cursor on the line. The match respects character literals and double-quoted strings within a line. A count jumps to that percentage of the file. |
 | `ctrl-e` `ctrl-y` | Scroll down or up by one line, or by a count. The cursor moves only if it would leave the viewport. |
 | `ctrl-d` `ctrl-u` | Move the viewport and cursor down or up by half a screen. A count sets the step for both keys until the viewport height changes. |
 | `d` `c` `y` with a motion, `dd` `cc` `yy` | Delete, change, yank |

@@ -490,62 +490,7 @@ impl Document {
                 extent: Extent::Line,
             });
         }
-
-        let mut bytes = self.buf.bytes_at(self.cursor);
-        let rest = self.buf.end_of_line(self.cursor) - self.cursor;
-        let (offset, delimiter) = bytes
-            .by_ref()
-            .take(rest)
-            .enumerate()
-            .find(|&(_, b)| b"()[]{}".contains(&b))?;
-        let origin = self.cursor + offset;
-        let (partner, forward) = match delimiter {
-            b'(' => (b')', true),
-            b'[' => (b']', true),
-            b'{' => (b'}', true),
-            b')' => (b'(', false),
-            b']' => (b'[', false),
-            b'}' => (b'{', false),
-            _ => unreachable!("only delimiters are selected"),
-        };
-        if !forward {
-            bytes = self.buf.bytes_at(origin);
-            bytes.reverse();
-        }
-        let mut depth = 1_usize;
-        let mut scan = bytes.enumerate();
-        let to = loop {
-            let (i, byte) = scan.next()?;
-            let at = if forward {
-                origin + i + 1
-            } else {
-                origin - i - 1
-            };
-            if byte == b'\'' {
-                // skip a complete character literal, including an escaped character
-                let peek = |i| {
-                    if forward {
-                        at.checked_add(i)
-                    } else {
-                        at.checked_sub(i)
-                    }
-                    .and_then(|offset| self.buf.byte(offset))
-                };
-                let escape = if forward { 1 } else { 2 };
-                let tail = if peek(escape) == Some(b'\\') { 3 } else { 2 };
-                let body = if forward { tail - 1 } else { 1 };
-                if peek(tail) == Some(b'\'') && !matches!(peek(body), Some(b'\r' | b'\n')) {
-                    scan.nth(tail - 1);
-                }
-            } else if byte == delimiter {
-                depth += 1;
-            } else if byte == partner {
-                depth -= 1;
-                if depth == 0 {
-                    break self.buf.floor_boundary(at);
-                }
-            }
-        };
+        let to = self.matching_delimiter()?;
         if operator == Some('d') {
             let low = self.cursor.min(to);
             let high = self.cursor.max(to);
@@ -571,6 +516,132 @@ impl Document {
             to,
             extent: Extent::Inclusive,
         })
+    }
+
+    fn matching_delimiter(&self) -> Option<usize> {
+        let mut bytes = self.buf.bytes_at(self.cursor);
+        let rest = self.buf.end_of_line(self.cursor) - self.cursor;
+        let (offset, delimiter) = bytes
+            .by_ref()
+            .take(rest)
+            .enumerate()
+            .find(|&(_, b)| b"()[]{}".contains(&b))?;
+        let origin = self.cursor + offset;
+        let (partner, forward) = match delimiter {
+            b'(' => (b')', true),
+            b'[' => (b']', true),
+            b'{' => (b'}', true),
+            b')' => (b'(', false),
+            b']' => (b'[', false),
+            b'}' => (b'{', false),
+            _ => unreachable!("only delimiters are selected"),
+        };
+        if !forward {
+            bytes = self.buf.bytes_at(origin);
+            bytes.reverse();
+        }
+        let mut depth = 1_usize;
+        let start_quotes = self.double_quote_state(origin);
+        let starts_in_string = start_quotes == Some(true);
+        let mut in_string = starts_in_string;
+        let mut line_has_balanced_quotes = Some(start_quotes.is_some());
+        let mut scan = bytes.enumerate();
+        loop {
+            let (i, byte) = scan.next()?;
+            let at = if forward {
+                origin + i + 1
+            } else {
+                origin - i - 1
+            };
+            match byte {
+                b'\n' => {
+                    if starts_in_string {
+                        return None;
+                    }
+                    in_string = false;
+                    line_has_balanced_quotes = None;
+                }
+                b'"' if !self.quote_is_escaped(at) => {
+                    let balanced = line_has_balanced_quotes
+                        .get_or_insert_with(|| self.double_quote_state(at).is_some());
+                    if *balanced {
+                        if starts_in_string {
+                            return None;
+                        }
+                        in_string = !in_string;
+                    }
+                }
+                b'\'' if !in_string => {
+                    if let Some(tail) = self.character_literal_tail(at, forward) {
+                        scan.nth(tail - 1);
+                    }
+                }
+                _ if in_string != starts_in_string => {}
+                _ if byte == delimiter => depth += 1,
+                _ if byte == partner => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(self.buf.floor_boundary(at));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the offset is inside a double-quoted string. An unpaired
+    /// quote leaves the line as ordinary text in either direction.
+    fn double_quote_state(&self, at: usize) -> Option<bool> {
+        let start = self.buf.start_of_line(at);
+        let end = self.buf.end_of_line(at);
+        let mut bytes = self.buf.bytes_at(start).take(end - start).enumerate();
+        let mut inside = false;
+        let mut inside_at = false;
+        while let Some((i, byte)) = bytes.next() {
+            match byte {
+                b'"' => {
+                    inside = !inside;
+                    if start + i < at {
+                        inside_at = inside;
+                    }
+                }
+                b'\\' => {
+                    bytes.next();
+                }
+                b'\'' if !inside => {
+                    if let Some(tail) = self.character_literal_tail(start + i, true) {
+                        bytes.nth(tail - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (!inside).then_some(inside_at)
+    }
+
+    fn quote_is_escaped(&self, mut at: usize) -> bool {
+        let mut escaped = false;
+        while at > 0 && self.buf.byte(at - 1) == Some(b'\\') {
+            escaped = !escaped;
+            at -= 1;
+        }
+        escaped
+    }
+
+    /// Extra bytes of a complete single-character literal in scan order.
+    fn character_literal_tail(&self, at: usize, forward: bool) -> Option<usize> {
+        let peek = |i| {
+            if forward {
+                at.checked_add(i)
+            } else {
+                at.checked_sub(i)
+            }
+            .and_then(|offset| self.buf.byte(offset))
+        };
+        let escape = if forward { 1 } else { 2 };
+        let tail = if peek(escape) == Some(b'\\') { 3 } else { 2 };
+        let body = if forward { tail - 1 } else { 1 };
+        (peek(tail) == Some(b'\'') && !matches!(peek(body), Some(b'\r' | b'\n'))).then_some(tail)
     }
 
     fn character_motion(&mut self, key: &str, n: usize) -> Option<Motion> {
