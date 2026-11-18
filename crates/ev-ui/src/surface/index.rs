@@ -306,9 +306,20 @@ impl<T> HeightIndex<T> {
 
     /// The index of the row with `id`.
     pub fn find(&self, id: u64) -> Option<usize> {
-        let leaf = *self.uid_pos.get(*self.ids.get(&id)? as usize)? as usize;
-        let at = self.chunks[leaf].core.iter().position(|r| r.id == id)?;
-        Some(self.tree.prefix(leaf).1 + at)
+        self.find_cursor(id).map(|cursor| cursor.index())
+    }
+
+    /// The position of a row with `id`, keeping the chunk already found.
+    pub(super) fn find_cursor(&self, id: u64) -> Option<Cursor> {
+        let chunk = *self.uid_pos.get(*self.ids.get(&id)? as usize)? as usize;
+        let at = self.chunks[chunk].core.iter().position(|r| r.id == id)?;
+        let start = self.tree.prefix(chunk).1;
+        Some(Cursor {
+            index: start + at,
+            chunk,
+            at,
+            start,
+        })
     }
 
     /// Points the ids of the rows in `range` at their chunks again. A

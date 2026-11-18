@@ -163,6 +163,10 @@ fn external_offset_selects_the_real_row_and_half_point_at_a_large_document_top()
     );
     fixture.layout(16.0);
     assert_eq!(fixture.surface.row_top(1028), Some(-0.5));
+    assert_eq!(
+        fixture.surface.row_rect(1028),
+        Some(Rect::new(0.0, -0.5, 320.0, 16_384.5))
+    );
 }
 
 #[test]
