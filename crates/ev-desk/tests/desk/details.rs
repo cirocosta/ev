@@ -856,6 +856,9 @@ fn initial_title_click_accepts_replacement_at_each_release_boundary() {
         rig.pump();
         assert!(bus.sent().is_empty(), "opening must not save");
         rig.enter(false);
+        rig.settle("the title save reaches the source", |_| {
+            metas(&bus) == ["replacement"]
+        });
         settled(&mut rig);
         outcomes.push((frames, metas(&bus)));
     }
@@ -886,6 +889,9 @@ fn settled_title_replacement_and_cancel_reopen_keep_the_published_title() {
     replace_title_events(&mut rig);
     rig.pump();
     rig.enter(false);
+    rig.settle("the title save reaches the source", |_| {
+        metas(&bus) == ["replacement"]
+    });
     settled(&mut rig);
     assert_eq!(metas(&bus), ["replacement"]);
 }
