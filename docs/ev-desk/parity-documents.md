@@ -133,6 +133,13 @@ image reads use separate slots from editing. Terminal errors show the
 alt text, a reason and Retry. Web URLs, absolute paths and paths that
 escape the workspace stay as alt text.
 
+`a_presented_retry_reads_from_the_replacement_machine_route` holds an
+image response on the old route and changes the machine endpoint. Desk
+shows the connection reason and Retry. Retrying in the open preview
+paints the replacement pixels and keeps the other machine's identical
+path separate. The fixture uses real local sockets and scripted Desk
+presentation.
+
 Expanded preview canvases check the presented stable ID and revision immediately
 on Down. Layout keys come from the document worker; one modal owns a finite tile
 observer. Closing invalidates publication; already-admitted preparation may finish

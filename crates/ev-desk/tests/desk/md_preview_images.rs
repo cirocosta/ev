@@ -224,6 +224,106 @@ fn a_workspace_image_retries_from_the_presented_row() {
 }
 
 #[test]
+fn a_presented_retry_reads_from_the_replacement_machine_route() {
+    use crate::fake_server::{self, FakeServer};
+    use ev_desk::staged_feed::ID;
+    use ev_live::{ClientConfig, ClientSource};
+    use std::time::Duration;
+
+    let alpha = FakeServer::start("alpha");
+    let old = FakeServer::start("ssh:beta");
+    let replacement = FakeServer::start("ssh:beta");
+    let local = DocumentImageRequest {
+        session: SessionKey::new("alpha", ID),
+        ..alpha_request("img/scene.png")
+    };
+    let remote = DocumentImageRequest {
+        session: SessionKey::new("ssh:beta", ID),
+        ..local.clone()
+    };
+    for (server, title, (width, height)) in [
+        (&alpha, "Alpha image", (60, 30)),
+        (&old, "Beta image", (80, 50)),
+        (&replacement, "Beta image", (100, 40)),
+    ] {
+        server.set_sessions(&[fake_server::session(
+            ID,
+            title,
+            "idle",
+            "2026-10-18T10:00:03Z",
+        )]);
+        let journal = common::journal_titled(title, &[("hi", "there")]);
+        server.set_journal(ID, journal.lines().map(str::to_owned).collect());
+        server.set_file(
+            ID,
+            &local.document,
+            "![Route raster](../img/scene.png)\n",
+            "v1",
+        );
+        server.set_image(
+            ID,
+            &local.path,
+            Some(local.root.as_ref()),
+            &common::png(width, height),
+        );
+    }
+    let advertise = |server: &FakeServer| {
+        alpha.set_machines(vec![
+            fake_server::machine("alpha", true, None),
+            fake_server::machine("ssh:beta", false, Some(server.path())),
+        ]);
+    };
+    advertise(&old);
+    let mut config = ClientConfig::new("ev-desk-image-route-test").socket(alpha.path());
+    config.discover_interval = Duration::from_millis(50);
+    config.list_interval = Duration::from_millis(40);
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    setup.open = vec![local.session.clone()];
+    let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
+    let mut rig = Rig::with_setup(setup, firehose);
+    open_preview(&mut rig, &local);
+    let local_image = image(&mut rig, (60.0, 30.0), 4);
+    let local_tab = rig.desk().file_tabs().shown_tab().unwrap().serial;
+
+    let mut held = old.hold_next_image(ID, &remote.path);
+    rig.desk().open_session(&remote.session);
+    open_preview(&mut rig, &remote);
+    let remote_document = Arc::clone(rig.desk().shown_preview().unwrap().document());
+    rig.settle("the first remote image response is held", |_| {
+        held.entered.try_recv().is_ok()
+    });
+    advertise(&replacement);
+    rig.settle(
+        "the connection change offers Retry while the old read is held",
+        |desk| point_of_retry(desk).is_some(),
+    );
+    assert!(
+        crate::md_preview::painted(&mut rig)
+            .iter()
+            .any(|text| text.contains("The machine connection changed"))
+    );
+    let retry = point_of_retry(rig.desk()).expect("presented Retry");
+    rig.click(retry.x, retry.y);
+
+    let remote_image = image(&mut rig, (100.0, 40.0), 2);
+    assert_ne!(remote_image, local_image);
+    assert!(drawn(rig.desk(), (80.0, 50.0)).is_none());
+    assert!(Arc::ptr_eq(
+        &remote_document,
+        rig.desk().shown_preview().unwrap().document(),
+    ));
+    let route = format!("/v1/sessions/{ID}/document/image");
+    for server in [&alpha, &old, &replacement] {
+        assert_eq!(server.seen_where("GET", &route).len(), 1);
+    }
+
+    let _ = held.release.send(());
+    rig.desk().show_file(local_tab);
+    rig.nudge();
+    assert_eq!(image(&mut rig, (60.0, 30.0), 4), local_image);
+}
+
+#[test]
 fn a_revised_and_reopened_preview_retires_held_images() {
     let removed = alpha_request("img/removed.png");
     let staying = alpha_request("img/staying.png");
