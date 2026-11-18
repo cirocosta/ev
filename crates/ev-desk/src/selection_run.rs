@@ -211,6 +211,9 @@ impl Script for SelectionRun {
             fail("watchdog expired before final input and a subsequent frame");
         }
         let trace = selection_measure::stop();
+        if let Some(mail) = &self.mail {
+            mail.verify_final(desk);
+        }
         let quiet = cx.now() - self.previous.expect("last frame").now;
         if quiet < QUIET {
             fail(&format!(

@@ -14,8 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::{Desk, Setup};
 use crate::document::Phase;
+use crate::file_tabs::FileTab;
 use crate::meter::FrameSample;
-use crate::panes::Resource;
+use crate::panes::{Pane, Resource};
 
 use super::fail;
 
@@ -161,8 +162,7 @@ impl Trial {
             .unwrap_or_else(|| fail("hidden fixture file did not open"));
         let resource = Resource::View(tab.serial);
         if desk.panes().placement(resource) != Some(pane)
-            || !desk.resource_visible(left)
-            || desk.resource_visible(resource)
+            || desk.panes().pane(pane).and_then(Pane::selected) != Some(left)
             || tab.host.phase() != &Phase::Loading
             || tab.host.newest_ticket() == 0
         {
@@ -180,19 +180,11 @@ impl Trial {
     }
 
     pub(super) fn observe(&mut self, desk: &Desk, sample: FrameSample) {
-        let (serial, ticket) = self.file.expect("staged file");
-        let host = &desk
-            .views
-            .file(serial)
-            .unwrap_or_else(|| fail("hidden file closed"))
-            .host;
-        if desk.resource_visible(Resource::View(serial)) || host.newest_ticket() != ticket {
-            fail("hidden file visibility or request ticket changed during the drag");
-        }
+        let host = &self.checked_file(desk).host;
+        let observed = measurement_now();
         match host.phase() {
-            Phase::Loading => self.loading = Some(measurement_now()),
+            Phase::Loading => self.loading = Some(observed),
             Phase::Ready if self.adoption.is_none() => {
-                let ready = measurement_now();
                 let editor = host.editor();
                 if editor.files.version.as_deref() != Some(VERSION)
                     || editor.document().buffer().len() != BYTES
@@ -204,12 +196,35 @@ impl Trial {
                     .unwrap_or_else(|| fail("file ready before a timed Loading observation"));
                 self.adoption = Some(Adoption {
                     loading,
-                    ready,
+                    ready: observed,
                     sample,
                 });
             }
             Phase::Ready => {}
             phase => fail(&format!("hidden file unexpectedly entered {phase:?}")),
+        }
+    }
+
+    fn checked_file<'a>(&self, desk: &'a Desk) -> &'a FileTab {
+        let (serial, ticket) = self.file.expect("staged file");
+        let tab = desk
+            .views
+            .file(serial)
+            .unwrap_or_else(|| fail("hidden file closed"));
+        if desk.resource_visible(Resource::View(serial)) || tab.host.newest_ticket() != ticket {
+            fail("hidden file visibility or request ticket changed during the drag");
+        }
+        tab
+    }
+
+    pub(super) fn verify_final(&self, desk: &Desk) {
+        let expected = if self.deliver {
+            Phase::Ready
+        } else {
+            Phase::Loading
+        };
+        if self.checked_file(desk).host.phase() != &expected {
+            fail(&format!("hidden file did not finish in {expected:?}"));
         }
     }
 
@@ -231,7 +246,7 @@ impl Trial {
             .as_ref()
             .unwrap_or_else(|| fail("hidden file did not become Ready"));
         let lower = result.loading.max(sent);
-        if sent >= result.ready || lower >= result.ready {
+        if lower >= result.ready {
             fail("file release and adoption timestamps are out of order");
         }
         if let Some(trace) = trace {
