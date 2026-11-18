@@ -128,6 +128,7 @@ pub struct SidebarRow {
     /// The session's summary. For a "View more" row it is a stand-in
     /// that carries the parent's key and nothing else.
     pub summary: Arc<Summary>,
+    pub(super) project_name: Option<Arc<str>>,
     /// How deep the row nests in this view: the filter changes it, so it
     /// is not the summary's own depth.
     pub depth: u8,
@@ -190,6 +191,7 @@ impl SidebarRow {
         multi: bool,
         marks: (bool, bool, &[Option<u64>; 2]),
         branch: (Hidden, u32, Fold),
+        project_name: Option<Arc<str>>,
     ) -> Self {
         let (hidden, descendants, fold) = branch;
         let (offline, unread, lit) = marks;
@@ -207,6 +209,7 @@ impl SidebarRow {
         summary.updated_ms.hash(&mut hasher);
         summary.title.hash(&mut hasher);
         summary.activity.hash(&mut hasher);
+        (summary.project.is_some(), &project_name).hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
         multi.hash(&mut hasher);
         (hidden.count, hidden.strongest, descendants, fold).hash(&mut hasher);
@@ -215,6 +218,7 @@ impl SidebarRow {
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);
         Self {
             summary,
+            project_name,
             depth,
             more,
             offline,
@@ -249,6 +253,7 @@ impl Row for SidebarRow {
 #[derive(Clone)]
 pub struct SidebarList {
     rows: Tree<Shown>,
+    pub(super) project_names: super::ProjectNames,
     now_ms: i64,
     multi: bool,
     /// The machines that cannot be listed.
@@ -267,6 +272,7 @@ impl SidebarList {
     pub fn new(rows: Tree<Shown>, now_ms: i64, multi: bool) -> Self {
         Self {
             rows,
+            project_names: Arc::default(),
             now_ms,
             multi,
             offline: Arc::from([]),
@@ -412,12 +418,20 @@ impl RowList for SidebarList {
             && summary.status == SessionStatus::Idle
             && summary.parent.is_none()
             && self.seen.unread(&summary.key, summary.updated_ms);
+        let project_name = summary.project.as_ref().and_then(|id| {
+            let at = self
+                .project_names
+                .binary_search_by(|(key, _)| key.cmp(id))
+                .ok()?;
+            Some(Arc::clone(&self.project_names[at].1))
+        });
         Some(SidebarRow::new(
             (summary, shown.depth, more),
             self.now_ms,
             self.multi,
             (offline, unread, &self.lit),
             (shown.hidden, shown.descendants, self.fold_of(shown)),
+            project_name,
         ))
     }
 }

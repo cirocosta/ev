@@ -203,12 +203,9 @@ impl Desk {
         self.again = true;
     }
 
-    /// The projects the window knows, as `(id, name)`: the project menu
-    /// lists them after "Unassigned", and the search matches a session
-    /// by its project's name. The frame calls it when the hub publishes a
-    /// new catalog (`sync_projects`). New names are not something the
-    /// reader asked for: they reach the hub's filter, and the held rows
-    /// keep their order (`same_selection`).
+    /// The projects the window knows, as `(id, name)`. The menu lists
+    /// them after "Unassigned", the sidebar labels sessions with them,
+    /// and search matches them. Catalog changes keep the held row order.
     pub fn set_projects(&mut self, projects: Vec<(String, String)>) {
         let mut names: Vec<(Arc<str>, Arc<str>)> = projects
             .iter()
@@ -217,6 +214,8 @@ impl Desk {
             .collect();
         names.sort();
         self.filters.names = names.into();
+        self.sidebar
+            .set_project_names(Arc::clone(&self.filters.names));
         self.side_projects = std::iter::once((String::new(), crate::sidebar::PROJECT.to_owned()))
             .chain(projects)
             .collect();
