@@ -637,10 +637,16 @@ pub fn summarize_watched(t: &Transcript, now: Time) -> SessionSummary {
 /// not a walk.
 #[derive(Clone, Default)]
 struct Timeline {
-    stretches: Vec<(Activity, i64)>,
-    /// Per stretch: the milliseconds, and the tools' share of them, from
-    /// the start up to and including it.
-    up_to: Vec<(i64, i64)>,
+    stretches: Vec<Stretch>,
+}
+
+#[derive(Clone, Copy)]
+struct Stretch {
+    activity: Activity,
+    /// Total milliseconds from the timeline's start to this stretch's end.
+    end_ms: i64,
+    /// The tools' share of `end_ms`.
+    tools_ms: i64,
 }
 
 impl Timeline {
@@ -649,11 +655,11 @@ impl Timeline {
     }
 
     fn total_ms(&self) -> i64 {
-        self.up_to.last().map_or(0, |(total, _)| *total)
+        self.stretches.last().map_or(0, |s| s.end_ms)
     }
 
     fn tools_ms(&self) -> i64 {
-        self.up_to.last().map_or(0, |(_, tools)| *tools)
+        self.stretches.last().map_or(0, |s| s.tools_ms)
     }
 
     fn model_ms(&self) -> i64 {
@@ -661,31 +667,36 @@ impl Timeline {
     }
 
     /// Adds a stretch, joined to the last when of its kind.
-    fn push(&mut self, kind: Activity, ms: i64) {
-        let tools = if kind == Activity::Tools { ms } else { 0 };
-        match self.stretches.last_mut().zip(self.up_to.last_mut()) {
-            Some(((last, length), (total, share))) if *last == kind => {
-                *length += ms;
-                *total += ms;
-                *share += tools;
-            }
-            _ => {
-                let (total, share) = self.up_to.last().copied().unwrap_or((0, 0));
-                self.stretches.push((kind, ms));
-                self.up_to.push((total + ms, share + tools));
-            }
+    fn push(&mut self, activity: Activity, ms: i64) {
+        let previous = self.stretches.last_mut();
+        let (end_ms, tools_ms) = previous.as_ref().map_or((0, 0), |s| (s.end_ms, s.tools_ms));
+        let next = Stretch {
+            activity,
+            end_ms: end_ms + ms,
+            tools_ms: tools_ms + if activity == Activity::Tools { ms } else { 0 },
+        };
+        if let Some(last) = previous
+            && last.activity == activity
+        {
+            *last = next;
+        } else {
+            self.stretches.push(next);
         }
     }
 
     /// The milliseconds of tools in the first `at` milliseconds.
     #[allow(clippy::cast_precision_loss)] // times of a bar need no precision
     fn tools_before(&self, at: f64) -> f64 {
-        let whole = self.up_to.partition_point(|(total, _)| *total as f64 <= at);
-        let (start, tools) = whole
-            .checked_sub(1)
-            .map_or((0, 0), |before| self.up_to[before]);
+        let whole = self.stretches.partition_point(|s| s.end_ms as f64 <= at);
+        let (start, tools) = whole.checked_sub(1).map_or((0, 0), |before| {
+            let previous = &self.stretches[before];
+            (previous.end_ms, previous.tools_ms)
+        });
         let partial = match self.stretches.get(whole) {
-            Some((Activity::Tools, _)) => at - start as f64,
+            Some(Stretch {
+                activity: Activity::Tools,
+                ..
+            }) => at - start as f64,
             _ => 0.0,
         };
         tools as f64 + partial
@@ -1156,7 +1167,14 @@ mod tests {
         let t = transcript("subagent");
         let mut z = Summarizer::default();
         let s = z.summarize(&t, now());
-        let kinds: Vec<_> = z.memo.acc.line.stretches.iter().map(|(a, _)| *a).collect();
+        let kinds: Vec<_> = z
+            .memo
+            .acc
+            .line
+            .stretches
+            .iter()
+            .map(|s| s.activity)
+            .collect();
         assert_eq!(
             kinds,
             [
@@ -1414,7 +1432,7 @@ mod tests {
             &mut [(at(4), at(18)), (at(4), at(19))],
         );
         assert_eq!(
-            out.stretches,
+            durations(&out),
             [
                 (Activity::Model, 4000),
                 (Activity::Tools, 15000),
@@ -1445,6 +1463,17 @@ mod tests {
             line.push(kind, ms);
         }
         line
+    }
+
+    fn durations(line: &Timeline) -> Vec<(Activity, i64)> {
+        line.stretches
+            .iter()
+            .scan(0, |start, stretch| {
+                let ms = stretch.end_ms - *start;
+                *start = stretch.end_ms;
+                Some((stretch.activity, ms))
+            })
+            .collect()
     }
 
     /// The old viewer's walk over every stretch, which the search must
@@ -1541,7 +1570,7 @@ mod tests {
                 .collect();
             // joined as a timeline joins them, and split in two parts.
             let line = timeline(&stretches);
-            let joined = line.stretches.clone();
+            let joined = durations(&line);
             let cut = usize::try_from(next(joined.len() as u64 + 1)).unwrap();
             let (head, tail) = joined.split_at(cut);
             for n in [1, 7, 100, SEGMENTS] {
@@ -1558,7 +1587,7 @@ mod tests {
             let summary = z.summarize(&t, now());
             assert_eq!(
                 summary.bar.segments,
-                walked(&z.memo.acc.line.stretches, SEGMENTS),
+                walked(&durations(&z.memo.acc.line), SEGMENTS),
                 "{name}"
             );
         }
