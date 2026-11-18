@@ -88,6 +88,79 @@ fn diagram_source_supports_precise_and_whole_block_copy_in_both_surfaces() {
     }
 }
 
+fn feed_text<'a>(desk: &'a mut Desk, text: &str) -> Option<ShownRow<'a>> {
+    let feed = desk.feed()?;
+    let id = feed
+        .snapshot()
+        .rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            ev_live::RowBody::Text(block) if &*block.text == text => Some(row.id.0),
+            _ => None,
+        })?;
+    feed.view().surface().shown_rows().find(|row| row.id == id)
+}
+
+#[test]
+fn a_selection_copies_displayed_fallback_source_even_after_it_scrolls_away() {
+    let broken = "pie title Nothing\n  \"Missing colon\" 2";
+    let broken_svg = "<svg width=\"10\" height=\"10\"><script>alert(1)</script></svg>";
+    let ready = "flowchart LR\nA --> B";
+    let answer = format!(
+        "Before.\n\n```mermaid\n{broken}\n```\n\n```svg\n{broken_svg}\n```\n\n```mermaid\n{ready}\n```\n\nAfter.\n\n{}",
+        "More text after the selection.\n\n".repeat(450)
+    );
+    let mut rig = Rig::with_journal(&journal(&[("draw it", &answer)]));
+    rig.resize(1200.0, 1100.0);
+    let scroll_top = |rig: &mut Rig| {
+        rig.desk()
+            .feed()
+            .unwrap()
+            .view()
+            .surface_mut()
+            .scroll_to_top();
+        rig.nudge();
+    };
+    for reverse in [false, true] {
+        scroll_top(&mut rig);
+        rig.settle("both fallbacks and the drawing are presented", |desk| {
+            let text_visible = |desk: &mut Desk, text: &str| {
+                feed_text(desk, text)
+                    .and_then(|row| row.chunk)
+                    .is_some_and(|chunk| chunk.texts().iter().any(|t| t.selection_start == Some(0)))
+            };
+            text_visible(desk, broken)
+                && text_visible(desk, broken_svg)
+                && diagram_row(desk, false).is_some()
+                && text_visible(desk, "After.")
+        });
+        let first = common::text_point(feed_text(rig.desk(), "Before.").unwrap(), 0);
+        let last = common::text_point(feed_text(rig.desk(), "After.").unwrap(), 5);
+        let (from, to) = if reverse {
+            (last, first)
+        } else {
+            (first, last)
+        };
+        rig.drag_text(from, to);
+        rig.desk()
+            .feed()
+            .unwrap()
+            .view()
+            .surface_mut()
+            .scroll_by(100_000.0);
+        rig.nudge();
+        assert!(
+            feed_text(rig.desk(), broken).is_none(),
+            "the fallback scrolled away"
+        );
+        rig.cmd('c', code::C);
+        assert_eq!(
+            rig.script.host().clipboard.as_deref(),
+            Some(format!("Before.\n{broken}\n{broken_svg}\nAfter").as_str())
+        );
+    }
+}
+
 fn settle_images(rig: &mut Rig, what: &str, done: impl Fn(&ev_draw::image::ImageStats) -> bool) {
     let started = std::time::Instant::now();
     loop {

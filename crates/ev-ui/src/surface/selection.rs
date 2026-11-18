@@ -8,6 +8,7 @@ use ev_draw::frame::{Frame, Slot};
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_host::{Button, Pointer, PointerKind, Time};
+use rustc_hash::FxHashMap;
 
 use super::{Change, Prepare, Row, RowList, Surface};
 use crate::input::UiEvent;
@@ -34,6 +35,9 @@ pub(crate) struct TextSelection<L: RowList> {
     copy_row: CopyRow<L::Row>,
     // the row list is a cheap immutable clone. Only copy walks the range.
     baseline: Option<(L, std::ops::RangeInclusive<usize>)>,
+    // keep evidence for conditional text when its selected row scrolls away
+    presented: FxHashMap<u64, u32>,
+    presented_geometry: Option<(u32, u32)>,
     rects: Vec<Rect>,
 }
 
@@ -50,6 +54,8 @@ impl<L: RowList> TextSelection<L> {
             paint,
             copy_row,
             baseline: None,
+            presented: FxHashMap::default(),
+            presented_geometry: None,
             rects: Vec::new(),
         }
     }
@@ -62,6 +68,7 @@ impl<L: RowList> TextSelection<L> {
         self.focus = None;
         self.anchor = None;
         self.baseline = None;
+        self.presented.clear();
         surface.selection_rows = None;
     }
 
@@ -91,6 +98,7 @@ impl<L: RowList> TextSelection<L> {
                 pointer.modifiers.shift() && self.anchor.is_some() && self.focus.is_some();
             if !self.extending || !self.can_extend(surface) {
                 self.anchor = self.focus;
+                self.presented.clear();
             }
             self.tracking = self.focus.is_some();
         } else if self.tracking
@@ -183,8 +191,52 @@ impl<L: RowList> TextSelection<L> {
         (a != b).then(|| (a.min(b), a.max(b)))
     }
 
-    pub(crate) fn copy<P: Prepare<Row = L::Row>>(&self, surface: &Surface<L, P>) -> Option<String> {
+    fn note_presented<P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &Surface<L, P>,
+        selected: std::ops::RangeInclusive<usize>,
+    ) {
+        let geometry = surface.keys();
+        if self.presented_geometry.replace(geometry) != Some(geometry) {
+            self.presented.clear();
+        }
+        for row in &surface.shown {
+            let Some(held) = &row.held else { continue };
+            let conditional = held.chunk.conditional_copy();
+            if !(conditional || self.presented.contains_key(&row.id))
+                || self.clip.intersect(row.rect).is_empty()
+                || (held.width, held.scale) != geometry
+                || held
+                    .chunk
+                    .atlas_epoch()
+                    .is_some_and(|epoch| epoch != surface.epoch)
+            {
+                continue;
+            }
+            let Some(current) = surface.index.find_cursor(row.id) else {
+                continue;
+            };
+            if !selected.contains(&current.index()) {
+                continue;
+            }
+            let current = surface.index.row(&current);
+            if current.hidden || current.data.rev != held.rev {
+                continue;
+            }
+            if conditional {
+                self.presented.insert(row.id, held.rev);
+            } else {
+                self.presented.remove(&row.id);
+            }
+        }
+    }
+
+    pub(crate) fn copy<P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &Surface<L, P>,
+    ) -> Option<String> {
         let ((first, start), (last, end)) = self.range(surface)?;
+        self.note_presented(surface, first..=last);
         let rows = surface.rows.as_ref()?;
         let (original, range) = self.baseline.as_ref()?;
         if last - first != range.end() - range.start() {
@@ -204,8 +256,8 @@ impl<L: RowList> TextSelection<L> {
             let from = if at == first { start } else { 0 };
             let to = if at == last { end } else { u32::MAX };
             let before = text.len();
-            let endpoint = at == first || at == last;
-            if (self.copy_row)(&row, previous.as_ref(), from..to, endpoint, &mut text) {
+            let displayed = self.presented.get(&row.id()) == Some(&row.rev());
+            if (self.copy_row)(&row, previous.as_ref(), from..to, displayed, &mut text) {
                 previous = Some(row);
             } else {
                 text.truncate(before);
@@ -232,6 +284,7 @@ impl<L: RowList> TextSelection<L> {
         {
             return;
         }
+        self.note_presented(surface, first..=last);
         for row in surface.shown_rows() {
             let Some(chunk) = row.chunk else { continue };
             if row.index < first || row.index > last {

@@ -89,6 +89,7 @@ pub struct Chunk {
     epoch: Option<u64>,
     /// One more than the highest atlas slot id an instance names, or 0.
     slot_limit: u32,
+    conditional_copy: bool,
 }
 
 impl Chunk {
@@ -124,6 +125,11 @@ impl Chunk {
 
     pub fn texts(&self) -> &[PlacedText] {
         &self.texts
+    }
+
+    /// Whether this chunk shows text that another presentation of the row may hide.
+    pub fn conditional_copy(&self) -> bool {
+        self.conditional_copy
     }
 
     /// The shapes added to the builder, when tracing was on (empty
@@ -183,6 +189,7 @@ pub struct ChunkBuilder {
     marks: Vec<Mark>,
     /// Whether `marks` is kept: [`set_trace`] when the builder was made.
     trace: bool,
+    conditional_copy: bool,
     epoch: Option<u64>,
     /// How far down everything added from now on is placed: a row that
     /// starts below its top (the gap above it) paints from its own top.
@@ -205,6 +212,7 @@ impl ChunkBuilder {
             images: Vec::new(),
             marks: Vec::new(),
             trace: TRACE.load(std::sync::atomic::Ordering::Relaxed),
+            conditional_copy: false,
             epoch: None,
             dy: 0.0,
         }
@@ -397,6 +405,11 @@ impl ChunkBuilder {
         }
     }
 
+    /// Marks selectable text whose copy eligibility depends on its presentation.
+    pub fn mark_conditional_copy(&mut self) {
+        self.conditional_copy = true;
+    }
+
     /// The background and lines of run `run` over `span` (x from, x to) of
     /// one line, if its style has any. Nothing for no run.
     fn decorate(
@@ -482,6 +495,7 @@ impl ChunkBuilder {
             marks,
             epoch: self.epoch.take(),
             slot_limit,
+            conditional_copy: std::mem::take(&mut self.conditional_copy),
         }
     }
 }
