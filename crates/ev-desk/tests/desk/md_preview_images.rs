@@ -8,18 +8,22 @@ use std::sync::{Arc, Mutex};
 use ev_desk::app::{Desk, Setup};
 use ev_draw::geom::Point;
 use ev_draw::image::ImageKey;
+use ev_host::{Key, KeyEvent, KeyState};
 use ev_live::{
     Batch, BoxFuture, DocumentImageRequest, FileContent, FileReadError, RequestError, SessionKey,
     Source,
 };
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 const RETRY: u64 = ev_ui::LINK | (15 << 32);
 type Requests = Arc<Mutex<Vec<DocumentImageRequest>>>;
+type Held = (&'static str, oneshot::Receiver<Arc<[u8]>>);
 
 struct ImageSource {
     journal: common::Fixture,
     requests: Requests,
+    held: Mutex<Vec<Held>>,
     text: String,
 }
 
@@ -62,20 +66,55 @@ impl Source for ImageSource {
         &self,
         request: DocumentImageRequest,
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        let held = {
+            let mut held = self.held.lock().unwrap();
+            held.iter()
+                .position(|(path, _)| *path == request.path.as_ref())
+                .map(|at| held.swap_remove(at).1)
+        };
         let requests = Arc::clone(&self.requests);
         Box::pin(async move {
-            let mut requests = requests.lock().unwrap();
-            let result = match request.session.machine.as_ref() {
-                "alpha" if requests.is_empty() => Err(RequestError::new("Image is missing")),
-                "alpha" => Ok((60, 30)),
-                "beta" => Ok((100, 40)),
-                _ => Err(RequestError::new("Unknown machine")),
+            let result = {
+                let mut requests = requests.lock().unwrap();
+                let result = match request.session.machine.as_ref() {
+                    "alpha" if requests.is_empty() => Err(RequestError::new("Image is missing")),
+                    "alpha" => Ok((60, 30)),
+                    "beta" => Ok((100, 40)),
+                    _ => Err(RequestError::new("Unknown machine")),
+                };
+                requests.push(request);
+                result
             };
-            requests.push(request);
-            drop(requests);
+            if let Some(held) = held {
+                return held
+                    .await
+                    .map_err(|_| RequestError::new("Test image was dropped"));
+            }
             result.map(|(w, h)| common::png(w, h).into())
         })
     }
+}
+
+fn alpha_request(path: &str) -> DocumentImageRequest {
+    DocumentImageRequest {
+        session: SessionKey::new("alpha", "fixture"),
+        root: Arc::from("/w"),
+        document: Arc::from("docs/guide.md"),
+        path: Arc::from(path),
+    }
+}
+
+fn image_rig(request: &DocumentImageRequest, text: String, held: Vec<Held>) -> (Rig, Requests) {
+    let requests = Requests::default();
+    let mut setup = Setup::new(Arc::new(ImageSource {
+        journal: common::Fixture::parse(&common::journal_titled("Images", &[("hi", "there")])),
+        requests: Arc::clone(&requests),
+        held: Mutex::new(held),
+        text,
+    }));
+    setup.open = vec![request.session.clone()];
+    let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
+    (Rig::with_setup(setup, firehose), requests)
 }
 
 fn open_preview(rig: &mut Rig, request: &DocumentImageRequest) {
@@ -145,17 +184,11 @@ fn image(rig: &mut Rig, size: (f32, f32), red: u8) -> ImageKey {
 
 #[test]
 fn a_workspace_image_retries_from_the_presented_row() {
-    let expected = DocumentImageRequest {
-        session: SessionKey::new("alpha", "fixture"),
-        root: Arc::from("/w"),
-        document: Arc::from("docs/guide.md"),
-        path: Arc::from("img/first image.png"),
-    };
+    let expected = alpha_request("img/first image.png");
     let beta = DocumentImageRequest {
         session: SessionKey::new("beta", "fixture"),
         ..expected.clone()
     };
-    let requests = Requests::default();
     let text = format!(
         "![On screen](../img/first%20image.png)\n\n\
          ![Same asset](%2e%2e/img/first%20image.png)\n\n\
@@ -164,14 +197,7 @@ fn a_workspace_image_retries_from_the_presented_row() {
          ![Far away](../img/offscreen.png)\n",
         "Reading between images.\n\n".repeat(110)
     );
-    let mut setup = Setup::new(Arc::new(ImageSource {
-        journal: common::Fixture::parse(&common::journal_titled("Images", &[("hi", "there")])),
-        requests: Arc::clone(&requests),
-        text,
-    }));
-    setup.open = vec![expected.session.clone()];
-    let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
-    let mut rig = Rig::with_setup(setup, firehose);
+    let (mut rig, requests) = image_rig(&expected, text, Vec::new());
     open_preview(&mut rig, &expected);
 
     rig.settle("the first read failure offers a presented Retry", |desk| {
@@ -195,4 +221,69 @@ fn a_workspace_image_retries_from_the_presented_row() {
         *requests.lock().unwrap(),
         [expected.clone(), expected, beta]
     );
+}
+
+#[test]
+fn a_revised_and_reopened_preview_retires_held_images() {
+    let removed = alpha_request("img/removed.png");
+    let staying = alpha_request("img/staying.png");
+    let (removed_send, removed_read) = oneshot::channel();
+    let (staying_send, staying_read) = oneshot::channel();
+    let text = "![Removed](../img/removed.png)\n\n![Staying](../img/staying.png)\n";
+    let (mut rig, requests) = image_rig(
+        &removed,
+        text.into(),
+        vec![
+            ("img/removed.png", removed_read),
+            ("img/staying.png", staying_read),
+        ],
+    );
+    open_preview(&mut rig, &removed);
+    rig.settle("both visible images have a held read", |_| {
+        requests.lock().unwrap().len() == 2
+    });
+    {
+        let calls = requests.lock().unwrap();
+        assert!(calls.contains(&removed));
+        assert!(calls.contains(&staying));
+    }
+    assert!(!removed_send.is_closed());
+    assert!(!staying_send.is_closed());
+
+    let tab = rig.desk().shown_file_tab_mut().expect("file");
+    let editor = tab.host.editor_mut().document_mut();
+    editor.goto_line(1);
+    let delete = KeyEvent::new(KeyState::Down, Key::char('d')).with_text("d");
+    let cx = ev_edit::doc::Cx::default();
+    editor.key(&delete, &cx);
+    editor.key(&delete, &cx);
+    assert!(tab.dirty());
+    rig.nudge();
+    shown(&mut rig);
+    rig.settle("the accepted edit drops the removed image read", |_| {
+        removed_send.is_closed()
+    });
+    assert!(
+        !staying_send.is_closed(),
+        "the unchanged image keeps its read"
+    );
+
+    rig.click_label("Edit");
+    assert!(rig.desk().shown_preview().is_none());
+    rig.settle("closing the preview drops its remaining image read", |_| {
+        staying_send.is_closed()
+    });
+    toggle(&mut rig);
+    shown(&mut rig);
+    let key = image(&mut rig, (60.0, 30.0), 4);
+    {
+        let calls = requests.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.last(), Some(&staying));
+    }
+
+    assert!(removed_send.send(common::png(70, 40).into()).is_err());
+    assert!(staying_send.send(common::png(80, 50).into()).is_err());
+    rig.pump();
+    assert_eq!(drawn(rig.desk(), (60.0, 30.0)), Some(key));
 }
