@@ -37,6 +37,12 @@ pub trait Script {
     /// Called at the start of every frame, before the tree is built.
     /// `sample` describes the frame before, once there is one.
     fn frame(&mut self, desk: &mut Desk, ui: &mut Ui, sample: Option<&FrameSample>);
+
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    fn after_build(&mut self, _cx: &mut ev_ui::EventCx) {}
+
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    fn drain(&mut self, _desk: &mut Desk, _cx: &mut ev_ui::EventCx) {}
 }
 
 /// Where a captured frame goes.

@@ -1674,6 +1674,10 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 impl App for Desk {
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        if let Some(script) = &mut self.script {
+            script.after_build(cx);
+        }
     }
 
     fn build(&mut self, ui: &mut Ui) {
@@ -1986,6 +1990,14 @@ impl App for Desk {
     }
 
     fn command(&mut self, cx: &mut EventCx, command: Command) {
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        if matches!(command, Command::Timer(ev_ui::selection_measure::DRAIN_TIMER)) {
+            if let Some(mut script) = self.script.take() {
+                script.drain(self, cx);
+                self.script = Some(script);
+            }
+            return;
+        }
         match command {
             Command::Menu(id) => {
                 if let Some(action) = Action::from_menu(id)

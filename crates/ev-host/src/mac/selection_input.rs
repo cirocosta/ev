@@ -18,9 +18,10 @@ pub enum DragEvent {
     Up,
 }
 
-/// The stamp carried by the event and the times around its content-view call.
+/// The producer and event stamps and the times around the content-view call.
 #[derive(Clone, Copy, Debug)]
 pub struct PointerReceipt {
+    pub sent: Time,
     pub stamp: Time,
     pub entered: Time,
     pub returned: Time,
@@ -44,20 +45,17 @@ impl PointerInjector {
         kind: DragEvent,
         point: (f32, f32),
         complete: impl FnOnce(Option<PointerReceipt>) + Send + 'static,
-    ) -> Time {
+    ) {
         let seconds = CACurrentMediaTime();
         DispatchQueue::main().exec_async(move || complete(self.deliver(kind, point, seconds)));
-        media_time(seconds)
     }
 
     fn deliver(self, kind: DragEvent, point: (f32, f32), seconds: f64) -> Option<PointerReceipt> {
         let mtm = MainThreadMarker::new()?;
         let window = NSApplication::sharedApplication(mtm).windowWithWindowNumber(self.0)?;
         let view = window.contentView()?;
-        let location = view.convertPoint_toView(
-            NSPoint::new(f64::from(point.0), f64::from(point.1)),
-            None,
-        );
+        let location =
+            view.convertPoint_toView(NSPoint::new(f64::from(point.0), f64::from(point.1)), None);
         let ty = match kind {
             DragEvent::Down => NSEventType::LeftMouseDown,
             DragEvent::Move => NSEventType::LeftMouseDragged,
@@ -82,6 +80,7 @@ impl PointerInjector {
         }
         let returned = measurement_now();
         Some(PointerReceipt {
+            sent: media_time(seconds),
             stamp: media_time(event.timestamp()),
             entered,
             returned,
