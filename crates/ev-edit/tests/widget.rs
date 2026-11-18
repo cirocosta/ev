@@ -6,7 +6,7 @@
 use ev_edit::doc::Mode;
 use ev_edit::editor::EditorEvent;
 use ev_edit::testing::Rig;
-use ev_host::{Key, Modifiers};
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers};
 
 const CELL_WIDTH: f32 = 7.8;
 const FIRST_CELL_X: f32 = 12.0 + 3.0 * CELL_WIDTH + 12.0 + 10.0;
@@ -90,6 +90,71 @@ fn scrolling_builds_only_the_lines_that_come_into_view() {
     rig.editor_mut().scroll_to_line(4000);
     rig.nudge();
     assert_eq!(rig.editor().visible_lines().start, 4000);
+}
+
+#[test]
+fn vim_viewport_scroll_keeps_the_cursor_and_visual_anchor_when_possible() {
+    let mut rig = Rig::new("a.txt", &rust_file(100), 800.0, 300.0);
+    rig.press('5');
+    rig.press('j');
+    rig.press('l');
+    let cursor = rig.editor().document().cursor();
+    rig.key(Key::char('e'), Modifiers::CTRL);
+    assert_eq!(rig.editor().visible_lines().start, 1);
+    assert_eq!(rig.editor().document().cursor(), cursor);
+
+    rig.press('v');
+    rig.press('6');
+    rig.key(Key::char('e'), Modifiers::CTRL);
+    let doc = rig.editor().document();
+    assert_eq!(rig.editor().visible_lines().start, 7);
+    assert_eq!((doc.line(), doc.column()), (7, 1));
+    assert_eq!(doc.selection_ranges(), vec![cursor..doc.cursor() + 1]);
+    rig.key(Key::char('y'), Modifiers::CTRL);
+    assert_eq!(rig.editor().visible_lines().start, 6);
+    assert_eq!(rig.editor().document().line(), 7);
+}
+
+#[test]
+fn vim_viewport_scroll_keeps_a_wrapped_cursor_on_screen() {
+    let text = format!("top\n{}", "word ".repeat(1000));
+    let mut rig = Rig::new("a.txt", &text, 400.0, 300.0);
+    rig.press('G');
+    rig.press('$');
+    let end = rig.editor().document().cursor();
+    rig.key(Key::char('y'), Modifiers::CTRL);
+    assert_eq!(rig.editor().visible_lines().start, 0);
+    let doc = rig.editor().document();
+    assert_eq!(doc.line(), 1);
+    assert!(doc.cursor() < end);
+    // another Ctrl-Y at the top must not jump back to the wrapped line's end
+    let visible_cursor = doc.cursor();
+    rig.key(Key::char('y'), Modifiers::CTRL);
+    assert_eq!(rig.editor().document().cursor(), visible_cursor);
+}
+
+#[test]
+fn vim_viewport_scroll_follows_an_earlier_motion_in_the_same_frame() {
+    let text = rust_file(100);
+    let mut sequential = Rig::new("a.txt", &text, 800.0, 300.0);
+    sequential.press('G');
+    sequential.key(Key::char('y'), Modifiers::CTRL);
+    let mut batched = Rig::new("a.txt", &text, 800.0, 300.0);
+    for (key, modifiers) in [('G', Modifiers::SHIFT), ('y', Modifiers::CTRL)] {
+        batched.script.send(
+            batched.window,
+            Event::Key(KeyEvent::new(KeyState::Down, Key::char(key)).with_modifiers(modifiers)),
+        );
+    }
+    batched.settle();
+    assert_eq!(
+        batched.editor().visible_lines(),
+        sequential.editor().visible_lines()
+    );
+    assert_eq!(
+        batched.editor().document().cursor(),
+        sequential.editor().document().cursor()
+    );
 }
 
 #[test]

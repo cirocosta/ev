@@ -66,6 +66,31 @@ impl Document {
         self.clip = text.map(str::to_owned);
     }
 
+    /// A counted viewport command, applied by the editor once it has a view.
+    pub(crate) fn vim_scroll(&mut self, k: &KeyEvent) -> Option<isize> {
+        let m = k.modifiers;
+        if !m.ctrl()
+            || m.alt()
+            || m.meta()
+            || self.mode == Mode::Insert
+            || self.sel.is_some()
+            || self.find.prompt.is_some()
+        {
+            return None;
+        }
+        let step = match k.key.base_char()?.to_ascii_lowercase() {
+            'e' => 1,
+            'y' => -1,
+            _ => return None,
+        };
+        let (count, rest) = count_prefix(&self.pending);
+        if !rest.is_empty() {
+            return None;
+        }
+        self.pending.clear();
+        Some(step * isize::try_from(count.unwrap_or(1)).expect("bounded Vim count"))
+    }
+
     /// A key that may be a Vim command. Returns whether it was used.
     pub(crate) fn vim_input(&mut self, k: &KeyEvent, cx: &Cx) -> bool {
         if self.mode == Mode::Insert || self.sel.is_some() {
@@ -107,6 +132,7 @@ impl Document {
     /// `backspace`, or `ctrl-` and a letter.
     pub fn vim(&mut self, key: &str) {
         self.clamp();
+        let reveal = self.reveal;
         self.reveal = true;
         if self.prompt_input(key) {
             return;
@@ -133,6 +159,10 @@ impl Document {
             return;
         }
         self.dispatch(key);
+        if !self.pending.is_empty() && count_prefix(&self.pending).1.is_empty() {
+            // a count alone does not move a viewport scrolled away from the cursor
+            self.reveal = reveal;
+        }
         self.clamp_normal();
     }
 

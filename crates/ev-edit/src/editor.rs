@@ -975,7 +975,41 @@ impl Editor {
         self.epoch = self.clock;
         self.doc.wrap = self.view.wrap;
         self.doc.page_rows = self.page_rows();
+        if let Some(lines) = self.doc.vim_scroll(k) {
+            self.scroll_vim(lines);
+            return true;
+        }
         self.doc.key(k, cx)
+    }
+
+    fn scroll_vim(&mut self, lines: isize) {
+        if !self.view.ready() {
+            return;
+        }
+        self.sync();
+        let rect = self.view.rect;
+        let metrics = Metrics {
+            cw: self.view.cw,
+            lh: self.view.lh,
+        };
+        // input in this frame may have moved the cursor before the scroll key
+        if std::mem::take(&mut self.doc.reveal) {
+            self.view.reveal(&self.doc.buf, self.doc.cursor());
+            self.view
+                .layout(&self.doc.buf, rect, self.style.wrap, metrics);
+        }
+        let top = self.view.top_line.saturating_add_signed(lines);
+        self.view.scroll_to_line(top);
+        self.view
+            .layout(&self.doc.buf, rect, self.style.wrap, metrics);
+        let cursor = self.doc.cursor();
+        let next = self.view.cursor_in_view(&self.doc.buf, cursor);
+        if cursor != next {
+            self.doc.cursor = next;
+            self.doc.goal = None;
+            self.doc.goal_row = None;
+            self.doc.clamp_normal();
+        }
     }
 
     fn page_rows(&self) -> usize {
