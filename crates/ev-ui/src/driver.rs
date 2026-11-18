@@ -922,6 +922,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let Some(window) = self.window else {
             return;
         };
+        #[cfg(feature = "native-measure")]
+        crate::selection_measure::frame_start(window);
         let now = time.now;
         let mut phases = PhaseTimes {
             input: std::mem::take(&mut self.input_nanos),
@@ -1083,7 +1085,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
         phases.paint = nanos(t);
 
         let t = Instant::now();
-        let oldest = self.present(host, window, time);
+        let oldest = self.present(
+            host,
+            window,
+            time,
+            #[cfg(feature = "native-measure")]
+            phases,
+        );
         phases.render = nanos(t);
         self.stats.frames += 1;
         self.stats.phases = phases;
@@ -1107,7 +1115,18 @@ impl<A: App, P: Presenter> Driver<A, P> {
 
     /// Hands the frame to the presenter and does the latency accounting;
     /// returns the oldest input the frame processed.
-    fn present(&mut self, host: &mut dyn Host, window: WindowId, time: &FrameTime) -> Option<Time> {
+    fn present(
+        &mut self,
+        host: &mut dyn Host,
+        window: WindowId,
+        time: &FrameTime,
+        #[cfg(feature = "native-measure")] phases: PhaseTimes,
+    ) -> Option<Time> {
+        #[cfg(feature = "native-measure")]
+        let measure_begin = crate::selection_measure::observing(window, None).then(|| {
+            crate::selection_measure::poll(window, &self.presenter);
+            host.now()
+        });
         let palette = &self.core.theme.palette;
         let previous = self.presenter.serial();
         self.stats.render = match host.window(window) {
@@ -1115,6 +1134,22 @@ impl<A: App, P: Presenter> Driver<A, P> {
             None => RenderStats::default(),
         };
         let serial = self.presenter.serial();
+        #[cfg(feature = "native-measure")]
+        if let Some(begin) = measure_begin {
+            crate::selection_measure::draw(
+                window,
+                crate::selection_measure::Draw {
+                    time: *time,
+                    phases,
+                    begin,
+                    end: host.now(),
+                    serial: (serial != previous && serial != 0).then_some(serial),
+                    skipped: self.stats.render.skipped,
+                    highlight: None,
+                    presented: None,
+                },
+            );
+        }
         let oldest = self.oldest_input.take();
         let (presenter, latency) = (&self.presenter, &mut self.core.latency);
         if serial != previous {
@@ -1265,6 +1300,10 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
         if self.window != Some(window) {
             return;
         }
+        #[cfg(feature = "native-measure")]
+        if let Event::Pointer(pointer) = &event {
+            crate::selection_measure::received(window, *pointer, || host.now());
+        }
         // an adopted window never passed through `start`
         self.ensure_started(host);
         if matches!(
@@ -1339,6 +1378,16 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
 
     fn command(&mut self, host: &mut dyn Host, command: Command) {
         self.ensure_started(host);
+        #[cfg(feature = "native-measure")]
+        if command == Command::Timer(crate::selection_measure::DRAIN_TIMER)
+            && let Some(window) = self.window
+        {
+            crate::selection_measure::poll(window, &self.presenter);
+            self.with_cx(host, (window, "selection measure"), false, |app, cx| {
+                app.command(cx, command);
+            });
+            return;
+        }
         if command == Command::Timer(FRAME_TIMER) {
             let at = self.timer.take().map(|(_, from)| from);
             self.want(host, Cause { kind: "timer", at });

@@ -238,13 +238,22 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         let mut click_at = None;
         let click_order = ui.last_click_order(self.full);
         let mut selection_copy = None;
+        #[cfg(feature = "native-measure")]
+        let measure = crate::selection_measure::observing(ui.window(), Some(self.full))
+            .then_some(ui.window());
         for e in ui.events() {
             if let Some(selection) = &mut self.selection {
                 match &e.event {
                     Event::Pointer(p) => {
-                        if selection.pointer(&mut self.surface, e, p, self.full)
-                            && click_order == Some(e.order)
-                        {
+                        let suppress = selection.pointer(
+                            &mut self.surface,
+                            e,
+                            p,
+                            self.full,
+                            #[cfg(feature = "native-measure")]
+                            measure,
+                        );
+                        if suppress && click_order == Some(e.order) {
                             continue;
                         }
                     }
@@ -444,7 +453,29 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             {
                 cx.request_frame();
             }
-            selection.paint(&self.surface, cx.frame());
+            #[cfg(feature = "native-measure")]
+            let measure = crate::selection_measure::observing(cx.window(), Some(self.full));
+            #[cfg(feature = "native-measure")]
+            let mut visible = false;
+            selection.paint(
+                &self.surface,
+                cx.frame(),
+                #[cfg(feature = "native-measure")]
+                measure.then_some(&mut visible),
+            );
+            #[cfg(feature = "native-measure")]
+            if measure {
+                match selection.extent() {
+                    Some(extent) if visible => {
+                        crate::selection_measure::painted(cx.window(), extent)
+                    }
+                    None => crate::selection_measure::cleared(cx.window()),
+                    Some(_) if !selection.can_extend(&self.surface) => {
+                        crate::selection_measure::cleared(cx.window());
+                    }
+                    Some(_) => {}
+                }
+            }
         }
         if let Some(trace) = cx.trace() {
             trace.surfaces.push(crate::trace::report(

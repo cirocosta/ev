@@ -146,6 +146,13 @@ impl<L: RowList> TextSelection<L> {
         self.anchor.zip(self.focus).is_some_and(|(a, b)| a != b)
     }
 
+    #[cfg(feature = "native-measure")]
+    pub(crate) fn extent(&self) -> Option<crate::selection_measure::Extent> {
+        let key = |point: TextPoint| (point.row, point.rev, point.byte);
+        let (a, b) = (key(self.anchor?), key(self.focus?));
+        (a != b).then_some([a.min(b), a.max(b)])
+    }
+
     pub(crate) fn clear<P: Prepare<Row = L::Row>>(&mut self, surface: &mut Surface<L, P>) {
         self.focus = None;
         self.baseline = None;
@@ -177,7 +184,13 @@ impl<L: RowList> TextSelection<L> {
         event: &UiEvent,
         pointer: &Pointer,
         owner: crate::id::Id,
+        #[cfg(feature = "native-measure")] measure: Option<ev_host::WindowId>,
     ) -> bool {
+        #[cfg(feature = "native-measure")]
+        let measure =
+            measure.filter(|_| event.target == Some(owner) || event.press_owner() == Some(owner));
+        #[cfg(feature = "native-measure")]
+        let before_extent = measure.and_then(|_| self.extent());
         if self.press_epoch != event.press_epoch() || event.press_owner() != Some(owner) {
             self.stop_drag();
             self.suppress_click = false;
@@ -206,6 +219,10 @@ impl<L: RowList> TextSelection<L> {
             if let Some((_, selected)) = &self.baseline {
                 self.note_presented(surface, selected.clone());
             }
+        }
+        #[cfg(feature = "native-measure")]
+        if let Some(window) = measure {
+            crate::selection_measure::applied(window, *pointer, before_extent, self.extent());
         }
         if pointer.kind == PointerKind::Up && primary {
             self.stop_drag();
@@ -438,6 +455,7 @@ impl<L: RowList> TextSelection<L> {
         &mut self,
         surface: &Surface<L, P>,
         frame: &mut Frame,
+        #[cfg(feature = "native-measure")] mut visible: Option<&mut bool>,
     ) {
         if !self.can_extend(surface) {
             return;
@@ -490,6 +508,14 @@ impl<L: RowList> TextSelection<L> {
                         rect.w,
                         rect.h,
                     );
+                    #[cfg(feature = "native-measure")]
+                    if let Some(visible) = visible.as_deref_mut()
+                        && !*visible
+                    {
+                        let window_rect =
+                            Rect::new(row.rect.x + rect.x, row.rect.y + rect.y, rect.w, rect.h);
+                        *visible = !clip.intersect(window_rect).is_empty();
+                    }
                     frame.mid(Instance::quad(rect, self.paint), slot);
                 }
             }

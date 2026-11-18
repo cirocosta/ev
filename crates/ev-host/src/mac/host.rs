@@ -165,3 +165,9 @@ impl Host for MacHost {
 pub(super) fn now() -> Time {
     media_time(CACurrentMediaTime())
 }
+
+/// The same monotonic clock used by native input and presentation.
+#[cfg(feature = "native-measure")]
+pub fn measurement_now() -> Time {
+    now()
+}
