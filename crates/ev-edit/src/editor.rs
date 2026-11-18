@@ -818,9 +818,8 @@ impl Editor {
     }
 
     fn input(&mut self, ui: &Ui, focused: bool) {
-        let clip = ui.clipboard_get().map(str::to_owned);
         let cx = Cx {
-            clipboard: clip.as_deref(),
+            clipboard: ui.clipboard_get(),
             now: self.clock,
         };
         for e in ui.events() {
