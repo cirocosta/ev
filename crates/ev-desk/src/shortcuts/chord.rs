@@ -19,8 +19,8 @@
 //! A chord names a key by character. A real key press carries more than
 //! that, so [`KeyEvent`] adds the physical key too: on a Cyrillic layout
 //! Cmd-K types `к`, and only the physical position says that the person
-//! pressed the key that is `k` on a US keyboard. [`KeyEvent::candidates`]
-//! lists the chords an event may mean, most specific first.
+//! pressed the key that is `k` on a US keyboard. Lookup considers the
+//! chords an event may mean, most specific first.
 
 use std::fmt;
 
@@ -398,38 +398,34 @@ pub struct KeyEvent {
 }
 
 impl KeyEvent {
-    /// The chords this press may mean, most specific first, without
-    /// repeats: the typed character, then the physical key's US character
-    /// (so bindings work on non-Latin layouts), each also without shift
-    /// when shift only produced the character (`cmd-}` for Cmd-Shift-`]`).
-    pub fn candidates(&self) -> Vec<Chord> {
-        let mut out: Vec<Chord> = Vec::with_capacity(5);
-        let mut add = |chord: Chord| {
-            if !out.contains(&chord) {
-                out.push(chord);
-            }
-        };
-        if let Some(named) = self.named {
-            add(Chord {
-                modifiers: self.modifiers,
-                key: Key::Named(named),
-            });
-        }
+    /// The named key, typed character, and US physical fallback in priority
+    /// order. A shifted symbol also matches without Shift (`cmd-}` for
+    /// Cmd-Shift-`]`). Flatten to skip unfilled slots.
+    pub(crate) fn candidates(&self) -> [Option<Chord>; 4] {
+        let named = self.named.map(|key| Chord {
+            modifiers: self.modifiers,
+            key: Key::Named(key),
+        });
         let typed = self.character.map(lower);
-        let physical = self.physical.map(Physical::us_char);
-        for c in typed.into_iter().chain(physical) {
-            add(Chord::char(self.modifiers, c));
-        }
-        if self.modifiers.shift {
-            let bare = Modifiers {
-                shift: false,
-                ..self.modifiers
-            };
-            for c in typed.into_iter().filter(|c| !c.is_alphabetic()) {
-                add(Chord::char(bare, c));
-            }
-        }
-        out
+        let physical = self
+            .physical
+            .map(Physical::us_char)
+            .filter(|&c| Some(c) != typed);
+        let unshifted = typed.filter(|c| self.modifiers.shift && !c.is_alphabetic());
+        [
+            named,
+            typed.map(|c| Chord::char(self.modifiers, c)),
+            physical.map(|c| Chord::char(self.modifiers, c)),
+            unshifted.map(|c| {
+                Chord::char(
+                    Modifiers {
+                        shift: false,
+                        ..self.modifiers
+                    },
+                    c,
+                )
+            }),
+        ]
     }
 }
 

@@ -229,7 +229,15 @@ impl Keymap {
 
     /// The command a key press runs, given the focus.
     pub fn lookup(&self, event: &KeyEvent, focus: Focus) -> Option<&'static Entry> {
-        event.candidates().iter().find_map(|chord| {
+        self.lookup_candidates(&event.candidates(), focus)
+    }
+
+    pub(crate) fn lookup_candidates(
+        &self,
+        candidates: &[Option<Chord>],
+        focus: Focus,
+    ) -> Option<&'static Entry> {
+        candidates.iter().flatten().find_map(|chord| {
             let entry = self.holder(chord)?;
             let applies = match entry.scope {
                 Scope::Application => true,

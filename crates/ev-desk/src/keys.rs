@@ -303,17 +303,16 @@ impl Keys {
         if key.state != KeyState::Down {
             return None;
         }
-        let event = chord_event(key);
-        if let Some(entry) = self.keymap.lookup(&event, focus) {
+        let candidates = chord_event(key).candidates();
+        if let Some(entry) = self.keymap.lookup_candidates(&candidates, focus) {
             return COMMANDS
                 .iter()
                 .find(|(id, _)| *id == entry.id)
                 .map(|(_, action)| *action);
         }
-        let candidates = event.candidates();
         self.fixed
             .iter()
-            .find(|(chord, _)| candidates.contains(chord))
+            .find(|(chord, _)| candidates.contains(&Some(*chord)))
             .map(|(_, action)| *action)
     }
 
@@ -646,6 +645,12 @@ mod tests {
         assert_eq!(
             keys.action(&previous, Focus::default()),
             Some(Action::PreviousTab)
+        );
+        // when both bindings match, their fixed order breaks the tie.
+        let crossed = press(Key::char('['), shifted, code::RIGHT_BRACKET);
+        assert_eq!(
+            keys.action(&crossed, Focus::default()),
+            Some(Action::NextTab)
         );
     }
 
