@@ -168,6 +168,34 @@ pub struct TextFieldStyle {
 }
 
 impl TextFieldStyle {
+    fn key_rules(&self) -> keys::Rules {
+        keys::Rules {
+            submit: self.submit,
+            single_line: self.single_line,
+            wants_tabs: self.wants_tabs,
+        }
+    }
+
+    /// Whether the field can change its text in response to this key.
+    pub fn key_may_edit(&self, key: &KeyEvent) -> bool {
+        key.state == KeyState::Down
+            && match keys::resolve(key, self.key_rules()) {
+                Some(
+                    keys::Cmd::DeleteBack(_)
+                    | keys::Cmd::DeleteForward(_)
+                    | keys::Cmd::Kill
+                    | keys::Cmd::Cut
+                    | keys::Cmd::Paste
+                    | keys::Cmd::Undo
+                    | keys::Cmd::Redo
+                    | keys::Cmd::Newline
+                    | keys::Cmd::Tab,
+                ) => true,
+                Some(_) => false,
+                None => keys::bare_text(key).is_some(),
+            }
+    }
+
     /// A field that looks like the theme's: body text, a dim placeholder,
     /// the accent for the selection, a border, one to eight lines.
     pub fn from_theme(theme: &Theme) -> Self {
@@ -572,11 +600,7 @@ impl Ui<'_> {
         let page = rect.map_or(lh, |r| r.h);
         let mut out = Out::default();
         let events = std::mem::take(&mut self.core.events);
-        let rules = keys::Rules {
-            submit: style.submit,
-            single_line: single,
-            wants_tabs: style.wants_tabs,
-        };
+        let rules = style.key_rules();
         for e in &events {
             let mine = e.target == Some(full);
             let keyboard = mine && (focused || e.forwarded);
@@ -604,11 +628,7 @@ impl Ui<'_> {
                         if let Some(text) = out.copy.take() {
                             self.clipboard_set(&text);
                         }
-                    } else if fresh
-                        && !k.modifiers.ctrl()
-                        && !k.modifiers.meta()
-                        && let Some(text) = &k.text
-                    {
+                    } else if fresh && let Some(text) = keys::bare_text(k) {
                         // A field can gain focus before it has published
                         // its input method geometry.
                         state.commit(&edit::clean(text, single), &cx);

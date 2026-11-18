@@ -1605,6 +1605,13 @@ pub fn show(
             // what the frame began with decides what the field's own keys
             // may do: Enter and Esc went to the chips, not to a send
             let slash_on = composer.slash.items.is_some();
+            let mut style = field_style;
+            style.wants_tabs = slash_on;
+            style.submit = if slash_on {
+                Submit::Never
+            } else {
+                Submit::Enter
+            };
             let pressed = ui.events().any(|e| {
                 e.target == Some(field_id)
                     && matches!(&e.event, Event::Key(k) if k.key == ev_host::Key::Escape)
@@ -1615,7 +1622,7 @@ pub fn show(
             let mut keyboard_pick = None;
             if slash_on {
                 let clear = clear_hint(view.keys);
-                let taken = slash_keys(ui, field_id, view.keys);
+                let taken = slash_keys(ui, field_id, view.keys, &style);
                 if taken.clear {
                     composer.clear_box();
                     composer.eaten = true;
@@ -1642,14 +1649,6 @@ pub fn show(
                 composer.focus = false;
                 ui.focus(Id::new("field"));
             }
-            // slash choices own Enter before it can submit the field.
-            let mut style = field_style;
-            style.wants_tabs = slash_on;
-            style.submit = if slash_on {
-                Submit::Never
-            } else {
-                Submit::Enter
-            };
             let field = ui.text_field(Id::new("field"), &mut composer.field, placeholder, &style);
             // images alone are a message too
             let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
@@ -1717,7 +1716,7 @@ struct SlashKeys {
 /// The keys of the box while it holds a command: Up and Down move the
 /// highlight, Enter, Cmd-Enter and Tab take it, Esc clears the box. They
 /// are consumed, so the field neither sends nor moves focus.
-fn slash_keys(ui: &Ui, field: Id, keys: &Keys) -> SlashKeys {
+fn slash_keys(ui: &Ui, field: Id, keys: &Keys, style: &TextFieldStyle) -> SlashKeys {
     let mut taken = SlashKeys::default();
     let mut field_input = false;
     for e in ui.events() {
@@ -1742,8 +1741,7 @@ fn slash_keys(ui: &Ui, field: Id, keys: &Keys) -> SlashKeys {
             (_, Some(ComposerAction::Send | ComposerAction::Queue)) => pick = true,
             (_, Some(ComposerAction::Interrupt)) => taken.clear = true,
             _ => {
-                // draft edits such as native paste can arrive as keys
-                field_input = true;
+                field_input |= style.key_may_edit(key);
                 continue;
             }
         }
