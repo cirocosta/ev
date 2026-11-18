@@ -111,6 +111,15 @@ impl Chunk {
             .map(|h| h.id)
     }
 
+    /// The row-local rectangle of the last region with this id.
+    pub fn hit_rect(&self, id: u64) -> Option<Rect> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|hit| hit.id == id)
+            .map(|hit| hit.rect)
+    }
+
     pub fn texts(&self) -> &[PlacedText] {
         &self.texts
     }

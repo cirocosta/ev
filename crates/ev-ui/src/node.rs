@@ -52,6 +52,8 @@ pub(crate) mod flag {
     pub const FLOW: u16 = 1 << 10;
     /// Keeps keyboard focus and starts a drag on the first nonzero motion.
     pub const DRAG_HANDLE: u16 = 1 << 11;
+    /// A floating control whose background passes wheel events through.
+    pub const PASS_WHEEL: u16 = 1 << 12;
 }
 
 /// What layout walks: a subtree's end, its flags and its style.
@@ -463,11 +465,11 @@ impl Table {
         Some(&mut self.scrolls[k])
     }
 
-    /// The topmost node under `p` among those with `bits`, in the order
+    /// The topmost matching node under `p`, in the order
     /// the frame paints: floating units over the tree's, later units over
     /// earlier ones, later nodes over earlier ones within a unit. A node
     /// only counts where it is visible.
-    fn topmost(&self, p: Point, bits: u16) -> Option<usize> {
+    fn topmost(&self, p: Point, takes_input: impl Fn(u16) -> bool) -> Option<usize> {
         // below a modal float nothing takes input
         let floor = self
             .modal_root()
@@ -481,7 +483,7 @@ impl Table {
                 let u = u32::try_from(u).unwrap_or(NONE);
                 for i in (root..self.end(root)).rev() {
                     if self.decl[i].unit == u
-                        && self.has(i, bits)
+                        && takes_input(self.hot[i].flags)
                         && self.clip[i].contains(p)
                         && self.rect(i).contains(p)
                     {
@@ -495,14 +497,17 @@ impl Table {
 
     /// The topmost node under `p` that takes pointer input or blocks it.
     pub fn hit(&self, p: Point) -> Option<usize> {
-        self.topmost(p, flag::HIT | flag::FLOAT)
+        self.topmost(p, |bits| bits & (flag::HIT | flag::FLOAT) != 0)
     }
 
     /// The first node under `p` that consumes the wheel, searching from
     /// the top: a scroll container, a reserved surface that wants the
     /// wheel, or a floating layer's root, which blocks what lies below.
     pub fn wheel_target(&self, p: Point) -> Option<usize> {
-        self.topmost(p, flag::SCROLL | flag::WHEEL | flag::FLOAT)
+        self.topmost(p, |bits| {
+            bits & (flag::SCROLL | flag::WHEEL) != 0
+                || (bits & flag::FLOAT != 0 && bits & flag::PASS_WHEEL == 0)
+        })
     }
 
     /// The root of the topmost modal float, if the frame has one.

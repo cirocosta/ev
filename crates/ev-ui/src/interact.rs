@@ -618,6 +618,13 @@ impl Interaction {
             || self.edges.iter().any(|&(id, _)| inside(Some(id)))
     }
 
+    /// The order of the node's last activation within the frame.
+    pub(crate) fn last_click_order(&self, id: Id) -> Option<usize> {
+        self.edges
+            .iter()
+            .rposition(|&(target, edge)| target == id && edge == Edge::Click)
+    }
+
     /// The response for a node, from the state the events produced.
     pub fn response(&self, id: Id, rect: Option<Rect>) -> Response {
         let count = |e: Edge| {
