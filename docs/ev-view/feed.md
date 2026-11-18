@@ -302,8 +302,10 @@ to 4 KiB.
   button copies the full block as plain text, including offscreen lines.
   It keeps indentation and blank lines and uses LF line endings.
 - Drag across rendered prose, code, or tool output and press Cmd-C to copy
-  the selected text. Drag selection and **Copy code** also work in
-  Markdown file previews.
+  the selected text. Double-click selects a word. Triple-click selects
+  the displayed paragraph or logical code line, without its terminating
+  newline. Drag after either click to extend by the same unit. These
+  gestures and **Copy code** also work in Markdown file previews.
 - Use **Copy transcript** and **Copy original result** on shell output,
   and **Copy original arguments** and **Copy original result** on calls
   to external tools.

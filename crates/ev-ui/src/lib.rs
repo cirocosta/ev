@@ -61,6 +61,7 @@ mod present;
 mod state;
 mod style;
 pub mod surface;
+mod text_boundaries;
 mod text_cache;
 mod text_field;
 mod theme;
