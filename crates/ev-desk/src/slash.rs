@@ -185,14 +185,14 @@ impl Stand {
 }
 
 /// A model's identity, without encoding either part in a display string.
-pub struct ModelChoice {
-    pub provider: String,
-    pub model: String,
+pub struct ModelChoice<'a> {
+    pub provider: &'a str,
+    pub model: &'a str,
 }
 
 /// Filters every provider's models while retaining the selected provider.
 pub fn suggest_models(
-    options: &[ModelChoice],
+    options: &[ModelChoice<'_>],
     typed: &str,
     current: (&str, &str),
 ) -> Vec<Suggestion> {
@@ -202,18 +202,21 @@ pub fn suggest_models(
         .collect();
     ranked(labeled.iter(), typed.trim(), |(label, _)| label)
         .into_iter()
-        .map(|(label, choice)| Suggestion {
-            label: label.clone(),
-            detail: if (choice.provider.as_str(), choice.model.as_str()) == current {
-                "In use now".into()
-            } else {
-                format!("Use {label} from the next message")
-            },
-            pick: Pick::Model {
-                provider: choice.provider.clone(),
-                model: choice.model.clone(),
-            },
-            current: (choice.provider.as_str(), choice.model.as_str()) == current,
+        .map(|(label, choice)| {
+            let in_use = (choice.provider, choice.model) == current;
+            Suggestion {
+                label: label.clone(),
+                detail: if in_use {
+                    "In use now".into()
+                } else {
+                    format!("Use {label} from the next message")
+                },
+                pick: Pick::Model {
+                    provider: choice.provider.to_owned(),
+                    model: choice.model.to_owned(),
+                },
+                current: in_use,
+            }
         })
         .collect()
 }
@@ -472,8 +475,8 @@ mod tests {
     #[test]
     fn provider_and_model_identifiers_are_not_decoded_from_labels() {
         let options = [ModelChoice {
-            provider: "route/a:b".into(),
-            model: "vendor/c:d".into(),
+            provider: "route/a:b",
+            model: "vendor/c:d",
         }];
         let items = suggest_models(&options, "vendor", ("route/a:b", "vendor/c:d"));
         assert_eq!(items.len(), 1);
