@@ -154,17 +154,14 @@ impl DirectorySnap {
 #[derive(Default)]
 pub(super) struct KeyIndex {
     pub(super) tree: Tree<Arc<Summary>>,
-    /// A batch changed many sessions: the tree is built again from the
-    /// map instead of edited a session at a time.
+    /// The tree needs a rebuild from the map instead of individual edits.
     pub(super) stale: bool,
-    /// A relist is putting most of the sessions.
-    pub(super) bulk: bool,
 }
 
 impl Directory {
     /// Puts `summary` in the index, in place of the session's old one.
     pub(super) fn index_put(&mut self, summary: &Arc<Summary>) {
-        if self.stale_order || self.index.bulk || self.index.stale {
+        if self.stale_order || self.index.stale {
             self.index.stale = true;
             return;
         }
@@ -183,7 +180,7 @@ impl Directory {
 
     /// Takes the session `key` out of the index.
     pub(super) fn index_remove(&mut self, key: &SessionKey) {
-        if self.stale_order || self.index.bulk || self.index.stale {
+        if self.stale_order || self.index.stale {
             self.index.stale = true;
             return;
         }
