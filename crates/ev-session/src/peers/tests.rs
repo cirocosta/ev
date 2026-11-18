@@ -1024,6 +1024,8 @@ struct Machines(
     AtomicBool,
     /// How many interrupts were tried.
     std::sync::atomic::AtomicUsize,
+    /// A gate between creating a delegated child and submitting its task.
+    Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 );
 impl Machines {
     /// The delegated task of the child `handle` names, folded from its
@@ -1107,6 +1109,10 @@ impl crate::RemoteChildren for Machines {
             },
             Some(parent),
         )?;
+        let gate = lock(&self.6).take();
+        if let Some(gate) = gate {
+            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
         let lose_reply = self.1.swap(false, Ordering::AcqRel);
         session.submit("parent", input)?;
         if lose_reply {
@@ -1162,8 +1168,13 @@ impl crate::RemoteChildren for Machines {
         // as the transport does: only the task's turn, named, so that a turn
         // that ended meanwhile refuses it.
         let task = self.task(handle)?;
-        let Some(turn) = task.turn.filter(|_| task.outcome.is_none()) else {
+        if task.outcome.is_some() {
             return Ok(());
+        }
+        let Some(turn) = task.turn else {
+            return Err(SessionError::unavailable(
+                "the remote task has no confirmed turn yet",
+            ));
         };
         let session = self.manager(&handle.machine)?.get(&handle.session)?;
         match session.interrupt("parent", &turn) {
@@ -2323,6 +2334,21 @@ fn stopping_while_resolving_prevents_admission_and_survives_restart() {
         let launched = delegate(&parent, "pending", json!({"task":"wait","machine":"far"}));
         assert!(!launched.failed, "{}", launched.text);
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        fixture.manager.shutdown().unwrap();
+        drop(parent);
+        release.send(()).unwrap();
+        let reopen = || {
+            let mut restarted = config(&fixture.root, fixture.router.clone());
+            attach(&mut restarted);
+            Manager::open(restarted).unwrap()
+        };
+        let resumed = reopen();
+        let parent = resumed.get(&id).unwrap();
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            lock(&parent.inner).state.view.delegations[0].remote_launch,
+            Some(ev_protocol::RemoteLaunch::Pending)
+        );
         let admission = parent.reserve_subagent_intent(
             PeerAddress {
                 session: child.clone(),
@@ -2347,11 +2373,9 @@ fn stopping_while_resolving_prevents_admission_and_survives_restart() {
         assert!(delegation_terminal(&parent, &child));
         release.send(()).unwrap();
 
-        fixture.manager.shutdown().unwrap();
+        resumed.shutdown().unwrap();
         drop(parent);
-        let mut restarted = config(&fixture.root, fixture.router.clone());
-        attach(&mut restarted);
-        let reopened = Manager::open(restarted).unwrap();
+        let reopened = reopen();
         let parent = reopened.get(&id).unwrap();
         assert!(delegation_terminal(&parent, &child));
         assert!(

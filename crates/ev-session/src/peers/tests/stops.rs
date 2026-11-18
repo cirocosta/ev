@@ -488,10 +488,15 @@ struct TwoServers {
 }
 impl TwoServers {
     fn new() -> Self {
+        let fixture = Self::launch(Arc::new(Machines::default()));
+        wait(|| fixture.worker().requests().len() == 1);
+        idle_after_turns(&fixture.parent, 1);
+        fixture
+    }
+    fn launch(machines: Arc<Machines>) -> Self {
         let directory = std::env::temp_dir().join(format!("ev-remote-stop-{}", new_id()));
         fs::create_dir(&directory).unwrap();
         let router = Arc::new(Router::default());
-        let machines = Arc::new(Machines::default());
         let open = |name: &'static str| {
             fs::create_dir(directory.join(name)).unwrap();
             open_server(&directory, &router, &machines, name)
@@ -516,9 +521,9 @@ impl TwoServers {
         hold(&script("worker"));
         script("stopper").reply(spawn(&directory, &[("worker", "far")]));
         parent.submit("client", input("delegate")).unwrap();
-        wait(|| script("worker").requests().len() == 1);
-        idle_after_turns(&parent, 1);
-        let child = far.get(&child_of(&parent, "worker")).unwrap();
+        let id = child_of(&parent, "worker");
+        wait(|| far.path(&id).exists());
+        let child = far.get(&id).unwrap();
         Self {
             directory,
             router,
@@ -570,6 +575,68 @@ impl TwoServers {
         self.near.shutdown().unwrap();
         fs::remove_dir_all(self.directory).unwrap();
     }
+}
+
+#[test]
+fn stop_after_admission_requires_evidence_even_when_the_child_exists() {
+    for immediate in [false, true] {
+        let machines = Arc::new(Machines::default());
+        let (release, waiting) = std::sync::mpsc::channel();
+        *lock(&machines.6) = Some(waiting);
+        let fixture = TwoServers::launch(machines);
+        assert!(kinds(&fixture.child, "input").is_empty());
+        let child = id_of(&fixture.child);
+        let error = fixture
+            .parent
+            .stop_child(&child, immediate, &AtomicBool::new(false), &Instant::now)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(!delegation_terminal(&fixture.parent, &child));
+        assert_eq!(
+            fixture
+                .parent
+                .reconciled_subagent_budget(&AtomicBool::new(false))
+                .unwrap()
+                .active,
+            1
+        );
+        release.send(()).unwrap();
+        wait(|| fixture.worker().requests().len() == 1);
+        fixture.worker().release.store(true, Ordering::Release);
+        wait(|| delegation_terminal(&fixture.parent, &child));
+        fixture.close();
+    }
+}
+
+#[test]
+fn a_lost_launch_reply_can_resume_from_admitting_without_relaunching_the_task() {
+    let machines = Arc::new(Machines::default());
+    machines.1.store(true, Ordering::Release);
+    let fixture = TwoServers::launch(machines.clone());
+    wait(|| fixture.worker().requests().len() == 1);
+    let child = id_of(&fixture.child);
+    wait(|| lock(&fixture.parent.inner).state.view.delegations[0].status == "unreachable");
+    let input = kinds(&fixture.child, "input");
+    assert_eq!(input.len(), 1);
+    let fixture = fixture.restart_near(|_| {});
+    assert_eq!(
+        lock(&fixture.parent.inner).state.view.delegations[0].remote_launch,
+        Some(ev_protocol::RemoteLaunch::Admitting)
+    );
+    assert_eq!(
+        fixture
+            .parent
+            .reconciled_subagent_budget(&AtomicBool::new(false))
+            .unwrap()
+            .active,
+        1
+    );
+    wait(|| lock(&fixture.parent.inner).state.view.delegations[0].status == "running");
+    assert_eq!(kinds(&fixture.child, "input"), input);
+    assert_eq!(*lock(&machines.2), [child.clone()]);
+    fixture.worker().release.store(true, Ordering::Release);
+    wait(|| delegation_terminal(&fixture.parent, &child));
+    fixture.close();
 }
 
 #[test]
