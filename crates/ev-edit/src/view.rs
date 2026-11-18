@@ -371,7 +371,9 @@ impl View {
     /// A counted row can land infinitesimally short with fractional line heights.
     fn shift_page_anchor(&mut self, buf: &Buffer, line: usize, px: f32) -> (usize, f32) {
         let (line, px) = self.shift_anchor(buf, line, px);
-        if line + 1 < buf.line_count() && self.line_px(buf, line) - px < 0.001 {
+        let end = self.line_px(buf, line);
+        let tolerance = 0.001_f32.max(end * f32::EPSILON).min(self.lh / 2.0);
+        if line + 1 < buf.line_count() && end - px <= tolerance {
             (line + 1, 0.0)
         } else {
             (line, px)
@@ -683,6 +685,21 @@ impl LineMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_page_crosses_the_end_of_a_long_wrapped_line_at_fractional_scale() {
+        let m = Metrics { cw: 8.0, lh: 19.9 };
+        let rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let mut view = View::default();
+        view.layout(&Buffer::new(""), rect, true, m);
+        let width = view.wrap.unwrap();
+        let buf = Buffer::new(&format!("{}\nnext", "x".repeat(width * 826)));
+        view.layout(&buf, rect, true, m);
+        assert_eq!(
+            view.cursor_after_scroll(&buf, width * 823, m.lh * 3.0),
+            buf.line_start(1)
+        );
+    }
 
     #[test]
     fn a_reveal_under_a_floating_bar_shows_the_line_below_it() {
