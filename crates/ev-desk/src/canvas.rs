@@ -28,6 +28,8 @@ use crate::theme::{Styles, role, space};
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
 const MAX_MARKS: usize = 256;
+// 256 maximally tessellated ellipses stay below 24,000 segments.
+const MAX_ELLIPSE_STEPS: u16 = 92;
 const STROKE: f32 = 5.0;
 const INK: Rgba = Rgba::new(239, 68, 68, 255);
 const PAPER: Paint = Paint::Literal(Rgba::new(255, 255, 255, 255));
@@ -40,16 +42,18 @@ pub(crate) enum Tool {
     Arrow,
     Line,
     Rectangle,
+    Ellipse,
 }
 
 impl Tool {
-    const ALL: [Self; 3] = [Self::Arrow, Self::Line, Self::Rectangle];
+    const ALL: [Self; 4] = [Self::Arrow, Self::Line, Self::Rectangle, Self::Ellipse];
 
     pub(crate) fn from_key(key: char) -> Option<Self> {
         match key.to_ascii_lowercase() {
             'a' => Some(Self::Arrow),
             'l' => Some(Self::Line),
             'r' => Some(Self::Rectangle),
+            'e' => Some(Self::Ellipse),
             _ => None,
         }
     }
@@ -59,6 +63,7 @@ impl Tool {
             Self::Arrow => "Arrow",
             Self::Line => "Line",
             Self::Rectangle => "Rectangle",
+            Self::Ellipse => "Ellipse",
         }
     }
 
@@ -66,7 +71,7 @@ impl Tool {
         match self {
             Self::Arrow => "Drag to draw an arrow",
             Self::Line => "Drag to draw a line",
-            Self::Rectangle => "Drag between opposite corners",
+            Self::Rectangle | Self::Ellipse => "Drag between opposite corners",
         }
     }
 }
@@ -79,7 +84,7 @@ struct Mark {
 }
 
 impl Mark {
-    fn segments(self) -> impl Iterator<Item = (Point, Point)> {
+    fn straight_segments(self) -> impl Iterator<Item = (Point, Point)> {
         let dx = self.to.x - self.from.x;
         let dy = self.to.y - self.from.y;
         let mut edges = [(self.from, self.to); 4];
@@ -115,8 +120,58 @@ impl Mark {
                     1
                 }
             }
+            Tool::Ellipse => 0,
         };
         edges.into_iter().take(count)
+    }
+
+    fn ellipse_radii(self) -> Option<Size> {
+        if self.tool != Tool::Ellipse {
+            return None;
+        }
+        let w = (self.to.x - self.from.x).abs();
+        let h = (self.to.y - self.from.y).abs();
+        (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0)
+            .then_some(Size::new(w / 2.0, h / 2.0))
+    }
+
+    fn ellipse_segments(self, radii: Size) -> impl Iterator<Item = (Point, Point)> {
+        let center = Point::new(
+            self.from.x.midpoint(self.to.x),
+            self.from.y.midpoint(self.to.y),
+        );
+        // round to a multiple of four to keep the cardinal points.
+        // r * pi² / (2 * steps²) bounds the chord error in source pixels.
+        let quarters = (std::f32::consts::PI * (radii.w.max(radii.h) / 1.25).sqrt() / 4.0).ceil();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = quarters.clamp(4.0, f32::from(MAX_ELLIPSE_STEPS / 4)) as u16 * 4;
+        let (sin, cos) = (std::f32::consts::TAU / f32::from(steps)).sin_cos();
+        let first = Point::new(center.x + radii.w, center.y);
+        let mut previous = first;
+        let mut unit = Point::new(1.0, 0.0);
+        (1..=steps).map(move |step| {
+            let next = if step == steps {
+                first
+            } else {
+                unit = Point::new(unit.x * cos - unit.y * sin, unit.x * sin + unit.y * cos);
+                Point::new(center.x + radii.w * unit.x, center.y + radii.h * unit.y)
+            };
+            let edge = (previous, next);
+            previous = next;
+            edge
+        })
+    }
+
+    fn has_segments(self) -> bool {
+        self.ellipse_radii().is_some() || self.straight_segments().next().is_some()
+    }
+
+    fn segments(self) -> impl Iterator<Item = (Point, Point)> {
+        self.straight_segments().chain(
+            self.ellipse_radii()
+                .into_iter()
+                .flat_map(move |radii| self.ellipse_segments(radii)),
+        )
     }
 
     fn instances(self, scale: Size) -> impl Iterator<Item = Instance> {
@@ -444,7 +499,7 @@ impl Canvas {
                     return false;
                 };
                 mark.to = to;
-                if mark.segments().next().is_some() {
+                if mark.has_segments() {
                     self.redo.clear();
                     self.marks.push(mark);
                     self.changed();
