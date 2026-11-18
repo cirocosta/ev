@@ -397,7 +397,7 @@ fn post_text(shared: &WindowShared, event: TextEvent) {
 }
 
 /// `insertText:replacementRange:`: final text.
-pub(super) fn insert_text(shared: &WindowShared, text: &str, replacement: NSRange) {
+pub(super) fn insert_text(shared: &WindowShared, text: String, replacement: NSRange) {
     shared.touched.set(true);
     let was_composing = shared.marked.borrow_mut().take().is_some();
     if text.is_empty() {
@@ -409,14 +409,14 @@ pub(super) fn insert_text(shared: &WindowShared, text: &str, replacement: NSRang
     let event = if !was_composing && range_is_set(replacement) {
         // the accent menu replaces the character it already inserted.
         TextEvent::CommitReplacing {
-            text: text.to_owned(),
+            text,
             range: (
                 replacement.location,
                 replacement.location.saturating_add(replacement.length),
             ),
         }
     } else {
-        TextEvent::Commit(text.to_owned())
+        TextEvent::Commit(text)
     };
     post_text(shared, event);
 }
