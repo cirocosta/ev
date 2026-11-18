@@ -21,6 +21,7 @@ use ev_ui::{Driver, Id, Presenter, Role, Sizing, Style, Theme, Ui};
 struct Tracking {
     inner: NullRenderer,
     serial: u64,
+    skip_next: bool,
 }
 
 impl Presenter for Tracking {
@@ -31,6 +32,12 @@ impl Presenter for Tracking {
         _window: &mut dyn Window,
         _time: &FrameTime,
     ) -> RenderStats {
+        if std::mem::take(&mut self.skip_next) {
+            return RenderStats {
+                skipped: true,
+                ..RenderStats::default()
+            };
+        }
         self.serial += 1;
         self.inner.render(frame, palette)
     }
@@ -51,6 +58,7 @@ fn script() -> Script<Driver<TestApp, Tracking>> {
     let presenter = Tracking {
         inner: NullRenderer::new(arena.clone(), heap, atlas.clone()),
         serial: 0,
+        skip_next: false,
     };
     let shaper = Arc::new(FixedShaper);
     let theme = Theme::dark(&*shaper);
@@ -110,5 +118,20 @@ fn latency_is_presented_time_minus_the_oldest_input_of_each_frame() {
     );
 
     script.handler_mut().reset_latency();
+    assert_eq!(script.handler().latency().samples, 0);
+}
+
+#[test]
+fn a_skipped_frame_cannot_reuse_the_previous_presentation_time() {
+    let mut script = script();
+    let window = script.windows()[0];
+    while script.frame(window) {}
+    let serial = script.handler().presenter().serial();
+    script.handler_mut().presenter_mut().skip_next = true;
+
+    script.send(window, at(pointer_move(50.0, 20.0), 1_500_000_000));
+    assert!(script.frame(window));
+    assert!(script.handler().stats().render.skipped);
+    assert_eq!(script.handler().presenter().serial(), serial);
     assert_eq!(script.handler().latency().samples, 0);
 }
