@@ -20,6 +20,8 @@ use ev_draw::metal::{
     Device, MetalBlocks, MetalError, MetalRenderer, OffscreenTarget, Present, Target,
 };
 use ev_draw::render::RenderStats;
+#[cfg(feature = "native-measure")]
+use ev_draw::render::RenderTiming;
 use ev_draw::text::{CoreTextShaper, DEFAULT_CACHE_BYTES, ShapeCache, Shaper};
 use ev_host::mac::metal_layer;
 use ev_host::{
@@ -99,6 +101,53 @@ impl MetalPresenter {
         }
         true
     }
+
+    fn draw(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        window: &mut dyn Window,
+        time: &FrameTime,
+        #[cfg(feature = "native-measure")] timing: Option<&mut RenderTiming>,
+    ) -> RenderStats {
+        let present = if time.kind == FrameKind::Resize {
+            Present::InTransaction
+        } else {
+            Present::Now
+        };
+        let layer;
+        let (target, present) = if let Some(target) = &mut self.offscreen {
+            (Target::Offscreen(target), Present::Now)
+        } else {
+            let Some(window_layer) = metal_layer(window) else {
+                return RenderStats::default();
+            };
+            layer = window_layer;
+            let key = std::ptr::from_ref(&*layer).addr();
+            if self.layer != Some(key) {
+                self.renderer.configure_layer(&layer);
+                self.layer = Some(key);
+            }
+            (Target::Layer(&layer), present)
+        };
+        #[cfg(feature = "native-measure")]
+        let stats = if let Some(timing) = timing {
+            let (stats, report) = self
+                .renderer
+                .render_measured(frame, palette, target, present);
+            *timing = report;
+            stats
+        } else {
+            self.renderer.render_to(frame, palette, target, present)
+        };
+        #[cfg(not(feature = "native-measure"))]
+        let stats = self.renderer.render_to(frame, palette, target, present);
+        if let Some(error) = self.renderer.take_error() {
+            // nothing above the presenter can act on it, and a frame is lost
+            eprintln!("ev-ui: Metal skipped a frame: {error}");
+        }
+        stats
+    }
 }
 
 impl Presenter for MetalPresenter {
@@ -109,31 +158,27 @@ impl Presenter for MetalPresenter {
         window: &mut dyn Window,
         time: &FrameTime,
     ) -> RenderStats {
-        let present = if time.kind == FrameKind::Resize {
-            Present::InTransaction
-        } else {
-            Present::Now
-        };
-        let stats = if let Some(target) = &mut self.offscreen {
-            self.renderer
-                .render_to(frame, palette, Target::Offscreen(target), Present::Now)
-        } else {
-            let Some(layer) = metal_layer(window) else {
-                return RenderStats::default();
-            };
-            let key = std::ptr::from_ref(&*layer).addr();
-            if self.layer != Some(key) {
-                self.renderer.configure_layer(&layer);
-                self.layer = Some(key);
-            }
-            self.renderer
-                .render_to(frame, palette, Target::Layer(&layer), present)
-        };
-        if let Some(error) = self.renderer.take_error() {
-            // nothing above the presenter can act on it, and a frame is lost
-            eprintln!("ev-ui: Metal skipped a frame: {error}");
-        }
-        stats
+        self.draw(
+            frame,
+            palette,
+            window,
+            time,
+            #[cfg(feature = "native-measure")]
+            None,
+        )
+    }
+
+    #[cfg(feature = "native-measure")]
+    fn present_measured(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        window: &mut dyn Window,
+        time: &FrameTime,
+    ) -> (RenderStats, Option<RenderTiming>) {
+        let mut timing = RenderTiming::default();
+        let stats = self.draw(frame, palette, window, time, Some(&mut timing));
+        (stats, timing.atlas.is_some().then_some(timing))
     }
 
     fn serial(&self) -> u64 {

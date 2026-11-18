@@ -473,7 +473,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             if measure {
                 match selection.extent() {
                     Some(extent) if visible => {
-                        crate::selection_measure::painted(cx.window(), extent)
+                        crate::selection_measure::painted(cx.window(), extent);
                     }
                     None => crate::selection_measure::cleared(cx.window()),
                     Some(_) if !selection.can_extend(&self.surface) => {

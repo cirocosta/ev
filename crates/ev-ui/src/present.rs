@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use ev_draw::color::Palette;
 use ev_draw::frame::Frame;
+#[cfg(feature = "native-measure")]
+use ev_draw::render::RenderTiming;
 use ev_draw::render::{NullRenderer, RenderStats, Renderer};
 use ev_host::{FrameTime, Time, Window};
 
@@ -38,6 +40,18 @@ pub trait Presenter {
         window: &mut dyn Window,
         time: &FrameTime,
     ) -> RenderStats;
+
+    /// Draws one frame and reports render stages when the backend can time them.
+    #[cfg(feature = "native-measure")]
+    fn present_measured(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        window: &mut dyn Window,
+        time: &FrameTime,
+    ) -> (RenderStats, Option<RenderTiming>) {
+        (self.present(frame, palette, window, time), None)
+    }
 
     /// The serial of the frame the last `present` submitted, counting
     /// from 1; zero when the presenter does not track frames.

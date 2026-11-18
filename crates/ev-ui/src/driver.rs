@@ -1129,7 +1129,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
         });
         let palette = &self.core.theme.palette;
         let previous = self.presenter.serial();
+        #[cfg(feature = "native-measure")]
+        let mut render_timing = None;
         self.stats.render = match host.window(window) {
+            #[cfg(feature = "native-measure")]
+            Some(w) if measure_begin.is_some() => {
+                let (stats, timing) =
+                    self.presenter
+                        .present_measured(&self.frame, palette, w, time);
+                render_timing = timing;
+                stats
+            }
             Some(w) => self.presenter.present(&self.frame, palette, w, time),
             None => RenderStats::default(),
         };
@@ -1145,6 +1155,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     end: host.now(),
                     serial: (serial != previous && serial != 0).then_some(serial),
                     skipped: self.stats.render.skipped,
+                    render_timing,
                     highlight: None,
                     presented: None,
                 },

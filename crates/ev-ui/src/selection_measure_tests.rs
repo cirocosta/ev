@@ -35,6 +35,7 @@ impl App for AppWithSelection {
 struct Tracking {
     serial: u64,
     calls: u64,
+    measured_calls: usize,
     skip: bool,
     available: Vec<(u64, Time)>,
 }
@@ -60,6 +61,24 @@ impl Presenter for Tracking {
 
     fn serial(&self) -> u64 {
         self.serial
+    }
+
+    fn present_measured(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        window: &mut dyn Window,
+        time: &FrameTime,
+    ) -> (RenderStats, Option<RenderTiming>) {
+        self.measured_calls += 1;
+        let stats = self.present(frame, palette, window, time);
+        (
+            stats,
+            Some(RenderTiming {
+                atlas_uploaded_bytes: self.measured_calls,
+                ..RenderTiming::default()
+            }),
+        )
     }
 
     fn presented_at(&self, serial: u64) -> Option<Time> {
@@ -113,17 +132,26 @@ fn drain_matches_late_reports_without_drawing() {
     assert_eq!(report.draws[0].serial, None);
     assert!(report.draws[0].skipped);
     assert_eq!(report.draws[0].presented, None);
+    assert_eq!(
+        report.draws[0].render_timing.unwrap().atlas_uploaded_bytes,
+        1
+    );
     assert_eq!(report.draws[0].highlight.unwrap().generation, 1);
     assert!(report.draws[2].highlight.is_none());
     let first = report.first_presentations();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].serial, Some(previous + 1));
     assert_eq!(first[0].presented, Some(early));
+    assert_eq!(first[0].render_timing.unwrap().atlas_uploaded_bytes, 2);
 
     let due = script.host_mut().now() + Duration::from_millis(10);
     script.host_mut().set_timer(due, DRAIN_TIMER);
     script.advance(Duration::from_millis(10));
     assert!(!script.window(window).unwrap().frame_requested());
+    script.host_mut().window(window).unwrap().request_frame();
+    assert!(script.frame(window));
+    assert_eq!(script.handler().presenter().calls, calls + 1);
+    assert_eq!(script.handler().presenter().measured_calls, 4);
 }
 
 #[derive(Clone)]
@@ -318,6 +346,7 @@ fn record_limits_preserve_coverage_counts() {
         end: stamp(0),
         serial: serial.map(|n| stamp(n).as_nanos()),
         skipped: false,
+        render_timing: None,
         highlight: None,
         presented: None,
     };
