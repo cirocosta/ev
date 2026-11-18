@@ -166,11 +166,22 @@ fn vim_viewport_scroll_follows_an_earlier_motion_in_the_same_frame() {
 
 #[test]
 fn vim_viewport_scroll_keeps_the_cursor_below_a_just_opened_find_bar() {
+    use std::time::{Duration, Instant};
+
     let mut rig = Rig::new("a.txt", &rust_file(100), 800.0, 300.0);
     for key in "/fn f0".chars() {
         rig.press(key);
     }
-    rig.nudge();
+    let ready = |rig: &Rig| {
+        let doc = rig.editor().document();
+        doc.find().results_ready(doc.buffer().revision())
+    };
+    let start = Instant::now();
+    while !ready(&rig) && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(2));
+        rig.nudge();
+    }
+    assert!(ready(&rig), "search results did not arrive");
     assert_eq!(rig.editor().document().line(), 0);
     rig.script.send(
         rig.window,
