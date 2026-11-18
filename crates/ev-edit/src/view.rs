@@ -219,6 +219,8 @@ pub(crate) struct View {
     /// How much of the view's top a floating bar covers (the find bar):
     /// a reveal shows the cursor below it.
     pub top_inset: f32,
+    /// Window height in rows and the explicit step given to Ctrl-D or Ctrl-U.
+    half_page_count: Option<(usize, usize)>,
 }
 
 impl View {
@@ -233,6 +235,12 @@ impl View {
         self.rect = rect;
         self.cw = m.cw;
         self.lh = m.lh;
+        if self
+            .half_page_count
+            .is_some_and(|(rows, _)| rows != self.screen_rows())
+        {
+            self.half_page_count = None;
+        }
         let digits = (buf.line_count().ilog10() as usize + 1).max(3);
         // digit counts are tiny
         #[allow(clippy::cast_precision_loss)]
@@ -327,17 +335,60 @@ impl View {
         (line, px)
     }
 
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn screen_rows(&self) -> usize {
+        ((self.rect.h - self.top_inset) / self.lh).floor().max(1.0) as usize
+    }
+
+    /// Scrolls the viewport and the caret by the same number of display rows.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn scroll_half_page(
+        &mut self,
+        buf: &Buffer,
+        cursor: usize,
+        down: bool,
+        count: Option<usize>,
+    ) -> usize {
+        let rows = self.screen_rows();
+        let step = if let Some(count) = count {
+            let step = count.min(rows);
+            self.half_page_count = Some((rows, step));
+            step
+        } else {
+            self.half_page_count
+                .filter(|&(height, _)| height == rows)
+                .map_or((rows / 2).max(1), |(_, step)| step)
+        };
+        let dy = step as f32 * self.lh * if down { 1.0 } else { -1.0 };
+        let target = self.cursor_after_scroll(buf, cursor, dy);
+        if target != cursor {
+            (self.top_line, self.top_px) =
+                self.shift_page_anchor(buf, self.top_line, self.top_px + dy);
+        }
+        target
+    }
+
+    /// A counted row can land infinitesimally short with fractional line heights.
+    fn shift_page_anchor(&mut self, buf: &Buffer, line: usize, px: f32) -> (usize, f32) {
+        let (line, px) = self.shift_anchor(buf, line, px);
+        if line + 1 < buf.line_count() && self.line_px(buf, line) - px < 0.001 {
+            (line + 1, 0.0)
+        } else {
+            (line, px)
+        }
+    }
+
     /// Moves by display rows and lands on the first nonblank of the reached row.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    pub fn cursor_after_scroll(&mut self, buf: &Buffer, offset: usize, dy: f32) -> usize {
+    fn cursor_after_scroll(&mut self, buf: &Buffer, offset: usize, dy: f32) -> usize {
         let line = buf.line_of(offset);
         let map = &self.lines.entry(buf, line).map;
         let (row, _) = map.row_col(map.col_at_byte(buf, offset), self.wrap);
-        let (target, px) = self.shift_anchor(buf, line, row as f32 * self.lh + dy);
+        let (target, px) = self.shift_page_anchor(buf, line, row as f32 * self.lh + dy);
         let target_row = (px / self.lh).round() as usize;
         if (target, target_row) == (line, row) {
             return offset;

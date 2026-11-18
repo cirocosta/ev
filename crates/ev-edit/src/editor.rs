@@ -315,8 +315,6 @@ pub struct Editor {
     pub(crate) laid: Option<Rect>,
     changed_now: bool,
     edge_scroll: Option<f32>,
-    /// Window height in rows and the count last given to Ctrl-D or Ctrl-U.
-    half_page_count: Option<(usize, usize)>,
     pub(crate) blink_on: bool,
     want_find_focus: bool,
     want_focus: bool,
@@ -400,7 +398,6 @@ impl Editor {
             laid: None,
             changed_now: false,
             edge_scroll: None,
-            half_page_count: None,
             blink_on: true,
             want_find_focus: false,
             want_focus: false,
@@ -460,7 +457,6 @@ impl Editor {
         path.clone_into(&mut self.path);
         self.doc.load(text, line);
         self.view = View::default();
-        self.half_page_count = None;
         self.spans = SpanStore::default();
         self.hl = None;
         self.hl_window = 0..0;
@@ -1008,12 +1004,12 @@ impl Editor {
                 cursor
             }
             VimScroll::HalfPage { down, count } => {
-                let dy = self.half_page_pixels(down, count);
-                let target = self.view.cursor_after_scroll(&self.doc.buf, cursor, dy);
+                let target = self
+                    .view
+                    .scroll_half_page(&self.doc.buf, cursor, down, count);
                 if target == cursor {
                     return;
                 }
-                self.view.scroll_by(&self.doc.buf, dy);
                 target
             }
         };
@@ -1026,27 +1022,6 @@ impl Editor {
             self.doc.goal_row = None;
             self.doc.clamp_normal();
         }
-    }
-
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    fn half_page_pixels(&mut self, down: bool, count: Option<usize>) -> f32 {
-        let height = self.view.rect.h - self.view.top_inset;
-        let rows = (height / self.view.lh).floor().max(1.0) as usize;
-        let step = count.map_or_else(
-            || {
-                self.half_page_count
-                    .filter(|&(height, _)| height == rows)
-                    .map_or((rows / 2).max(1), |(_, step)| step)
-            },
-            |count| count.min(rows),
-        );
-        self.half_page_count = Some((rows, step));
-        let dy = step as f32 * self.view.lh;
-        if down { dy } else { -dy }
     }
 
     fn page_rows(&self) -> usize {

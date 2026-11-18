@@ -136,18 +136,41 @@ fn vim_half_page_moves_the_cursor_and_remembers_the_count_in_both_directions() {
     assert_eq!(rig.editor().visible_lines().start, half);
 
     rig.key(Key::Escape, Modifiers::NONE);
+    for height in [400.0, 300.0] {
+        rig.send(Event::Resized {
+            size: (800.0, height),
+            scale: 2.0,
+        });
+    }
+    rig.key(Key::char('u'), Modifiers::CTRL);
+    assert_eq!(rig.editor().document().line(), 0);
+
+    rig.press('3');
+    rig.key(Key::char('d'), Modifiers::CTRL);
     rig.press('G');
     rig.key(Key::char('d'), Modifiers::CTRL);
     assert_eq!(rig.editor().document().line(), 99);
     rig.key(Key::char('u'), Modifiers::CTRL);
     assert_eq!(rig.editor().document().line(), 96);
+}
 
-    rig.send(Event::Resized {
-        size: (800.0, 400.0),
-        scale: 2.0,
+#[test]
+fn vim_half_page_keeps_whole_rows_with_fractional_line_height() {
+    use ev_draw::text::FixedShaper;
+    use ev_edit::editor::EditorStyle;
+
+    let mut rig = Rig::new("a.txt", &rust_file(100), 800.0, 300.0);
+    rig.editor_mut().set_style(EditorStyle {
+        line_height: 19.9,
+        ..EditorStyle::new(&FixedShaper)
     });
-    rig.key(Key::char('u'), Modifiers::CTRL);
-    assert!((86..=88).contains(&rig.editor().document().line()));
+    rig.nudge();
+    for key in ['5', 'j', '3'] {
+        rig.press(key);
+    }
+    rig.key(Key::char('d'), Modifiers::CTRL);
+    assert_eq!(rig.editor().document().line(), 8);
+    assert_eq!(rig.editor().visible_lines().start, 3);
 }
 
 #[test]
