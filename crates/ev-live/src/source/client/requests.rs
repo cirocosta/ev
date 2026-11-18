@@ -455,10 +455,7 @@ pub(super) async fn archive(
         } else {
             Some(info.review.unwrap_or_else(|| {
                 let summary = info.label.as_ref().map_or("", |l| l.summary.as_str());
-                let mut end = summary.len().min(SUMMARY_BYTES);
-                while !summary.is_char_boundary(end) {
-                    end -= 1;
-                }
+                let end = summary.floor_char_boundary(SUMMARY_BYTES);
                 ev_client::ArchiveReview {
                     summary: summary[..end].to_owned(),
                     ..ev_client::ArchiveReview::default()

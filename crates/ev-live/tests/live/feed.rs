@@ -544,10 +544,12 @@ fn output_is_chunked_and_capped() {
     assert!(Arc::ptr_eq(&chunks[0].source, &chunks[3].source));
 
     // a result past 20,000 bytes states how many characters remain.
-    let big: String = (1..=1000)
+    let mut big: String = (1..=1000)
         .map(|n| format!("{n:07} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"))
         .collect();
     assert!(big.len() > 20_000);
+    let cut = 19_999;
+    big.insert(cut, '界');
     let mut feed = Feed::new();
     feed.call("c", "read_file", json!({"path": "/work/a"}));
     feed.result("c", &big);
@@ -572,12 +574,11 @@ fn output_is_chunked_and_capped() {
         .iter()
         .filter(|o| o.kind == OutputKind::Result)
         .count();
+    assert_eq!(shown + chunks - 1, cut, "the cap stops before the scalar");
     assert_eq!(
-        shown + chunks - 1,
-        20_000,
-        "the rows carry the first 20,000 bytes"
+        last.remaining as usize,
+        big[cut..].trim_end().chars().count()
     );
-    assert_eq!(last.remaining as usize, big.trim_end().len() - 20_000);
     assert!(last.text().is_empty());
     assert_eq!(output_rows("a\nb"), 1);
     assert_eq!(output_rows(""), 0);
