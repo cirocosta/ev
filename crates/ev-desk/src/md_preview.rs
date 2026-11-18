@@ -90,7 +90,7 @@ pub fn text_of(snapshot: &ev_edit::buffer::Snapshot) -> String {
 #[derive(Clone)]
 pub enum PreviewRow {
     /// A row of the feed's Markdown, with prepared syntax on a code fence.
-    Feed(FeedRow, Option<Arc<[Span]>>),
+    Feed(FeedRow, Option<CodePaint>),
     /// A field of the front matter; `first` when no field is above it.
     Field {
         id: u64,
@@ -112,9 +112,9 @@ impl Row for PreviewRow {
     fn rev(&self) -> u32 {
         match self {
             PreviewRow::Feed(row, syntax) => {
-                // the bytes are already in the row id. budget or continuation
-                // changes can change whether those bytes draw with syntax.
-                row.rev() ^ (u32::from(syntax.as_ref().is_some_and(|s| !s.is_empty())) << 31)
+                // the row's text can stay the same while the fence around it
+                // changes how its tokens are colored.
+                row.rev() ^ syntax.as_ref().map_or(0, |syntax| syntax.stamp)
             }
             // the id is made from the content; the gap is all that moves
             PreviewRow::Field { first, .. } => 1 + u32::from(*first),
@@ -130,7 +130,20 @@ impl Row for PreviewRow {
     }
 }
 
-type CodeSyntax = FxHashMap<u64, Arc<[Span]>>;
+/// The syntax spans drawn in a code row and their paint revision.
+#[derive(Clone)]
+pub struct CodePaint {
+    spans: Arc<[Span]>,
+    stamp: u32,
+}
+
+#[derive(Default)]
+struct CodeSyntax {
+    // a key with no paint is still a row of an admitted fence
+    rows: FxHashMap<u64, Option<CodePaint>>,
+    // only a fence head with later chunks has an entry
+    tails: FxHashMap<u64, Arc<[u64]>>,
+}
 
 /// The pieces of a document over the feed's list of its rows.
 #[derive(Clone)]
@@ -200,7 +213,8 @@ impl RowList for PreviewList {
                 let syntax = self
                     .syntax
                     .as_ref()
-                    .and_then(|syntax| syntax.get(&id))
+                    .and_then(|syntax| syntax.rows.get(&id))
+                    .and_then(Option::as_ref)
                     .cloned();
                 PreviewRow::Feed(row, syntax)
             }
@@ -264,8 +278,10 @@ impl Prepare for PreviewPrepare {
         let shapes = &self.feed.shapes;
         match row {
             PreviewRow::Feed(row, syntax) => {
-                self.feed
-                    .prepare_with_syntax(row, syntax.as_deref().unwrap_or_default(), cx)
+                let spans = syntax
+                    .as_ref()
+                    .map_or(&[][..], |syntax| syntax.spans.as_ref());
+                self.feed.prepare_with_syntax(row, spans, cx)
             }
             PreviewRow::Field { field, first, .. } => {
                 let top = Self::field_gap(*first);

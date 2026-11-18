@@ -1,9 +1,10 @@
 //! Fill the document's index on the worker; accept only after this
 //! frame's actual preview area is known, and retire displaced indices.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ev_edit::highlight::{self, Language};
+use ev_edit::highlight::{self, Language, Span};
 use ev_live::row::document::{self, Document};
 use ev_live::row::model::BlockKind;
 use ev_live::{Hub, RowBody};
@@ -11,8 +12,8 @@ use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Id, PaintCx};
 
 use super::{
-    Answer, CodeSyntax, Derived, DiagramKeys, MdPreview, PreviewList, PreviewPrepare, Retirement,
-    derive_with_limits, text_of,
+    Answer, CodePaint, CodeSyntax, Derived, DiagramKeys, MdPreview, PreviewList, PreviewPrepare,
+    Retirement, derive_with_limits, text_of,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,13 +114,14 @@ impl Built {
     }
 }
 
-/// Parses single-row known fences on the document worker. The document
-/// already bounds each block. The total keeps highlighting work bounded
-/// for large files, and equal rows reuse their spans across edits.
+/// Parses known fences on the document worker. The preview bounds each
+/// fence, and the total here bounds this pass across large documents.
 fn code_syntax(doc: &Document, prior: Option<&CodeSyntax>) -> Option<Arc<CodeSyntax>> {
     let mut room = 128 * 1024;
     let mut syntax = CodeSyntax::default();
     let mut rows = doc.rows.iter().peekable();
+    let mut tail = Vec::new();
+    let mut stamp = None;
     while let Some(row) = rows.next() {
         if room == 0 {
             break;
@@ -134,28 +136,138 @@ fn code_syntax(doc: &Document, prior: Option<&CodeSyntax>) -> Option<Arc<CodeSyn
         else {
             continue;
         };
-        let text = block.text.trim_end_matches('\n');
-        if text.is_empty()
-            || text.len() > room
-            || rows.peek().is_some_and(|next| {
-                matches!(&*next.body, RowBody::Text(block)
-                    if matches!(block.kind, BlockKind::Code { first_line: 2.., .. }))
-            })
-        {
-            continue;
-        }
         let Some(language) = Language::from_fence(lang) else {
             continue;
         };
-        room -= text.len();
+
         let id = row.id.0;
-        let spans = prior
-            .and_then(|prior| prior.get(&id))
-            .cloned()
-            .unwrap_or_else(|| highlight::highlight_language(language, text).into());
-        syntax.insert(id, spans);
+        tail.clear();
+        while let Some(&row) = rows.peek() {
+            let RowBody::Text(block) = &*row.body else {
+                break;
+            };
+            if !matches!(
+                block.kind,
+                BlockKind::Code {
+                    first_line: 2..,
+                    ..
+                }
+            ) {
+                break;
+            }
+            tail.push((row.id.0, block.text.as_ref()));
+            rows.next();
+        }
+        let head = if tail.is_empty() {
+            block.text.trim_end_matches('\n')
+        } else {
+            &block.text
+        };
+        let bytes = tail
+            .iter()
+            .fold(head.len(), |n, (_, text)| n + 1 + text.len());
+        if bytes == 0 || bytes > room {
+            continue;
+        }
+        room -= bytes;
+
+        let chunks = || std::iter::once((id, head)).chain(tail.iter().copied());
+        let old_tail = prior.and_then(|prior| prior.tails.get(&id));
+        let same_fence = old_tail.map_or(tail.is_empty(), |old| {
+            old.iter().copied().eq(tail.iter().map(|&(id, _)| id))
+        });
+        if let Some(prior) = prior
+            && same_fence
+            && prior.rows.contains_key(&id)
+        {
+            // an admitted fence installs all its chunks, even those with
+            // no colored bytes. their offsets and lexical context agree.
+            for (id, _) in chunks() {
+                syntax.rows.insert(id, prior.rows[&id].clone());
+            }
+            if let Some(old_tail) = old_tail {
+                syntax.tails.insert(id, Arc::clone(old_tail));
+            }
+            continue;
+        }
+
+        if tail.is_empty() {
+            let spans = highlight::highlight_language(language, head);
+            syntax
+                .rows
+                .insert(id, colored_row(prior, id, spans, &mut stamp));
+            continue;
+        }
+
+        // the markdown splitter drops exactly the newline at each
+        // boundary. add it back, keeping any blank lines in the chunks.
+        let mut fence = String::with_capacity(bytes);
+        fence.push_str(head);
+        for &(_, text) in &tail {
+            fence.push('\n');
+            fence.push_str(text);
+        }
+        let spans = highlight::highlight_language(language, &fence);
+        let mut remaining = spans.as_slice();
+        let mut at = 0;
+        for (id, text) in chunks() {
+            let visible = visible_spans(&mut remaining, at, text);
+            syntax
+                .rows
+                .insert(id, colored_row(prior, id, visible, &mut stamp));
+            at += text.len() + 1;
+        }
+        syntax
+            .tails
+            .insert(id, tail.iter().map(|&(id, _)| id).collect());
     }
-    (!syntax.is_empty()).then(|| Arc::new(syntax))
+    (!syntax.rows.is_empty()).then(|| Arc::new(syntax))
+}
+
+/// Projects whole-fence spans onto the bytes painted in one row.
+fn visible_spans(remaining: &mut &[Span], at: usize, text: &str) -> Vec<Span> {
+    let end = at + text.trim_end_matches('\n').len();
+    let spans = *remaining;
+    let first = spans.partition_point(|span| span.range.end <= at);
+    *remaining = &spans[first..];
+    remaining
+        .iter()
+        .take_while(|span| span.range.start < end)
+        .filter_map(|span| {
+            let start = span.range.start.max(at);
+            let end = span.range.end.min(end);
+            (start < end).then_some(Span {
+                range: start - at..end - at,
+                role: span.role,
+            })
+        })
+        .collect()
+}
+
+fn colored_row(
+    prior: Option<&CodeSyntax>,
+    id: u64,
+    spans: Vec<Span>,
+    batch: &mut Option<u32>,
+) -> Option<CodePaint> {
+    static NEXT_STAMP: AtomicU32 = AtomicU32::new(1);
+    if spans.is_empty() {
+        return None;
+    }
+    if let Some(old) = prior
+        .and_then(|prior| prior.rows.get(&id))
+        .and_then(Option::as_ref)
+        && old.spans.as_ref() == spans.as_slice()
+    {
+        return Some(old.clone());
+    }
+    // the surface also keys by row id, so changed rows in one build can
+    // share a stamp. zero means plain code, including over-budget rows.
+    let stamp = *batch.get_or_insert_with(|| NEXT_STAMP.fetch_add(1, Ordering::Relaxed));
+    Some(CodePaint {
+        spans: spans.into(),
+        stamp,
+    })
 }
 
 pub(super) struct Candidate {
