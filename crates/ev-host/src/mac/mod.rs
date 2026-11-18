@@ -81,6 +81,8 @@ mod wake;
 mod window;
 
 pub use app::run;
+#[cfg(feature = "native-measure")]
+pub use host::measurement_now;
 pub use present::on_presented;
 #[doc(hidden)]
 pub use probe::{accessibility, input_client, remove_frame_clock, set_marked_text};
