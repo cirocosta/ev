@@ -7,7 +7,7 @@ use crate::common;
 use common::{Rig, journal};
 use ev_desk::{app::Desk, feed::hit::Hit};
 use ev_draw::geom::Point;
-use ev_host::{Appearance, Event, code};
+use ev_host::{Appearance, Event, Pointer, PointerKind, Scroll, ScrollUnit, code};
 use ev_ui::surface::ShownRow;
 
 const ANSWER: &str = "Here is the flow:\n\n```mermaid\nflowchart LR\n  A[Start] --> B[Parse] --> C[Check]\n```\n\nAnd that is all.";
@@ -141,13 +141,20 @@ fn a_selection_copies_displayed_fallback_source_even_after_it_scrolls_away() {
         } else {
             (first, last)
         };
-        rig.drag_text(from, to);
-        rig.desk()
-            .feed()
-            .unwrap()
-            .view()
-            .surface_mut()
-            .scroll_by(100_000.0);
+        if reverse {
+            for (kind, point) in [
+                (PointerKind::Down, from),
+                (PointerKind::Moved, to),
+                (PointerKind::Up, to),
+            ] {
+                rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+            }
+        } else {
+            rig.drag_text(from, to);
+        }
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, -100_000.0), ScrollUnit::Pixels).with_position((to.x, to.y)),
+        ));
         rig.nudge();
         assert!(
             feed_text(rig.desk(), broken).is_none(),

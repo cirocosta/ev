@@ -113,6 +113,10 @@ impl<L: RowList> TextSelection<L> {
         }
         if before != (self.anchor, self.focus) {
             self.remember(surface);
+            // another event in this batch may scroll before the next paint
+            if let Some((_, selected)) = &self.baseline {
+                self.note_presented(surface, selected.clone());
+            }
         }
         if pointer.kind == PointerKind::Up && primary {
             self.tracking = false;
