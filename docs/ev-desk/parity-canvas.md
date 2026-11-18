@@ -15,6 +15,23 @@ external-app typing checks remain outstanding.
 
 ## Canvas
 
+The native arrow drag comparison used an M2 MacBook Air (`Mac14,2`, 8 GB,
+macOS 15.6.1) with its 60 Hz display and a 1100x760 window. An optimized
+probe delivered 2,000 synthetic pointer moves over eight seconds per run
+and paired the oldest queued move in each frame with Metal's drawable
+presentation time. The baseline was `e130ec2d` and the paced viewer was
+`fd5e26f2`. The probe measures from its input queue to the display.
+
+| Canvas | Queued move p95 before → paced | Queued move p99 before → paced |
+| --- | --- | --- |
+| Blank | 65.0 → 52.3 ms | 65.2 → 53.0 ms |
+| 255 settled arrows | 65.1 → 52.2 ms | 65.5 → 52.9 ms |
+
+All four runs sustained 60.00 fps. Presentation gaps were 16.667 ms at
+p95 and p99 with zero missed refresh slots in the measured windows. The
+driver test `changing_a_stroke_keeps_the_clock_alive_for_one_frame`
+checks that the canvas stops requesting frames when movement stops.
+
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Clicking an unsent chip, or an image in the transcript, opens the canvas with the Arrow tool, red ink and the medium stroke | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
