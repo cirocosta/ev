@@ -336,24 +336,20 @@ impl Views {
     /// it back.
     pub fn sync_terms(&mut self) -> Changed {
         let mut changed = Changed::default();
-        for tab in self.term_iter_mut() {
-            tab.take();
-        }
-        // a shell that returned a status (or a close the reader asked for
-        // elsewhere) is `Closed`: the tab goes, the release continues
-        let ended: Vec<u64> = self
-            .term_iter()
-            .filter(|tab| tab.snap.status == Status::Closed)
-            .map(|tab| tab.serial)
-            .collect();
-        for serial in ended {
-            // the data plane is closing it already (the shell returned a
-            // status, or the reader closed it): asking again could land
-            // after its task's last poll and never be answered
-            if let Some(at) = self.term_at(serial) {
-                self.retire_term(at);
+        let mut at = 0;
+        while let Some(view) = self.list.get_mut(at) {
+            if let Body::Terminal(tab) = &mut view.body {
+                tab.take();
+                if tab.snap.status == Status::Closed {
+                    // the data plane is already closing it; asking again
+                    // could land after the task's last poll
+                    self.retire_term(at);
+                    changed.ids = true;
+                    // removal advanced the next view to this index
+                    continue;
+                }
             }
-            changed.ids = true;
+            at += 1;
         }
         let mut at = 0;
         while at < self.term_closing.len() {
