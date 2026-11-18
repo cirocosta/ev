@@ -116,10 +116,7 @@ pub fn output_at(
     if text.is_empty() {
         return 0;
     }
-    let mut cut = text.len().min(CAP);
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
+    let cut = text.floor_char_boundary(CAP);
     let source: Arc<str> = text[..cut].into();
     let mut from = 0usize;
     let mut line = 1u32;
