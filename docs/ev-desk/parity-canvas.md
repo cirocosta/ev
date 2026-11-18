@@ -36,6 +36,14 @@ p95 and p99 with zero missed refresh slots in the measured windows. The
 driver test `changing_a_stroke_keeps_the_clock_alive_for_one_frame`
 checks that the canvas stops requesting frames when movement stops.
 
+On the same Mac and display, build `9dee7ad7` repeated the workload
+with Arrow and Rectangle on a blank sheet and with 255 settled marks.
+All four runs sustained 60.00 fps with 16.667 ms p95 and p99 gaps,
+complete presentation timestamps and zero missed refresh slots. At
+255 marks, oldest queued move to presentation was 52.24 / 52.91 ms
+p95 / p99 for Arrow and 52.28 / 52.91 ms for Rectangle. The driver CPU
+p95 was 0.21 ms for each. The probe timed injected input from its queue.
+
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Clicking an unsent chip, or an image in the transcript, opens the canvas with the Arrow tool, red ink and the medium stroke | [Canvas: Tools](../ev-view/canvas.md#tools) | Implemented through the chip pencil and transcript preview’s Annotate | `annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry`, `a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent` | Native dark at 780x700 and light at 640x600 | In-place edits accept still PNG and JPEG |
