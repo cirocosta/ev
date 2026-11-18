@@ -109,8 +109,8 @@ fn decoded(part: &str) -> Option<Cow<'_, str>> {
     let mut bytes = Vec::with_capacity(part.len());
     while let Some(byte) = encoded.next() {
         bytes.push(if byte == b'%' {
-            let hi = char::from(encoded.next()?).to_digit(16)? as u8;
-            let lo = char::from(encoded.next()?).to_digit(16)? as u8;
+            let hi = u8::try_from(char::from(encoded.next()?).to_digit(16)?).ok()?;
+            let lo = u8::try_from(char::from(encoded.next()?).to_digit(16)?).ok()?;
             (hi << 4) | lo
         } else {
             byte
@@ -153,7 +153,7 @@ impl Assets {
     pub(super) fn derive(doc: &Document, source: &Source, old: &Self) -> Self {
         let mut assets: Vec<(String, Vec<u64>)> = Vec::new();
         let mut by_row = FxHashMap::default();
-        for row in doc.rows.iter() {
+        for row in &doc.rows {
             let RowBody::Text(block) = &*row.body else {
                 continue;
             };

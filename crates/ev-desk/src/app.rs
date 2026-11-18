@@ -1760,12 +1760,9 @@ impl App for Desk {
                             .max(self.labels_mail_pumps.last_wake);
                     }
                 }
-                crate::wiring::LabelFront::Ordinary => {
-                    ordinary = true;
-                    bounded = false;
-                    break;
-                }
-                crate::wiring::LabelFront::Empty => {
+                front
+                @ (crate::wiring::LabelFront::Ordinary | crate::wiring::LabelFront::Empty) => {
+                    ordinary = matches!(front, crate::wiring::LabelFront::Ordinary);
                     bounded = false;
                     break;
                 }
