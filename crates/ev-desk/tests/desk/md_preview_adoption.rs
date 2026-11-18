@@ -379,7 +379,9 @@ fn stale_and_displaced_surface_indices_wait_for_worker_retirement() {
     assert!(build.upgrade().is_none());
 
     // the next accepted wrapper contains the displaced old index/list
-    let before = rig.desk().preview_retirement_stats();
+    rig.settle("stale built wrapper retired", |desk| {
+        desk.preview_retirement_stats().pending == 0
+    });
     rig.desk().hold_preview_retirement(true);
     posted(&mut rig);
     let build = rig
@@ -389,10 +391,7 @@ fn stale_and_displaced_surface_indices_wait_for_worker_retirement() {
         .expect("replacement witness");
     rig.pump();
     assert!(build.upgrade().is_some());
-    assert_eq!(
-        rig.desk().preview_retirement_stats().pending,
-        before.pending + 1
-    );
+    assert_eq!(rig.desk().preview_retirement_stats().pending, 1);
     assert!(drops.try_recv().is_err());
     rig.desk().hold_preview_retirement(false);
     assert_ne!(
