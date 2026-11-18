@@ -216,15 +216,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// The anchor that holds the row at `y` where it is.
     fn anchor_at(&self, y: f64) -> Anchor {
-        let Some(i) = self.index.row_at(y) else {
-            return Anchor::Tail;
-        };
-        let Some(row) = self.index.get(i) else {
+        let Some(cursor) = self.index.cursor_at(y) else {
             return Anchor::Tail;
         };
         #[allow(clippy::cast_possible_truncation)] // within one row of the view
-        let offset = (self.index.top(i) - y) as f32;
-        Anchor::Row { id: row.id, offset }
+        let offset = (self.index.top_of(&cursor) - y) as f32;
+        Anchor::Row {
+            id: self.index.row(&cursor).id,
+            offset,
+        }
     }
 
     fn set_scroll(&mut self, y: f64) {

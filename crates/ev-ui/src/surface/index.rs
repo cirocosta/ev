@@ -275,33 +275,46 @@ impl<T> HeightIndex<T> {
     /// is below `y`, so rows of zero height never match. A `y` below zero
     /// gives the first visible row, one past the end the last.
     pub fn row_at(&self, y: f64) -> Option<usize> {
+        self.cursor_at(y).map(|cursor| cursor.index())
+    }
+
+    /// The offset lookup with the leaf and row it already found.
+    pub(super) fn cursor_at(&self, y: f64) -> Option<Cursor> {
         let root = self.tree.root();
         if root.vis == 0 {
             return None;
         }
-        if y >= root.sum {
+        let (chunk, at) = if y >= root.sum {
             let leaf = self.tree.last_leaf(self.chunks.len() - 1, |n| n.vis > 0)?;
             let chunk = &self.chunks[leaf];
             let at = (0..chunk.core.len()).rev().find(|&k| chunk.visible(k))?;
-            return Some(self.tree.prefix(leaf).1 + at);
-        }
-        let (leaf, mut rest) = self.tree.leaf_at_offset(y.max(0.0));
-        let chunk = &self.chunks[leaf];
-        let mut last = None;
-        for (k, r) in chunk.core.iter().enumerate() {
-            if !chunk.visible(k) {
-                continue;
+            (leaf, at)
+        } else {
+            let (leaf, mut rest) = self.tree.leaf_at_offset(y.max(0.0));
+            let chunk = &self.chunks[leaf];
+            let mut last = None;
+            for (k, r) in chunk.core.iter().enumerate() {
+                if !chunk.visible(k) {
+                    continue;
+                }
+                last = Some(k);
+                if rest < f64::from(r.h) {
+                    break;
+                }
+                rest -= f64::from(r.h);
+                last = None;
             }
-            last = Some(k);
-            if rest < f64::from(r.h) {
-                break;
-            }
-            rest -= f64::from(r.h);
-            last = None;
-        }
-        // rounding can leave `rest` at the chunk's end: take its last row
-        let at = last.or_else(|| (0..chunk.core.len()).rev().find(|&k| chunk.visible(k)))?;
-        Some(self.tree.prefix(leaf).1 + at)
+            // rounding can leave `rest` at the chunk's end: take its last row
+            let at = last.or_else(|| (0..chunk.core.len()).rev().find(|&k| chunk.visible(k)))?;
+            (leaf, at)
+        };
+        let start = self.tree.prefix(chunk).1;
+        Some(Cursor {
+            index: start + at,
+            chunk,
+            at,
+            start,
+        })
     }
 
     /// The index of the row with `id`.

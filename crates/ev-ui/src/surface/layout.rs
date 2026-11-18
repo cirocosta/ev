@@ -214,10 +214,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.view.scroll = scroll;
         self.view.cursor = None;
         self.view.end = 0;
-        let Some(first) = self.index.row_at(scroll) else {
+        let Some(first) = self.index.cursor_at(scroll) else {
             return;
         };
-        let mut cursor = self.index.cursor(first);
+        let mut cursor = first;
         let top = self.index.top_of(&cursor);
         let bottom = scroll + f64::from(self.viewport.h);
         let mut y = top;
@@ -231,7 +231,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         self.view.top = top;
         self.view.end = last + 1;
-        self.view.cursor = Some(self.index.cursor(first));
+        self.view.cursor = Some(first);
     }
 
     /// Prepares rows in view on the UI thread while the budget lasts: first
