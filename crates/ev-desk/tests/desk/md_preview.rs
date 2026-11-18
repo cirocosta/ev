@@ -4,10 +4,12 @@
 
 use crate::common;
 
+use std::fmt::Write as _;
+
 use common::{Bus, Rig, journal_titled};
 use ev_desk::file_tabs::FileMode;
 use ev_desk::md_preview::PreviewRow;
-use ev_host::{Key, KeyEvent, KeyState, Modifiers, TextEvent, code};
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, TextEvent, code};
 use ev_live::RowBody;
 use ev_live::row::model::BlockKind;
 use ev_ui::surface::RowList as _;
@@ -109,6 +111,91 @@ fn drag_selects_rendered_markdown_in_split_mode() {
         rig.script.host().clipboard.as_deref(),
         Some("heading\nSome bold and literal"),
     );
+}
+
+#[test]
+fn a_held_preview_drag_scrolls_and_copies_beyond_the_viewport() {
+    let mut source = String::new();
+    for n in 0..60 {
+        writeln!(source, "Paragraph {n:02}.\n").unwrap();
+    }
+    let (mut rig, _) = with_file("README.md", &source);
+    toggle(&mut rig);
+    shown(&mut rig);
+    let (start, last_visible) = {
+        let preview = rig.desk().shown_preview().unwrap();
+        let surface = preview.view.surface();
+        let mut rows = surface.shown_rows();
+        let start = common::text_point(rows.next().unwrap(), 0);
+        (start, rows.last().unwrap().index)
+    };
+    let below = (start.x + 250.0, common::HEIGHT + 85.0);
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Down,
+        (start.x, start.y),
+    )));
+    rig.pump();
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, below)));
+    for _ in 0..16 {
+        assert!(
+            rig.script.frame(rig.window),
+            "the held drag keeps scrolling"
+        );
+        rig.pool.run_pending(usize::MAX);
+    }
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Up, below)));
+    rig.pump();
+    assert!(
+        !rig.script.frame(rig.window),
+        "release ends the refresh loop"
+    );
+    rig.cmd('c', code::C);
+    let copied = rig.script.host().clipboard.as_deref().unwrap();
+    assert!(
+        copied.starts_with("Paragraph 00.\nParagraph 01."),
+        "{copied}"
+    );
+    assert!(
+        copied.lines().count() > last_visible + 1,
+        "the selection should include newly visible rows: {copied}"
+    );
+
+    let (start, before) = {
+        let preview = rig.desk().shown_preview().unwrap();
+        let row = preview.view.surface().shown_rows().nth(2).unwrap();
+        (
+            common::text_point(row, 4),
+            preview.view.layout().unwrap().scroll,
+        )
+    };
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Down,
+        (start.x, start.y),
+    )));
+    rig.pump();
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (start.x, -40.0),
+    )));
+    for _ in 0..5 {
+        assert!(rig.script.frame(rig.window));
+        rig.pool.run_pending(usize::MAX);
+    }
+    let scroll = |rig: &mut Rig| {
+        rig.desk()
+            .shown_preview()
+            .unwrap()
+            .view
+            .layout()
+            .unwrap()
+            .scroll
+    };
+    assert!(scroll(&mut rig) < before, "the upper edge scrolls back");
+    let before_loss = scroll(&mut rig);
+    rig.send(Event::Focus(false));
+    rig.pump();
+    assert!(scroll(&mut rig) >= before_loss, "focus loss stops the drag");
+    assert!(!rig.script.frame(rig.window));
 }
 
 #[test]

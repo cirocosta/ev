@@ -605,7 +605,7 @@ impl Desk {
                 }
                 click.clone_from(&response.click);
                 keys = feed_input(ui, response.response.id());
-                if keys.moved {
+                if keys.moved || response.selection_dragging {
                     tab.data.reader_scrolled();
                 }
                 // a click belongs to the message that owned the control

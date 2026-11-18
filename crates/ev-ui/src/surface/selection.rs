@@ -7,7 +7,7 @@ use ev_draw::color::Paint;
 use ev_draw::frame::{Frame, Slot};
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
-use ev_host::{Button, Pointer, PointerKind};
+use ev_host::{Button, Pointer, PointerKind, Time};
 
 use super::{Prepare, Row, RowList, Surface};
 use crate::input::UiEvent;
@@ -29,6 +29,7 @@ pub(crate) struct TextSelection<L: RowList> {
     pub(crate) tracking: bool,
     extending: bool,
     pub(crate) press_epoch: u64,
+    edge_at: Option<Time>,
     paint: Paint,
     copy_row: CopyRow<L::Row>,
     // the row list is a cheap immutable clone. Only copy walks the range.
@@ -45,6 +46,7 @@ impl<L: RowList> TextSelection<L> {
             tracking: false,
             extending: false,
             press_epoch: 0,
+            edge_at: None,
             paint,
             copy_row,
             baseline: None,
@@ -92,14 +94,70 @@ impl<L: RowList> TextSelection<L> {
             self.focus = surface.text_point(point, self.clip, true).or(self.focus);
         }
         if before != (self.anchor, self.focus) {
-            self.baseline = self.range(surface).and_then(|((first, _), (last, _))| {
-                Some((surface.rows.as_ref()?.clone(), first..=last))
-            });
+            self.remember(surface);
         }
         pointer.kind == PointerKind::Up
             && primary
             && std::mem::take(&mut self.tracking)
             && self.extending
+    }
+
+    /// Scrolls once before layout. The caller extends against the new rows.
+    pub(crate) fn scroll_edge<P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &mut Surface<L, P>,
+        pointer: Option<Point>,
+        now: Time,
+    ) -> Option<(Point, bool)> {
+        let clip = self.clip;
+        let outside = pointer.filter(|p| {
+            !clip.is_empty()
+                && p.x >= clip.x
+                && p.x < clip.x + clip.w
+                && (p.y < clip.y || p.y > clip.y + clip.h)
+        });
+        let Some(point) = outside else {
+            self.edge_at = None;
+            return None;
+        };
+        let distance = point.y - point.y.clamp(clip.y, clip.y + clip.h);
+        let elapsed = self
+            .edge_at
+            .replace(now)
+            .map_or(0.0, |at| now.since(at).as_secs_f32().min(0.05));
+        // match text fields: accelerate with distance, cap fast drags
+        let rate = (200.0 + 20.0 * distance.abs()).min(3000.0);
+        let before = surface.resolve_scroll();
+        let limit = surface.max_scroll();
+        let after = (before + f64::from(distance.signum() * rate * elapsed)).clamp(0.0, limit);
+        if (after - before).abs() > f64::EPSILON {
+            // the bottom edge is a reading position, so appends don't pull it
+            surface.set_external_offset(after);
+        }
+        let more = if distance < 0.0 {
+            after > 0.0
+        } else {
+            after < limit
+        };
+        Some((point, more))
+    }
+
+    pub(crate) fn update_edge<P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &Surface<L, P>,
+        point: Point,
+    ) {
+        let focus = surface.text_point(point, self.clip, true).or(self.focus);
+        if self.focus != focus {
+            self.focus = focus;
+            self.remember(surface);
+        }
+    }
+
+    fn remember<P: Prepare<Row = L::Row>>(&mut self, surface: &Surface<L, P>) {
+        self.baseline = self.range(surface).and_then(|((first, _), (last, _))| {
+            Some((surface.rows.as_ref()?.clone(), first..=last))
+        });
     }
 
     fn range<P: Prepare<Row = L::Row>>(
