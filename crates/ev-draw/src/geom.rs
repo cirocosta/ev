@@ -94,6 +94,7 @@ impl Rect {
     }
 
     /// True when the rectangle covers no area.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         // negated so a NaN extent counts as empty
         !(self.w > 0.0 && self.h > 0.0)
