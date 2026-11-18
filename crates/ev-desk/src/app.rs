@@ -1991,7 +1991,10 @@ impl App for Desk {
 
     fn command(&mut self, cx: &mut EventCx, command: Command) {
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
-        if matches!(command, Command::Timer(ev_ui::selection_measure::DRAIN_TIMER)) {
+        if matches!(
+            command,
+            Command::Timer(ev_ui::selection_measure::DRAIN_TIMER)
+        ) {
             if let Some(mut script) = self.script.take() {
                 script.drain(self, cx);
                 self.script = Some(script);

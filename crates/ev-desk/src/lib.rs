@@ -51,8 +51,6 @@ mod md_preview_ops;
 pub mod memory_ops;
 pub mod mention;
 pub mod meter;
-#[cfg(all(target_os = "macos", feature = "native-measure"))]
-mod selection_run;
 pub mod ops;
 mod page;
 pub mod palette;
@@ -72,6 +70,8 @@ mod project_ops;
 pub mod record;
 pub mod ref_card;
 mod row_ops;
+#[cfg(all(target_os = "macos", feature = "native-measure"))]
+mod selection_run;
 pub mod sessions;
 pub mod settings;
 mod settings_ops;
