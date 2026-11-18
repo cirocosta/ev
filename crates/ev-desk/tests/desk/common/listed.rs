@@ -53,6 +53,7 @@ impl Listed {
             commands: Arc::clone(&f.commands),
             entered: Arc::clone(&f.entered),
             refusals: Arc::clone(&f.refusals),
+            title_receipt: Arc::clone(&f.title_receipt),
             later: Arc::clone(&f.later),
             blobs: Arc::clone(&f.blobs),
             facts: Arc::clone(&f.facts),

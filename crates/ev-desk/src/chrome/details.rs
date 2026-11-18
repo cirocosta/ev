@@ -19,8 +19,9 @@ use std::sync::{Arc, OnceLock};
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_live::status::Tone;
-use ev_live::{SessionFacts, SessionKey, SessionSnap};
+use ev_live::{SessionFacts, SessionKey, SessionSnap, Status};
 use ev_protocol::Time;
+use ev_protocol::command::ExpectTitle;
 use ev_ui::{
     Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Truncate, Ui, slot,
 };
@@ -66,6 +67,12 @@ pub struct Edit {
     /// The save was sent and has not come back.
     pub saving: bool,
     pub error: Option<String>,
+    /// No witness until a title from the live follow has been offered.
+    pub(crate) title_base: Option<ExpectTitle>,
+    /// The latest title receipt may be ahead of the follow.
+    pub(crate) title_through: u64,
+    /// The exact edition offered by the presented conflict action.
+    offered_title: Option<ExpectTitle>,
     focus: bool,
     rename_origin: Option<Origin>,
     node: Option<Id>,
@@ -76,6 +83,29 @@ impl Edit {
         self.rename_origin
             .filter(|_| self.node.is_some() && self.node == focused)
     }
+
+    fn save(&mut self) -> FieldSave {
+        self.saving = true;
+        self.error = None;
+        FieldSave {
+            field: self.field,
+            text: self.state.text().trim().to_owned(),
+            generation: self.generation,
+            expect_title: self.title_base.clone(),
+        }
+    }
+
+    fn awaits_title(&self) -> bool {
+        self.field == Field::Title && self.title_base.is_none()
+    }
+}
+
+pub struct FieldSave {
+    pub field: Field,
+    pub text: String,
+    /// Zero for a reset, which has no open editor.
+    pub generation: u64,
+    pub expect_title: Option<ExpectTitle>,
 }
 
 /// What the reader did in the tab.
@@ -87,7 +117,7 @@ pub struct Out {
     pub journal: bool,
     /// A field's new text to save (`""` resets it to automatic) and the
     /// generation of the editor that asked, 0 for a reset.
-    pub save: Option<(Field, String, u64)>,
+    pub save: Option<FieldSave>,
     /// The composer to resume after canceling a focused rename.
     pub(crate) rename_return: Option<Origin>,
     /// A change of the goal.
@@ -114,26 +144,35 @@ pub struct Editor {
 
 impl Editor {
     /// Opens the editor of `field` on `text`, in place of any open one.
-    pub(super) fn start(&mut self, field: Field, text: &str) {
+    pub(super) fn start(&mut self, field: Field, text: &str) -> &mut Edit {
         self.opened += 1;
         let mut state = TextFieldState::new();
         state.set_text(text);
-        self.open = Some(Edit {
+        self.open.insert(Edit {
             field,
             generation: self.opened,
             state,
             saving: false,
             error: None,
+            title_base: None,
+            title_through: 0,
+            offered_title: None,
             focus: true,
             rename_origin: None,
             node: None,
-        });
+        })
     }
 
     /// Whether the editor of `field` is open.
     pub(super) fn is(&self, field: Field) -> bool {
         self.open.as_ref().is_some_and(|e| e.field == field)
     }
+}
+
+#[derive(Default)]
+struct ShownTitle {
+    text: String,
+    version: Option<ExpectTitle>,
 }
 
 /// The state of the tab for one session, kept in memory only.
@@ -144,6 +183,7 @@ pub struct Details {
     pub memory: super::memory::Panel,
     texts: Texts,
     sections: super::sections::State,
+    shown_title: ShownTitle,
     /// The directory listing's `cwd` of the session, and the listing it
     /// was read from: the snapshot of the session does not carry it.
     listed: (u64, Arc<str>),
@@ -151,10 +191,16 @@ pub struct Details {
 
 impl Details {
     /// Opens or refocuses the title editor without replacing a title draft.
-    pub(crate) fn rename(&mut self, title: &str, select: bool, origin: Origin) {
+    pub(crate) fn rename(
+        &mut self,
+        title: &str,
+        version: Option<ExpectTitle>,
+        select: bool,
+        origin: Origin,
+    ) {
         let opening = !self.edit.is(Field::Title);
         if opening {
-            self.edit.start(Field::Title, title);
+            self.edit.start(Field::Title, title).title_base = version;
         }
         if let Some(edit) = self.edit.open.as_mut() {
             if opening && select {
@@ -168,10 +214,9 @@ impl Details {
     /// Stages the actual editor for an appearance capture.
     #[cfg(target_os = "macos")]
     pub(crate) fn pose_title_edit(&mut self, draft: &str, error: Option<&str>) {
-        self.edit.start(Field::Title, draft);
-        if let Some(edit) = &mut self.edit.open {
-            edit.error = error.map(str::to_owned);
-        }
+        let edit = self.edit.start(Field::Title, draft);
+        edit.title_base = Some(ExpectTitle { title: None });
+        edit.error = error.map(str::to_owned);
     }
 
     /// What the tab's layout depends on besides the snapshot.
@@ -777,12 +822,18 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         // keyboard and text input reach the editor in this release frame.
         ui.scope(Id::new("editor"), |ui| {
             if ui.response(Id::new("field")).clicked() {
-                details.edit.start(Field::Title, snap.display_title());
+                let shown = &details.shown_title;
+                details.edit.start(Field::Title, &shown.text).title_base = shown.version.clone();
             }
         });
     }
     if details.edit.is(Field::Title) {
         edit_box(ui, look, &mut details.edit, "Name this session", out);
+        if let Some(edit) = details.edit.open.as_mut()
+            && !edit.saving
+        {
+            title_conflict(ui, look, edit, snap, out);
+        }
         return;
     }
     let outer = Style::row()
@@ -803,6 +854,10 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(0.0, 0.0));
     ui.container(Id::new("origin"), &inset, |ui| {
+        if snap.facts.title_edited && snap.status != Status::Live {
+            ui.label(Id::new("edited"), "Edited", &look.note, false);
+            return;
+        }
         origin(
             ui,
             look,
@@ -812,6 +867,74 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
             8.0,
             out,
         );
+    });
+    if let Some(mut save) = out.save.take()
+        && details.shown_title.version.is_some()
+    {
+        save.expect_title.clone_from(&details.shown_title.version);
+        out.save = Some(save);
+    }
+    let shown = &mut details.shown_title;
+    let title = snap.display_title();
+    if shown.text != title {
+        title.clone_into(&mut shown.text);
+    }
+    let current = snap.facts.meta_title.as_deref();
+    if snap.status != Status::Live {
+        shown.version = None;
+    } else if shown
+        .version
+        .as_ref()
+        .is_none_or(|version| version.title.as_ref() != current)
+    {
+        shown.version = Some(ExpectTitle {
+            title: current.cloned(),
+        });
+    }
+}
+
+fn title_conflict(ui: &mut Ui, look: &Look, edit: &mut Edit, snap: &SessionSnap, out: &mut Out) {
+    const CONFLICT: Id = Id::new("title-conflict");
+    const SAVE: Id = Id::new("save-over");
+    if let Some(seen) = edit.offered_title.take() {
+        let mut clicked = false;
+        ui.scope(CONFLICT, |ui| clicked = ui.response(SAVE).clicked());
+        if clicked {
+            edit.title_base = Some(seen);
+            edit.focus =
+                !ui.focus_requests_allowed() || edit.node.is_none_or(|node| !ui.focus_node(node));
+            out.save = Some(edit.save());
+            return;
+        }
+    }
+    let current = snap.facts.meta_title.as_deref();
+    if snap.status != Status::Live
+        || snap.seq < edit.title_through
+        || edit
+            .title_base
+            .as_ref()
+            .is_some_and(|base| base.title.as_ref() == current)
+    {
+        return;
+    }
+    let style = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(bleed::CHROME, 0.0))
+        .gap(space::S4);
+    ui.container(CONFLICT, &style, |ui| {
+        ui.label(Id::new("label"), "Current title", &look.small, false);
+        ui.label(Id::new("current"), snap.display_title(), &look.text, true);
+        controls::button_styled(
+            ui,
+            look.button,
+            None,
+            SAVE,
+            controls::Button::new(controls::Kind::Secondary, "Save over this title"),
+            None,
+        );
+    });
+    edit.offered_title = Some(ExpectTitle {
+        title: current.cloned(),
     });
 }
 
@@ -844,7 +967,12 @@ pub(super) fn origin(
             )
             .clicked();
         if reset {
-            out.save = Some((field, String::new(), 0));
+            out.save = Some(FieldSave {
+                field,
+                text: String::new(),
+                generation: 0,
+                expect_title: None,
+            });
         }
     });
 }
@@ -888,7 +1016,7 @@ pub(super) fn edit_box(
             ui.focus(Id::new("field"));
         }
         let response = ui.text_field(Id::new("field"), &mut edit.state, placeholder, &field);
-        if response.submitted && !edit.saving {
+        if response.submitted && !edit.saving && !edit.awaits_title() {
             done = Some(true);
         } else if response.escaped {
             done = Some(false);
@@ -897,6 +1025,8 @@ pub(super) fn edit_box(
         ui.container(Id::new("hint"), &pad, |ui| {
             let text = if edit.saving {
                 "Saving"
+            } else if edit.awaits_title() {
+                "Review the current title before saving \u{b7} Esc to cancel"
             } else {
                 "Enter to save \u{b7} Esc to cancel"
             };
@@ -911,15 +1041,7 @@ pub(super) fn edit_box(
         }
     });
     match done {
-        Some(true) => {
-            edit.saving = true;
-            edit.error = None;
-            out.save = Some((
-                edit.field,
-                edit.state.text().trim().to_owned(),
-                edit.generation,
-            ));
-        }
+        Some(true) => out.save = Some(edit.save()),
         Some(false) => {
             out.rename_return = edit.rename_return(ui.focused());
             editor.open = None;

@@ -6,6 +6,7 @@ use crate::common;
 use common::{Rig, journal_titled};
 use ev_draw::geom::Rect;
 use ev_live::Command;
+use ev_protocol::command::{ExpectTitle, TitleEdit};
 
 /// The first node with this label whose left edge is at `from` or more.
 fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
@@ -109,7 +110,7 @@ fn editing_the_title_sends_it_and_escape_cancels() {
     assert!(
         matches!(
             &meta,
-            Some(Command::SetMeta { title: Some(t), description: None, .. }) if t == "Renamed"
+            Some(Command::SetMeta { title: Some(t), description: None, expect_title: Some(ExpectTitle { title: None }) }) if t == "Renamed"
         ),
         "{meta:?}"
     );
@@ -417,7 +418,17 @@ fn an_old_save_that_fails_puts_no_error_on_the_newer_edit() {
 
 #[test]
 fn text_typed_while_a_save_is_out_survives_its_acceptance() {
-    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+    let journal = session_with_title();
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    let title = ev_protocol::Edited {
+        text: "A".into(),
+        client: "viewer".into(),
+        time: None,
+    };
+    bus.title_receipt(TitleEdit {
+        seq: u64::try_from(journal.lines().count()).unwrap() + 1,
+        title: Some(title.clone()),
+    });
     bus.hold(true);
     retitle(&mut rig, "A");
     rig.enter(false);
@@ -428,8 +439,83 @@ fn text_typed_while_a_save_is_out_survives_its_acceptance() {
     settled(&mut rig);
     assert!(labelled(&rig, HINT), "the editor is open");
     assert!(!labelled(&rig, "Saving"), "and it is not saving");
+    assert!(
+        !labelled(&rig, "Current title"),
+        "the follow is still one event behind the receipt"
+    );
     rig.enter(false);
     rig.settle("A! arrives", |_| metas(&bus) == ["A", "A!"]);
+    assert!(
+        matches!(&bus.sent()[1], Command::SetMeta { expect_title: Some(ExpectTitle { title: Some(expected) }), .. } if expected == &title)
+    );
+}
+
+#[test]
+fn a_newer_title_before_the_receipt_cannot_rebase_the_draft() {
+    use serde_json::json;
+
+    let journal = session_with_title();
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    let committed = ExpectTitle {
+        title: Some(
+            serde_json::from_value(
+                json!({"text":"A","client":"viewer","time":"2026-10-18T15:00:00Z"}),
+            )
+            .unwrap(),
+        ),
+    };
+    let changed = ExpectTitle {
+        title: Some(
+            serde_json::from_value(
+                json!({"text":"External","client":"other","time":"2026-10-18T15:01:00Z"}),
+            )
+            .unwrap(),
+        ),
+    };
+    bus.hold(true);
+    bus.title_receipt(TitleEdit {
+        seq: u64::try_from(journal.lines().count()).unwrap() + 1,
+        title: committed.title.clone(),
+    });
+    retitle(&mut rig, "A");
+    rig.enter(false);
+    bus.await_entered(1);
+    rig.type_text("!");
+    for (index, edit) in [&committed, &changed].into_iter().enumerate() {
+        let edit = edit.title.as_ref().unwrap();
+        bus.append(
+            &json!({"seq":journal.lines().count() + index + 1,"time":edit.time,
+            "type":"meta","meta":{"title":edit.text,"client":edit.client}})
+            .to_string(),
+        );
+    }
+    rig.settle("another title is visible to the follower", |desk| {
+        desk.feed().and_then(|feed| feed.facts().resolved_title()) == Some("External")
+    });
+    bus.hold(false);
+    rig.settle("A reached the source", |_| metas(&bus) == ["A"]);
+    settled(&mut rig);
+    assert!(labelled(&rig, "External"));
+
+    bus.refuse("session title changed; reload before saving");
+    rig.enter(false);
+    rig.settle("A! reached the source", |_| metas(&bus) == ["A", "A!"]);
+    settled(&mut rig);
+    assert!(says(&rig, "session title changed"));
+    let save_over = node_from(&rig, "Save over this title", 272.0).expect("conflict action");
+    click_at(&mut rig, save_over);
+    rig.settle("explicit retry reached the source", |_| {
+        metas(&bus) == ["A", "A!", "A!"]
+    });
+    let expected: Vec<_> = bus
+        .sent()
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::SetMeta { expect_title, .. } => expect_title,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(expected, [ExpectTitle { title: None }, committed, changed]);
 }
 
 #[test]

@@ -4,11 +4,12 @@
 
 use std::sync::Arc;
 
-use ev_live::{Command, Fate, GoalCommand, RequestId, SessionKey};
+use ev_live::{Command, Fate, GoalCommand, Outcome, RequestId, SessionKey, Status};
+use ev_protocol::command::ExpectTitle;
 use ev_ui::{Id, Ui};
 
 use crate::app::Desk;
-use crate::chrome::details::{Details, Field, GoalAct, Out};
+use crate::chrome::details::{Details, Field, FieldSave, GoalAct, Out};
 use crate::memory_ops::Owner;
 use crate::pane_ops::Origin;
 use crate::panes::Resource;
@@ -46,6 +47,8 @@ fn quoted(text: &str) -> String {
 /// What the editor says when a save's outcome was dropped unread.
 const UNKNOWN: &str = "The result of the save is unknown. Your text is kept; \
                        saving again writes the same text.";
+const UNKNOWN_TITLE: &str =
+    "The result of the save is unknown. Check the current title before saving again.";
 
 impl Desk {
     /// Opens the existing Details title editor for an explicit rename.
@@ -90,14 +93,19 @@ impl Desk {
             )
         };
         let directory = self.wiring.directory().load();
+        let facts = tab.data.facts();
         let title = prefill
-            .or_else(|| tab.data.facts().resolved_title())
+            .or_else(|| facts.resolved_title())
             .or_else(|| directory.session(key).map(|summary| summary.title.as_ref()))
             .unwrap_or("");
-        self.details
-            .entry(key.clone())
-            .or_default()
-            .rename(title, prefill.is_none(), return_to);
+        self.details.entry(key.clone()).or_default().rename(
+            title,
+            (facts.status == Status::Live).then(|| ExpectTitle {
+                title: facts.facts.meta_title.as_deref().cloned(),
+            }),
+            prefill.is_none(),
+            return_to,
+        );
         self.again = true;
         true
     }
@@ -129,8 +137,8 @@ impl Desk {
                 inbox.push(Mail::Journal(answer), &waker);
             });
         }
-        if let Some((field, text, generation)) = out.save.take() {
-            self.save_field(key, field, text, generation);
+        if let Some(save) = out.save.take() {
+            self.save_field(key, save);
         }
         if let Some(act) = out.goal.take() {
             let goal = match act {
@@ -227,13 +235,19 @@ impl Desk {
 
     /// Sends the text of an editor: a title or description to the
     /// server's metadata, or a goal's new objective.
-    fn save_field(&mut self, key: &SessionKey, field: Field, text: String, generation: u64) {
+    fn save_field(&mut self, key: &SessionKey, save: FieldSave) {
+        let FieldSave {
+            field,
+            text,
+            generation,
+            expect_title,
+        } = save;
         let hub = self.wiring.hub();
         let command = match field {
             Field::Title => Command::SetMeta {
                 title: Some(text.clone()),
                 description: None,
-                expect_title: None,
+                expect_title,
             },
             Field::Description => Command::SetMeta {
                 title: None,
@@ -326,6 +340,11 @@ impl Desk {
                 .get_mut(&save.key)
                 .and_then(|d| d.edit.open.as_mut())
                 .filter(|e| e.field == save.field && e.generation == save.generation);
+            let unknown = if save.field == Field::Title {
+                UNKNOWN_TITLE
+            } else {
+                UNKNOWN
+            };
             match (fate, edit) {
                 (Fate::Waiting, _) => return true,
                 (Fate::Accepted, Some(edit)) => {
@@ -340,12 +359,29 @@ impl Desk {
                         }
                     } else {
                         edit.saving = false;
+                        if let Some(Outcome::TitleSaved(receipt)) =
+                            requests.outcome(&save.key, save.request)
+                        {
+                            edit.title_base = Some(ExpectTitle {
+                                title: receipt.title.clone(),
+                            });
+                            edit.title_through = receipt.seq;
+                        }
                     }
                 }
                 (Fate::Accepted, None) => {}
                 (Fate::Failed(error), Some(edit)) => {
                     edit.saving = false;
-                    edit.error = Some(format!("Could not save: {error}"));
+                    edit.error = Some(if save.field == Field::Title && error.is_uncertain() {
+                        UNKNOWN_TITLE.to_owned()
+                    } else {
+                        format!("Could not save: {error}")
+                    });
+                }
+                (Fate::Failed(error), None)
+                    if save.field == Field::Title && error.is_uncertain() =>
+                {
+                    told.push(UNKNOWN_TITLE.to_owned());
                 }
                 (Fate::Failed(error), None) if save.generation == 0 => {
                     told.push(format!("Could not save: {error}"));
@@ -355,9 +391,9 @@ impl Desk {
                 }
                 (Fate::Unknown, Some(edit)) => {
                     edit.saving = false;
-                    edit.error = Some(UNKNOWN.to_owned());
+                    edit.error = Some(unknown.to_owned());
                 }
-                (Fate::Unknown, None) => told.push(UNKNOWN.to_owned()),
+                (Fate::Unknown, None) => told.push(unknown.to_owned()),
             }
             // an outcome dropped unread is not there to acknowledge
             if fate != Fate::Unknown {
