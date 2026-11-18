@@ -87,7 +87,6 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         Command::Voice => "Voice",
         Command::Fork => "The fork composer",
         Command::Compact => "Compacting a conversation",
-        Command::Draw => "Drawing a canvas",
         Command::Stop
         | Command::Model
         | Command::Effort
@@ -99,6 +98,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         | Command::Changes
         | Command::Timeline
         | Command::Rename
+        | Command::Draw
         | Command::Search => return None,
     })
 }
@@ -119,6 +119,15 @@ impl Desk {
     /// for the open session.
     #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
+        if command == Command::Draw {
+            if !self.begin_canvas(tab_index)
+                && let Some(tab) = self.tabs.get_mut(tab_index)
+                && tab.data.composer.field.text().is_empty()
+            {
+                tab.data.composer.set_box(command.name());
+            }
+            return;
+        }
         if command == Command::Rename {
             if let Some(tab) = self.tabs.get(tab_index) {
                 let key = tab.key.clone();

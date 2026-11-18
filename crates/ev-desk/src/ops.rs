@@ -774,6 +774,7 @@ impl Desk {
                     self.document_answer(serial, ticket, answer);
                 }
                 Mail::Attach(asked, step) => self.attached(&asked, step),
+                Mail::Canvas(ticket, answer) => self.canvas_answer(ticket, answer),
                 Mail::Draft(serial, ticket, answer) => {
                     self.draft_answer(serial, ticket, answer);
                 }

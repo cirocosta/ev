@@ -385,6 +385,9 @@ pub struct Desk {
     pub(crate) md_previews_consumed: u64,
     /// The active modal and release fence; neither owns a document.
     pub(crate) expansion: crate::expand_ops::Input,
+    pub(crate) canvas: Option<crate::canvas::Canvas>,
+    /// A drawing owned the input batch, even if it closed during build.
+    pub(crate) canvas_owned: bool,
     /// A bounded handoff for whole previews removed from file tabs.
     pub(crate) md_retirement: crate::md_preview::Retirement,
     /// The card of the shell reference under the pointer, as last made.
@@ -683,6 +686,8 @@ impl Desk {
             changes_consumed: 0,
             md_previews_consumed: 0,
             expansion: crate::expand_ops::Input::default(),
+            canvas: None,
+            canvas_owned: false,
             md_retirement: crate::md_preview::Retirement::default(),
             ref_card: None,
             ref_card_owner: None,
@@ -1684,13 +1689,20 @@ impl App for Desk {
         }
         self.reconcile_expansion();
         self.observe_expansion();
+        self.canvas_owned = self.canvas.is_some();
+        // A cancel already delivered to the modal wins over queued upload
+        // mail, which the underlay drains below.
+        self.reconcile_canvas(ui);
         let blocked = self.expansion.begin_build();
         if blocked {
             ui.without_input(|ui| self.build_underlay(ui));
+        } else if self.canvas.is_some() {
+            ui.without_focus_requests(|ui| self.build_underlay(ui));
         } else {
             self.build_underlay(ui);
         }
         self.declare_expansion(ui);
+        self.declare_canvas(ui);
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -1708,6 +1720,9 @@ impl App for Desk {
 
     fn paint_float(&mut self, cx: &mut PaintCx, float: Id) {
         self.paint_expansion(cx, float);
+        if let Some(canvas) = &mut self.canvas {
+            canvas.paint(cx, float, &self.cx.arena);
+        }
         for marks in self.float_marks.of(float) {
             self.icons.paint(cx, marks);
         }
@@ -1845,6 +1860,9 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        if self.canvas_input(cx, target, event) {
+            return;
+        }
         self.pane_drag_input(cx, target, event);
         self.workbench_input(cx, target, event);
         self.pane_input(cx, target, event);
@@ -1852,7 +1870,7 @@ impl App for Desk {
     }
 
     fn event(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
-        if self.expansion_owns_event(event) {
+        if self.expansion_owns_event(event) || self.canvas_owns_event(event) {
             cx.handled();
             return;
         }
@@ -1960,7 +1978,9 @@ impl App for Desk {
     fn command(&mut self, cx: &mut EventCx, command: Command) {
         match command {
             Command::Menu(id) => {
-                if let Some(action) = Action::from_menu(id) {
+                if let Some(action) = Action::from_menu(id)
+                    && (self.canvas.is_none() || matches!(action, Action::Quit))
+                {
                     self.run(action);
                     if self.quit_requested {
                         cx.host().quit();

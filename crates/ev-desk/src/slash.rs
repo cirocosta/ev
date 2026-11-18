@@ -45,7 +45,7 @@ const COMMANDS: [(Command, &str, &str); 19] = [
     ),
     (Command::Effort, "/effort", "Switch the reasoning effort"),
     (Command::Stop, "/stop", "Stop the running turn"),
-    (Command::Draw, "/draw", "Draw a canvas (not built yet)"),
+    (Command::Draw, "/draw", "Draw an image to attach"),
     (
         Command::Goal,
         "/goal",
@@ -254,6 +254,9 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
             },
         )]);
     }
+    if text.trim_end() == "/draw" {
+        return Some(commands("draw", choices));
+    }
     if rest.contains('\n') {
         return None;
     }
@@ -299,6 +302,11 @@ fn after<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
 pub(crate) fn rename_title(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("/rename")?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// Commands that can be typed fully before the first chip frame.
+pub(crate) fn opens_editor(text: &str) -> bool {
+    text.trim_end() == "/draw" || rename_title(text).is_some()
 }
 
 fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
