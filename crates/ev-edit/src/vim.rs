@@ -49,6 +49,19 @@ struct Motion {
     extent: Extent,
 }
 
+#[derive(Copy, Clone)]
+pub(crate) struct CharFind {
+    target: char,
+    forward: bool,
+    till: bool,
+}
+
+const CHAR_FIND_KEYS: [char; 4] = ['f', 'F', 't', 'T'];
+
+fn motion_pending(key: &str) -> bool {
+    matches!(key, "" | "g" | "f" | "F" | "t" | "T")
+}
+
 fn count_prefix(input: &str) -> (Option<usize>, &str) {
     if !input.starts_with(|c: char| matches!(c, '1'..='9')) {
         return (None, input);
@@ -97,7 +110,8 @@ impl Document {
             return false;
         }
         let m = k.modifiers;
-        // some layouts need Option to type a brace
+        let find_argument = self.awaiting_character_find();
+        // some layouts need Option to type a brace or a find argument
         let brace = matches!(
             k.key,
             Key::Char {
@@ -105,12 +119,13 @@ impl Document {
                 ..
             }
         );
-        if m.meta() || (m.alt() && (m.ctrl() || !brace)) {
+        if m.meta() || (m.alt() && (m.ctrl() || !(brace || find_argument))) {
             return false;
         }
         let name = match k.key {
             Key::Enter => "enter".to_owned(),
             Key::Space => " ".to_owned(),
+            Key::Tab if find_argument && !(m.alt() || m.ctrl() || m.shift()) => "\t".to_owned(),
             Key::Backspace if self.pending.starts_with(':') => "backspace".to_owned(),
             Key::Char { base, .. } if m.ctrl() && base.is_ascii_alphabetic() => {
                 format!("ctrl-{}", base.to_ascii_lowercase())
@@ -227,7 +242,7 @@ impl Document {
     }
 
     fn dispatch(&mut self, key: &str) {
-        if self.read_only && Self::edits_text(key) {
+        if self.read_only && Self::edits_text(key) && !self.awaiting_character_find() {
             self.pending.clear();
             return;
         }
@@ -240,7 +255,7 @@ impl Document {
         let mut input = std::mem::take(&mut self.pending);
         input.push_str(key);
         let (count, rest) = count_prefix(&input);
-        if rest.is_empty() || matches!(rest, "g" | "r") {
+        if rest == "r" || motion_pending(rest) {
             self.pending = input;
         } else if self.visual_command(rest) {
             // a visual operation has its own undo step
@@ -253,6 +268,10 @@ impl Document {
             let rest = rest.to_owned();
             self.normal(&rest, count);
         }
+    }
+
+    fn awaiting_character_find(&self) -> bool {
+        !self.pending.starts_with(':') && self.pending.ends_with(CHAR_FIND_KEYS)
     }
 
     /// Whether a key starts a command that changes the text: a read-only
@@ -284,7 +303,7 @@ impl Document {
 
     fn operator_input(&mut self, op: char, rest: &str, count: Option<usize>, input: &str) {
         let (after, motion) = count_prefix(rest);
-        if motion.is_empty() || motion == "g" {
+        if motion_pending(motion) {
             self.pending = input.into();
             return;
         }
@@ -453,7 +472,77 @@ impl Document {
             }
             "w" | "b" | "e" => return Some(self.word_motion(key, n, operator)),
             "{" | "}" => return self.paragraph_motion(key == "}", n, operator),
-            _ => return None,
+            _ => return self.character_motion(key, n),
+        };
+        Some(Motion { to, extent })
+    }
+
+    fn character_motion(&mut self, key: &str, n: usize) -> Option<Motion> {
+        let repeat = matches!(key, ";" | ",");
+        let find = if repeat {
+            self.char_find?
+        } else {
+            let mut keys = key.chars();
+            let command = keys.next()?;
+            if !CHAR_FIND_KEYS.contains(&command) {
+                return None;
+            }
+            let target = keys.next()?;
+            if keys.next().is_some() {
+                return None;
+            }
+            let find = CharFind {
+                target,
+                forward: command.is_ascii_lowercase(),
+                till: matches!(command, 't' | 'T'),
+            };
+            self.char_find = Some(find);
+            find
+        };
+        let forward = find.forward ^ (key == ",");
+        let (from, len) = if forward {
+            let end = self.buf.end_of_line(self.cursor);
+            let from = self.buf.next_boundary(self.cursor).min(end);
+            (from, end - from)
+        } else {
+            (
+                self.cursor,
+                self.cursor - self.buf.start_of_line(self.cursor),
+            )
+        };
+        let mut bytes = self.buf.bytes_at(from);
+        if !forward {
+            bytes.reverse();
+        }
+        // a single till repeat skips the adjacent match if it would not move
+        let skip = repeat && find.till && n == 1;
+        let adjacent = if forward {
+            from
+        } else {
+            self.buf.prev_boundary(from)
+        };
+        let first = find.target.encode_utf8(&mut [0; 4]).as_bytes()[0];
+        let at = bytes
+            .take(len)
+            .enumerate()
+            .filter_map(|(i, byte)| {
+                let at = if forward { from + i } else { from - i - 1 };
+                (byte == first
+                    && !(skip && at == adjacent)
+                    && (find.target.is_ascii() || self.buf.char_at(at) == Some(find.target))
+                    && self.buf.is_boundary(at))
+                .then_some(at)
+            })
+            .nth(n - 1)?;
+        let to = match (forward, find.till) {
+            (true, true) => self.buf.prev_boundary(at),
+            (false, true) => self.buf.next_boundary(at),
+            (_, false) => at,
+        };
+        let extent = if forward {
+            Extent::Inclusive
+        } else {
+            Extent::Exclusive
         };
         Some(Motion { to, extent })
     }

@@ -82,6 +82,55 @@ fn motions_take_counts() {
 }
 
 #[test]
+fn character_finds_remember_failed_searches_and_repeat_in_either_direction() {
+    let mut d = doc("z.a.x.z.x\nq");
+    for (keys, column) in [("fx", 4), ("2fz", 4), (",", 0), (";", 6), ("fq", 6)] {
+        d.vim_keys(keys);
+        assert_eq!((d.line(), d.column()), (0, column), "{keys}");
+    }
+    d.vim_keys("0f<esc>x");
+    assert_eq!(d.text(), ".a.x.z.x\nq");
+}
+
+#[test]
+fn till_repeats_work_with_counts_and_operators() {
+    let mut d = doc("axxbxxc");
+    for (keys, column) in [("tx", 0), (";", 1), ("02;", 1), ("03;", 3)] {
+        d.vim_keys(keys);
+        assert_eq!(d.column(), column, "{keys}");
+    }
+    assert_eq!(run("axxbxxc", "txd;"), "xbxxc");
+    assert_eq!(run("a.x.y.zx", "$Fx0d,"), ".y.zx");
+    assert_eq!(run("one,two,three,four,five", "2d2f,"), "five");
+    let mut d = doc("a.x.y.zx");
+    d.vim_keys("fx$v,y");
+    assert_eq!(d.take_copy().as_deref(), Some("x.y.zx"));
+    d.vim_keys("$Tx");
+    assert_eq!(d.column(), 3);
+}
+
+#[test]
+fn a_character_find_accepts_read_only_and_unicode_arguments() {
+    let mut d = doc("a é x\t");
+    d.set_read_only(true);
+    d.vim_keys("fx");
+    assert_eq!(d.column(), 4);
+    d.vim_keys("F");
+    assert!(press(
+        &mut d,
+        Key::Char {
+            base: 'e',
+            typed: 'é'
+        },
+        Modifiers::ALT,
+    ));
+    assert_eq!(d.column(), 2);
+    d.vim_keys("f");
+    assert!(press(&mut d, Key::Tab, Modifiers::NONE));
+    assert_eq!(d.column(), 5);
+}
+
+#[test]
 fn paragraph_motions_skip_empty_runs_and_keep_whitespace_rows_in_the_paragraph() {
     let mut d = doc("first\r\n \r\nsecond\r\n\r\n\r\nthird\r\n\r\nlasté\r\n");
     d.vim_keys("}");
