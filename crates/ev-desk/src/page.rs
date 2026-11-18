@@ -638,6 +638,7 @@ impl Desk {
                         copy = hovered.map(|row| row_text(&row.body));
                     }
                 }
+                tab.data.copy_code_controls(ui, &self.styles);
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
