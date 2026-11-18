@@ -248,11 +248,13 @@ impl Faces {
             }
             return entry_glyphs(self.by_face[face].ascii[at].as_ref());
         }
-        if !self.by_face[face].other.contains_key(cluster) {
-            let e = self.entry(backend, face, cluster);
-            self.by_face[face].other.insert(cluster.into(), e);
+        if let Some(entry) = self.by_face[face].other.get(cluster) {
+            return entry_glyphs(Some(entry));
         }
-        entry_glyphs(self.by_face[face].other.get(cluster))
+        let entry = self.entry(backend, face, cluster);
+        let glyphs = entry_glyphs(Some(&entry));
+        self.by_face[face].other.insert(cluster.into(), entry);
+        glyphs
     }
 
     /// Builds the chunk of one line: backgrounds, glyphs, decorations.
