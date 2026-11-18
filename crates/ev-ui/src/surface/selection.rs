@@ -373,7 +373,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         let mut best = None;
         let mut distance = (f32::INFINITY, f32::INFINITY);
-        for row in &self.shown {
+        'rows: for row in &self.shown {
             let Some(held) = &row.held else { continue };
             if !nearest && (point.y < row.rect.y || point.y >= row.rect.y + row.rect.h) {
                 continue;
@@ -408,22 +408,22 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                     if score >= distance {
                         continue;
                     }
-                    let (byte, _) = text.lines.index_at(
-                        &text.shaped,
-                        Point::new(point.x - x, line.top + line.height / 2.0),
-                    );
-                    best = Some(TextPoint {
-                        row: row.id,
-                        rev: held.rev,
-                        byte: base + byte,
-                    });
+                    let local = Point::new(point.x - x, line.top + line.height / 2.0);
+                    best = Some((row.id, held.rev, text, base, local));
                     if score == (0.0, 0.0) {
-                        return best;
+                        break 'rows;
                     }
                     distance = score;
                 }
             }
         }
-        best
+        let (row, rev, text, base, local) = best?;
+        // only walk the winning line's glyphs, even when dragging past an edge.
+        let (byte, _) = text.lines.index_at(&text.shaped, local);
+        Some(TextPoint {
+            row,
+            rev,
+            byte: base + byte,
+        })
     }
 }
