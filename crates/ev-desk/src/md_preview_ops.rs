@@ -71,6 +71,7 @@ pub(crate) fn head(ui: &mut Ui, styles: &Styles, mode: FileMode) -> Option<FileM
 /// Declares the preview's page: its rows, or what stands in their place
 /// (that it is being read, that it is empty, or why it cannot be shown,
 /// with Edit). `focus` gives the rows the keyboard.
+#[allow(clippy::too_many_lines)] // one preview declaration with its controls
 pub(crate) fn page(
     ui: &mut Ui,
     styles: &Styles,
@@ -123,7 +124,7 @@ pub(crate) fn page(
             ui.focus(surface);
         }
         let mut declared = preview.view.declare(ui);
-        if let Some((order, text)) = preview.copy_code_controls(ui, styles, surface)
+        if let Some((order, text)) = preview.copy_code_controls(ui, float, surface)
             && declared
                 .selection_copy
                 .as_ref()

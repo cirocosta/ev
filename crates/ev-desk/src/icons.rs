@@ -76,6 +76,8 @@ pub enum Icon {
     Loader,
     /// Copies a message.
     Copy,
+    /// Forks a conversation.
+    GitFork,
     /// The composer's "Draw a canvas".
     Pencil,
     /// The composer's Send.
@@ -100,7 +102,7 @@ pub enum Icon {
     ArrowRight,
 }
 
-const SOURCES: [(Icon, &str); 38] = [
+const SOURCES: [(Icon, &str); 39] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -158,6 +160,7 @@ const SOURCES: [(Icon, &str); 38] = [
     ),
     (Icon::Loader, include_str!("../assets/icons/loader.svg")),
     (Icon::Copy, include_str!("../assets/icons/copy.svg")),
+    (Icon::GitFork, include_str!("../assets/icons/git-fork.svg")),
     (Icon::Pencil, include_str!("../assets/icons/pencil.svg")),
     (Icon::ArrowUp, include_str!("../assets/icons/arrow-up.svg")),
     (Icon::Circle, include_str!("../assets/icons/circle.svg")),

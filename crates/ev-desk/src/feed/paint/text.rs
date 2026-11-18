@@ -30,13 +30,13 @@ use super::message::lines_end;
 use super::{Canvas, LABEL, Placed, lined, lines_guess, tint};
 use super::{table, visual};
 use crate::feed::clip::ClipKind;
-use crate::feed::copy::{CODE_HEADER, code_head};
+use crate::feed::copy::{CODE_ACTION_INSET, CODE_ACTION_SIZE, CODE_HEADER, code_head};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
 use crate::feed::search::Found;
 use crate::text::run;
-use crate::theme::{CODE_LINE, Styles, height, role, slots, space};
+use crate::theme::{CODE_LINE, Styles, role, slots, space};
 
 /// Space inside a user's bubble, left and right: the reading bleed, so
 /// the text lands on the column's edge and the box reaches past it.
@@ -62,7 +62,7 @@ const QUOTE_PAD: f32 = 12.0;
 /// Space inside a code block, above and below its text, and beside it.
 const CODE_PAD_Y: f32 = 8.0;
 const CODE_PAD_X: f32 = crate::theme::bleed::READING;
-const CODE_COPY_WIDTH: f32 = 96.0;
+const CODE_ACTION_RAIL: f32 = CODE_ACTION_SIZE + CODE_ACTION_INSET;
 
 fn block_top(row: &FeedRow, user: bool) -> f32 {
     if !user {
@@ -394,14 +394,13 @@ pub fn estimate(
             }
         }
         BlockKind::Code { first_line, .. } => {
-            let lines = lines_guess(&b.text, w - CODE_PAD_X, 7.2);
-            let copy = if code_head(row.body()) {
-                height::CONTROL
+            let rail = if code_head(row.body()) {
+                CODE_ACTION_RAIL
             } else {
                 0.0
             };
+            let lines = lines_guess(&b.text, w - CODE_PAD_X - rail, 7.2);
             lines * CODE_LINE
-                + copy
                 + if *first_line == 1 {
                     2.0 * CODE_PAD_Y
                 } else {
@@ -745,22 +744,11 @@ fn code(
     let first = first_line <= 1;
     let last = c.row.next() != Next::CodeMore;
     let tinted = !body.bubble;
-    let top_margin = 0.0;
     let copy = code_head(c.row.body());
-    if copy {
-        c.cx.builder.hit(
-            Rect::new(
-                body.x - CODE_PAD_X,
-                body.y,
-                CODE_COPY_WIDTH.min(body.w + CODE_PAD_X),
-                height::CONTROL,
-            ),
-            CODE_HEADER,
-        );
-    }
-    let header = if first { CODE_PAD_Y } else { 0.0 } + if copy { height::CONTROL } else { 0.0 };
+    let rail = if copy { CODE_ACTION_RAIL } else { 0.0 };
+    let header = if first { CODE_PAD_Y } else { 0.0 };
     let text = &b.text;
-    let origin = Point::new(body.x, body.y + top_margin + header);
+    let origin = Point::new(body.x, body.y + header);
     let style = lined(tint(st.mono, slots::CODE_TEXT), CODE_LINE);
     let mut runs = code_runs(text, style, syntax);
     if let Some(found) = c.row.found() {
@@ -778,30 +766,35 @@ fn code(
             }
         }
     }
-    let placed = c.put_runs((text, &runs), origin, Some(body.w - CODE_PAD_X), None);
+    let room = (body.w - CODE_PAD_X - rail).max(CODE_ACTION_SIZE);
+    let placed = c.put_runs((text, &runs), origin, Some(room), None);
     c.cx.builder.select_last_text(0);
     let h = placed.height;
     let bottom_pad = if last { CODE_PAD_Y } else { 0.0 };
     let box_h = header + h + bottom_pad;
+    let box_h = if copy {
+        box_h.max(CODE_ACTION_SIZE + 2.0 * CODE_ACTION_INSET)
+    } else {
+        box_h
+    };
+    let max_width = body.w + CODE_PAD_X;
+    let (w, fill) = if c.document && (!first || !last) {
+        // each chunk of a preview fence shares an edge and fill.
+        (max_width, slots::PREVIEW_CODE_BG)
+    } else {
+        (
+            (placed.lines.size.w + 2.0 * CODE_PAD_X + rail).min(max_width),
+            slots::CODE_BG,
+        )
+    };
+    let rect = Rect::new(body.x - CODE_PAD_X, body.y, w, box_h);
+    if copy {
+        c.cx.builder.hit(rect, CODE_HEADER);
+    }
     if tinted {
-        let max_width = body.w + CODE_PAD_X;
-        let (w, fill) = if c.document && (!first || !last) {
-            // each chunk uses the same width and the cap's square part
-            // can overlap its rounded quad without darkening the fill.
-            (max_width, slots::PREVIEW_CODE_BG)
-        } else {
-            let min_width = if copy { CODE_COPY_WIDTH } else { 0.0 };
-            (
-                (placed.lines.size.w + 2.0 * CODE_PAD_X)
-                    .max(min_width)
-                    .min(max_width),
-                slots::CODE_BG,
-            )
-        };
-        let rect = Rect::new(body.x - CODE_PAD_X, body.y + top_margin, w, box_h);
         c.block_bg_under(mark, rect, fill, 8.0, (first, last));
     }
-    top_margin + box_h
+    box_h
 }
 
 fn list_item(

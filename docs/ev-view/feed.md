@@ -298,9 +298,9 @@ to 4 KiB.
 - Hover a message or an answer and click the copy icon. Your message is
   copied without surrounding space; an answer is copied as its Markdown
   source.
-- **Copy code** in a text code block copies the full block as plain text,
-  including code outside the viewport. It keeps indentation and blank lines
-  and uses LF line endings.
+- Hover near the top of a text code block to reveal **Copy code** at its upper right. The
+  button copies the full block as plain text, including offscreen lines.
+  It keeps indentation and blank lines and uses LF line endings.
 - Drag across rendered prose, code, or tool output and press Cmd-C to copy
   the selected text. Drag selection and **Copy code** also work in
   Markdown file previews.
