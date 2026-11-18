@@ -1,6 +1,6 @@
 //! The one instance format that draws everything: a rectangle with a fill,
-//! a corner radius, a border, and an optional atlas glyph or image. A row's
-//! paint order is the order of its instances.
+//! a corner radius, a border, and an optional atlas glyph or image, or a
+//! round-capped segment. A row's paint order is its instance order.
 //!
 //! Layout is exactly 32 bytes so a GPU backend can read an array of them
 //! as is. Colors are either literal RGBA8 or a palette reference, selected
@@ -11,7 +11,7 @@
 
 use crate::atlas::GlyphSlot;
 use crate::color::{Paint, PaletteIndex, Rgba};
-use crate::geom::Rect;
+use crate::geom::{Point, Rect};
 
 /// `fill` holds a palette index and alpha, not a literal color.
 pub const FILL_INDEXED: u32 = 1 << 24;
@@ -22,17 +22,20 @@ pub const GLYPH_COLOR: u32 = 1 << 26;
 /// A soft shadow: the rounded rectangle's edge fades out over the blur,
 /// which `border` holds in 1/16 px (a shadow has no border).
 pub const SOFT: u32 = 1 << 27;
+/// A segment: `rect` holds its start and delta, with the stroke radius
+/// in `shape`.
+pub const SEGMENT: u32 = 1 << 28;
 
 const FLAGS: u32 = 0xFF00_0000;
 const RADIUS_MAX: f32 = 65535.0;
 const BORDER_MAX: f32 = 255.0;
 
-/// One drawable: a rectangle, or a glyph when `glyph` is not zero.
+/// One rectangle, glyph or segment.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 #[repr(C)]
 #[must_use]
 pub struct Instance {
-    /// x, y, w, h in chunk-local logical pixels.
+    /// x, y, w, h in chunk-local logical pixels, or x, y, dx, dy for a segment.
     pub rect: [f32; 4],
     /// Literal RGBA8, or palette index (low 8 bits) and alpha (bits 8..16)
     /// when `FILL_INDEXED` is set.
@@ -87,6 +90,17 @@ impl Instance {
         }
     }
 
+    /// A line from `from` to `to` with round caps and width `width`.
+    pub fn segment(from: Point, to: Point, width: f32, fill: Paint) -> Self {
+        let mut segment = Self::quad(
+            Rect::new(from.x, from.y, to.x - from.x, to.y - from.y),
+            fill,
+        )
+        .radius(width * 0.5);
+        segment.shape |= SEGMENT;
+        segment
+    }
+
     /// A glyph or image from the atlas, tinted by `color` (ignored for
     /// color bitmaps, see [`Instance::color_bitmap`]).
     pub fn glyph(rect: Rect, slot: GlyphSlot, color: Paint) -> Self {
@@ -137,7 +151,17 @@ impl Instance {
     }
 
     pub fn rect(&self) -> Rect {
-        Rect::new(self.rect[0], self.rect[1], self.rect[2], self.rect[3])
+        let [x, y, w, h] = self.rect;
+        if self.shape & SEGMENT != 0 {
+            let radius = self.corner_radius();
+            return Rect::new(
+                x + w.min(0.0) - radius,
+                y + h.min(0.0) - radius,
+                w.abs() + 2.0 * radius,
+                h.abs() + 2.0 * radius,
+            );
+        }
+        Rect::new(x, y, w, h)
     }
 
     pub fn fill_paint(&self) -> Paint {
@@ -168,7 +192,7 @@ impl Instance {
     }
 
     /// The flag bits (`FILL_INDEXED`, `BORDER_INDEXED`, `GLYPH_COLOR`,
-    /// `SOFT`).
+    /// `SOFT`, `SEGMENT`).
     pub fn flags(&self) -> u32 {
         self.shape & FLAGS
     }
