@@ -234,7 +234,9 @@ impl<'a> Coordinator<'a> {
         resume: bool,
     ) -> Result<DelegationBinding> {
         let binding = self.binding(&request.parent, &request.child, &request.call, resume)?;
-        if binding.child.remote_launch == Some(ev_protocol::RemoteLaunch::Pending) {
+        if binding.child.remote_launch == Some(ev_protocol::RemoteLaunch::Pending)
+            && !(binding.child.remote_reservation_ready && request.parent == self.own_address())
+        {
             return Err(SessionError::conflict(
                 "remote delegation has not reached admission",
             ));
@@ -346,6 +348,7 @@ impl<'a> Coordinator<'a> {
         self.check()?;
         self.session
             .import_historical_direct_subagents(self.cancel, self.deadline)?;
+        let root = self.own_address();
         let snapshot = self.session.subagent_budget_snapshot()?;
         let mut notes = Vec::new();
         for slot in snapshot
@@ -372,7 +375,11 @@ impl<'a> Coordinator<'a> {
                     self.validate_intent(&request, true)?
                 };
                 // a retained slot is already root-authorized; no intermediate model turn is needed.
-                if self.task_finished(slot, &binding)? {
+                // only this journal's terminal launch can share the root's admission fence.
+                let cancelled_here = binding.child.remote_reservation_ready
+                    && binding.child.terminal()
+                    && request.parent == root;
+                if cancelled_here || self.task_finished(slot, &binding)? {
                     self.session.release_verified_subagent(slot)?;
                 }
                 Ok(())
@@ -385,7 +392,6 @@ impl<'a> Coordinator<'a> {
             }
         }
         let snapshot = self.session.subagent_budget_snapshot()?;
-        let root = self.own_address();
         let mut members = vec![root.clone()];
         for slot in snapshot
             .reservations

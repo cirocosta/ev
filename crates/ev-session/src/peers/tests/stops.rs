@@ -628,12 +628,12 @@ fn a_failed_remote_stop_record_still_interrupts_the_running_task() {
     remote.close();
 }
 
-fn admitted_remote_fixture(parent: &Session, legacy: bool) -> String {
+fn admitted_remote_fixture(parent: &Session, ready: bool) -> String {
     let child = ev_protocol::child_id(&id_of(parent), "worker");
     {
         let mut owner = lock(&parent.inner);
         let mut intent = json!({"action":"start","child":child,"call":"worker","task":"wait","machine":"far","source_machine":"near","tree_budget":true,"permissions":"full-access","status":"starting"});
-        if !legacy {
+        if ready {
             intent["remote_launch"] = json!("pending");
         }
         parent
@@ -645,13 +645,13 @@ fn admitted_remote_fixture(parent: &Session, legacy: bool) -> String {
                 AppendClass::Normal,
             )
             .unwrap();
-        if !legacy {
+        if ready {
             parent
                 .append(
                     &mut owner,
                     "delegation",
                     "delegation",
-                    json!({"action":"update","child":child,"status":"starting","remote_launch":"admitting"}),
+                    json!({"action":"update","child":child,"status":"starting","remote_reservation_ready":true}),
                     AppendClass::Normal,
                 )
                 .unwrap();
@@ -672,6 +672,45 @@ fn admitted_remote_fixture(parent: &Session, legacy: bool) -> String {
             .holds_slot()
     );
     child
+}
+
+#[test]
+fn stop_releases_an_undispatched_reservation_after_restart() {
+    for immediate in [false, true] {
+        let resolutions = Arc::new(AtomicUsize::new(0));
+        let attach = |config: &mut Config| {
+            let resolutions = resolutions.clone();
+            config.machine = Some(Arc::new(|| "near".into()));
+            config.remote_children = Some(Arc::new(crate::RemotePool::new(
+                Arc::new(move |_| {
+                    resolutions.fetch_add(1, Ordering::AcqRel);
+                    Err(SessionError::unavailable("far is offline"))
+                }),
+                Arc::new(|_| Ok(json!([]))),
+            )));
+        };
+        let fixture = Fixture::with(attach);
+        let id = new_id();
+        let parent = fixture.session("root", &id, None);
+        let child = admitted_remote_fixture(&parent, true);
+        let result = parent
+            .stop_child(&child, immediate, &AtomicBool::new(false), &Instant::now)
+            .unwrap();
+        assert!(result.text.contains("cancelled before remote dispatch"));
+        assert_eq!(status_of(&parent, &child), "interrupted");
+
+        fixture.manager.shutdown().unwrap();
+        drop(parent);
+        let mut restarted = config(&fixture.root, fixture.router.clone());
+        attach(&mut restarted);
+        let manager = Manager::open(restarted).unwrap();
+        let parent = manager.get(&id).unwrap();
+        assert_eq!(status_of(&parent, &child), "interrupted");
+        manager.archive(&id, "client", true, false).unwrap();
+        assert!(parent.subagent_budget_snapshot().unwrap().reservations[&child].is_released());
+        assert_eq!(resolutions.load(Ordering::Acquire), 0);
+        manager.shutdown().unwrap();
+    }
 }
 
 #[test]
@@ -701,7 +740,13 @@ fn an_offline_stop_only_observes_when_the_target_returns() {
         let fixture = Fixture::with(attach);
         let id = new_id();
         let parent = fixture.session("root", &id, None);
-        let child = admitted_remote_fixture(&parent, restart);
+        let child = if restart {
+            admitted_remote_fixture(&parent, false)
+        } else {
+            let result = delegate(&parent, "worker", json!({"task":"wait","machine":"far"}));
+            assert!(!result.failed, "{}", result.text);
+            ev_protocol::child_id(&id, "worker")
+        };
         let cancel = AtomicBool::new(false);
         let next_request = || {
             let mut accepted = None;
@@ -728,9 +773,17 @@ fn an_offline_stop_only_observes_when_the_target_returns() {
         let creating = if restart {
             None
         } else {
-            parent.resume_delegations();
             let (stream, line) = next_request();
             assert!(line.starts_with("POST /v1/sessions "), "{line}");
+            {
+                let owner = lock(&parent.inner);
+                let delegation = &owner.state.view.delegations[0];
+                assert_eq!(
+                    delegation.remote_launch,
+                    Some(ev_protocol::RemoteLaunch::Admitting)
+                );
+                assert!(!delegation.remote_reservation_ready);
+            }
             online.store(false, Ordering::Release);
             Some(stream)
         };

@@ -446,7 +446,9 @@ impl State {
                 delegation.stop_requested |= change.stop;
                 if change.remote_launch.is_some() {
                     delegation.remote_launch = change.remote_launch;
+                    delegation.remote_reservation_ready = false;
                 }
+                delegation.remote_reservation_ready |= change.remote_reservation_ready;
                 if !change.machine.is_empty() {
                     delegation.machine.clone_from(&change.machine);
                 }

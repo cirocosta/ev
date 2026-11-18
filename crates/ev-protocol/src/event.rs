@@ -1765,17 +1765,20 @@ pub struct DelegationChange {
     pub stop: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_launch: Option<RemoteLaunch>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub remote_reservation_ready: bool,
     /// The items the child must answer, which its delivery checks the
     /// report for; absent from a start that names none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owns: Vec<String>,
 }
 
-/// Whether a new remote delegation may have reached tree admission.
+/// The durable launch boundary for a remote delegation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteLaunch {
     Pending,
+    /// A child request may have been sent.
     Admitting,
 }
 
@@ -1802,6 +1805,9 @@ pub struct DelegationState {
     pub stop_requested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_launch: Option<RemoteLaunch>,
+    /// The root may reserve a slot while the launch is still `Pending`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_reservation_ready: bool,
     /// The items the child must answer; see [`DelegationChange::owns`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owns: Vec<String>,
