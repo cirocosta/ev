@@ -1,6 +1,8 @@
 //! Native selection latency in two showcase panes. The producer runs open
 //! loop, and the frame clock and live feeds drive the window as usual.
 
+mod mail;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +42,8 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     params.replay_events = 20_000;
     params.events_per_sec = 120.0;
     params.summary_changes_per_sec = 0.0;
-    let (setup, hose) = crate::showcase::setup(params, 1);
+    let (mut setup, hose) = crate::showcase::setup(params, 1);
+    let mail = mail::Trial::configure(&mut setup, &hose);
     let script = SelectionRun {
         capture,
         right: hose.key(1).expect("two sessions").clone(),
@@ -52,6 +55,7 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
         burst: None,
         previous: None,
         frames: Vec::with_capacity(FRAMES),
+        mail,
     };
     crate::window::run(setup, Some(Box::new(script)), None)
 }
@@ -67,6 +71,7 @@ struct SelectionRun {
     burst: Option<Burst>,
     previous: Option<FrameTime>,
     frames: Vec<Frame>,
+    mail: Option<mail::Trial>,
 }
 
 enum Setup {
@@ -132,6 +137,9 @@ impl Script for SelectionRun {
                     .get(index)
                     .is_some_and(|tab| tab.data.snapshot().status == Status::Live)
             }) {
+                if let Some(mail) = &mut self.mail {
+                    mail.stage(desk);
+                }
                 let left = &mut desk.tabs.get_mut(0).expect("left tab").data;
                 left.reader_scrolled();
                 left.view().scroll_to_top(ui);
@@ -143,6 +151,9 @@ impl Script for SelectionRun {
             if let (Some(sample), Some(time)) = (sample, self.previous.replace(*ui.frame_time())) {
                 if self.frames.len() == FRAMES {
                     fail("frame sample capacity exceeded");
+                }
+                if let Some(mail) = &mut self.mail {
+                    mail.observe(desk, *sample);
                 }
                 // the meter and Desk state both describe the completed frame
                 let mut frame = observe(desk, time, right, self.target.as_ref());
@@ -191,7 +202,8 @@ impl Script for SelectionRun {
         if self.capture {
             selection_measure::start(cx.window(), target.feed);
         }
-        self.burst = Some(produce(injector, target.points));
+        let release = self.mail.as_mut().and_then(mail::Trial::release);
+        self.burst = Some(produce(injector, target.points, release));
     }
 
     fn drain(&mut self, desk: &mut Desk, cx: &mut EventCx) {
@@ -218,7 +230,13 @@ impl Script for SelectionRun {
                 target.expected
             ));
         }
-        report(&burst, &self.frames, &target, trace.as_ref());
+        report(
+            &burst,
+            &self.frames,
+            &target,
+            trace.as_ref(),
+            self.mail.as_ref(),
+        );
         println!("quiet before report (ns)={}", quiet.as_nanos());
         self.setup = Setup::Finished;
         if std::env::var_os("EV_DESK_SELECTION_MEASURE_STAY").is_none() {
@@ -313,7 +331,11 @@ fn target<'a>(
     })
 }
 
-fn produce(injector: PointerInjector, points: [Point; SWEEP]) -> Burst {
+fn produce(
+    injector: PointerInjector,
+    points: [Point; SWEEP],
+    mut release: Option<mail::Release>,
+) -> Burst {
     let (send_receipt, receipts) = sync_channel(PACKETS);
     let done = Arc::new(AtomicBool::new(false));
     let worker_done = Arc::clone(&done);
@@ -330,6 +352,11 @@ fn produce(injector: PointerInjector, points: [Point; SWEEP]) -> Burst {
                     done.store(true, Ordering::Release);
                 }
             });
+            if i == MOVES / 2
+                && let Some(release) = release.take()
+            {
+                release.send();
+            }
             deadline += PACE;
         }
     });
@@ -358,6 +385,7 @@ fn report(
     frames: &[Frame],
     target: &Target,
     trace: Option<&selection_measure::Report>,
+    mail: Option<&mail::Trial>,
 ) {
     let receipts: Vec<_> = burst
         .receipts
@@ -447,6 +475,9 @@ fn report(
     );
     if let Some(trace) = trace {
         display_report(trace, &receipts, target.points, start..=end);
+    }
+    if let Some(mail) = mail {
+        mail.report(&receipts, trace);
     }
 }
 
