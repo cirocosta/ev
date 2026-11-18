@@ -190,6 +190,9 @@ impl Desk {
         if let Some(chip) = out.chips.remove {
             self.remove_attachment_at(tab_index, chip);
         }
+        if let Some(chip) = out.chips.annotate {
+            self.begin_attachment_canvas(tab_index, chip);
+        }
     }
 
     /// Tries a failed image of the active session again.

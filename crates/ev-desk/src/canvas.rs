@@ -17,6 +17,7 @@ use ev_live::{Image, SessionKey};
 use ev_raster::Raster;
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
+use crate::chrome::attach::ReadyImage;
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::popup::Popup;
 use crate::pane_ops::Origin;
@@ -88,6 +89,7 @@ struct Photo {
     texture: ImageKey,
     raster: Arc<OnceLock<Raster>>,
     state: PhotoState,
+    replacing: Option<ReadyImage>,
 }
 
 impl Photo {
@@ -98,6 +100,7 @@ impl Photo {
             self.session.clone(),
             Arc::clone(&self.blob),
             Arc::clone(&self.raster),
+            self.replacing.is_some(),
         );
     }
 }
@@ -107,11 +110,17 @@ pub(crate) enum Save {
     #[default]
     Idle,
     Exporting,
-    Uploading(Image),
+    Uploading(Exported),
     Failed {
         why: String,
-        image: Option<Image>,
+        retry: Option<Exported>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exported {
+    pub(crate) image: Image,
+    pub(crate) icon: Option<Raster>,
 }
 
 impl Save {
@@ -163,7 +172,12 @@ impl Canvas {
         }
     }
 
-    pub(crate) fn load_photo(&mut self, preview: Preview, pictures: &Pictures) {
+    pub(crate) fn load_photo(
+        &mut self,
+        preview: Preview,
+        replacing: Option<ReadyImage>,
+        pictures: &Pictures,
+    ) {
         let stem = std::path::Path::new(preview.name.as_ref())
             .file_stem()
             .and_then(std::ffi::OsStr::to_str)
@@ -172,13 +186,22 @@ impl Canvas {
         let mut photo = Photo {
             session: preview.session,
             blob: preview.blob,
-            name: format!("{stem}-annotated.png"),
+            name: if replacing.is_some() {
+                format!("{stem}.png")
+            } else {
+                format!("{stem}-annotated.png")
+            },
             texture: ImageKey::of(b"canvas-image").derive(&[self.ticket]),
             raster: Arc::default(),
             state: PhotoState::Loading,
+            replacing,
         };
         photo.load(pictures);
         self.photo = Some(photo);
+    }
+
+    pub(crate) fn replacing(&self) -> Option<&ReadyImage> {
+        self.photo.as_ref()?.replacing.as_ref()
     }
 
     pub(crate) fn sync_photo(&mut self, pictures: &Pictures) -> bool {
@@ -217,17 +240,18 @@ impl Canvas {
         }
     }
 
-    pub(crate) fn export_job(&self) -> impl FnOnce() -> Result<Image, String> + use<> {
+    pub(crate) fn export_job(&self) -> impl FnOnce() -> Result<Exported, String> + use<> {
         let arrows = self.arrows.clone();
+        let thumbnail = self.replacing().is_some();
         let source = self
             .photo
             .as_ref()
             .map(|photo| (photo.name.clone(), Arc::clone(&photo.raster)));
         move || match source {
-            None => export::png("Drawing.png".into(), None, &arrows),
+            None => export::png("Drawing.png".into(), None, &arrows, false),
             Some((name, raster)) => {
                 let pixels = raster.get().ok_or("The image is still loading")?;
-                export::png(name, Some(pixels), &arrows)
+                export::png(name, Some(pixels), &arrows, thumbnail)
             }
         }
     }
@@ -443,10 +467,11 @@ impl Canvas {
                 .photo
                 .as_ref()
                 .is_some_and(|photo| matches!(photo.state, PhotoState::Failed(_)));
-            let label = match (failed_photo, &self.save, self.photo.is_some()) {
-                (true, _, _) => "Retry image",
-                (_, Save::Failed { .. }, _) => "Retry",
-                (_, _, true) => "Attach copy",
+            let label = match (failed_photo, &self.save, self.replacing(), &self.photo) {
+                (true, _, _, _) => "Retry image",
+                (_, Save::Failed { .. }, _, _) => "Retry",
+                (_, _, Some(_), _) => "Replace attachment",
+                (_, _, _, Some(_)) => "Attach copy",
                 _ => "Attach drawing",
             };
             if button(

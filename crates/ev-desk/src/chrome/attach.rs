@@ -95,6 +95,21 @@ pub struct Chip {
     cancel: Arc<AtomicBool>,
 }
 
+/// The ready attachment version a canvas may replace.
+pub(crate) struct ReadyImage {
+    pub(crate) id: u64,
+    ticket: u64,
+    reference: String,
+}
+
+impl ReadyImage {
+    fn matches(&self, chip: &Chip) -> bool {
+        chip.id == self.id
+            && chip.ticket == self.ticket
+            && matches!(&chip.state, State::Ready(attachment) if attachment.reference == self.reference)
+    }
+}
+
 /// What the window must do off the UI thread.
 pub enum Work {
     /// Read, decode, scale and encode `source`, then answer with
@@ -165,6 +180,38 @@ impl Attachments {
     pub(crate) fn ready_drawing(&mut self, attachment: Attachment) {
         let name = attachment.name.clone();
         self.stage(&name, State::Ready(attachment), false);
+    }
+
+    pub(crate) fn ready_image(&self, id: u64) -> Option<(&Attachment, ReadyImage)> {
+        let chip = self.chips.iter().find(|chip| chip.id == id)?;
+        let attachment = chip.annotatable()?;
+        Some((
+            attachment,
+            ReadyImage {
+                id,
+                ticket: chip.ticket,
+                reference: attachment.reference.clone(),
+            },
+        ))
+    }
+
+    pub(crate) fn still_ready(&self, original: &ReadyImage) -> bool {
+        self.chips.iter().any(|chip| original.matches(chip))
+    }
+
+    pub(crate) fn replace_image(
+        &mut self,
+        original: &ReadyImage,
+        attachment: Attachment,
+    ) -> Option<&mut Chip> {
+        let chip = self.chips.iter_mut().find(|chip| original.matches(chip))?;
+        chip.detail = fmt::bytes(attachment.size);
+        chip.state = State::Ready(attachment);
+        chip.ticket = ticket();
+        chip.icon = false;
+        chip.source = Source::Lost;
+        self.saved_revision += 1;
+        Some(chip)
     }
 
     /// Adds a chip in `state` with no work behind it: a pose of the
@@ -522,6 +569,15 @@ impl Attachments {
 }
 
 impl Chip {
+    pub(crate) fn annotatable(&self) -> Option<&Attachment> {
+        let State::Ready(attachment) = &self.state else {
+            return None;
+        };
+        (matches!(attachment.mime.as_str(), "image/png" | "image/jpeg")
+            && !attachment.reference.is_empty())
+        .then_some(attachment)
+    }
+
     /// The ticket of the step in flight: the answer to it carries this.
     pub fn ticket(&self) -> u64 {
         self.ticket

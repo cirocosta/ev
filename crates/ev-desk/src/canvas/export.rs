@@ -4,13 +4,14 @@ use ev_live::Image;
 use ev_raster::Raster;
 use tiny_skia::{Color, LineCap, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::{Arrow, HEIGHT, INK, STROKE, WIDTH};
+use super::{Arrow, Exported, HEIGHT, INK, STROKE, WIDTH};
 
 pub(super) fn png(
     name: String,
     source: Option<&Raster>,
     arrows: &[Arrow],
-) -> Result<Image, String> {
+    thumbnail: bool,
+) -> Result<Exported, String> {
     let (width, height) = source.map_or((WIDTH, HEIGHT), |raster| (raster.width, raster.height));
     let mut layer =
         Pixmap::new(width, height).ok_or_else(|| "Could not create the drawing".to_owned())?;
@@ -34,10 +35,18 @@ pub(super) fn png(
     let pixels = merged.as_deref().unwrap_or_else(|| layer.data());
     let bytes = encode(width, height, pixels)
         .map_err(|error| format!("Could not encode the drawing: {error}"))?;
-    Ok(Image {
-        name,
-        mime: "image/png".into(),
-        bytes: bytes.into(),
+    let icon = if thumbnail {
+        merged.and_then(|rgba| ev_raster::prepare::icon_from_rgba(width, height, rgba))
+    } else {
+        None
+    };
+    Ok(Exported {
+        image: Image {
+            name,
+            mime: "image/png".into(),
+            bytes: bytes.into(),
+        },
+        icon,
     })
 }
 
@@ -125,9 +134,9 @@ mod tests {
             from: Point::new(12.0, 12.0),
             to: Point::new(50.0, 12.0),
         }];
-        let image = png("Test-annotated.png".into(), Some(&source), &arrows).unwrap();
+        let export = png("Test-annotated.png".into(), Some(&source), &arrows, false).unwrap();
         let decoded = decode(
-            &image.bytes,
+            &export.image.bytes,
             &Limits::default(),
             Target::default(),
             |_, _| {},

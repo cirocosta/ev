@@ -94,19 +94,29 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
             (scaled, bytes, mime)
         }
     };
-    let icon = image.resize_to_fill(ICON_SIDE, ICON_SIDE, FilterType::Triangle);
     Ok(Prepared {
         bytes: bytes.into(),
         mime,
-        icon: Raster {
-            width: icon.width(),
-            height: icon.height(),
-            rgba: icon.to_rgba8().into_raw(),
-            premultiplied: false,
-        },
+        icon: attachment_icon(&image),
         width: image.width(),
         height: image.height(),
     })
+}
+
+/// Builds an attachment thumbnail from already decoded straight RGBA.
+pub fn icon_from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Raster> {
+    let image = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some(attachment_icon(&DynamicImage::ImageRgba8(image)))
+}
+
+fn attachment_icon(image: &DynamicImage) -> Raster {
+    let icon = image.resize_to_fill(ICON_SIDE, ICON_SIDE, FilterType::Triangle);
+    Raster {
+        width: icon.width(),
+        height: icon.height(),
+        rgba: icon.into_rgba8().into_raw(),
+        premultiplied: false,
+    }
 }
 
 /// PNG, unless a JPEG is a third of its size or less, or the PNG is past

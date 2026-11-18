@@ -220,6 +220,7 @@ impl Pictures {
         session: SessionKey,
         reference: Arc<str>,
         source: Arc<OnceLock<Raster>>,
+        replacing: bool,
     ) {
         let fetch = Arc::clone(&self.fetch.lock());
         let _ = self.store.request_isolated(key, move |ctx| {
@@ -227,12 +228,14 @@ impl Pictures {
                 return pixels_of(raster.clone());
             }
             let bytes = fetch_bytes(&fetch, &session, &reference)?;
-            let raster = decode::decode(
-                &bytes,
-                &decode::Limits::default(),
-                decode::Target::default(),
-                |w, h| ctx.set_size(w, h),
-            )?;
+            let limits = decode::Limits::default();
+            let target = decode::Target::default();
+            let size = |w, h| ctx.set_size(w, h);
+            let raster = if replacing {
+                decode::decode_still(&bytes, &limits, target, size)
+            } else {
+                decode::decode(&bytes, &limits, target, size)
+            }?;
             let pixels = pixels_of(raster.clone())?;
             let _ = source.set(raster);
             Ok(pixels)

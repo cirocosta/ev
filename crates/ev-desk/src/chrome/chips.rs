@@ -48,6 +48,7 @@ pub struct Thumb {
 pub struct Out {
     pub retry: Option<u64>,
     pub remove: Option<u64>,
+    pub annotate: Option<u64>,
 }
 
 /// Declares the chips; `thumbs` is rebuilt for the paint pass.
@@ -150,6 +151,12 @@ pub fn show(
                     ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
                     if button(ui, marks, "retry", "Retry", Icon::RotateCw) {
                         out.retry = Some(chip.id);
+                    }
+                }
+                if free && chip.annotatable().is_some() {
+                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
+                    if button(ui, marks, "annotate", "Annotate", Icon::Pencil) {
+                        out.annotate = Some(chip.id);
                     }
                 }
                 if free {

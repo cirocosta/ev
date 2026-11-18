@@ -90,10 +90,14 @@ fn reader<'a>(
     limits: &Limits,
 ) -> ImageReader<Cursor<&'a [u8]>> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(codec_limits(limits));
+    reader
+}
+
+fn codec_limits(limits: &Limits) -> image::Limits {
     let mut codec = image::Limits::default();
     codec.max_alloc = Some(limits.max_alloc);
-    reader.limits(codec);
-    reader
+    codec
 }
 
 fn supported(format: ImageFormat) -> bool {
@@ -200,9 +204,49 @@ pub fn decode(
     on_size: impl FnOnce(u32, u32),
 ) -> Result<Raster, String> {
     let format = format_of(bytes, limits)?;
-    let mut decoder = reader(bytes, format, limits)
+    let decoder = reader(bytes, format, limits)
         .into_decoder()
         .map_err(|e| unreadable(&e))?;
+    decode_from(decoder, format, limits, target, on_size)
+}
+
+/// Decodes a still PNG or JPEG for an edit that will replace the source.
+pub fn decode_still(
+    bytes: &[u8],
+    limits: &Limits,
+    target: Target,
+    on_size: impl FnOnce(u32, u32),
+) -> Result<Raster, String> {
+    let format = format_of(bytes, limits)?;
+    match format {
+        ImageFormat::Png => {
+            let decoder = image::codecs::png::PngDecoder::with_limits(
+                Cursor::new(bytes),
+                codec_limits(limits),
+            )
+            .map_err(|e| unreadable(&e))?;
+            if decoder.is_apng().map_err(|e| unreadable(&e))? {
+                return Err("Animated images can’t be replaced".into());
+            }
+            decode_from(decoder, format, limits, target, on_size)
+        }
+        ImageFormat::Jpeg => {
+            let decoder = reader(bytes, format, limits)
+                .into_decoder()
+                .map_err(|e| unreadable(&e))?;
+            decode_from(decoder, format, limits, target, on_size)
+        }
+        _ => Err("Only still PNG and JPEG images can be replaced".into()),
+    }
+}
+
+fn decode_from(
+    mut decoder: impl ImageDecoder,
+    format: ImageFormat,
+    limits: &Limits,
+    target: Target,
+    on_size: impl FnOnce(u32, u32),
+) -> Result<Raster, String> {
     let probe = probed(&mut decoder, format, limits)?;
     let orientation = decoder
         .orientation()
