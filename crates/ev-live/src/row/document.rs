@@ -357,7 +357,11 @@ impl Build {
         line: u32,
         mut full_code: Option<Arc<str>>,
     ) {
-        let lines: Vec<_> = source.lines().collect();
+        let lines: Vec<_> = if full_code.is_some() {
+            source.split('\n').collect()
+        } else {
+            source.lines().collect()
+        };
         for (at, chunk) in lines.chunks(super::blocks::MAX_LINES).enumerate() {
             let offset = (at * super::blocks::MAX_LINES) as u32;
             self.row(
