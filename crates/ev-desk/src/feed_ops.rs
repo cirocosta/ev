@@ -96,7 +96,7 @@ impl Desk {
                     && let Some(item) = row.items.get(item as usize)
                 {
                     let preview = crate::preview::Preview {
-                        session: tab.key.clone(),
+                        session: row.source.clone().unwrap_or_else(|| tab.key.clone()),
                         blob: item.blob.clone(),
                         name: item.name.clone(),
                         size: item.size,

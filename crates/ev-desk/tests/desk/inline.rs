@@ -4,9 +4,14 @@
 
 use crate::common;
 
-use common::Rig;
-use ev_live::RowBody;
+use common::{Rig, png};
+use ev_desk::feed::hit::Hit;
+use ev_desk::pictures::{Pictures, Variant};
+use ev_draw::image::ImageState;
+use ev_live::{RowBody, SessionKey};
 use ev_protocol::child_id;
+use ev_ui::Click;
+use ev_ui::surface::SurfaceHit;
 use serde_json::json;
 
 fn line(seq: u64, kind: &str, payload: &serde_json::Value) -> String {
@@ -14,11 +19,11 @@ fn line(seq: u64, kind: &str, payload: &serde_json::Value) -> String {
         .to_string()
 }
 
-/// A parent (the fixture's key is `fixture`) that delegated a call.
-fn parent() -> (String, String) {
-    let child = child_id("fixture", "call");
+/// A session that delegated a call.
+fn parent(id: &str, machine: &str) -> (String, String) {
+    let child = child_id(id, "call");
     let lines = [
-        line(1, "session", &json!({"id": "fixture", "cwd": "/w"})),
+        line(1, "session", &json!({"id": id, "cwd": "/w"})),
         line(2, "turn.start", &json!({"id": "t1"})),
         line(
             3,
@@ -35,7 +40,7 @@ fn parent() -> (String, String) {
             5,
             "delegation",
             &json!({"action":"start","child":child,"call":"call","task":"work",
-                "permissions":"ask","status":"running"}),
+                "machine":machine,"permissions":"ask","status":"starting"}),
         ),
         line(
             6,
@@ -83,21 +88,22 @@ fn answers(rig: &mut Rig) -> Vec<String> {
         .collect()
 }
 
-fn child_row(rig: &mut Rig) -> (usize, u64) {
+fn child_row(rig: &mut Rig, nth: usize) -> (usize, u64) {
     let feed = rig.desk().feed().expect("feed");
     let rows = feed.snapshot().rows.clone();
     let at = (0..rows.len())
-        .find(|&i| {
+        .filter(|&i| {
             rows.get(i)
                 .is_some_and(|r| matches!(&*r.body, RowBody::Child(_)))
         })
+        .nth(nth)
         .expect("a Child row");
     (at, rows.get(at).expect("row").id.0)
 }
 
 #[test]
 fn a_click_on_a_child_row_opens_the_child_in_place_and_a_second_closes_it() {
-    let (journal, _) = parent();
+    let (journal, _) = parent("fixture", "");
     let children = [(child_id("fixture", "call"), child_journal("fixture"))];
     let list: Vec<(&str, &str)> = children
         .iter()
@@ -109,7 +115,7 @@ fn a_click_on_a_child_row_opens_the_child_in_place_and_a_second_closes_it() {
             .iter()
             .any(|t| t.contains("inside the child"))
     );
-    let (index, id) = child_row(&mut rig);
+    let (index, id) = child_row(&mut rig, 0);
     rig.desk().toggle_inline_child(index, id);
     rig.settle("the child's rows are under the call", |desk| {
         desk.feed().is_some_and(|f| {
@@ -127,6 +133,97 @@ fn a_click_on_a_child_row_opens_the_child_in_place_and_a_second_closes_it() {
             )
         })
     });
+}
+
+#[test]
+fn a_nested_attachment_thumbnail_and_preview_fetch_from_the_child_session() {
+    const BLOB: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let (root, child) = parent("fixture", "beta");
+    let (middle, leaf) = parent(&child, "gamma");
+    let picture = [
+        line(1, "session", &json!({"id": leaf, "cwd": "/w"})),
+        line(2, "turn.start", &json!({"id": "leaf"})),
+        line(
+            3,
+            "message",
+            &json!({"role":"user","text":"leaf image","attachments":[{
+                "ref":BLOB,"name":"leaf.png","mime":"image/png","size":256,
+                "width":32,"height":16
+            }]}),
+        ),
+    ]
+    .join("\n");
+    let (mut rig, bus) = Rig::with_children(&root, "", &[(&child, &middle), (&leaf, &picture)]);
+    let source = SessionKey::new("gamma", &leaf);
+    bus.set_blob_for(source.clone(), BLOB, png(32, 16));
+    let (index, id) = child_row(&mut rig, 0);
+    rig.desk().toggle_inline_child(index, id);
+    rig.settle("the middle session's child row", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|r| matches!(&*r.body, RowBody::Child(child) if child.key.as_ref() == leaf.as_str()))
+        })
+    });
+    let (index, id) = child_row(&mut rig, 1);
+    rig.desk().toggle_inline_child(index, id);
+    rig.settle("the leaf attachment row", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|r| matches!(&*r.body, RowBody::Attachments(_)))
+        })
+    });
+    let feed = rig.desk().feed().expect("root feed");
+    let (index, row) = feed
+        .snapshot()
+        .rows
+        .iter()
+        .enumerate()
+        .find(|(_, r)| matches!(&*r.body, RowBody::Attachments(_)))
+        .expect("attachment row");
+    let RowBody::Attachments(attachments) = &*row.body else {
+        unreachable!();
+    };
+    assert_eq!(attachments.source.as_ref(), Some(&source));
+    let id = row.id.0;
+    feed.show_row(id);
+    rig.nudge();
+    settle_image(&mut rig, Pictures::key(BLOB, Variant::Thumb));
+    rig.desk().feed_click(&Click {
+        hit: SurfaceHit {
+            index,
+            id,
+            present: true,
+            hit: Some(Hit::Preview(0).id()),
+            local: ev_draw::geom::Point::default(),
+        },
+        double: false,
+    });
+    assert_eq!(rig.desk().preview().expect("preview").session, source);
+    assert_eq!(
+        rig.desk().active_key().expect("root tab").machine.as_ref(),
+        "alpha"
+    );
+    settle_image(&mut rig, Pictures::key(BLOB, Variant::Full));
+}
+
+fn settle_image(rig: &mut Rig, key: ev_draw::image::ImageKey) {
+    let started = std::time::Instant::now();
+    loop {
+        rig.pump();
+        match rig.images.peek(key) {
+            ImageState::Ready(_) => return,
+            ImageState::Failed(reason) if reason.as_ref() != "the image was not requested" => {
+                panic!("image load failed: {reason}");
+            }
+            _ => {}
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -176,9 +273,9 @@ fn copying_a_shell_call_puts_its_whole_transcript_on_the_clipboard() {
 
 #[test]
 fn a_click_on_the_row_outside_its_regions_toggles_the_child() {
-    let (journal, _) = parent();
+    let (journal, _) = parent("fixture", "");
     let (mut rig, _bus) = Rig::with_children(&journal, "", &[]);
-    let (index, id) = child_row(&mut rig);
+    let (index, id) = child_row(&mut rig, 0);
     let click = ev_ui::Click {
         hit: ev_ui::surface::SurfaceHit {
             index,

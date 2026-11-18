@@ -51,7 +51,13 @@ use ev_ui::surface::Pool;
 use ev_ui::{Context, Driver, NullPresenter, Theme};
 
 /// The blobs a fixture session keeps, or why one cannot be loaded.
-pub type Blobs = Arc<std::sync::Mutex<std::collections::HashMap<String, Result<Vec<u8>, String>>>>;
+pub type Blobs = Arc<std::sync::Mutex<std::collections::HashMap<String, Blob>>>;
+
+#[derive(Clone)]
+pub struct Blob {
+    session: Option<SessionKey>,
+    answer: Result<Vec<u8>, String>,
+}
 
 thread_local! {
     /// The shells the next `with_bus_and_terminals` window gets.
@@ -908,7 +914,7 @@ impl ev_live::Source for Fixture {
 
     fn blob(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         reference: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<Arc<[u8]>, ev_live::RequestError>> {
         let blobs = Arc::clone(&self.blobs);
@@ -916,8 +922,15 @@ impl ev_live::Source for Fixture {
             for _ in 0..4000 {
                 let held = blobs.lock().expect("blobs").get(&*reference).cloned();
                 match held {
-                    Some(Ok(bytes)) => return Ok(Arc::from(bytes)),
-                    Some(Err(why)) => return Err(ev_live::RequestError::new(&why)),
+                    Some(blob) => {
+                        if blob.session.is_some_and(|owner| owner != session) {
+                            return Err(ev_live::RequestError::new("no blob in that session"));
+                        }
+                        return blob
+                            .answer
+                            .map(Arc::from)
+                            .map_err(|why| ev_live::RequestError::new(&why));
+                    }
                     None => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
                 }
             }
@@ -1104,18 +1117,29 @@ impl Bus {
 
     /// Makes the session keep `bytes` as blob `reference`.
     pub fn set_blob(&self, reference: &str, bytes: Vec<u8>) {
-        self.blobs
-            .lock()
-            .expect("blobs")
-            .insert(reference.to_owned(), Ok(bytes));
+        self.put_blob(reference, None, Ok(bytes));
+    }
+
+    /// Serves the blob only through its owning session.
+    pub fn set_blob_for(&self, session: SessionKey, reference: &str, bytes: Vec<u8>) {
+        self.put_blob(reference, Some(session), Ok(bytes));
     }
 
     /// Makes a load of blob `reference` fail with `why`.
     pub fn fail_blob(&self, reference: &str, why: &str) {
+        self.put_blob(reference, None, Err(why.to_owned()));
+    }
+
+    fn put_blob(
+        &self,
+        reference: &str,
+        session: Option<SessionKey>,
+        answer: Result<Vec<u8>, String>,
+    ) {
         self.blobs
             .lock()
             .expect("blobs")
-            .insert(reference.to_owned(), Err(why.to_owned()));
+            .insert(reference.to_owned(), Blob { session, answer });
     }
 
     /// Has the server record `lines` (one event of JSON each) now.
