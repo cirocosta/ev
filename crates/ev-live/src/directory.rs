@@ -840,14 +840,13 @@ impl Directory {
         }
         if self.rows.is_empty() || (changed.len() + gone.len()) * 4 > self.by_key.len() {
             self.view_all = true;
-            self.index.bulk = true;
+            self.index.stale = true;
             for incoming in changed {
                 self.put(incoming.clone(), mark);
             }
             for key in &gone {
                 self.forget(key);
             }
-            self.index.bulk = false;
             self.reorder();
             return;
         }
