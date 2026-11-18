@@ -678,14 +678,14 @@ fn code(
     let bottom_pad = if last { CODE_PAD_Y } else { 0.0 };
     let box_h = header + h + bottom_pad;
     if tinted {
-        let full = body.w + CODE_PAD_X;
+        let max_width = body.w + CODE_PAD_X;
         let (w, fill) = if c.document && (!first || !last) {
             // each chunk uses the same width and the cap's square part
             // can overlap its rounded quad without darkening the fill.
-            (full, slots::PREVIEW_CODE_BG)
+            (max_width, slots::PREVIEW_CODE_BG)
         } else {
             (
-                (placed.lines.size.w + 2.0 * CODE_PAD_X).min(full),
+                (placed.lines.size.w + 2.0 * CODE_PAD_X).min(max_width),
                 slots::CODE_BG,
             )
         };
