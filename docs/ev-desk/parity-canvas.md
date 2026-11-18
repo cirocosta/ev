@@ -99,12 +99,12 @@ complete presentation timestamps.
 | Delete or Backspace removes the selected mark | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
 | The wheel or trackpad zooms around the pointer from 0.25x to 8x; Space and drag pans; `0` or `f` fits | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
 | Esc backs out one level: finishes a label, else abandons a stroke, else clears the selection, else closes the canvas | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | In progress | `a_batched_draw_and_escape_do_not_interrupt_the_turn`, `cancellation_wins_over_a_queued_upload_acknowledgment` | None | Escape cancels a live stroke first, then closes the sheet on a separate press |
-| The canvas takes every key while open, so viewer shortcuts do not fire behind it | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| The canvas takes every key while open, so viewer shortcuts do not fire behind it | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Desk key and text events stay in the modal (`canvas_ops.rs`, `app.rs`) | `a_batched_draw_and_escape_do_not_interrupt_the_turn` | Native light brush keyboard focus and activation | The controls keep toolkit focus inside the sheet |
 | Limits: source image 8 MiB and 16 million pixels; longest side 2048 pixels, larger images scaled down first; exported PNG 8 MiB | [Canvas: Limits](../ev-view/canvas.md#limits) | Implemented (`canvas/export.rs`, `ev_raster::decode`) | Shared decoder limits and canvas export tests | None | The export uses the orientation and size shown in the canvas. Images too small for a mark explain why drawing is unavailable |
 | Limits: 256 marks per image, 1024 points per freehand stroke, 24,000 drawn segments, smallest resized box 8 pixels | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
 | At the segment limit: `This drawing is full. Remove a mark before adding another.` | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
 | An oversized source reports `Image exceeds 8 MiB; choose a smaller image` or `Image exceeds 16 million pixels; choose a smaller image` | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
-| Marks are vectors until Apply; after it they are pixels, and reopening starts a new set on the flattened image | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
+| Marks are vectors until Apply; after it they are pixels, and reopening starts a new set on the flattened image | [Canvas: Limits](../ev-view/canvas.md#limits) | Implemented (`canvas.rs`, `canvas/export.rs`) | `canvas_shapes_use_the_same_geometry_in_preview_and_png` | Native dark 640x420, applied and reopened | Reopening loads the exported PNG as the base of a new drawing history |
 
 ## Dictation
 
