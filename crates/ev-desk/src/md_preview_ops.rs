@@ -460,6 +460,7 @@ impl Desk {
                 ("README.md", crate::auto::PREVIEW_README.to_owned())
             }
             PreviewPose::Plan => ("docs/plan.md", crate::auto::PREVIEW_PLAN.to_owned()),
+            PreviewPose::Code => ("example.md", crate::auto::PREVIEW_CODE.to_owned()),
             PreviewPose::Refused => ("README.md", "- item\n".repeat(129)),
             PreviewPose::SourceFallback => (
                 "README.md",
