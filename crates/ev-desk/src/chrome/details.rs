@@ -176,6 +176,27 @@ struct ShownTitle {
     version: Option<ExpectTitle>,
 }
 
+impl ShownTitle {
+    fn observe(&mut self, snap: &SessionSnap) {
+        let title = snap.display_title();
+        if self.text != title {
+            title.clone_into(&mut self.text);
+        }
+        let custom = snap.facts.meta_title.as_deref();
+        if snap.status != Status::Live {
+            self.version = None;
+        } else if self
+            .version
+            .as_ref()
+            .is_none_or(|version| version.title.as_ref() != custom)
+        {
+            self.version = Some(ExpectTitle {
+                title: custom.cloned(),
+            });
+        }
+    }
+}
+
 /// The state of the tab for one session, kept in memory only.
 #[derive(Default)]
 pub struct Details {
@@ -906,23 +927,7 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         save.expect_title.clone_from(&details.shown_title.version);
         out.save = Some(save);
     }
-    let shown = &mut details.shown_title;
-    let title = snap.display_title();
-    if shown.text != title {
-        title.clone_into(&mut shown.text);
-    }
-    let current = snap.facts.meta_title.as_deref();
-    if snap.status != Status::Live {
-        shown.version = None;
-    } else if shown
-        .version
-        .as_ref()
-        .is_none_or(|version| version.title.as_ref() != current)
-    {
-        shown.version = Some(ExpectTitle {
-            title: current.cloned(),
-        });
-    }
+    details.shown_title.observe(snap);
 }
 
 fn title_conflict(
