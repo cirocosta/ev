@@ -123,6 +123,58 @@ fn markdown_preview_copies_a_whole_code_block() {
 }
 
 #[test]
+fn selection_does_not_copy_a_replaced_interior_row() {
+    let original = "First endpoint.\n\nOriginal middle.\n\nLast endpoint.\n";
+    let (mut rig, _) = with_file("README.md", original);
+    toggle(&mut rig);
+    shown(&mut rig);
+    let (start, end) = {
+        let preview = rig.desk().shown_preview().unwrap();
+        let mut rows = preview.view.surface().shown_rows();
+        (
+            common::text_point(rows.next().unwrap(), 0),
+            common::text_point(rows.nth(1).unwrap(), 4),
+        )
+    };
+    rig.drag_text(start, end);
+    rig.cmd('c', code::C);
+    let selected = "First endpoint.\nOriginal middle.\nLast";
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(selected));
+    for (text, expected) in [
+        (
+            format!("{original}\nAppended beyond the selection.\n"),
+            selected,
+        ),
+        (
+            original.replace("Original middle", "Replacement middle"),
+            "sentinel",
+        ),
+    ] {
+        let doc = rig
+            .desk()
+            .shown_file_tab_mut()
+            .unwrap()
+            .host
+            .editor_mut()
+            .document_mut();
+        let len = doc.buffer().len();
+        doc.text_event_in(
+            &TextEvent::CommitReplacing {
+                text,
+                range: (0, len),
+            },
+            Some(0..len),
+            &ev_edit::doc::Cx::default(),
+        );
+        rig.nudge();
+        shown(&mut rig);
+        rig.script.host_mut().clipboard = Some("sentinel".to_owned());
+        rig.cmd('c', code::C);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn toggle_file_preview_renders_the_editors_text_with_the_feeds_rows() {
     let (mut rig, _bus) = with_file("README.md", "# Title\n\nHello *world*.\n\n- one\n- two\n");
     assert!(rig.desk().shown_preview().is_none(), "the editor first");

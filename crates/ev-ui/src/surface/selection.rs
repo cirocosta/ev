@@ -9,7 +9,7 @@ use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_host::{Button, Pointer, PointerKind};
 
-use super::{Prepare, RowList, Surface};
+use super::{Prepare, Row, RowList, Surface};
 use crate::input::UiEvent;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -22,7 +22,7 @@ pub(crate) struct TextPoint {
 pub(crate) type CopyRow<R> = fn(&R, Option<&R>, Range<u32>, &mut String) -> bool;
 type IndexedPoint = (usize, u32);
 
-pub(crate) struct TextSelection<R> {
+pub(crate) struct TextSelection<L: RowList> {
     anchor: Option<TextPoint>,
     focus: Option<TextPoint>,
     pub(crate) clip: Rect,
@@ -30,12 +30,14 @@ pub(crate) struct TextSelection<R> {
     extending: bool,
     pub(crate) press_epoch: u64,
     paint: Paint,
-    copy_row: CopyRow<R>,
+    copy_row: CopyRow<L::Row>,
+    // the row list is a cheap immutable clone. Only copy walks the range.
+    baseline: Option<(L, std::ops::RangeInclusive<usize>)>,
     rects: Vec<Rect>,
 }
 
-impl<R> TextSelection<R> {
-    pub(crate) fn new(paint: Paint, copy_row: CopyRow<R>) -> Self {
+impl<L: RowList> TextSelection<L> {
+    pub(crate) fn new(paint: Paint, copy_row: CopyRow<L::Row>) -> Self {
         Self {
             anchor: None,
             focus: None,
@@ -45,6 +47,7 @@ impl<R> TextSelection<R> {
             press_epoch: 0,
             paint,
             copy_row,
+            baseline: None,
             rects: Vec::new(),
         }
     }
@@ -53,8 +56,14 @@ impl<R> TextSelection<R> {
         self.anchor.zip(self.focus).is_some_and(|(a, b)| a != b)
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.focus = None;
+        self.anchor = None;
+        self.baseline = None;
+    }
+
     /// Returns whether a Shift-click belongs to the selection.
-    pub(crate) fn pointer<L: RowList<Row = R>, P: Prepare<Row = R>>(
+    pub(crate) fn pointer<P: Prepare<Row = L::Row>>(
         &mut self,
         surface: &Surface<L, P>,
         event: &UiEvent,
@@ -65,6 +74,7 @@ impl<R> TextSelection<R> {
             self.tracking = false;
         }
         self.press_epoch = event.press_epoch();
+        let before = (self.anchor, self.focus);
         let primary = matches!(pointer.button, Some(Button::Left) | None);
         let point = Point::new(pointer.position.0, pointer.position.1);
         if pointer.kind == PointerKind::Down && primary && event.target == Some(owner) {
@@ -81,13 +91,18 @@ impl<R> TextSelection<R> {
         {
             self.focus = surface.text_point(point, self.clip, true).or(self.focus);
         }
+        if before != (self.anchor, self.focus) {
+            self.baseline = self.range(surface).and_then(|((first, _), (last, _))| {
+                Some((surface.rows.as_ref()?.clone(), first..=last))
+            });
+        }
         pointer.kind == PointerKind::Up
             && primary
             && std::mem::take(&mut self.tracking)
             && self.extending
     }
 
-    fn range<L: RowList<Row = R>, P: Prepare<Row = R>>(
+    fn range<P: Prepare<Row = L::Row>>(
         &self,
         surface: &Surface<L, P>,
     ) -> Option<(IndexedPoint, IndexedPoint)> {
@@ -101,19 +116,24 @@ impl<R> TextSelection<R> {
         (a != b).then(|| (a.min(b), a.max(b)))
     }
 
-    pub(crate) fn copy<L: RowList<Row = R>, P: Prepare<Row = R>>(
-        &self,
-        surface: &Surface<L, P>,
-    ) -> Option<String> {
+    pub(crate) fn copy<P: Prepare<Row = L::Row>>(&self, surface: &Surface<L, P>) -> Option<String> {
         let ((first, start), (last, end)) = self.range(surface)?;
         let rows = surface.rows.as_ref()?;
+        let (original, range) = self.baseline.as_ref()?;
+        if last - first != range.end() - range.start() {
+            return None;
+        }
         let mut text = String::new();
         let mut previous = None;
-        for at in first..=last {
+        for (at, old) in (first..=last).zip(range.clone()) {
+            let row = rows.get(at)?;
+            let was = original.get(old)?;
+            if (row.id(), row.rev()) != (was.id(), was.rev()) {
+                return None;
+            }
             if surface.index.get(at).is_none_or(|row| row.hidden) {
                 continue;
             }
-            let Some(row) = rows.get(at) else { continue };
             let from = if at == first { start } else { 0 };
             let to = if at == last { end } else { u32::MAX };
             let before = text.len();
@@ -126,7 +146,7 @@ impl<R> TextSelection<R> {
         (!text.is_empty()).then_some(text)
     }
 
-    pub(crate) fn paint<L: RowList<Row = R>, P: Prepare<Row = R>>(
+    pub(crate) fn paint<P: Prepare<Row = L::Row>>(
         &mut self,
         surface: &Surface<L, P>,
         frame: &mut Frame,
@@ -134,6 +154,13 @@ impl<R> TextSelection<R> {
         let Some(((first, start), (last, end))) = self.range(surface) else {
             return;
         };
+        if self
+            .baseline
+            .as_ref()
+            .is_none_or(|(_, original)| last - first != original.end() - original.start())
+        {
+            return;
+        }
         for row in surface.shown_rows() {
             let Some(chunk) = row.chunk else { continue };
             if row.index < first || row.index > last {
