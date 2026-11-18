@@ -235,12 +235,15 @@ widen a `read-only` session or narrow another one.
 | --- | --- | --- |
 | `title` | No | New title, at most 200 characters. An empty string clears it. |
 | `description` | No | New description, at most 16 KiB. An empty string clears it. |
-| `expect.title` | No | The custom title that the client last saw: `text`, `client`, and `time`. |
+| `expect.title` | With `expect` | The last observed custom title (`text`, `client`, and `time`), or `null` when it was automatic. |
 
 An absent field keeps its value. With `expect`, the server answers `409`
 with `session title changed; reload before saving` when the current
 custom title differs, so one editor does not overwrite another. Text
 over a limit answers `400` with `session metadata is too long`.
+An accepted guarded title save includes `title_edit.title` with the exact
+custom title version written by that command, or `null` for a reset. Use
+that value as the precondition for a follow-up edit of the same title.
 
 ### `planning.set`
 
