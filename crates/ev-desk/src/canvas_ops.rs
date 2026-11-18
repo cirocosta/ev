@@ -9,8 +9,10 @@ use ev_protocol::Attachment;
 use ev_ui::{EventCx, Id, Ui};
 
 use crate::app::Desk;
-use crate::canvas::{self, Action, Canvas, Save};
+use crate::canvas::{Action, Canvas, Save};
+use crate::pane_ops::Origin;
 use crate::panes::Resource;
+use crate::preview::Preview;
 use crate::wiring::Mail;
 
 static NEXT_CANVAS: AtomicU64 = AtomicU64::new(1);
@@ -23,23 +25,46 @@ pub enum Answer {
 
 impl Desk {
     pub(crate) fn begin_canvas(&mut self, tab_index: usize) -> bool {
-        if self.covered() || self.expansion.blocked() || self.canvas.is_some() {
-            return false;
-        }
         let Some(tab) = self.tabs.get(tab_index) else {
             return false;
         };
         let Some(origin) = self.resource_origin(Resource::Session(tab.serial)) else {
             return false;
         };
-        if self.panes.command() != origin.0 || self.session_closed(&tab.key) {
+        if self.panes.command() != origin.0 {
             return false;
         }
-        self.canvas = Some(Canvas::new(
-            origin,
-            tab.key.clone(),
-            NEXT_CANVAS.fetch_add(1, Ordering::Relaxed),
-        ));
+        self.open_canvas_in(origin, None)
+    }
+
+    pub(crate) fn canvas_destination(&self, origin: Origin) -> Option<&ev_live::SessionKey> {
+        if self.covered()
+            || self.expansion.blocked()
+            || self.canvas.is_some()
+            || !self.origin_live(origin)
+        {
+            return None;
+        }
+        let Resource::Session(serial) = origin.1? else {
+            return None;
+        };
+        let tab = self.tabs.get(self.tabs.find_serial(serial)?)?;
+        (!self.session_closed(&tab.key)).then_some(&tab.key)
+    }
+
+    pub(crate) fn open_photo_canvas(&mut self, origin: Origin, photo: Preview) -> bool {
+        self.open_canvas_in(origin, Some(photo))
+    }
+
+    fn open_canvas_in(&mut self, origin: Origin, photo: Option<Preview>) -> bool {
+        let Some(key) = self.canvas_destination(origin).cloned() else {
+            return false;
+        };
+        let mut canvas = Canvas::new(origin, key, NEXT_CANVAS.fetch_add(1, Ordering::Relaxed));
+        if let Some(photo) = photo {
+            canvas.load_photo(photo, &self.pictures);
+        }
+        self.canvas = Some(canvas);
         self.canvas_owned = true;
         self.again = true;
         true
@@ -49,6 +74,7 @@ impl Desk {
         let Some(canvas) = self.canvas.take() else {
             return;
         };
+        canvas.drop_photo(&self.pictures);
         if self.panes.command() == canvas.origin.0
             && self.origin_live(canvas.origin)
             && let Some(at) = self.tabs.find(&canvas.key)
@@ -131,9 +157,14 @@ impl Desk {
         let Some(canvas) = &mut self.canvas else {
             return;
         };
+        canvas.sync_photo(&self.pictures);
         match canvas.declare(ui, &self.styles) {
             Some(Action::Undo) => self.again |= canvas.undo(),
             Some(Action::Apply) => self.apply_canvas(),
+            Some(Action::RetryImage) => {
+                canvas.retry_photo(&self.pictures);
+                self.again = true;
+            }
             None => {}
         }
     }
@@ -159,13 +190,12 @@ impl Desk {
         }
         canvas.save = Save::Exporting;
         let ticket = canvas.ticket;
-        let arrows = canvas.arrows.clone();
+        let work = canvas.export_job();
         let inbox = Arc::clone(&self.inbox);
         let waker = self.cx.waker.clone();
-        self.wiring.hub().compute(
-            move || canvas::export(&arrows),
-            move |result| inbox.push(Mail::Canvas(ticket, Answer::Exported(result)), &waker),
-        );
+        self.wiring.hub().compute(work, move |result| {
+            inbox.push(Mail::Canvas(ticket, Answer::Exported(result)), &waker)
+        });
         self.again = true;
     }
 

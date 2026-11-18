@@ -24,7 +24,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use ev_draw::image::{ImageKey, ImageStore, Pixels};
@@ -189,6 +189,33 @@ impl Pictures {
             pixels_of(raster)
         });
         key
+    }
+
+    /// Loads the exact session blob for a canvas. The worker keeps the
+    /// straight pixels for export and makes the texture from the same decode.
+    pub(crate) fn request_canvas_image(
+        &self,
+        key: ImageKey,
+        session: SessionKey,
+        reference: Arc<str>,
+        source: Arc<OnceLock<Raster>>,
+    ) {
+        let fetch = Arc::clone(&self.fetch.lock());
+        let _ = self.store.request_isolated(key, move |ctx| {
+            if let Some(raster) = source.get() {
+                return pixels_of(raster.clone());
+            }
+            let bytes = fetch_bytes(&fetch, &session, &reference)?;
+            let raster = decode::decode(
+                &bytes,
+                &decode::Limits::default(),
+                decode::Target::default(),
+                |w, h| ctx.set_size(w, h),
+            )?;
+            let pixels = pixels_of(raster.clone())?;
+            let _ = source.set(raster);
+            Ok(pixels)
+        });
     }
 
     // previews cache the same source identity on their document worker.

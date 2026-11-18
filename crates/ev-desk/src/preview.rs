@@ -8,12 +8,9 @@
 //! the panel does not. The product has no zoom, and neither has this.
 //!
 //! The Ui tree holds the modal (it blocks the window below, takes Escape
-//! and the clicks) and reserves the rectangle of the panel and the
-//! picture; the scrim, the panel's fill and the picture are drawn from
-//! `App::paint` in layers of their own above the feed and below the
-//! modal's text, since the tree has no image node. The full picture loads
-//! on the image store like any other, and the thumbnail shows until it is
-//! there.
+//! and the clicks) and draws the scrim and panel. The reserved picture
+//! paints in the same float. The thumbnail shows while the full image
+//! loads in the image store.
 
 use std::sync::Arc;
 
@@ -21,12 +18,14 @@ use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::image::{ImageDraw, ImageState};
-use ev_draw::instance::Instance;
 use ev_live::SessionKey;
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
+use crate::chrome::controls::{Button, Kind, button};
+use crate::chrome::popup::Popup;
 use crate::feed::paint::fmt;
+use crate::pane_ops::Origin;
 use crate::pictures::Variant;
 use crate::theme::slots;
 
@@ -68,8 +67,12 @@ pub fn fitted(pixels: (u32, u32), window: (f32, f32)) -> (f32, f32) {
 /// The preview in the last frame: what was declared, and what was drawn.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Placed {
-    /// The nodes of the panel and the picture, and the window's size.
-    pub nodes: Option<(Id, Id, (f32, f32))>,
+    /// The modal whose paint can show the picture.
+    pub float: Option<Id>,
+    /// The nodes of the panel and the picture.
+    pub nodes: Option<(Id, Id)>,
+    dismiss: [Option<Id>; 2],
+    annotate: Option<Id>,
     /// The rectangles the panel and the picture were drawn in.
     pub drawn: Option<(Rect, Rect)>,
 }
@@ -77,28 +80,34 @@ pub(crate) struct Placed {
 impl Desk {
     /// Opens the preview of an image of `session`.
     pub fn open_preview(&mut self, preview: Preview) {
+        self.open_preview_in(preview, None);
+    }
+
+    pub(crate) fn open_preview_in(&mut self, preview: Preview, origin: Option<Origin>) {
         // the full picture loads now; the thumbnail is already there
         self.pictures
             .request(&preview.session, &preview.blob, Variant::Full, None);
-        self.preview = Some(preview);
+        self.preview = Some((preview, origin));
         self.again = true;
     }
 
     /// Closes the preview.
     pub fn close_preview(&mut self) {
         if self.preview.take().is_some() {
+            self.preview_frame = Placed::default();
             self.again = true;
         }
     }
 
     /// The preview that shows, if one does.
     pub fn preview(&self) -> Option<&Preview> {
-        self.preview.as_ref()
+        self.preview.as_ref().map(|(preview, _)| preview)
     }
 
     /// The rectangles the last frame drew the preview's panel and picture
     /// in; `None` when it drew no preview.
     pub fn preview_drawn(&self) -> Option<(Rect, Rect)> {
+        self.preview.as_ref()?;
         self.preview_frame.drawn
     }
 
@@ -115,9 +124,24 @@ impl Desk {
     /// Declares the modal for one frame, and closes the preview on the
     /// reader's request.
     pub(crate) fn declare_preview(&mut self, ui: &mut Ui) {
-        let Some(preview) = self.preview.clone() else {
+        let Some((preview, origin)) = self.preview.clone() else {
             return;
         };
+        let modal = Id::new("preview");
+        let clicked = |id| ui.response_full(id).clicked();
+        if ui.dismissed(modal)
+            || self
+                .preview_frame
+                .dismiss
+                .into_iter()
+                .flatten()
+                .any(clicked)
+            || (self.preview_frame.annotate.is_some_and(clicked)
+                && origin.is_some_and(|origin| self.open_photo_canvas(origin, preview.clone())))
+        {
+            self.close_preview();
+            return;
+        }
         let window = (ui.input().size.w, ui.input().size.h);
         let (w, h) = fitted(self.preview_pixels(&preview), window);
         let t = ui.theme();
@@ -131,9 +155,13 @@ impl Desk {
             .size(Sizing::Fixed(window.0), Sizing::Fixed(window.1))
             .align(Align::Center, Align::Center);
         let panel_width = (w + 24.0).max(PANEL_MIN).min((window.0 - 32.0).max(1.0));
-        let mut close = false;
-        let mut nodes = None;
-        let modal = Id::new("preview");
+        let annotatable = origin
+            .and_then(|origin| self.canvas_destination(origin))
+            .is_some();
+        let mut placed = Placed {
+            float: Some(ui.scoped(modal)),
+            ..Placed::default()
+        };
         ui.modal(
             modal,
             Anchor::Window {
@@ -141,7 +169,7 @@ impl Desk {
                 y: Align::Start,
                 offset: Point::default(),
             },
-            &covering,
+            &covering.clone().fill(SCRIM),
             |ui| {
                 // the scrim: a click on it dismisses
                 let scrim = ui.clickable(
@@ -150,7 +178,8 @@ impl Desk {
                     "Close preview",
                     &covering,
                     |ui, _| {
-                        let panel = Style::column()
+                        let panel = Popup::PALETTE
+                            .panel()
                             .size(Sizing::Fixed(panel_width), Sizing::FIT)
                             .padding(Edges::all(12.0))
                             .gap(12.0)
@@ -177,8 +206,19 @@ impl Desk {
                                     );
                                     ui.label_truncated(Id::new("text"), &text, &body);
                                     ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                                    let closer = ui.button(Id::new("close"), "Close");
-                                    close |= closer.clicked();
+                                    placed.dismiss[1] =
+                                        Some(ui.button(Id::new("close"), "Close").id());
+                                    if annotatable {
+                                        let id = Id::new("annotate");
+                                        placed.annotate = Some(ui.scoped(id));
+                                        button(
+                                            ui,
+                                            &self.styles,
+                                            None,
+                                            id,
+                                            Button::new(Kind::Primary, "Annotate"),
+                                        );
+                                    }
                                 });
                                 // the id as the panel's scope makes it
                                 picture = Some(ui.scoped(Id::new("picture")));
@@ -199,53 +239,36 @@ impl Desk {
                         );
                         // the panel's own id: asked for inside the panel it
                         // would name a child of the panel
-                        nodes = picture.map(|picture| (shown.id(), picture));
+                        placed.nodes = picture.map(|picture| (shown.id(), picture));
                     },
                 );
-                close |= scrim.clicked();
+                placed.dismiss[0] = Some(scrim.id());
             },
         );
-        close |= ui.dismissed(modal);
-        if close {
-            self.close_preview();
-        } else {
-            // the nodes `paint` draws in
-            self.preview_frame.nodes = nodes.map(|(panel, picture)| (panel, picture, window));
-        }
+        self.preview_frame = placed;
     }
 
-    /// Draws the scrim, the panel and the picture of the preview, each in
-    /// a layer of its own above the feed.
-    pub(crate) fn paint_preview(&mut self, cx: &mut PaintCx) {
-        self.preview_frame.drawn = None;
-        let Some(preview) = &self.preview else {
+    /// Draws the image over the modal's panel and below its controls.
+    pub(crate) fn paint_preview(&mut self, cx: &mut PaintCx, float: Id) {
+        if self.preview_frame.float != Some(float) {
+            return;
+        }
+        let Some(preview) = self.preview() else {
             return;
         };
-        let Some((panel, picture, window)) = self.preview_frame.nodes else {
+        let Some((panel, image_node)) = self.preview_frame.nodes else {
             return;
         };
-        let (Some(panel), Some(picture)) = (cx.rect(panel), cx.rect(picture)) else {
+        let (Some(panel), Some(picture), Some(clip)) =
+            (cx.rect(panel), cx.rect(image_node), cx.clip(image_node))
+        else {
             return;
         };
-        self.preview_frame.drawn = Some((panel, picture));
-        let full = Rect::new(0.0, 0.0, window.0, window.1);
         let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
         let thumb = crate::pictures::Pictures::key(&preview.blob, Variant::Thumb);
+        self.preview_frame.drawn = Some((panel, picture));
         let frame = cx.frame();
-        let layer = |frame: &mut ev_draw::frame::Frame| {
-            frame.layer();
-            frame.slot(Slot::new(Point::default(), full, 1.0))
-        };
-        let slot = layer(frame);
-        frame.mid(Instance::quad(full, Paint::Literal(SCRIM)), slot);
-        let slot = layer(frame);
-        frame.mid(
-            Instance::quad(panel, Paint::indexed(ev_ui::slot::RAISED))
-                .radius(12.0)
-                .border(1.0, Paint::indexed(ev_ui::slot::BORDER)),
-            slot,
-        );
-        let slot = layer(frame);
+        let slot = frame.slot(Slot::new(Point::default(), picture.intersect(clip), 1.0));
         // the thumbnail stands in until the full picture is ready, and
         // the panel shows through where there is neither
         frame.image(

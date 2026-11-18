@@ -5,6 +5,7 @@
 use crate::common;
 
 use common::{Rig, png};
+use ev_desk::chrome::attach::State;
 use ev_desk::feed::hit::Hit;
 use ev_desk::pictures::{Pictures, Variant};
 use ev_draw::image::ImageState;
@@ -136,7 +137,7 @@ fn a_click_on_a_child_row_opens_the_child_in_place_and_a_second_closes_it() {
 }
 
 #[test]
-fn a_nested_attachment_thumbnail_and_preview_fetch_from_the_child_session() {
+fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent() {
     const BLOB: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let (root, child) = parent("fixture", "beta");
     let (middle, leaf) = parent(&child, "gamma");
@@ -148,14 +149,14 @@ fn a_nested_attachment_thumbnail_and_preview_fetch_from_the_child_session() {
             "message",
             &json!({"role":"user","text":"leaf image","attachments":[{
                 "ref":BLOB,"name":"leaf.png","mime":"image/png","size":256,
-                "width":32,"height":16
+                "width":320,"height":160
             }]}),
         ),
     ]
     .join("\n");
     let (mut rig, bus) = Rig::with_children(&root, "", &[(&child, &middle), (&leaf, &picture)]);
     let source = SessionKey::new("gamma", &leaf);
-    bus.set_blob_for(source.clone(), BLOB, png(32, 16));
+    bus.set_blob_for(source.clone(), BLOB, png(320, 160));
     let (index, id) = child_row(&mut rig, 0);
     rig.desk().toggle_inline_child(index, id);
     rig.settle("the middle session's child row", |desk| {
@@ -208,6 +209,50 @@ fn a_nested_attachment_thumbnail_and_preview_fetch_from_the_child_session() {
         "alpha"
     );
     settle_image(&mut rig, Pictures::key(BLOB, Variant::Full));
+    let destination = rig.desk().active_key().expect("parent session").clone();
+    rig.click_label("Annotate");
+    let started = std::time::Instant::now();
+    while rig.center_of("Loading image…").is_some()
+        || !rig
+            .rect_of("Drawing surface")
+            .is_some_and(|(_, _, w, h)| (w - 2.0 * h).abs() < 1.0)
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "source canvas is ready"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::canvas::draw_arrow(&mut rig);
+    rig.click_label("Attach copy");
+    rig.settle("the parent composer has an annotated copy", |desk| {
+        desk.feed().is_some_and(|feed| {
+            matches!(feed.composer.attach.chips(), [chip] if matches!(&chip.state,
+                State::Ready(attachment) if attachment.reference != BLOB))
+        })
+    });
+    let (owner, image) = bus.last_upload().expect("the annotated copy");
+    assert_eq!(owner, destination);
+    assert_eq!(bus.uploads_entered(), 1);
+    assert_eq!(image.name, "leaf-annotated.png");
+    assert_eq!(image.mime, "image/png");
+    let raster = ev_raster::decode::decode(
+        &image.bytes,
+        &ev_raster::decode::Limits::default(),
+        ev_raster::decode::Target::default(),
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!((raster.width, raster.height), (320, 160));
+    assert_eq!(&raster.rgba[..4], &[0, 0, 90, 255]);
+    assert_eq!(
+        &raster.rgba[(80 * 320 + 160) * 4..][..4],
+        &[239, 68, 68, 255]
+    );
+    assert!(rig.desk().feed().unwrap().snapshot().rows.iter().any(|row| {
+        matches!(&*row.body, RowBody::Attachments(row) if row.items[0].blob.as_ref() == BLOB)
+    }));
 }
 
 fn settle_image(rig: &mut Rig, key: ev_draw::image::ImageKey) {

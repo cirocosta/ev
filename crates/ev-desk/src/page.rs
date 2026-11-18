@@ -845,8 +845,6 @@ impl Desk {
                 }
             }
         }
-        // last: the preview's layers lie over the surfaces
-        self.paint_preview(cx);
     }
 
     /// Marks the session open in the active tab with a card, as the old

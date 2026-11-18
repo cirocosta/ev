@@ -11,9 +11,7 @@ pub(super) fn png(
     source: Option<&Raster>,
     arrows: &[Arrow],
 ) -> Result<Image, String> {
-    let (width, height) = source.map_or((u32::from(WIDTH), u32::from(HEIGHT)), |raster| {
-        (raster.width, raster.height)
-    });
+    let (width, height) = source.map_or((WIDTH, HEIGHT), |raster| (raster.width, raster.height));
     let mut layer =
         Pixmap::new(width, height).ok_or_else(|| "Could not create the drawing".to_owned())?;
     if source.is_none() {
