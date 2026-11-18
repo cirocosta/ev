@@ -185,74 +185,123 @@ fn fenced_code_uses_the_editor_syntax_palette() {
     assert!(rows.next().is_none());
 }
 
+fn fence_ink(rig: &mut Rig, id: u64) -> ev_draw::color::Paint {
+    let preview = rig.desk().shown_preview().unwrap();
+    let row = preview
+        .view
+        .surface()
+        .shown_rows()
+        .find(|row| row.id == id)
+        .expect("the unchanged fence row stays visible");
+    let shaped = &row.chunk.unwrap().texts()[0].shaped;
+    shaped.style(shaped.glyphs()[0].run).paint
+}
+
+fn undo_editor_edit(rig: &mut Rig) {
+    let editor = rig.desk().shown_file_tab_mut().unwrap().host.editor_mut();
+    let undo = KeyEvent::new(KeyState::Down, Key::char('u')).with_text("u");
+    editor
+        .document_mut()
+        .key(&undo, &ev_edit::doc::Cx::default());
+    rig.nudge();
+    shown(rig);
+}
+
 #[test]
 fn retained_code_repaints_when_syntax_admission_changes() {
     use ev_desk::theme::slots::CODE_TEXT;
     use ev_draw::color::Paint;
     use ev_edit::{highlight::Role, palette::role_slot};
 
-    let source = format!(
-        "Lead.\n\n```rust\nfn example() {{}}\n{}```\n",
+    let code = format!(
+        "fn example() {{}}\n{}// continuation",
         "// more\n".repeat(39)
     );
-    let block = format!("```rust\n// {}\n```\n\n", "x".repeat(16 * 1024 - 3));
-    let full_budget = block.repeat(8);
+    let source = format!("Lead.\n\n```rust\n{code}\n```\n");
+    let block = |len| format!("```rust\n// {}\n```\n\n", "x".repeat(len - 3));
+    // Leave just enough room for the two chunks without their separator.
+    let prefix = block(16 * 1024).repeat(7) + &block(16 * 1024 - code.len() + 1);
     let syntax = Paint::indexed(role_slot(Role::Keyword));
-    for (line, edit) in [
-        (1, full_budget.as_str()),
-        (source.lines().count(), "// continuation\n"),
-    ] {
-        let (mut rig, _) = with_file("example.md", &source);
-        toggle(&mut rig);
-        shown(&mut rig);
-        let target = rig
-            .desk()
-            .shown_preview()
-            .unwrap()
-            .document()
-            .rows
-            .get(1)
-            .unwrap()
-            .id
-            .0;
-        let ink = |rig: &mut Rig| {
-            let preview = rig.desk().shown_preview().unwrap();
-            let row = preview
-                .view
-                .surface()
-                .shown_rows()
-                .find(|row| row.id == target)
-                .expect("the unchanged fence row stays visible");
-            let shaped = &row.chunk.unwrap().texts()[0].shaped;
-            shaped.style(shaped.glyphs()[0].run).paint
-        };
-        assert_eq!(ink(&mut rig), syntax);
+    let (mut rig, _) = with_file("example.md", &source);
+    toggle(&mut rig);
+    shown(&mut rig);
+    let target = rig
+        .desk()
+        .shown_preview()
+        .unwrap()
+        .document()
+        .rows
+        .get(1)
+        .unwrap()
+        .id
+        .0;
+    assert_eq!(fence_ink(&mut rig, target), syntax);
 
-        rig.desk()
-            .shown_file_tab_mut()
-            .unwrap()
-            .host
-            .editor_mut()
-            .document_mut()
-            .goto_line(line);
-        type_in_editor(&mut rig, edit);
-        rig.nudge();
-        shown(&mut rig);
-        assert_eq!(
-            ink(&mut rig),
-            Paint::indexed(CODE_TEXT),
-            "edit at line {line}"
-        );
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .document_mut()
+        .goto_line(1);
+    type_in_editor(&mut rig, &prefix);
+    rig.nudge();
+    shown(&mut rig);
+    assert_eq!(fence_ink(&mut rig, target), Paint::indexed(CODE_TEXT));
 
-        let editor = rig.desk().shown_file_tab_mut().unwrap().host.editor_mut();
-        let undo = KeyEvent::new(KeyState::Down, Key::char('u')).with_text("u");
-        editor
-            .document_mut()
-            .key(&undo, &ev_edit::doc::Cx::default());
-        rig.nudge();
-        shown(&mut rig);
-        assert_eq!(ink(&mut rig), syntax, "undo at line {line}");
-    }
+    undo_editor_edit(&mut rig);
+    assert_eq!(fence_ink(&mut rig, target), syntax);
+}
+
+#[test]
+fn a_fence_edit_recolors_its_unchanged_continuation() {
+    use ev_draw::color::Paint;
+    use ev_edit::{highlight::Role, palette::role_slot};
+
+    let source = format!(
+        "# Rust across the preview boundary\n\n```rust\n/*\n{}\
+         comment before the boundary é\nfn commented() -> u32 {{ 42 }}\n// */\n\
+         fn live() -> u32 {{ 7 }}\n// Still code\n// End of example\n```\n",
+        "// comment\n".repeat(38)
+    );
+    let (mut rig, _) = with_file("example.md", &source);
+    toggle(&mut rig);
+    shown(&mut rig);
+    let preview = rig.desk().shown_preview_mut().unwrap();
+    let target = preview
+        .document()
+        .rows
+        .iter()
+        .find(|row| {
+            matches!(&*row.body, RowBody::Text(block)
+                if matches!(block.kind, BlockKind::Code { first_line: 41, .. }))
+        })
+        .unwrap()
+        .id
+        .0;
+    preview.show_line(43);
+    rig.nudge();
+    shown(&mut rig);
+    let comment = Paint::indexed(role_slot(Role::Comment));
+    let keyword = Paint::indexed(role_slot(Role::Keyword));
+    assert_eq!(fence_ink(&mut rig, target), comment);
+
+    // Turn the block opener into a line comment without touching the
+    // continuation row. The close on line 42 is already a line comment.
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .document_mut()
+        .goto_line(4);
+    type_in_editor(&mut rig, "//");
+    rig.nudge();
+    shown(&mut rig);
+    assert_eq!(fence_ink(&mut rig, target), keyword);
+
+    undo_editor_edit(&mut rig);
+    assert_eq!(fence_ink(&mut rig, target), comment);
 }
 
 #[test]
