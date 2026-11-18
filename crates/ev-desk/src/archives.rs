@@ -380,8 +380,6 @@ pub struct Library {
     pub taken: u64,
     pub view: SurfaceView<ArchiveList, ArchivePrepare>,
     list: ArchiveList,
-    /// The build of the snapshot the surface shows.
-    applied: u64,
     pub selected: Option<SessionKey>,
     pub checked: Checked,
     /// The row last clicked: where a shift-click range starts.
@@ -432,7 +430,6 @@ impl Library {
             taken: 0,
             view,
             list,
-            applied: 0,
             selected: None,
             checked: Checked::default(),
             anchor: None,
@@ -484,7 +481,7 @@ impl Library {
             return;
         }
         let list = ArchiveList::new(&next);
-        let change = if next.prev == self.applied {
+        let change = if next.prev == self.snap.built {
             next.changed.clone().map(|(old, new)| Change { old, new })
         } else {
             Some(Change {
@@ -495,7 +492,6 @@ impl Library {
         if let Some(change) = change {
             self.view.surface_mut().set_rows(list.clone(), &[change]);
         }
-        self.applied = next.built;
         self.list = list;
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
