@@ -111,7 +111,7 @@ fn till_repeats_work_with_counts_and_operators() {
 
 #[test]
 fn a_character_find_accepts_read_only_and_unicode_arguments() {
-    let mut d = doc("a é x\t");
+    let mut d = doc("a é x");
     d.set_read_only(true);
     d.vim_keys("fx");
     assert_eq!(d.column(), 4);
@@ -126,8 +126,8 @@ fn a_character_find_accepts_read_only_and_unicode_arguments() {
     ));
     assert_eq!(d.column(), 2);
     d.vim_keys("f");
-    assert!(press(&mut d, Key::Tab, Modifiers::NONE));
-    assert_eq!(d.column(), 5);
+    assert!(press(&mut d, Key::Space, Modifiers::NONE));
+    assert_eq!(d.column(), 3);
 }
 
 #[test]
