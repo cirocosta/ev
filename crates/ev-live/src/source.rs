@@ -28,6 +28,20 @@ use crate::request::{
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// One resolved raster asset and the document that owns its request.
+/// The workspace route uses the original session and the resolved path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentImageRequest {
+    /// The session whose machine and workspace answer the read.
+    pub session: SessionKey,
+    /// The root recorded when the document was opened.
+    pub root: Arc<str>,
+    /// The document's workspace-relative path.
+    pub document: Arc<str>,
+    /// The asset's resolved workspace-relative path.
+    pub path: Arc<str>,
+}
+
 /// Signals a source received together, and when it received them. The
 /// folder measures how long state waited from `received`, so time spent
 /// queued in the channel counts.
@@ -149,6 +163,16 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
         let _ = (session, reference);
         Box::pin(async { Err(RequestError::new("this source holds no blobs")) })
+    }
+
+    /// Reads a raster asset of the requesting document. The future
+    /// must not block a runtime thread.
+    fn document_image(
+        &self,
+        request: DocumentImageRequest,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        let _ = request;
+        Box::pin(async { Err(RequestError::new("this source reads no document images")) })
     }
 
     /// The models and efforts the server of `machine` offers a session.

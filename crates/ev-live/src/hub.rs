@@ -45,7 +45,7 @@ use crate::request::{
 use crate::row::{Row, RowId};
 use crate::session::{self, Folder, Local, SessionSnap};
 use crate::slot::{Slot, Wakes};
-use crate::source::{BoxFuture, Source};
+use crate::source::{BoxFuture, DocumentImageRequest, Source};
 use crate::summary::CallAt;
 use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
@@ -186,6 +186,8 @@ pub(crate) const WATCH_BACKOFF: (Duration, Duration) =
 
 /// How many images upload at once ([`Hub::upload`]).
 pub const UPLOADS: usize = 4;
+
+const DOCUMENT_IMAGE_LIMIT: usize = 8;
 
 /// A snapshot the UI is done with.
 pub enum Retired {
@@ -406,6 +408,7 @@ struct Inner {
     /// wait.
     files: tokio::sync::Semaphore,
     files_waiting: std::sync::atomic::AtomicUsize,
+    document_images: tokio::sync::Semaphore,
     /// Bounds the uploads that run.
     uploads: tokio::sync::Semaphore,
     /// What each machine's server offered lately, for [`Hub::models`].
@@ -475,6 +478,7 @@ impl Hub {
             follows: Mutex::new(Follows::default()),
             files: tokio::sync::Semaphore::new(FILE_REQUESTS),
             files_waiting: std::sync::atomic::AtomicUsize::new(0),
+            document_images: tokio::sync::Semaphore::new(DOCUMENT_IMAGE_LIMIT),
             uploads: tokio::sync::Semaphore::new(UPLOADS),
             models: Mutex::new(FxHashMap::default()),
             garbage: Garbage {
@@ -1001,6 +1005,14 @@ impl Hub {
     /// shuts down a load drops its `done` without calling it.
     pub fn blobs(&self) -> Blobs {
         Blobs {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+
+    /// A handle for document image loaders. Their reads use a separate
+    /// concurrency bound from the editor's file reads and saves.
+    pub fn document_images(&self) -> DocumentImages {
+        DocumentImages {
             inner: Arc::clone(&self.inner),
         }
     }
@@ -1994,6 +2006,50 @@ impl Blobs {
                 done(load.await);
             },
             &inner.handle,
+        );
+    }
+}
+
+/// Loads document images from any thread with the hub's current source.
+#[derive(Clone)]
+pub struct DocumentImages {
+    inner: Arc<Inner>,
+}
+
+impl DocumentImages {
+    /// Starts a bounded read and calls `done` with the encoded raster
+    /// bytes or error on a runtime thread. The callback must not block.
+    /// A busy read fails without waiting for a slot. Cancellation drops
+    /// an unfinished callback.
+    pub fn load(
+        &self,
+        request: DocumentImageRequest,
+        cancel: CancellationToken,
+        done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.tasks.spawn_on(
+            async move {
+                if cancel.is_cancelled() || inner.cancel.is_cancelled() {
+                    return;
+                }
+                let Ok(permit) = inner.document_images.try_acquire() else {
+                    done(Err(RequestError::new(
+                        "Too many images are loading. Try again",
+                    )));
+                    return;
+                };
+                let load = inner.source.document_image(request);
+                let answer = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    () = inner.cancel.cancelled() => return,
+                    answer = load => answer,
+                };
+                drop(permit);
+                done(answer);
+            },
+            &self.inner.handle,
         );
     }
 }

@@ -26,6 +26,7 @@ use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::request::{
     Command, GoalCommand, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
 };
+use crate::source::DocumentImageRequest;
 
 /// How long a request waits for discovery to name its machine.
 const KNOWN_WITHIN: Duration = Duration::from_secs(10);
@@ -573,6 +574,65 @@ pub(super) async fn read_file(
         .file(&session.id, &path)
         .await
         .map_err(|error| crate::file::read_error(&error))
+}
+
+/// Reads an image from one route, dropping the request if it moves.
+pub(super) async fn document_image(
+    inner: Arc<Inner>,
+    request: DocumentImageRequest,
+) -> Result<Arc<[u8]>, RequestError> {
+    let DocumentImageRequest {
+        session,
+        root,
+        document,
+        path,
+    } = request;
+    if !root.starts_with('/') || !workspace_image_path(&document) || !workspace_image_path(&path) {
+        return Err(RequestError::new(
+            "The document has no verified image workspace",
+        ));
+    }
+    let changed = || RequestError::new("The machine connection changed");
+    let route = match inner.registry.routed(&session.machine) {
+        Some(route) => route,
+        None => {
+            // reuse the bounded first-discovery path of ordinary reads.
+            transport_of(&inner, &session.machine).await?;
+            inner
+                .registry
+                .routed(&session.machine)
+                .ok_or_else(changed)?
+        }
+    };
+    let mut changes = inner.registry.subscribe();
+    let route_lost = async {
+        while inner.registry.holds_route(&session.machine, &route) {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    };
+    let answer = tokio::select! {
+        biased;
+        () = route_lost => return Err(changed()),
+        answer = route.transport.image(&session.id, &root, &path) => answer,
+    };
+    // the registration may have changed after the wait first polled it.
+    if !inner.registry.holds_route(&session.machine, &route) {
+        return Err(changed());
+    }
+    answer.map_err(|error| match error {
+        Error::Refused { status: 404, .. } => RequestError::new("The image is unavailable"),
+        other => RequestError::new(&message(&other)),
+    })
+}
+
+fn workspace_image_path(path: &str) -> bool {
+    !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
 }
 
 /// Saves a file once. A version conflict reads the file again, so the
