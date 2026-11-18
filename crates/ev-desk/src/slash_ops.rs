@@ -117,12 +117,7 @@ impl Desk {
     /// Runs `command` (with `value`, the choice that came with its chip)
     /// for the open session.
     #[allow(clippy::too_many_lines)] // one arm for every command
-    pub(crate) fn run_slash_at(
-        &mut self,
-        tab_index: usize,
-        command: Command,
-        value: Option<String>,
-    ) {
+    pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
         let send_key = self.keys.key_of("composer.send");
         let saving = self.file_tabs().any_saving();
         let Some(tab) = self.tabs.get_mut(tab_index) else {
@@ -138,9 +133,7 @@ impl Desk {
         // handing a plan over checks the reader's own work before it asks
         // for control, and asks in its own words
         if command == Command::Plan
-            && value
-                .as_deref()
-                .is_some_and(|v| matches!(v.trim(), "implement" | "implement goal"))
+            && value.is_some_and(|v| matches!(v.trim(), "implement" | "implement goal"))
         {
             self.implement_plan_at(tab_index, false);
             self.again = true;
@@ -149,9 +142,9 @@ impl Desk {
         // another client's control: the first Enter arms, the second runs
         if command.needs_control()
             && let Some(client) = composer.other_controller().map(str::to_owned)
-            && !composer.armed_for(command, value.as_deref())
+            && !composer.armed_for(command, value)
         {
-            let again = match &value {
+            let again = match value {
                 Some(value) => format!("{} {value}", command.name()),
                 None => command.name().to_owned(),
             };
@@ -193,10 +186,10 @@ impl Desk {
                 }
                 (Command::Goal, Some(value)) => {
                     composer.claim_if_needed(hub, &key);
-                    let id = hub.request(&key, Cmd::Goal(goal_change(&value)));
+                    let id = hub.request(&key, Cmd::Goal(goal_change(value)));
                     composer.slash_request(id, "change the goal");
                 }
-                (Command::Plan, value) => match value.as_deref().map(str::trim) {
+                (Command::Plan, value) => match value.map(str::trim) {
                     None | Some("" | "on") => {
                         change_planning(composer, hub, &key, busy, saving, true);
                     }
