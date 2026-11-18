@@ -699,7 +699,13 @@ impl Desk {
             {
                 let revision = FileRevision::of(tab.host.editor());
                 let hub = self.wiring.hub();
-                geometry = preview.paint(cx, revision, hub, &self.md_retirement);
+                geometry = preview.paint(
+                    cx,
+                    revision,
+                    tab.mode == FileMode::Split,
+                    hub,
+                    &self.md_retirement,
+                );
                 if geometry.is_some() {
                     preview.load_visible_images(
                         revision,
@@ -720,8 +726,9 @@ impl Desk {
             return;
         };
         let revision = FileRevision::of(tab.host.editor());
+        let split = tab.mode == FileMode::Split;
         let geometry = tab.preview.as_mut().and_then(|preview| {
-            preview.finalize_expansion(cx, revision, self.wiring.hub(), &self.md_retirement)
+            preview.finalize_expansion(cx, revision, split, self.wiring.hub(), &self.md_retirement)
         });
         if let Some(geometry) = geometry {
             self.schedule_file_preview(serial, geometry);

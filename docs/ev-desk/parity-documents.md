@@ -102,6 +102,9 @@ revision. The Split input test holds four consecutive builds through more
 typing, verifies each captured paragraph paints, and checks the final edit.
 In native light Split at 640x600, Find highlighted an unsaved addition in
 the preview, then reported no match after Undo in the editor.
+When editing in Split, a preview at the top shows text inserted before its
+first row. In the same narrow window, Undo at the top of the editor kept
+the scrolled preview at Section 34.
 
 Four optimized native runs per build used dark Split at 1200x760 points on
 an M2 MacBook Air (Mac14,2, 8 GB, macOS 15.6.1, built-in 60 Hz display).
