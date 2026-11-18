@@ -3,7 +3,7 @@
 //! main queue, outside any handler callback, so events reach the handler
 //! synchronously and the log is complete when the call returns.
 
-use ev_host::{Command, Event, KeyState, PointerKind, TextEvent, Time, code};
+use ev_host::{Command, Event, FrameKind, KeyState, PointerKind, TextEvent, Time, code};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -11,9 +11,11 @@ use objc2_app_kit::{
     NSApplicationDelegate, NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
     NSTextInputClient, NSView, NSWindow, NSWindowButton,
 };
+use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
 
+use super::window_test::frames_since;
 use super::{LOG, REACT, React, fail, log_len, since};
 
 /// What a probe works on.
@@ -438,6 +440,64 @@ pub fn pending_resize_then_hide(env: &Env) {
     check(
         since(mark).iter().any(|e| matches!(e, Event::Frame(_))),
         || "hiding stranded an already deferred resize".into(),
+    );
+    env.view.setHidden(false);
+}
+
+fn wheel(env: &Env, pixels: i32, seconds: f64) {
+    let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, pixels, 0, 0)
+        .expect("a scroll wheel event");
+    CGEvent::set_timestamp(Some(&event), host_time(seconds).as_nanos());
+    let event = NSEvent::eventWithCGEvent(&event).expect("a native scroll wheel event");
+    env.view.scrollWheel(&event);
+}
+
+pub fn overdue_wheel_burst(env: &Env) {
+    let stamp = CACurrentMediaTime() - 1.0;
+    let mark = log_len();
+    wheel(env, 3, stamp);
+    let first = frames_since(mark);
+    check(
+        first.len() == 1 && first[0].kind == FrameKind::Immediate,
+        || format!("first wheel frame after idle: {first:?}"),
+    );
+    let continuation = log_len();
+    wheel(env, 7, stamp + 0.001);
+    wheel(env, 11, stamp + 0.002);
+    check(frames_since(continuation).is_empty(), || {
+        "overdue wheel continuation drew inside delivery".into()
+    });
+    let deltas: Vec<_> = since(mark)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Scroll(scroll) => Some(scroll.delta.1.abs()),
+            _ => None,
+        })
+        .collect();
+    check(deltas == [3.0, 7.0, 11.0], || {
+        format!("wheel order: {deltas:?}")
+    });
+}
+
+pub fn pending_wheel_then_hide_during_live_resize(env: &Env) {
+    let stamp = CACurrentMediaTime();
+    wheel(env, 3, stamp);
+    let mark = log_len();
+    wheel(env, 7, stamp - 1.0);
+    env.view.viewWillStartLiveResize();
+    env.view.setHidden(true);
+    check(frames_since(mark).is_empty(), || {
+        "the hidden wheel request drew during live resize".into()
+    });
+    env.view.viewDidEndLiveResize();
+    let frames = frames_since(mark);
+    check(
+        frames.len() == 1 && frames[0].kind == FrameKind::Immediate,
+        || format!("the deferred wheel request after live resize: {frames:?}"),
+    );
+    check(
+        LOG.with(|log| log.borrow()[mark..].iter().all(|e| !e.tx)),
+        || "the released wheel request presented with a resize transaction".into(),
     );
     env.view.setHidden(false);
 }
