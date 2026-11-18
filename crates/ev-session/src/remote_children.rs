@@ -3,7 +3,7 @@ use crate::ErrorCode;
 use crate::delegation::stop_request;
 use crate::delegation::task::Task;
 use crate::{Result, SessionError, lock, valid_id};
-use ev_client::Client;
+use ev_client::{Client, Endpoint};
 use ev_protocol::peer::{Mail, MailReceipt, PeerList, PeerPage};
 use ev_protocol::{Decision, Event, Input, State};
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,7 @@ type Resolver = Arc<dyn Fn(&str) -> Result<Client> + Send + Sync>;
 type Listing = Arc<dyn Fn(&AtomicBool) -> Result<Value> + Send + Sync>;
 #[derive(Clone, Default)]
 struct Observation {
+    endpoint: Option<Endpoint>,
     state: State,
     ended: Value,
     text: String,
@@ -133,195 +134,30 @@ struct Observation {
     tools: HashMap<String, Value>,
 }
 impl Observation {
-    fn activity(&mut self, handle: &RemoteHandle, message: &Value) {
-        if let Some(calls) = message["tool_calls"].as_array() {
-            for call in calls {
-                let hint = call["arguments"]["command"]
-                    .as_str()
-                    .or_else(|| call["arguments"]["path"].as_str())
-                    .unwrap_or_default();
-                let activity = json!({"child":handle.session,"machine":handle.machine,"tool":call["name"],"hint":ev_tools::cap_at(hint,300),"failed":false});
-                self.tools.insert(
-                    call["id"].as_str().unwrap_or_default().into(),
-                    activity.clone(),
-                );
-                self.activities.push(activity);
-            }
-        }
-        if message["role"] == "tool"
-            && let Some(mut activity) = self
-                .tools
-                .remove(message["tool_call_id"].as_str().unwrap_or_default())
-        {
-            activity["failed"] = json!(message["failed"] == true);
-            self.activities.push(activity);
-        }
-        if self.activities.len() > 64 {
-            self.activities.drain(..self.activities.len() - 64);
+    fn bind_endpoint(&mut self, endpoint: &Endpoint) {
+        if self.endpoint.as_ref() != Some(endpoint) {
+            // a cursor only describes the journal read from its own endpoint.
+            *self = Self {
+                endpoint: Some(endpoint.clone()),
+                task: std::mem::take(&mut self.task),
+                expected_text: self.expected_text.take(),
+                parent: self.parent.take(),
+                ..Default::default()
+            };
         }
     }
-}
-pub struct RemotePool {
-    resolve: Resolver,
-    list: Listing,
-    observations: Mutex<HashMap<(String, String), Observation>>,
-}
-impl RemotePool {
-    pub fn new(resolve: Resolver, list: Listing) -> Self {
-        Self {
-            resolve,
-            list,
-            observations: Mutex::default(),
-        }
-    }
-    fn client(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Client> {
-        check(cancel)?;
-        if handle.machine.is_empty() || !valid_id(&handle.session) || handle.client.is_empty() {
-            return Err(SessionError::invalid("invalid remote child handle"));
-        }
-        let client = (self.resolve)(&handle.machine)?;
-        check(cancel)?;
-        Ok(Client::new(
-            client.endpoint().clone(),
-            handle.client.clone(),
-        ))
-    }
-    fn ensure_created(
-        &self,
-        client: &Client,
-        handle: &RemoteHandle,
-        description: &Value,
-        cancel: &AtomicBool,
-    ) -> Result<()> {
-        check(cancel)?;
-        let info = match client
-            .create_child(description, CALL_TIMEOUT)
-            .map_err(|error| remote_error(&error))
-        {
-            Ok(info) => info,
-            Err(error) if error.code == ErrorCode::Unavailable => {
-                check(cancel)?;
-                let info = self
-                    .observe_on(client, handle, cancel)
-                    .map_err(|_| error.clone())?;
-                if info["id"] != description["id"] || info["parent"] != description["parent"] {
-                    return Err(SessionError::conflict(
-                        "remote session belongs to another parent",
-                    ));
-                }
-                info
-            }
-            Err(error) => return Err(error),
-        };
-        if info["id"] != description["id"] || info["parent"] != description["parent"] {
-            return Err(SessionError::conflict(
-                "remote session identity belongs to another parent or tool call",
-            ));
-        }
-        if let Some(controller) = info["controller"].as_str() {
-            lock(&self.observations)
-                .entry((handle.machine.clone(), handle.session.clone()))
-                .or_default()
-                .controller = controller.into();
-        }
-        Ok(())
-    }
-    fn ensure_submitted(
-        &self,
-        client: &Client,
-        handle: &RemoteHandle,
-        input: &Input,
-        cancel: &AtomicBool,
-    ) -> Result<()> {
-        check(cancel)?;
-        if lock(&self.observations)
-            .get(&(handle.machine.clone(), handle.session.clone()))
-            .is_some_and(|o| o.state.seen(&input.id))
-        {
-            return Ok(());
-        }
-        match client
-            .submit_with_timeout(&handle.session, input, CALL_TIMEOUT)
-            .map_err(|error| remote_error(&error))
-        {
-            Ok(()) => Ok(()),
-            Err(error) if error.code == ErrorCode::Unavailable => {
-                self.observe_on(client, handle, cancel)
-                    .map_err(|_| error.clone())?;
-                let cache = lock(&self.observations);
-                if cache
-                    .get(&(handle.machine.clone(), handle.session.clone()))
-                    .is_some_and(|o| o.state.seen(&input.id))
-                {
-                    Ok(())
-                } else {
-                    Err(error)
-                }
-            }
-            Err(error) => Err(error),
-        }
-    }
-    /// A client for a machine that serves passive peer routes.
-    fn peer_client(&self, machine: &str, cancel: &AtomicBool) -> Result<Client> {
-        check(cancel)?;
-        if machine.is_empty() {
-            return Err(SessionError::invalid("a remote peer needs a machine"));
-        }
-        (self.resolve)(machine)
-    }
-    fn observe_on(
-        &self,
-        client: &Client,
-        handle: &RemoteHandle,
-        cancel: &AtomicBool,
-    ) -> Result<Value> {
-        check(cancel)?;
-        let after = lock(&self.observations)
-            .get(&(handle.machine.clone(), handle.session.clone()))
-            .map_or(0, |o| o.state.last_seq);
-        let (events, complete) = match client.child_event_batch(
-            &handle.session,
-            after,
-            CALL_TIMEOUT,
-        ) {
-            Ok(events) => events,
-            Err(error) if error.code() == Some("cursor") => {
-                return Err(SessionError::conflict(
-                    "remote child history was replaced or truncated; inspect it before continuing",
-                ));
-            }
-            Err(error) => return Err(remote_error(&error)),
-        };
-        check(cancel)?;
-        self.apply(handle, events)?;
-        if !complete {
-            return Err(SessionError::unavailable(
-                "remote child replay is catching up",
-            ));
-        }
-        self.snapshot(handle)
-    }
-    fn snapshot(&self, handle: &RemoteHandle) -> Result<Value> {
-        let mut cache = lock(&self.observations);
-        let state = cache
-            .get_mut(&(handle.machine.clone(), handle.session.clone()))
-            .ok_or_else(|| SessionError::unavailable("remote child observation is unavailable"))?;
+    fn snapshot(&mut self, handle: &RemoteHandle) -> Value {
+        let state = self;
         let task_running = state.ended.is_null()
             && state.task_turn.is_some()
             && state.task_turn == state.state.turn;
         let controls = state.controller.is_empty() || state.controller == handle.client;
         let activities = std::mem::take(&mut state.activities);
-        Ok(
-            json!({"id":state.state.session.id,"cwd":state.state.session.cwd,"parent":state.state.session.parent,"status":if state.state.closed{"closed"}else if task_running{"running"}else{"idle"},"closed":state.state.closed,"turn":if task_running{state.task_turn.clone()}else{None},"current_turn":state.state.turn,"ended":state.ended,"approval":if task_running && controls{state.state.approval.clone()}else{None},"text":state.text,"updated":state.updated,"seq":state.state.last_seq,"controller":state.controller,"activities":activities}),
-        )
+        json!({"id":state.state.session.id,"cwd":state.state.session.cwd,"parent":state.state.session.parent,"status":if state.state.closed{"closed"}else if task_running{"running"}else{"idle"},"closed":state.state.closed,"turn":if task_running{state.task_turn.clone()}else{None},"current_turn":state.state.turn,"ended":state.ended,"approval":if task_running && controls{state.state.approval.clone()}else{None},"text":state.text,"updated":state.updated,"seq":state.state.last_seq,"controller":state.controller,"activities":activities})
     }
-    fn apply(&self, handle: &RemoteHandle, events: Vec<Value>) -> Result<()> {
-        let mut cache = lock(&self.observations);
-        let current = cache
-            .entry((handle.machine.clone(), handle.session.clone()))
-            .or_default();
+    fn apply(&mut self, handle: &RemoteHandle, events: Vec<Value>) -> Result<()> {
         // validate the complete batch before advancing the reconnect cursor.
-        let mut candidate = current.clone();
+        let mut candidate = self.clone();
         if candidate.task.is_empty() {
             candidate.task = task_id(&handle.session);
         }
@@ -409,8 +245,195 @@ impl RemotePool {
             }
             candidate.updated = raw["time"].clone();
         }
-        *current = candidate;
+        *self = candidate;
         Ok(())
+    }
+    fn activity(&mut self, handle: &RemoteHandle, message: &Value) {
+        if let Some(calls) = message["tool_calls"].as_array() {
+            for call in calls {
+                let hint = call["arguments"]["command"]
+                    .as_str()
+                    .or_else(|| call["arguments"]["path"].as_str())
+                    .unwrap_or_default();
+                let activity = json!({"child":handle.session,"machine":handle.machine,"tool":call["name"],"hint":ev_tools::cap_at(hint,300),"failed":false});
+                self.tools.insert(
+                    call["id"].as_str().unwrap_or_default().into(),
+                    activity.clone(),
+                );
+                self.activities.push(activity);
+            }
+        }
+        if message["role"] == "tool"
+            && let Some(mut activity) = self
+                .tools
+                .remove(message["tool_call_id"].as_str().unwrap_or_default())
+        {
+            activity["failed"] = json!(message["failed"] == true);
+            self.activities.push(activity);
+        }
+        if self.activities.len() > 64 {
+            self.activities.drain(..self.activities.len() - 64);
+        }
+    }
+}
+pub struct RemotePool {
+    resolve: Resolver,
+    list: Listing,
+    observations: Mutex<HashMap<(String, String), Observation>>,
+}
+impl RemotePool {
+    pub fn new(resolve: Resolver, list: Listing) -> Self {
+        Self {
+            resolve,
+            list,
+            observations: Mutex::default(),
+        }
+    }
+    fn client(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Client> {
+        check(cancel)?;
+        if handle.machine.is_empty() || !valid_id(&handle.session) || handle.client.is_empty() {
+            return Err(SessionError::invalid("invalid remote child handle"));
+        }
+        let client = (self.resolve)(&handle.machine)?;
+        check(cancel)?;
+        Ok(Client::new(
+            client.endpoint().clone(),
+            handle.client.clone(),
+        ))
+    }
+    fn ensure_created(
+        &self,
+        client: &Client,
+        handle: &RemoteHandle,
+        description: &Value,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check(cancel)?;
+        let info = match client
+            .create_child(description, CALL_TIMEOUT)
+            .map_err(|error| remote_error(&error))
+        {
+            Ok(info) => info,
+            Err(error) if error.code == ErrorCode::Unavailable => {
+                check(cancel)?;
+                let info = self
+                    .observe_on(client, handle, cancel)
+                    .map_err(|_| error.clone())?;
+                if info["id"] != description["id"] || info["parent"] != description["parent"] {
+                    return Err(SessionError::conflict(
+                        "remote session belongs to another parent",
+                    ));
+                }
+                info
+            }
+            Err(error) => return Err(error),
+        };
+        if info["id"] != description["id"] || info["parent"] != description["parent"] {
+            return Err(SessionError::conflict(
+                "remote session identity belongs to another parent or tool call",
+            ));
+        }
+        if let Some(controller) = info["controller"].as_str() {
+            let mut cache = lock(&self.observations);
+            let observation = cache
+                .entry((handle.machine.clone(), handle.session.clone()))
+                .or_default();
+            observation.bind_endpoint(client.endpoint());
+            observation.controller = controller.into();
+        }
+        Ok(())
+    }
+    fn ensure_submitted(
+        &self,
+        client: &Client,
+        handle: &RemoteHandle,
+        input: &Input,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check(cancel)?;
+        if lock(&self.observations)
+            .get(&(handle.machine.clone(), handle.session.clone()))
+            .is_some_and(|o| {
+                o.endpoint.as_ref() == Some(client.endpoint()) && o.state.seen(&input.id)
+            })
+        {
+            return Ok(());
+        }
+        match client
+            .submit_with_timeout(&handle.session, input, CALL_TIMEOUT)
+            .map_err(|error| remote_error(&error))
+        {
+            Ok(()) => Ok(()),
+            Err(error) if error.code == ErrorCode::Unavailable => {
+                self.observe_on(client, handle, cancel)
+                    .map_err(|_| error.clone())?;
+                let cache = lock(&self.observations);
+                if cache
+                    .get(&(handle.machine.clone(), handle.session.clone()))
+                    .is_some_and(|o| {
+                        o.endpoint.as_ref() == Some(client.endpoint()) && o.state.seen(&input.id)
+                    })
+                {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+    /// A client for a machine that serves passive peer routes.
+    fn peer_client(&self, machine: &str, cancel: &AtomicBool) -> Result<Client> {
+        check(cancel)?;
+        if machine.is_empty() {
+            return Err(SessionError::invalid("a remote peer needs a machine"));
+        }
+        (self.resolve)(machine)
+    }
+    fn observe_on(
+        &self,
+        client: &Client,
+        handle: &RemoteHandle,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
+        check(cancel)?;
+        let key = (handle.machine.clone(), handle.session.clone());
+        let after = lock(&self.observations)
+            .get(&key)
+            .filter(|observation| observation.endpoint.as_ref() == Some(client.endpoint()))
+            .map_or(0, |observation| observation.state.last_seq);
+        let (events, complete) = match client.child_event_batch(
+            &handle.session,
+            after,
+            CALL_TIMEOUT,
+        ) {
+            Ok(events) => events,
+            Err(error) if error.code() == Some("cursor") => {
+                return Err(SessionError::conflict(
+                    "remote child history was replaced or truncated; inspect it before continuing",
+                ));
+            }
+            Err(error) => return Err(remote_error(&error)),
+        };
+        check(cancel)?;
+        let mut cache = lock(&self.observations);
+        let observation = cache.entry(key).or_default();
+        if after != 0
+            && (observation.endpoint.as_ref() != Some(client.endpoint())
+                || observation.state.last_seq < after)
+        {
+            return Err(SessionError::unavailable(
+                "remote child route changed during observation",
+            ));
+        }
+        observation.bind_endpoint(client.endpoint());
+        observation.apply(handle, events)?;
+        if !complete {
+            return Err(SessionError::unavailable(
+                "remote child replay is catching up",
+            ));
+        }
+        Ok(observation.snapshot(handle))
     }
 }
 impl RemoteChildren for RemotePool {
@@ -1169,12 +1192,6 @@ mod tests {
         assert!(pool.models("worker", &cancel).is_err());
         assert!(pool.machines(&cancel).is_err());
     }
-    fn offline_pool() -> RemotePool {
-        RemotePool::new(
-            Arc::new(|_| panic!("unexpected network")),
-            Arc::new(|_| Ok(json!([]))),
-        )
-    }
     fn fixture_handle() -> RemoteHandle {
         RemoteHandle {
             machine: "worker".into(),
@@ -1328,6 +1345,27 @@ mod tests {
         assert_eq!(server.join().unwrap().len(), 1);
     }
     #[test]
+    fn a_new_route_replays_without_the_old_route_turn_or_cursor() {
+        let (handle, events) = running_child();
+        let (first, first_server) = serve(vec![(200, stream(events.clone()))]);
+        let (second, second_server) = serve(vec![(200, stream(vec![events[0].clone()]))]);
+        let endpoints = Mutex::new([first, second].into_iter());
+        let pool = RemotePool::new(
+            Arc::new(move |_| {
+                Ok(Client::from_url(&lock(&endpoints).next().unwrap(), "fixture").unwrap())
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        );
+        let cancel = AtomicBool::new(false);
+        assert_eq!(pool.observe(&handle, &cancel).unwrap()["turn"], "turn");
+        let error = pool.stop(&handle, &cancel).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(first_server.join().unwrap().len(), 1);
+        let requests = second_server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.contains("events?after=0"));
+    }
+    #[test]
     fn a_stop_that_finds_the_task_ended_meanwhile_stops_nothing() {
         let (handle, events) = running_child();
         // the task's turn ends between the observation and the interrupt,
@@ -1354,19 +1392,20 @@ mod tests {
 
     #[test]
     fn task_result_survives_later_human_turns_and_approvals() {
-        let pool = offline_pool();
+        let mut observation = Observation::default();
         let handle = fixture_handle();
         let input = task_id(&handle.session);
-        pool.apply(
-            &handle,
-            awaiting_events(
-                &handle.session,
-                &json!({"session":"b".repeat(32),"call":"delegate"}),
-                &input,
-            ),
-        )
-        .unwrap();
-        pool.apply(&handle, completed_events()).unwrap();
+        observation
+            .apply(
+                &handle,
+                awaiting_events(
+                    &handle.session,
+                    &json!({"session":"b".repeat(32),"call":"delegate"}),
+                    &input,
+                ),
+            )
+            .unwrap();
+        observation.apply(&handle, completed_events()).unwrap();
         let mut later = awaiting_events(&handle.session, &Value::Null, &"c".repeat(32));
         later.remove(0);
         for (offset, raw) in later.iter_mut().enumerate() {
@@ -1379,19 +1418,19 @@ mod tests {
             "message",
             json!({"role":"assistant","text":"human answer"}),
         ));
-        pool.apply(&handle, later).unwrap();
-        let info = pool.snapshot(&handle).unwrap();
+        observation.apply(&handle, later).unwrap();
+        let info = observation.snapshot(&handle);
         assert_eq!(info["ended"]["id"], "turn");
         assert_eq!(info["text"], "finished");
         assert!(info["turn"].is_null());
         assert!(info["approval"].is_null());
         assert_eq!(info["current_turn"], "human-turn");
         assert_eq!(info["activities"].as_array().unwrap().len(), 2);
-        assert_eq!(pool.snapshot(&handle).unwrap()["activities"], json!([]));
+        assert_eq!(observation.snapshot(&handle)["activities"], json!([]));
     }
     #[test]
     fn discarded_task_reports_interruption_instead_of_waiting_forever() {
-        let pool = offline_pool();
+        let mut observation = Observation::default();
         let handle = fixture_handle();
         let input = task_id(&handle.session);
         let mut events = awaiting_events(&handle.session, &Value::Null, &input);
@@ -1402,8 +1441,8 @@ mod tests {
             "discard",
             json!({"input":input,"reason":"server restarted"}),
         ));
-        pool.apply(&handle, events).unwrap();
-        let info = pool.snapshot(&handle).unwrap();
+        observation.apply(&handle, events).unwrap();
+        let info = observation.snapshot(&handle);
         assert_eq!(info["ended"]["status"], "interrupted");
         assert_eq!(
             info["ended"]["error"],
@@ -1492,12 +1531,12 @@ mod tests {
     }
     #[test]
     fn human_control_withdraws_remote_task_approval_without_claiming_it() {
-        let pool = offline_pool();
+        let mut observation = Observation::default();
         let handle = fixture_handle();
         let mut events = awaiting_events(&handle.session, &Value::Null, &task_id(&handle.session));
         events.push(json!({"type":"live","live":{"controller":"human"}}));
-        pool.apply(&handle, events).unwrap();
-        let info = pool.snapshot(&handle).unwrap();
+        observation.apply(&handle, events).unwrap();
+        let info = observation.snapshot(&handle);
         assert!(info["approval"].is_null());
         assert_eq!(info["controller"], "human");
         assert_eq!(info["turn"], "turn");
