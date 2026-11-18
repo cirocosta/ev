@@ -363,6 +363,25 @@ fn an_empty_index_answers_nothing() {
     assert_eq!(index.row_at(1.0), None);
 }
 
+#[test]
+fn a_zero_height_index_clamps_offsets_to_its_visible_tail() {
+    let mut index = HeightIndex::<()>::new();
+    index.splice(
+        0..0,
+        (1..=129).map(|id| NewRow {
+            id,
+            height: 0.0,
+            depth: 0,
+            data: (),
+        }),
+        &mut Vec::new(),
+    );
+    assert_eq!(index.total(), 0.0);
+    for y in [0.0, -0.0, -1.0, f64::NEG_INFINITY, f64::NAN, f64::INFINITY] {
+        assert_eq!(index.row_at(y), Some(128), "offset {y}");
+    }
+}
+
 /// The row shown above row `i` when the rows in `closed` fold, by walking
 /// the rows back one at a time: the outermost closed ancestor of the row
 /// before that is as deep as `i` or deeper (so it ends at `i`), else the
