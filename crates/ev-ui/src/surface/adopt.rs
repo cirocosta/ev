@@ -64,6 +64,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// note). Costs O(carried rows) index edits, whatever the length of
     /// either list.
     pub fn adopt(&mut self, built: &mut Self, changes: &[Change]) {
+        self.reconcile_selection(changes);
         self.external.index_changed();
         built.external.index_changed();
         let before = match self.anchor {
