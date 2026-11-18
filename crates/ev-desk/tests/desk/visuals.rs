@@ -160,6 +160,11 @@ fn a_selection_copies_displayed_fallback_source_even_after_it_scrolls_away() {
             feed_text(rig.desk(), broken).is_none(),
             "the fallback scrolled away"
         );
+        if reverse {
+            rig.resize(1030.0, 1100.0);
+            rig.nudge();
+            assert!(feed_text(rig.desk(), broken).is_none());
+        }
         rig.cmd('c', code::C);
         assert_eq!(
             rig.script.host().clipboard.as_deref(),
