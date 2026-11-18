@@ -181,12 +181,24 @@ pub fn mark_ranges(
     ranges: &[(std::ops::Range<u32>, bool)],
 ) -> Vec<StyleRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
+    // Removing the tick delimiters in a user message can reorder matches.
+    let ordered = ranges.is_sorted_by_key(|(range, _)| range.start);
+    let mut first = 0;
     let mut at = start;
     for run in runs {
         let end = at + run.len as usize;
         let mut from = at;
-        for (range, current) in ranges.iter().cloned() {
+        while ranges
+            .get(first)
+            .is_some_and(|(range, _)| range.end as usize <= at)
+        {
+            first += 1;
+        }
+        for (range, current) in ranges[first..].iter().cloned() {
             let (a, b) = (range.start as usize, range.end as usize);
+            if a >= end && ordered {
+                break;
+            }
             if b <= from || a >= end {
                 continue;
             }
