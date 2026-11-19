@@ -367,7 +367,7 @@ impl Review {
                 history.next = page.next;
                 history.total = page.total;
                 history.commits.extend(page.commits);
-                if matches!(scope, HistoryScope::Tips { .. }) {
+                if matches!(scope, HistoryScope::Tips { search, .. } if search.is_empty()) {
                     self.graph.rebuild(&self.history.commits);
                 }
             }
