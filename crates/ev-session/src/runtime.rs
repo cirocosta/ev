@@ -485,8 +485,12 @@ impl Session {
     }
     /// The request of a call that offers no tool, and the number of
     /// message records it was built from.
-    pub(crate) fn request_without_tools(self: &Arc<Self>, settings: &Settings) -> (Request, usize) {
-        self.request_snapshot(settings, Offer::Nothing, None)
+    pub(crate) fn request_without_tools(
+        self: &Arc<Self>,
+        provider: &str,
+        model: &str,
+    ) -> (Request, usize) {
+        self.request_snapshot(provider, model, Offer::Nothing, None)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
     /// messages decoded for earlier calls of the turn.
@@ -505,7 +509,8 @@ impl Session {
         offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
     ) -> Request {
-        self.request_snapshot(settings, offer, decoded).0
+        self.request_snapshot(&settings.provider, &settings.model, offer, decoded)
+            .0
     }
     /// The specs a provider call offers; their order is part of the cached prefix.
     pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
@@ -533,7 +538,8 @@ impl Session {
     }
     fn request_snapshot(
         self: &Arc<Self>,
-        settings: &Settings,
+        provider: &str,
+        model: &str,
         offer: Offer<'_>,
         decoded: Option<&mut DecodedMessages>,
     ) -> (Request, usize) {
@@ -541,13 +547,11 @@ impl Session {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
-                owner
-                    .state
-                    .conversation_records(&settings.provider, &settings.model),
+                owner.state.conversation_records(provider, model),
                 owner.state.message_records.len(),
                 owner
                     .state
-                    .compacted_turn_notice(&settings.provider, &settings.model)
+                    .compacted_turn_notice(provider, model)
                     .map(str::to_owned),
             )
         };
@@ -689,6 +693,7 @@ impl Session {
         let mut failed_compaction = false;
         // each call sends the whole conversation; decode a record once.
         let mut decoded = DecodedMessages::default();
+        let effective_model = provider.model();
         loop {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
@@ -703,8 +708,12 @@ impl Session {
             if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let (mut request, mut record_end) =
-                self.request_snapshot(settings, Offer::Tools(&tools), Some(&mut decoded));
+            let (mut request, mut record_end) = self.request_snapshot(
+                &settings.provider,
+                effective_model,
+                Offer::Tools(&tools),
+                Some(&mut decoded),
+            );
             if threshold > 0
                 && estimate(provider.as_ref(), &request) >= threshold
                 && request.messages.len() > 4
@@ -721,8 +730,12 @@ impl Session {
                 if let Err(error) = self.recall(&query, true) {
                     return (usage, Some(error.to_string()));
                 }
-                (request, record_end) =
-                    self.request_snapshot(settings, Offer::Tools(&tools), Some(&mut decoded));
+                (request, record_end) = self.request_snapshot(
+                    &settings.provider,
+                    effective_model,
+                    Offer::Tools(&tools),
+                    Some(&mut decoded),
+                );
             }
             if let Err(error) = self.capture_prompt(&request, "system") {
                 return (usage, Some(error.to_string()));
@@ -855,7 +868,12 @@ impl Session {
         let mut usage = Usage::default();
         // no request follows, so skill, plan, and memory context is added
         // only after the compaction, which would otherwise fold it away.
-        let (request, record_end) = self.request_snapshot(settings, Offer::Tools(tools), None);
+        let (request, record_end) = self.request_snapshot(
+            &settings.provider,
+            provider.model(),
+            Offer::Tools(tools),
+            None,
+        );
         if request.messages.len() < 4 {
             return (
                 usage,
