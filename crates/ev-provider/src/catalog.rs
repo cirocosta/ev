@@ -113,7 +113,16 @@ fn known_model(adapter: &str, id: &str) -> Option<Model> {
             Some(model(id, 1_000_000, Some(vision)))
         })
 }
-pub fn overrides_for(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ModelOverride {
+    id: String,
+    context_tokens: usize,
+    vision: Option<bool>,
+    auto_compact_tokens: Option<usize>,
+}
+
+fn overrides_for(home: &Path, id: &str, adapter: &str) -> Vec<ModelOverride> {
     let path = home.join(if id == "codex" && adapter == "codex" {
         "models.json".into()
     } else {
@@ -125,23 +134,31 @@ pub fn overrides_for(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
         .unwrap_or_default()
 }
 /// A local override's set fields on top of `value`.
-fn overlay(mut value: Model, local: &Model) -> Model {
+fn overlay(mut value: Model, local: &ModelOverride) -> Model {
     if local.context_tokens > 0 {
         value.context_tokens = local.context_tokens;
     }
     if local.vision.is_some() {
         value.vision = local.vision;
     }
-    value.auto_compact_tokens = local.auto_compact_tokens;
+    if let Some(threshold) = local.auto_compact_tokens {
+        value.auto_compact_tokens = threshold;
+    }
     value
 }
 
-fn clamp_context_window(adapter: &str, model: &str, window: usize) -> usize {
-    if adapter == "codex" && codex_efforts(model).is_some() {
-        window.min(872_000)
-    } else {
-        window
+fn codex_metadata(built: Model, overrides: impl Iterator<Item = ModelOverride>) -> Model {
+    let mut value = overrides.fold(built, |value, local| overlay(value, &local));
+    if codex_efforts(&value.id).is_some() {
+        value.context_tokens = value.context_tokens.min(872_000);
     }
+    let ceiling = value.context_tokens.saturating_mul(90) / 100;
+    value.auto_compact_tokens = if value.auto_compact_tokens == 0 {
+        ceiling
+    } else {
+        value.auto_compact_tokens.min(ceiling)
+    };
+    value
 }
 
 pub fn budget(home: &Path, id: &str, adapter: &str, model_id: &str) -> (usize, usize) {
@@ -154,42 +171,36 @@ pub fn budget_with_window(
     model_id: &str,
     fallback_window: usize,
 ) -> (usize, usize) {
-    let built = known_model(adapter, model_id);
-    let known = built.is_some();
-    let mut window = built.map_or(fallback_window.max(1), |m| m.context_tokens.max(1));
     let mut overrides = overrides_for(home, id, adapter)
         .into_iter()
         .filter(|model| model.id == model_id);
-    let incoming = overrides.next().map(|first| {
-        if adapter == "codex" && known {
-            // match the ordered overlays used to describe built-in models.
-            overrides.fold(first, |value, local| overlay(value, &local))
-        } else {
-            first
+    let built = match known_model(adapter, model_id) {
+        Some(built) if adapter == "codex" => {
+            let model = codex_metadata(built, overrides);
+            return (model.context_tokens, model.auto_compact_tokens);
         }
-    });
-    if let Some(m) = &incoming
-        && m.context_tokens > 0
-    {
-        window = m.context_tokens;
-    }
-    let window = clamp_context_window(adapter, model_id, window);
-    let ceiling = if adapter == "codex" && known {
-        window.saturating_mul(90) / 100
-    } else {
-        window
-            .saturating_sub(8192.min(window / 4))
-            .saturating_mul(80)
-            / 100
+        built => built,
     };
-    let requested = incoming.map_or(0, |m| m.auto_compact_tokens);
-    let threshold = if requested > 0 {
-        requested.min(ceiling)
-    } else if adapter == "codex" && known {
-        ceiling
-    } else {
-        0
-    };
+    let incoming = overrides.next();
+    let window = incoming
+        .as_ref()
+        .filter(|model| model.context_tokens > 0)
+        .map_or_else(
+            || {
+                built
+                    .map_or(fallback_window, |model| model.context_tokens)
+                    .max(1)
+            },
+            |model| model.context_tokens,
+        );
+    let ceiling = window
+        .saturating_sub(8192.min(window / 4))
+        .saturating_mul(80)
+        / 100;
+    let threshold = incoming
+        .and_then(|model| model.auto_compact_tokens)
+        .unwrap_or_default()
+        .min(ceiling);
     (window, threshold)
 }
 /// A public model listing never sends machine credentials.
@@ -242,18 +253,21 @@ pub fn describe_remote(
     cancel: &AtomicBool,
 ) -> Result<Model, Error> {
     crate::check_cancel(cancel)?;
+    let mut overrides = overrides_for(home, id, adapter)
+        .into_iter()
+        .filter(|model| model.id == model_id);
     if let Some(built) = known_model(adapter, model_id) {
-        // every override of a built-in model applies, in file order.
-        let mut merged = overrides_for(home, id, adapter)
-            .iter()
-            .filter(|m| m.id == model_id)
-            .fold(built, overlay);
-        merged.context_tokens = clamp_context_window(adapter, model_id, merged.context_tokens);
+        if adapter == "codex" {
+            return Ok(codex_metadata(built, overrides));
+        }
+        // preserve the existing threshold policy for other adapters.
+        let merged = overrides.fold(built, |mut value, local| {
+            value.auto_compact_tokens = 0;
+            overlay(value, &local)
+        });
         return Ok(normalize(merged));
     }
-    let local = overrides_for(home, id, adapter)
-        .into_iter()
-        .find(|m| m.id == model_id);
+    let local = overrides.next();
     let localize = |value: Model| {
         normalize(match &local {
             Some(local) => overlay(value, local),
@@ -436,6 +450,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(model.context_tokens, 872_000);
+        assert_eq!(model.auto_compact_tokens, 784_800);
     }
     #[test]
     fn codex_budget_and_description_agree_on_duplicate_overrides() {
@@ -445,9 +460,8 @@ mod tests {
         std::fs::write(
             home.join("models.json"),
             br#"[
-                {"id":"gpt-6.2-astra","context_tokens":350000},
-                {"id":"gpt-6.2-astra","context_tokens":400000},
-                {"id":"gpt-6.2-astra","auto_compact_tokens":315000}
+                {"id":"gpt-6.2-astra","context_tokens":350000,"auto_compact_tokens":315000},
+                {"id":"gpt-6.2-astra","context_tokens":400000}
             ]"#,
         )
         .unwrap();
@@ -467,6 +481,30 @@ mod tests {
             (description.context_tokens, description.auto_compact_tokens)
         );
         assert_eq!(budget, (400_000, 315_000));
+        std::fs::write(
+            home.join("models.json"),
+            br#"[
+                {"id":"gpt-6.2-astra","context_tokens":400000,"auto_compact_tokens":315000},
+                {"id":"gpt-6.2-astra","auto_compact_tokens":0},
+                {"id":"gpt-6.2-astra","vision":true}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::budget(home, "codex", "codex", model_id),
+            (400_000, 360_000)
+        );
+        let description = describe_remote(
+            home,
+            "codex",
+            "codex",
+            model_id,
+            "",
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(description.auto_compact_tokens, 360_000);
+        assert_eq!(description.vision, Some(true));
     }
 
     #[test]
