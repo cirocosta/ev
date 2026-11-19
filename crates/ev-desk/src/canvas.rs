@@ -3,6 +3,7 @@
 
 mod export;
 mod settled;
+mod toolbar;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
@@ -14,6 +15,7 @@ use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState, ImageStore};
 use ev_draw::instance::Instance;
+use ev_draw::text::TextStyle;
 use ev_host::{Cursor, Pointer, PointerKind};
 use ev_live::{Image, SessionKey};
 use ev_raster::Raster;
@@ -22,10 +24,13 @@ use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 use crate::chrome::attach::ReadyImage;
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::popup::Popup;
+use crate::icons::FloatMarks;
 use crate::pane_ops::Origin;
 use crate::pictures::Pictures;
 use crate::preview::Preview;
-use crate::theme::{Styles, height, radius, role, space};
+use crate::theme::{Styles, height, role, space};
+
+use toolbar::Toolbar;
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
@@ -112,39 +117,54 @@ enum Edit {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Ink {
+enum Ink {
     #[default]
     Red,
-    Blue,
+    Orange,
     Yellow,
     Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
     Black,
+    White,
 }
 
 impl Ink {
     fn color(self) -> Rgba {
         match self {
             Self::Red => Rgba::new(239, 68, 68, 255),
-            Self::Blue => Rgba::new(59, 130, 246, 255),
+            Self::Orange => Rgba::new(249, 115, 22, 255),
             Self::Yellow => Rgba::new(250, 204, 21, 255),
             Self::Green => Rgba::new(34, 197, 94, 255),
+            Self::Teal => Rgba::new(20, 184, 166, 255),
+            Self::Blue => Rgba::new(59, 130, 246, 255),
+            Self::Purple => Rgba::new(168, 85, 247, 255),
+            Self::Pink => Rgba::new(236, 72, 153, 255),
             Self::Black => Rgba::new(17, 24, 39, 255),
+            Self::White => Rgba::new(255, 255, 255, 255),
         }
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Red => "Red ink",
-            Self::Blue => "Blue ink",
+            Self::Orange => "Orange ink",
             Self::Yellow => "Yellow ink",
             Self::Green => "Green ink",
+            Self::Teal => "Teal ink",
+            Self::Blue => "Blue ink",
+            Self::Purple => "Purple ink",
+            Self::Pink => "Pink ink",
             Self::Black => "Black ink",
+            Self::White => "White ink",
         }
     }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Weight {
+enum Weight {
     Thin,
     #[default]
     Medium,
@@ -173,57 +193,6 @@ impl Weight {
 struct Brush {
     ink: Ink,
     weight: Weight,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum BrushChoice {
-    Ink(Ink),
-    Weight(Weight),
-}
-
-impl BrushChoice {
-    const ALL: [Self; 8] = [
-        Self::Ink(Ink::Red),
-        Self::Ink(Ink::Blue),
-        Self::Ink(Ink::Yellow),
-        Self::Ink(Ink::Green),
-        Self::Ink(Ink::Black),
-        Self::Weight(Weight::Thin),
-        Self::Weight(Weight::Medium),
-        Self::Weight(Weight::Thick),
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Ink(ink) => ink.name(),
-            Self::Weight(weight) => weight.name(),
-        }
-    }
-}
-
-fn swatch(ui: &mut Ui, id: Id, ink: Ink, selected: bool, enabled: bool) -> bool {
-    let side = Sizing::Fixed(height::CONTROL);
-    let mut button = Style::row()
-        .size(side, side)
-        .align(Align::Center, Align::Center)
-        .radius(radius::CONTROL)
-        .fill(Paint::indexed(role::FILL_1));
-    if selected {
-        button = button.border(1.0, Paint::indexed(role::TEXT));
-    }
-    let color = Style::row()
-        .size(Sizing::Fixed(16.0), Sizing::Fixed(16.0))
-        .radius(8.0)
-        .fill(Paint::Literal(ink.color()))
-        .border(1.0, Paint::indexed(role::TEXT_2));
-    let draw = |ui: &mut Ui| ui.container(Id::new("color"), &color, |_| {});
-    if enabled {
-        ui.clickable(id, Role::Button, ink.name(), &button, |ui, _| draw(ui))
-            .clicked()
-    } else {
-        ui.group(id, Role::None, ink.name(), &button, draw);
-        false
-    }
 }
 
 impl Mark {
@@ -435,10 +404,6 @@ impl Save {
 }
 
 pub(crate) enum Action {
-    Undo,
-    Redo,
-    Tool(Tool),
-    Brush(BrushChoice),
     Apply,
     RetryImage,
 }
@@ -463,17 +428,12 @@ pub(crate) struct Canvas {
     pub ticket: u64,
     pub save: Save,
     pub cancel: bool,
-    tool: Tool,
-    tool_buttons: [Option<Id>; Tool::ALL.len()],
-    brush: Brush,
-    brush_buttons: [Option<Id>; BrushChoice::ALL.len()],
+    toolbar: Toolbar,
     marks: Vec<Mark>,
     selected: Option<usize>,
     undo: VecDeque<Edit>,
     redo: Vec<Edit>,
     photo: Option<Photo>,
-    undo_button: Option<Id>,
-    redo_button: Option<Id>,
     cancel_button: Option<Id>,
     apply_button: Option<Id>,
     live: Option<Mark>,
@@ -495,18 +455,13 @@ impl Canvas {
             destination,
             ticket,
             save: Save::Idle,
-            tool: Tool::default(),
-            tool_buttons: [None; Tool::ALL.len()],
-            brush: Brush::default(),
-            brush_buttons: [None; BrushChoice::ALL.len()],
+            toolbar: Toolbar::default(),
             marks: Vec::new(),
             selected: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
             cancel: false,
             photo: None,
-            undo_button: None,
-            redo_button: None,
             cancel_button: None,
             apply_button: None,
             live: None,
@@ -660,24 +615,13 @@ impl Canvas {
             self.cancel = true;
             return Some(true);
         }
-        if self.undo_button == Some(id) {
-            return Some(self.undo());
+        let tool = self.toolbar.tool;
+        let enabled = self.can_change_marks();
+        let changed = self.toolbar.activate(id, enabled);
+        if self.toolbar.tool != tool {
+            self.clear_selection();
         }
-        if self.redo_button == Some(id) {
-            return Some(self.redo());
-        }
-        if let Some((_, tool)) = Tool::ALL
-            .into_iter()
-            .enumerate()
-            .find(|(index, _)| self.tool_buttons[*index] == Some(id))
-        {
-            return Some(self.choose_tool(tool));
-        }
-        let choice = self
-            .brush_buttons
-            .iter()
-            .position(|button| *button == Some(id))?;
-        Some(self.choose_brush(BrushChoice::ALL[choice]))
+        changed
     }
 
     pub(crate) fn apply_click(&self, id: Id) -> bool {
@@ -685,24 +629,17 @@ impl Canvas {
     }
 
     pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
-        if self.tool == tool || !self.can_change_marks() {
-            return false;
+        let previous = self.toolbar.tool;
+        let enabled = self.can_change_marks();
+        let changed = self.toolbar.choose_tool(tool, enabled);
+        if self.toolbar.tool != previous {
+            self.clear_selection();
         }
-        self.tool = tool;
-        self.clear_selection();
-        true
+        changed
     }
 
-    pub(crate) fn choose_brush(&mut self, choice: BrushChoice) -> bool {
-        if !self.can_change_marks() || self.tool == Tool::Select {
-            return false;
-        }
-        match choice {
-            BrushChoice::Ink(ink) => std::mem::replace(&mut self.brush.ink, ink) != ink,
-            BrushChoice::Weight(weight) => {
-                std::mem::replace(&mut self.brush.weight, weight) != weight
-            }
-        }
+    pub(crate) fn close_brush_menu(&mut self) -> bool {
+        self.toolbar.dismiss(true)
     }
 
     pub(crate) fn undo(&mut self) -> bool {
@@ -788,6 +725,10 @@ impl Canvas {
 
     /// The sheet owns the drag from the first accepted press to release.
     pub(crate) fn pointer(&mut self, target: Option<Id>, p: &Pointer) -> bool {
+        if p.kind == PointerKind::Down && self.toolbar.outside_press(target) && target == self.sheet
+        {
+            return true;
+        }
         let Some(rect) = self.shown else { return false };
         let local = Point::new(p.position.0, p.position.1);
         let pixels = self.pixels();
@@ -802,7 +743,7 @@ impl Canvas {
                     return false;
                 }
                 if self.can_change_marks() {
-                    match self.tool {
+                    match self.toolbar.tool {
                         Tool::Select => {
                             let at = Point::new(local.x - rect.x, local.y - rect.y);
                             let scale = Size::new(rect.w / pixels.w, rect.h / pixels.h);
@@ -811,7 +752,7 @@ impl Canvas {
                         Tool::Draw(shape) if self.marks.len() < MAX_MARKS => {
                             self.live = Some(Mark {
                                 tool: shape,
-                                brush: self.brush,
+                                brush: self.toolbar.brush,
                                 from: to,
                                 to,
                             });
@@ -842,21 +783,42 @@ impl Canvas {
         true
     }
 
-    pub(crate) fn declare(&mut self, ui: &mut Ui, styles: &Styles) -> Option<Action> {
+    pub(crate) fn declare(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        icons: &mut FloatMarks,
+    ) -> Option<Action> {
         let size = ui.input().size;
         let padding = space::S16;
         let room_w = (size.w - 4.0 * padding).max(1.0);
-        let room_h = (size.h - 10.0 * padding - height::CONTROL - space::S12).max(1.0);
+        let gap = space::S12;
+        let status_height = self.status().map_or(0.0, |(_, ink)| {
+            if ink == role::DANGER {
+                2.0 * styles.label.line_height
+            } else {
+                styles.label.line_height
+            }
+        });
+        // two controls, the panel padding and gutters, and the optional status.
+        let chrome = 2.0 * (height::CONTROL + gap) + 4.0 * padding;
+        let extra = if status_height > 0.0 {
+            status_height + gap
+        } else {
+            0.0
+        };
+        let room_h = (size.h - chrome - extra).max(1.0);
         let pixels = self.pixels();
         let fit = (room_w / pixels.w).min(room_h / pixels.h).min(1.0);
         let paper = Size::new(pixels.w * fit, pixels.h * fit);
-        // leave room for all four footer controls, including Replace attachment.
+        // keep the toolbar and footer usable when the image is narrow.
         let content_width = paper.w.max(384.0_f32.min(room_w));
         let cover = Style::column()
             .size(Sizing::Fixed(size.w), Sizing::Fixed(size.h))
             .align(Align::Center, Align::Center)
             .fill(Rgba::new(0, 0, 0, 184));
-        self.float = Some(ui.scoped(MODAL));
+        let float = ui.scoped(MODAL);
+        self.float = Some(float);
         let mut action = None;
         ui.modal(
             MODAL,
@@ -871,11 +833,21 @@ impl Canvas {
                     .panel()
                     .size(Sizing::Fixed(content_width + 2.0 * padding), Sizing::FIT)
                     .padding(Edges::all(padding))
-                    .gap(space::S12)
+                    .gap(gap)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("panel"), &panel, |ui| {
-                    let tool = self.tools(ui, styles);
-                    let brush = self.brush_controls(ui, styles);
+                    let tool = self.toolbar.tool;
+                    let title = if self.photo.is_some() {
+                        "Annotate"
+                    } else {
+                        "Draw"
+                    };
+                    let enabled = self.can_change_marks();
+                    self.toolbar
+                        .declare(ui, styles, icons.marks(), title, enabled);
+                    if self.toolbar.tool != tool {
+                        self.clear_selection();
+                    }
                     let mut sheet = Style::column()
                         .size(Sizing::Fixed(paper.w), Sizing::Fixed(paper.h))
                         .align(Align::Center, Align::Center)
@@ -884,7 +856,7 @@ impl Canvas {
                     if self.editable()
                         && !self.save.busy()
                         && self.marks.len() < MAX_MARKS
-                        && self.tool != Tool::Select
+                        && self.toolbar.tool != Tool::Select
                     {
                         sheet = sheet.cursor(Cursor::Crosshair);
                     }
@@ -896,7 +868,7 @@ impl Canvas {
                                     paint: Rgba::new(92, 89, 82, 255).into(),
                                     ..styles.label
                                 };
-                                ui.label(Id::new("hint"), self.tool.hint(), &hint, false);
+                                ui.label(Id::new("hint"), self.toolbar.tool.hint(), &hint, false);
                             }
                         })
                         .id(),
@@ -906,81 +878,16 @@ impl Canvas {
                             paint: Paint::indexed(ink),
                             ..styles.label
                         };
-                        ui.label(Id::new("status"), text, &style, true);
+                        let line = Style::column().size(Sizing::GROW, Sizing::Fixed(status_height));
+                        ui.scroll(Id::new("status-scroll"), &line, |ui| {
+                            ui.label(Id::new("status"), text, &style, true);
+                        });
                     }
-                    action = self.actions(ui, styles).or(brush).or(tool);
+                    action = self.actions(ui, styles);
                 });
             },
         );
-        action
-    }
-
-    fn tools(&mut self, ui: &mut Ui, styles: &Styles) -> Option<Action> {
-        let title = if self.photo.is_some() {
-            "Annotate"
-        } else {
-            "Draw"
-        };
-        let row = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .gap(space::S4)
-            .align(Align::Start, Align::Center);
-        let mut action = None;
-        ui.container(Id::new("tools"), &row, |ui| {
-            ui.label(Id::new("title"), title, &styles.row_title_new, false);
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            for (index, tool) in Tool::ALL.into_iter().enumerate() {
-                let label = tool.label();
-                let id = Id::new(label);
-                self.tool_buttons[index] = Some(ui.scoped(id));
-                if button(
-                    ui,
-                    styles,
-                    None,
-                    id,
-                    Button::new(Kind::Secondary, label)
-                        .chrome()
-                        .on(self.tool == tool)
-                        .enabled(self.can_change_marks()),
-                ) {
-                    action = Some(Action::Tool(tool));
-                }
-            }
-        });
-        action
-    }
-
-    fn brush_controls(&mut self, ui: &mut Ui, styles: &Styles) -> Option<Action> {
-        let row = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .gap(space::S4)
-            .align(Align::End, Align::Center);
-        let enabled = self.can_change_marks() && self.tool != Tool::Select;
-        let mut action = None;
-        ui.group(Id::new("brush"), Role::Group, "Drawing style", &row, |ui| {
-            for (index, choice) in BrushChoice::ALL.into_iter().enumerate() {
-                if matches!(choice, BrushChoice::Weight(Weight::Thin)) {
-                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                }
-                let id = Id::new(choice.name());
-                self.brush_buttons[index] = Some(ui.scoped(id));
-                let clicked = match choice {
-                    BrushChoice::Ink(ink) => swatch(ui, id, ink, self.brush.ink == ink, enabled),
-                    BrushChoice::Weight(weight) => button(
-                        ui,
-                        styles,
-                        None,
-                        id,
-                        Button::new(Kind::Secondary, weight.name())
-                            .on(self.brush.weight == weight)
-                            .enabled(enabled),
-                    ),
-                };
-                if clicked {
-                    action = Some(Action::Brush(choice));
-                }
-            }
-        });
+        icons.seal(float);
         action
     }
 
@@ -1018,30 +925,14 @@ impl Canvas {
                 .is_some_and(|photo| matches!(photo.state, PhotoState::Failed(_)));
             // consume a presented Apply even when a later edit would re-enable it
             self.apply_button = (!failed_photo).then(|| ui.scoped(Id::new("attach")));
-            let undo = Id::new("undo");
-            self.undo_button = Some(ui.scoped(undo));
-            if button(
-                ui,
-                styles,
-                None,
-                undo,
-                Button::new(Kind::Secondary, "Undo")
-                    .enabled(self.can_change_marks() && !self.undo.is_empty()),
-            ) {
-                action = Some(Action::Undo);
-            }
-            let redo = Id::new("redo");
-            self.redo_button = Some(ui.scoped(redo));
-            if button(
-                ui,
-                styles,
-                None,
-                redo,
-                Button::new(Kind::Secondary, "Redo")
-                    .enabled(self.can_change_marks() && !self.redo.is_empty()),
-            ) {
-                action = Some(Action::Redo);
-            }
+            let help = Style::row().size(Sizing::GROW, Sizing::FIT);
+            ui.container(Id::new("help"), &help, |ui| {
+                let label = TextStyle {
+                    paint: Paint::indexed(role::TEXT_2),
+                    ..styles.label
+                };
+                ui.label_truncated(Id::new("shortcut"), self.toolbar.help(ui), &label);
+            });
             if self.cancel_button.is_none() {
                 ui.focus(Id::new("cancel"));
             }
@@ -1056,9 +947,9 @@ impl Canvas {
             let label = match (failed_photo, &self.save, self.replacing(), &self.photo) {
                 (true, _, _, _) => "Retry image",
                 (_, Save::Failed { .. }, _, _) => "Retry",
-                (_, _, Some(_), _) => "Replace attachment",
+                (_, _, Some(_), _) => "Apply",
                 (_, _, _, Some(_)) if matches!(self.destination, Destination::Home { .. }) => {
-                    "Replace attachment"
+                    "Apply"
                 }
                 (_, _, _, Some(_)) => "Attach copy",
                 _ => "Attach drawing",
