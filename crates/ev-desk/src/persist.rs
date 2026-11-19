@@ -527,11 +527,9 @@ impl Persist {
         self.shared.wake.notify_one();
     }
 
-    /// Writes everything now and waits for the files: for quitting. It
-    /// first waits for a pass of the writer that is under way: the bytes
-    /// it builds under the model lock and its hand-off to the recorder's
-    /// queue, whose only disk work is the rename, once, of a workbench
-    /// that could not be read.
+    /// Writes everything now and waits for the files when quitting.
+    /// An in-flight writer pass gets its turn through enqueue before
+    /// flush takes a newer snapshot.
     pub fn flush(&self) -> Result<(), crate::record::FlushError> {
         write_now(
             &self.shared,
@@ -605,9 +603,9 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
     }
 }
 
-/// Builds the bytes of the changed files under the lock and hands them to
-/// the recorder after it, in its turn: a write that took an older
-/// snapshot cannot enqueue it after a newer one (issue #896).
+/// Takes an owned workbench snapshot under the model lock and encodes it
+/// after releasing that lock. The writer turn preserves snapshot order
+/// through enqueue (issue #896).
 fn write_now(
     shared: &Shared,
     recorder: &Recorder,
@@ -624,7 +622,7 @@ fn write_now(
         requested: measurement_now(),
         ..measure::WritePass::default()
     });
-    let (layout, workbench, set_aside, seen) = {
+    let (layout, file, set_aside, seen) = {
         let mut model = lock(&shared.model);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         if let Some(timing) = &mut timing {
@@ -636,27 +634,27 @@ fn write_now(
         model.dirty = false;
         let layout = serde_json::to_vec(&model.layout).ok();
         let file = merged(&model);
-        let bytes = match file.encode() {
-            Ok(bytes) => Some(bytes),
-            Err(error) => {
-                shared.failed.store(true, Ordering::Relaxed);
-                eprintln!("ev-view: {error}");
-                None
-            }
-        };
         let aside = model.set_aside;
         let seen = std::mem::take(&mut model.seen_dirty)
             .then(|| serde_json::to_vec(&model.seen).ok())
             .flatten();
-        drop(file);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         if let Some(timing) = &mut timing {
             timing.before_unlock = measurement_now();
         }
-        (layout, bytes, aside, seen)
+        (layout, file, aside, seen)
     };
     #[cfg(test)]
     shared.gate.pass();
+    let workbench = match file.encode() {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            shared.failed.store(true, Ordering::Relaxed);
+            eprintln!("ev-view: {error}");
+            None
+        }
+    };
+    drop(file);
     let replace = !set_aside
         || match workbench::set_aside(&records.workbench()) {
             Ok(()) => {
