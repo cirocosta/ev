@@ -63,6 +63,13 @@ fn holding_at_the_diff_edge_scrolls_past_the_commit_intro() {
     );
     rig.send(pointer(PointerKind::Up, edge));
     rig.pump();
+    let released = rig.rect_of(intro).expect("commit intro after release");
+    rig.nudge();
+    assert_eq!(
+        rig.rect_of(intro),
+        Some(released),
+        "the edge stops scrolling after release"
+    );
     rig.cmd('c', code::C);
     assert!(
         rig.script.host().clipboard.as_deref().is_some_and(|text| {
