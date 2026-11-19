@@ -772,12 +772,24 @@ pub struct ChildRef {
     pub status: Arc<str>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct MemoryFact {
     pub level: Arc<str>,
     pub source: Arc<str>,
     pub range: Range<usize>,
 }
+
+impl PartialEq for MemoryFact {
+    fn eq(&self, other: &Self) -> bool {
+        // a rebuilt recall can allocate a fresh source for every fact.
+        // compare this piece once, regardless of the full fact's size.
+        self.range == other.range
+            && self.level == other.level
+            && (Arc::ptr_eq(&self.source, &other.source) || self.text() == other.text())
+    }
+}
+
+impl Eq for MemoryFact {}
 
 impl MemoryFact {
     #[must_use]

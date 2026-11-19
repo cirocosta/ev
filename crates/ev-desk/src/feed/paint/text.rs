@@ -470,10 +470,11 @@ pub(crate) fn append_selected(
                     && (std::sync::Arc::ptr_eq(&a.source, &b.source)
                         || b.more && b.source.get(a.range.start as usize..a.range.end as usize)
                             == Some(a.text())));
+        // only continuations start after byte zero; unchanged rows may
+        // retain an older allocation of the same fact.
         let joined_fact = matches!((previous.body(), row.body()),
             (RowBody::MemoryFact(a), RowBody::MemoryFact(b))
-                if a.range.end == b.range.start
-                    && std::sync::Arc::ptr_eq(&a.source, &b.source));
+                if b.range.start > 0 && a.range.end == b.range.start);
         if !joined_output && !joined_fact {
             out.push('\n');
         }

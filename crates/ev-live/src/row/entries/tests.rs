@@ -195,3 +195,14 @@ fn recall_rows_keep_the_fact_count_and_exact_source_at_the_preview_boundary() {
         assert_eq!(disclosure, (count == 4).then_some("View more (1)"));
     }
 }
+
+#[test]
+fn recall_rows_compare_only_the_piece_they_display() {
+    let piece = |source: &str| MemoryFact {
+        level: "project".into(),
+        source: source.into(),
+        range: 5..10,
+    };
+    assert_eq!(piece("old: café"), piece("new: café"));
+    assert_ne!(piece("old: café"), piece("old: abced"));
+}
