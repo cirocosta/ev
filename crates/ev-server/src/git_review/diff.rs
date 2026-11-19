@@ -6,6 +6,10 @@ use ev_protocol::{DiffFacts, Hunk};
 
 use super::{Git, ServerError, invalid_output, require_commit};
 
+const PATCH_LINES: usize = 8_192;
+const PATCH_BYTES: usize = 384 * 1024;
+const LINE_BYTES: usize = 8 * 1024;
+
 impl Git<'_> {
     fn diff(
         &self,
@@ -33,12 +37,12 @@ impl Git<'_> {
             require_commit(base)?;
             args.push(base);
         } else {
-            let commit = self
-                .commits(&[&trees.head])?
-                .pop()
-                .ok_or_else(invalid_output)?;
-            if !commit.parents.is_empty() {
-                return Err(ServerError::invalid("only a root commit can omit its base"));
+            let commit = self.read(&["cat-file", "commit", &trees.head])?;
+            let (headers, _) = commit.split_once("\n\n").ok_or_else(invalid_output)?;
+            if headers.lines().any(|line| line.starts_with("parent ")) {
+                return Err(ServerError::invalid(
+                    "the parent commit is needed for this patch; fetch more history if the worktree is shallow",
+                ));
             }
             args.push("--root");
         }
@@ -103,10 +107,33 @@ impl Git<'_> {
     }
 
     pub(super) fn patch(&self, trees: &Trees, path: &str) -> Result<DiffFacts, ServerError> {
+        // Literal pathspecs still include descendants when a file becomes a
+        // directory. Pick the exact raw entry and keep only its status.
+        let raw = self.diff(trees, &["--raw", "-z"], Some(path))?;
+        let mut fields = raw.split_terminator('\0');
+        let mut status = None;
+        while let Some(header) = fields.next() {
+            if fields.next().ok_or_else(invalid_output)? == path {
+                status = header.rsplit(' ').next();
+                break;
+            }
+        }
+        let exact = match status {
+            Some("A") => "--diff-filter=A",
+            Some("D") => "--diff-filter=D",
+            Some("M") => "--diff-filter=M",
+            Some("T") => "--diff-filter=T",
+            _ => {
+                return Err(ServerError::not_found(
+                    "the file did not change in this comparison",
+                ));
+            }
+        };
         let diff = self.diff(
             trees,
             &[
                 "--patch",
+                exact,
                 "--unified=3",
                 "--inter-hunk-context=0",
                 "--output-indicator-new=+",
@@ -126,16 +153,16 @@ fn parse(text: &str, path: &str) -> Result<DiffFacts, ServerError> {
         path: path.to_owned(),
         ..DiffFacts::default()
     };
-    let mut files = 0;
+    let (mut in_hunk, mut clipped) = (false, false);
+    let (mut rows, mut bytes) = (0, 0);
     for line in text.split_terminator('\n') {
         if line.starts_with("diff --git ") {
-            files += 1;
-            if files > 1 {
-                return Err(ServerError::invalid(
-                    "select one changed file to read its patch",
-                ));
-            }
+            in_hunk = false;
         } else if let Some(rest) = line.strip_prefix("@@ -") {
+            in_hunk = true;
+            if clipped {
+                continue;
+            }
             let (range, section) = rest.split_once(" @@").ok_or_else(invalid_output)?;
             let (before, after) = range.split_once(" +").ok_or_else(invalid_output)?;
             let (old_start, old_lines) = coordinates(before)?;
@@ -145,13 +172,22 @@ fn parse(text: &str, path: &str) -> Result<DiffFacts, ServerError> {
                 old_lines,
                 new_start,
                 new_lines,
-                section: section.trim_start().to_owned(),
+                section: section.trim_start().chars().take(200).collect(),
                 lines: Vec::new(),
             });
-        } else if let Some(hunk) = facts.hunks.last_mut()
-            && matches!(line.as_bytes().first(), Some(b' ' | b'+' | b'-' | b'\\'))
-        {
-            hunk.lines.push(line.to_owned());
+        } else if in_hunk && matches!(line.as_bytes().first(), Some(b' ' | b'+' | b'-')) {
+            if clipped
+                || rows == PATCH_LINES
+                || line.len() > LINE_BYTES
+                || bytes + line.len() > PATCH_BYTES
+            {
+                clipped = true;
+                facts.more += 1;
+            } else if let Some(hunk) = facts.hunks.last_mut() {
+                hunk.lines.push(line.to_owned());
+                rows += 1;
+                bytes += line.len();
+            }
         }
     }
     Ok(facts)

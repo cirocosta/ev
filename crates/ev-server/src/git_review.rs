@@ -14,6 +14,9 @@ mod history;
 pub(crate) fn review(call: &Call) -> Reply {
     let query: Query = call.json()?;
     let git = Git::new(&query.root)?;
+    if !matches!(query.operation, Operation::Discover) {
+        git.verify_root()?;
+    }
     let answer = match query.operation {
         Operation::Discover => Answer::Repository(repository(&query.root)?),
         Operation::History { scope, offset } => Answer::History(git.history(scope, offset)?),
@@ -122,6 +125,7 @@ fn repository(directory: &str) -> Result<Repository, ServerError> {
         branch = None;
     }
     Ok(Repository {
+        machine: String::new(),
         root: root.to_owned(),
         head,
         branch,
@@ -147,8 +151,23 @@ impl<'a> Git<'a> {
         })
     }
 
+    fn verify_root(&self) -> Result<(), ServerError> {
+        let path = self.read(&["rev-parse", "--show-toplevel"])?;
+        let actual = Path::new(path.strip_suffix('\n').ok_or_else(invalid_output)?);
+        if actual.canonicalize()? != Path::new(self.root) {
+            return Err(ServerError::invalid(
+                "the Git worktree at this location changed; reopen the repository",
+            ));
+        }
+        Ok(())
+    }
+
     fn read(&self, args: &[&str]) -> Result<String, ServerError> {
-        let mut read_only = vec!["--no-replace-objects"];
+        let mut read_only = vec![
+            "--no-replace-objects",
+            "-c",
+            "diff.suppressBlankEmpty=false",
+        ];
         read_only.extend_from_slice(args);
         let bytes = crate::files::git_with_timeout(
             self.root,
@@ -203,6 +222,65 @@ mod tests {
                 .refs
                 .iter()
                 .all(|r| Some(r.commit.as_str()) == result.head.as_deref())
+        );
+
+        let second = tempfile::tempdir().unwrap();
+        let linked = second.path().join("linked");
+        run(
+            root,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "topic"],
+        );
+        assert!(linked.join(".git").is_file());
+        assert_eq!(
+            Path::new(&repository(linked.to_str().unwrap()).unwrap().root),
+            linked.canonicalize().unwrap()
+        );
+        let nested = root.join("src").canonicalize().unwrap();
+        assert!(
+            Git::new(nested.to_str().unwrap())
+                .unwrap()
+                .verify_root()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn patch_keeps_blank_context_and_matches_the_exact_path() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cwd = root.to_str().unwrap();
+        let head = || repository(cwd).unwrap().head.unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        run(&root, &["config", "diff.suppressBlankEmpty", "true"]);
+        std::fs::write(root.join("file"), "old").unwrap();
+        std::fs::write(root.join("text"), "same\n\nold").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["commit", "-qm", "before"]);
+        let base = head();
+        std::fs::remove_file(root.join("file")).unwrap();
+        std::fs::create_dir(root.join("file")).unwrap();
+        std::fs::write(root.join("file/new"), "added\n").unwrap();
+        std::fs::write(root.join("text"), "same\n\nnew").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["commit", "-qm", "after"]);
+        let trees = Trees {
+            base: Some(base),
+            head: head(),
+        };
+        let git = Git::new(cwd).unwrap();
+        assert_eq!(git.patch(&trees, "file").unwrap().hunks[0].lines, ["-old"]);
+        assert_eq!(
+            git.patch(&trees, "file/new").unwrap().hunks[0].lines,
+            ["+added"]
+        );
+        assert_eq!(
+            git.patch(&trees, "text").unwrap().hunks[0].lines,
+            [" same", " ", "-old", "+new"]
         );
     }
 
