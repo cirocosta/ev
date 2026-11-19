@@ -62,16 +62,15 @@ weight while a mark is selected restyles that mark.
 
 ## Labels
 
-With the Text tool, click the image and type. The label uses the current
-color, and its size comes from the current stroke weight.
+Press `t` or choose **Text**, then click the image and type or paste.
+New labels use the current ink and text size. Enter inserts a line break.
+Click **Done** or press Cmd-Enter to place the label. Escape or **Discard
+label** closes the field and keeps the drawing as it was.
 
-- Enter or Esc finishes the label.
-- Backspace removes the last character.
-- A label that is still empty when you finish it leaves no mark.
-- While you type a label, letter keys are text, not tool shortcuts.
-
-A label is one line of at most 512 bytes. To move or resize it, switch to
-the Select tool.
+With **Text** active, click a label to edit it. To move it, switch to
+**Select** and drag. To remove it, select it and press Delete. After you
+finish editing, each label addition, move, or edit is one undo step.
+Labels can contain up to 512 UTF-8 bytes and fit up to 12 lines.
 
 ## Keys and gestures
 
@@ -85,7 +84,7 @@ the Select tool.
 | `0` or `f` | Reset zoom and pan to fit |
 | Esc | See below |
 
-Esc backs out one level at a time. It finishes a label you are typing,
+Esc backs out one level at a time. It discards a label edit,
 else abandons a stroke or drag in progress, else clears the selection,
 else closes the canvas like **Cancel**.
 

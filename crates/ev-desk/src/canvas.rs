@@ -7,6 +7,7 @@ mod settled;
 mod text;
 mod toolbar;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
@@ -520,15 +521,23 @@ struct LabelMove {
     from: Point,
     origin: Point,
     limit: Point,
+    scale: Size,
+    started: bool,
     delta: Point,
     ink: Option<MovingInk>,
 }
 
 impl LabelMove {
     fn move_to(&mut self, at: Point) -> bool {
+        let dx = at.x - self.from.x;
+        let dy = at.y - self.from.y;
+        if !self.started && (dx * self.scale.w).hypot(dy * self.scale.h) < MIN_DRAG {
+            return false;
+        }
+        self.started = true;
         let delta = Point::new(
-            (self.origin.x + at.x - self.from.x).clamp(0.0, self.limit.x) - self.origin.x,
-            (self.origin.y + at.y - self.from.y).clamp(0.0, self.limit.y) - self.origin.y,
+            (self.origin.x + dx).clamp(0.0, self.limit.x) - self.origin.x,
+            (self.origin.y + dy).clamp(0.0, self.limit.y) - self.origin.y,
         );
         std::mem::replace(&mut self.delta, delta) != delta
     }
@@ -549,6 +558,7 @@ struct LabelDraft {
     brush: Brush,
     widget: Option<Id>,
     focus: bool,
+    submit: bool,
     issue: Option<&'static str>,
 }
 
@@ -950,6 +960,8 @@ impl Canvas {
                                     from: to,
                                     origin: label.origin,
                                     limit: label.layout.max_origin(pixels),
+                                    scale,
+                                    started: false,
                                     delta: Point::default(),
                                     ink: None,
                                 });
@@ -1035,6 +1047,7 @@ impl Canvas {
             brush,
             widget: None,
             focus: true,
+            submit: false,
             issue: None,
         });
     }
@@ -1051,6 +1064,7 @@ impl Canvas {
             && (draft.widget.is_none() || target != draft.widget)
         {
             self.label_draft = None;
+            self.toolbar.focus_tool(Tool::Text);
             cx.handled();
             cx.request_frame();
             return;
@@ -1075,22 +1089,22 @@ impl Canvas {
                     draft.focus = false;
                     return;
                 }
-                if key.modifiers.meta()
-                    && !key.modifiers.shift()
-                    && !key.modifiers.ctrl()
-                    && !key.modifiers.alt()
+                if key.modifiers == ev_host::Modifiers::META && key.key == Key::Enter {
+                    draft.submit = true;
+                    None
+                } else if key.modifiers == ev_host::Modifiers::META
                     && (key.code == code::V || key.key.base_char() == Some('v'))
                 {
-                    cx.host().clipboard_text()
+                    cx.host().clipboard_text().map(Cow::Owned)
                 } else if key.modifiers.is_empty() && key.key == Key::Enter {
-                    Some("\n".to_owned())
+                    Some(Cow::Borrowed("\n"))
                 } else if !key.modifiers.meta() && !key.modifiers.ctrl() {
-                    key.text.clone()
+                    key.text.as_deref().map(Cow::Borrowed)
                 } else {
                     None
                 }
             }
-            Event::Text(TextEvent::Commit(text), _) => Some(text.clone()),
+            Event::Text(TextEvent::Commit(text), _) => Some(Cow::Borrowed(text.as_str())),
             Event::Text(..) => None,
             _ => return,
         };
@@ -1180,7 +1194,8 @@ impl Canvas {
             draft.issue = Some("Label text exceeds 512 bytes");
         }
         let mut discard = response.escaped;
-        let mut done = response.submitted && draft.field.composition().is_none();
+        let submitted = std::mem::take(&mut draft.submit) || response.submitted;
+        let mut done = submitted && draft.field.composition().is_none();
         let actions = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S8);
         ui.container(Id::new("label-actions"), &actions, |ui| {
             if let Some(issue) = draft.issue {
@@ -1203,9 +1218,15 @@ impl Canvas {
         });
         if discard {
             self.label_draft = None;
+            self.toolbar.focus_tool(Tool::Text);
             ui.request_frame();
         } else if done {
             self.finish_label(shaper, styles.label);
+            if self.label_draft.is_some() {
+                ui.focus(id);
+            } else {
+                self.toolbar.focus_tool(Tool::Text);
+            }
             ui.request_frame();
         }
     }
@@ -1372,7 +1393,12 @@ impl Canvas {
                     paint: Paint::indexed(role::TEXT_2),
                     ..styles.label
                 };
-                ui.label_truncated(Id::new("shortcut"), self.toolbar.help(ui), &label);
+                let help = if self.editing_label() {
+                    "⌘↵ Done · Esc Discard"
+                } else {
+                    self.toolbar.help(ui)
+                };
+                ui.label_truncated(Id::new("shortcut"), help, &label);
             });
             if self.cancel_button.is_none() {
                 ui.focus(Id::new("cancel"));
@@ -1479,7 +1505,7 @@ impl Canvas {
                 ];
                 moving.ink = Some(MovingInk {
                     scale: scale_key,
-                    chunks: marks.map(|marks| mark_chunk(marks, context, paper, scale, backing)),
+                    chunks: marks.map(|marks| mark_chunk(marks, context, paper, scale)),
                 });
             }
             offset = Point::new(moving.delta.x * scale.w, moving.delta.y * scale.h);
@@ -1507,7 +1533,7 @@ impl Canvas {
                 );
                 self.settled = Some(Settled {
                     scale: scale_key,
-                    vectors: mark_chunk(&self.marks, context, paper, scale, backing),
+                    vectors: mark_chunk(&self.marks, context, paper, scale),
                     raster,
                 });
             }
@@ -1544,6 +1570,21 @@ impl Canvas {
                 cx.frame().over(instance, slot);
             }
         }
+        if let Some(draft) = self
+            .label_draft
+            .as_ref()
+            .filter(|draft| draft.editing.is_none())
+        {
+            let dot = 8.0;
+            let x = (draft.origin.x * scale.w - dot / 2.0).clamp(0.0, (rect.w - dot).max(0.0));
+            let y = (draft.origin.y * scale.h - dot / 2.0).clamp(0.0, (rect.h - dot).max(0.0));
+            cx.frame().over(
+                Instance::quad(Rect::new(x, y, dot, dot), PAPER)
+                    .radius(dot / 2.0)
+                    .border(2.0, Paint::indexed(ev_ui::slot::FOCUS)),
+                slot,
+            );
+        }
         if motion {
             // keep the display clock running while new points arrive.
             // a frame with no movement lets it pause again.
@@ -1552,13 +1593,7 @@ impl Canvas {
     }
 }
 
-fn mark_chunk(
-    marks: &[Mark],
-    context: &ev_ui::Context,
-    paper: Size,
-    scale: Size,
-    backing: f32,
-) -> Chunk {
+fn mark_chunk(marks: &[Mark], context: &ev_ui::Context, paper: Size, scale: Size) -> Chunk {
     let mut builder = ChunkBuilder::new();
     for mark in marks {
         if let Some(label) = mark.label() {
@@ -1568,7 +1603,6 @@ fn mark_chunk(
                 &*context.shaper,
                 mark.brush.ink.color(),
                 scale,
-                backing,
             );
         } else {
             for instance in mark.instances(scale) {

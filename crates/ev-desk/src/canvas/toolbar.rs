@@ -106,6 +106,13 @@ impl Toolbar {
         }
     }
 
+    pub(super) fn focus_tool(&mut self, tool: Tool) {
+        self.return_focus = Tool::ALL
+            .iter()
+            .position(|&candidate| candidate == tool)
+            .and_then(|index| self.tools[index]);
+    }
+
     pub(super) fn choose_tool(&mut self, tool: Tool, enabled: bool) -> bool {
         if !enabled {
             return false;
@@ -197,7 +204,11 @@ impl Toolbar {
                 return self.width_label();
             }
         }
-        "Undo ⌘Z · Redo ⇧⌘Z"
+        if self.tool == Tool::Text {
+            "Click to add or edit a label"
+        } else {
+            "Undo ⌘Z · Redo ⇧⌘Z"
+        }
     }
 
     pub(super) fn declare(

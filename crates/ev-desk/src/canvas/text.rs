@@ -135,11 +135,11 @@ impl Label {
         shaper: &dyn Shaper,
         ink: Rgba,
         scale: Size,
-        backing: f32,
     ) {
         builder.use_atlas(atlas);
-        let device = Size::new(scale.w * backing, scale.h * backing);
-        for placed in self.placed(device) {
+        // keep annotation glyphs at their image resolution. A window resize
+        // only changes their rectangles and cannot cold-rasterize the labels.
+        for placed in self.placed(Size::new(1.0, 1.0)) {
             let (slot, entry) = atlas.glyph_entry(placed.key, &mut |out| {
                 shaper.rasterize(placed.key, out);
             });
@@ -148,10 +148,10 @@ impl Label {
             }
             let (x, y) = placed.bitmap_origin(entry.left, entry.top);
             let rect = Rect::new(
-                x as f32 / backing,
-                y as f32 / backing,
-                f32::from(entry.w) / backing,
-                f32::from(entry.h) / backing,
+                x as f32 * scale.w,
+                y as f32 * scale.h,
+                f32::from(entry.w) * scale.w,
+                f32::from(entry.h) * scale.h,
             );
             let instance = Instance::glyph(rect, slot, Paint::Literal(ink));
             builder.fore(if entry.kind == 1 {
