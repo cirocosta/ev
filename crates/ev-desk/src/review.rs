@@ -1,6 +1,6 @@
 //! Repository review owns its refs and reading position independently of the conversation.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ev_live::{RequestError, SessionKey};
 use ev_protocol::git_review::{
@@ -17,6 +17,8 @@ use crate::{
 };
 
 mod diff;
+pub(crate) mod gallery;
+mod graph;
 mod page;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,6 +33,7 @@ enum Mode {
 struct History {
     commits: Vec<Commit>,
     next: Option<usize>,
+    total: Option<usize>,
     loaded: bool,
     selected: usize,
 }
@@ -42,6 +45,9 @@ struct Patch {
     selected: usize,
     detail: bool,
     answer: Option<Arc<Answer>>,
+    patches: BTreeMap<usize, Arc<Answer>>,
+    jump: Option<usize>,
+    file_picker: bool,
     split: bool,
 }
 
@@ -69,6 +75,7 @@ pub struct Review {
     opened_as: (Arc<str>, String),
     initial_file: Option<String>,
     repo: Option<Repository>,
+    initialized: bool,
     pinned: Option<Commit>,
     base: Option<String>,
     head: String,
@@ -76,11 +83,16 @@ pub struct Review {
     history: History,
     walk: History,
     search: TextFieldState,
+    search_after: Option<ev_host::Time>,
+    graph: graph::Graph,
     ref_query: TextFieldState,
     ref_picker: Option<bool>,
+    ref_grab: bool,
+    message_open: bool,
     patch: Patch,
     diff: diff::Diff,
     diff_dirty: bool,
+    reset_diff: bool,
     drawn_split: bool,
     ticket: u64,
     pending: Option<Operation>,
@@ -105,6 +117,7 @@ impl Review {
             commit,
             initial_file: None,
             repo: None,
+            initialized: false,
             pinned: None,
             base: None,
             head: String::new(),
@@ -112,11 +125,16 @@ impl Review {
             history: History::default(),
             walk: History::default(),
             search: TextFieldState::new(),
+            search_after: None,
+            graph: graph::Graph::default(),
             ref_query: TextFieldState::new(),
             ref_picker: None,
+            ref_grab: false,
+            message_open: false,
             patch: Patch::default(),
             diff: diff::Diff::new(cx),
             diff_dirty: true,
+            reset_diff: true,
             drawn_split: false,
             ticket: 0,
             pending: None,
@@ -174,11 +192,22 @@ impl Review {
         if self.patch.trees != trees {
             self.invalidate();
             self.patch.clear(trees);
+            self.message_open = false;
+            self.reset_diff = true;
             self.diff_dirty = true;
         }
     }
 
-    fn next(&mut self) -> Option<Query> {
+    fn next(&mut self, ui: &mut Ui) -> Option<Query> {
+        if self.mode == Mode::History
+            && let Some(after) = self.search_after
+        {
+            if ui.input().time < after {
+                ui.request_frame_at(after);
+                return None;
+            }
+            self.search_after = None;
+        }
         if self.pending.is_some() || self.error.is_some() {
             return None;
         }
@@ -191,7 +220,12 @@ impl Review {
         } else if let Some(repo) = &self.repo {
             match self.mode {
                 Mode::History if !self.history.loaded || self.more => {
-                    let mut commits: Vec<_> = repo.refs.iter().map(|r| r.commit.clone()).collect();
+                    let mut commits: Vec<_> = repo
+                        .refs
+                        .iter()
+                        .filter(|r| !r.name.starts_with("refs/tags/"))
+                        .map(|r| r.commit.clone())
+                        .collect();
                     commits.extend(repo.head.clone());
                     commits.sort_unstable();
                     commits.dedup();
@@ -199,7 +233,10 @@ impl Review {
                         None
                     } else {
                         Some(Operation::History {
-                            scope: HistoryScope::Tips { commits },
+                            scope: HistoryScope::Tips {
+                                commits,
+                                search: self.search.text().trim().to_owned(),
+                            },
                             offset: self.history.next.unwrap_or_default(),
                         })
                     }
@@ -238,14 +275,31 @@ impl Review {
         if self.patch.trees.as_ref() != Some(&trees) || self.patch.files.is_none() {
             return Some(Operation::Files { trees });
         }
-        if self.mode == Mode::History || self.patch.answer.is_some() {
+        if self.mode == Mode::History {
             return None;
         }
-        let file = self.patch.files.as_ref()?.get(self.patch.selected)?;
-        (!file.binary).then(|| Operation::Patch {
+        let files = self.patch.files.as_ref()?;
+        let index = if self.stacked() {
+            let selected = self.patch.selected;
+            if !files.get(selected)?.binary && !self.patch.patches.contains_key(&selected) {
+                selected
+            } else {
+                self.diff.waiting()?
+            }
+        } else if self.patch.answer.is_none() {
+            self.patch.selected
+        } else {
+            return None;
+        };
+        let file = files.get(index)?;
+        (!file.binary && !self.patch.patches.contains_key(&index)).then(|| Operation::Patch {
             trees,
             path: file.path.clone(),
         })
+    }
+
+    fn stacked(&self) -> bool {
+        self.commit.is_some() || self.mode == Mode::Walk
     }
 
     fn answer(&mut self, ticket: u64, answer: Result<Arc<Answer>, RequestError>) -> bool {
@@ -258,6 +312,9 @@ impl Review {
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
+                if matches!(operation, Operation::History { offset, .. } if offset > 0) {
+                    self.more = true;
+                }
                 self.error = Some(error.to_string());
                 return true;
             }
@@ -275,7 +332,10 @@ impl Review {
                 ]
                 .into_iter()
                 .find(|name| repo.refs.iter().any(|r| r.name == *name));
-                self.base = branch.map(str::to_owned).or_else(|| repo.branch.clone());
+                if !self.initialized {
+                    self.base = branch.map(str::to_owned).or_else(|| repo.branch.clone());
+                    self.initialized = true;
+                }
                 self.repo = Some(repo.clone());
             }
             (Answer::History(page), Operation::History { scope, .. }) => {
@@ -285,7 +345,11 @@ impl Review {
                 };
                 history.loaded = true;
                 history.next = page.next;
+                history.total = page.total;
                 history.commits.extend(page.commits.iter().cloned());
+                if matches!(scope, HistoryScope::Tips { .. }) {
+                    self.graph.rebuild(&self.history.commits);
+                }
             }
             (Answer::Commit(commit), Operation::Commit { .. }) => {
                 self.label = format!("{} · {}", short_id(&commit.id), commit.subject);
@@ -296,17 +360,37 @@ impl Review {
                     && let Some(index) = files.iter().position(|file| file.path == path)
                 {
                     self.patch.selected = index;
+                    self.patch.jump = Some(index);
                 }
                 self.patch.files = Some(files.clone());
             }
-            (Answer::Patch(_), Operation::Patch { .. }) => {
-                self.patch.answer = Some(answer);
+            (Answer::Patch(_), Operation::Patch { path, .. }) => {
+                if self.stacked() {
+                    if let Some(index) = self
+                        .patch
+                        .files
+                        .as_ref()
+                        .and_then(|files| files.iter().position(|file| file.path == path))
+                    {
+                        self.patch.patches.insert(index, answer);
+                    }
+                } else {
+                    self.patch.answer = Some(answer);
+                }
                 self.diff_dirty = true;
             }
             _ => self.error = Some("The server returned a different review result.".to_owned()),
         }
         self.sync_patch();
         true
+    }
+
+    fn search_changed(&mut self, ui: &mut Ui, submit: bool) {
+        self.search_after = (!submit).then(|| ui.input().time + Duration::from_millis(180));
+        self.history = History::default();
+        self.invalidate();
+        self.sync_patch();
+        ui.request_frame();
     }
 
     fn mode(&mut self, mode: Mode) {
@@ -332,7 +416,10 @@ impl Review {
 
     fn pick_file(&mut self, index: usize) {
         self.patch.detail = true;
-        if self.patch.selected != index {
+        if self.stacked() {
+            self.patch.selected = index;
+            self.patch.jump = Some(index);
+        } else if self.patch.selected != index {
             self.patch.selected = index;
             self.patch.answer = None;
             self.invalidate();
@@ -355,14 +442,22 @@ fn short_id(id: &str) -> String {
 
 impl Desk {
     pub(crate) fn open_local_review(&mut self, root: String) {
+        self.close_archives();
+        self.close_machine_page();
+        self.close_project_page();
         self.open_review(self.panes.command(), Arc::from(""), root, None);
     }
 
     pub(crate) fn open_repository_review(&mut self, origin: PaneId, owner: &SessionKey) {
-        let root = self.session_root(owner);
-        if root.starts_with('/') {
-            self.open_review(origin, Arc::clone(&owner.machine), root.to_string(), None);
+        if let Some(root) = self.repository_review_root(owner) {
+            self.open_review(origin, Arc::clone(&owner.machine), root, None);
         }
+    }
+
+    pub(crate) fn repository_review_root(&self, owner: &SessionKey) -> Option<String> {
+        let session = self.tabs.get(self.tabs.find(owner)?)?;
+        let facts = &session.data.facts().facts;
+        (facts.pod_workspace.is_none() && facts.cwd.starts_with('/')).then(|| facts.cwd.to_string())
     }
 
     fn open_review(
@@ -380,7 +475,7 @@ impl Desk {
                 matches!(&view.body,
                     Body::Review(review) if review.commit == commit
                         && ((review.machine == machine && review.root == root)
-                            || (review.opened_as.0 == machine && review.opened_as.1 == root))
+                            || (review.repo.is_none() && review.opened_as.0 == machine && review.opened_as.1 == root))
                 )
             })
             .map(|view| view.serial);
@@ -419,7 +514,9 @@ impl Desk {
         ui.scope(Id::new("review").with(serial), |ui| {
             open = page::show(ui, &self.styles, &mut self.marks, review, width, clipboard);
         });
-        if let Some(query) = review.next() {
+        if ui.presentation_visible()
+            && let Some(query) = review.next(ui)
+        {
             let inbox = Arc::clone(&self.inbox);
             let waker = self.cx.waker.clone();
             let ticket = review.ticket;
@@ -500,7 +597,18 @@ impl Desk {
         let Body::Review(review) = &mut view.body else {
             return false;
         };
+        review.graph.paint(cx);
         review.diff.view.paint(cx);
+        if review.stacked()
+            && review.pending.is_none()
+            && review.error.is_none()
+            && review
+                .diff
+                .waiting()
+                .is_some_and(|index| !review.patch.patches.contains_key(&index))
+        {
+            cx.request_frame();
+        }
         true
     }
 }

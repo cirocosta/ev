@@ -31,7 +31,11 @@ write_wrapper() {
 case "${EV_VIEW_EXEC-}: ${1-}" in
     '1: '*|': sessions'|': dump'|': perf') exec "$app/Contents/MacOS/ev-view" "$@" ;;
 esac
-# Launch Services changes cwd; resolve relative overrides in the caller first.
+# Launch Services changes cwd; resolve relative inputs in the caller first.
+case "${1-}:$#" in
+    review:1) set -- review "$PWD" ;;
+    review:2) case "$2" in /*) ;; "") ;; *) set -- review "$PWD/$2" ;; esac ;;
+esac
 : "${HOME:?HOME is required}"
 case "$HOME" in /*) ;; *) HOME=$PWD/$HOME ;; esac
 EV_STATE=${EV_STATE:-$HOME/.local/state/ev}

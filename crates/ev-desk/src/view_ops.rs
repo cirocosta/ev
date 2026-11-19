@@ -430,7 +430,7 @@ impl Desk {
                 key: String::new(),
                 enabled: self
                     .resource_owner(resource)
-                    .is_some_and(|owner| self.session_root(owner).starts_with('/')),
+                    .is_some_and(|owner| self.repository_review_root(owner).is_some()),
             },
         ]);
     }

@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|buttons] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -180,6 +180,7 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
         match flag {
             "--gallery" => {
                 out.gallery = Some(match value {
+                    "changes" => crate::chrome::gallery::Section::Changes,
                     "composers" => crate::chrome::gallery::Section::Composers,
                     "controls" | "buttons" => crate::chrome::gallery::Section::Buttons,
                     _ => return Err(Error::Usage),
@@ -313,6 +314,7 @@ mod tests {
         use crate::chrome::gallery::Section;
         for (name, section) in [
             ("composers", Section::Composers),
+            ("changes", Section::Changes),
             ("buttons", Section::Buttons),
             ("controls", Section::Buttons),
         ] {

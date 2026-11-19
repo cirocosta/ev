@@ -258,6 +258,8 @@ mod tests {
         run(&root, &["init", "-q", "-b", "main"]);
         run(&root, &["config", "diff.suppressBlankEmpty", "true"]);
         std::fs::write(root.join("file"), "old").unwrap();
+        std::fs::write(root.join("script"), "echo test\n").unwrap();
+        std::fs::write(root.join("old-empty"), "").unwrap();
         std::fs::write(root.join("text"), "same\n\nold").unwrap();
         run(&root, &["add", "--all"]);
         run(&root, &["commit", "-qm", "before"]);
@@ -265,14 +267,29 @@ mod tests {
         std::fs::remove_file(root.join("file")).unwrap();
         std::fs::create_dir(root.join("file")).unwrap();
         std::fs::write(root.join("file/new"), "added\n").unwrap();
+        std::fs::remove_file(root.join("old-empty")).unwrap();
+        std::fs::write(root.join("new-empty"), "").unwrap();
         std::fs::write(root.join("text"), "same\n\nnew").unwrap();
         run(&root, &["add", "--all"]);
+        run(&root, &["update-index", "--chmod=+x", "script"]);
         run(&root, &["commit", "-qm", "after"]);
         let trees = Trees {
             base: Some(base),
             head: head(),
         };
         let git = Git::new(cwd).unwrap();
+        let files = git.files(&trees).unwrap();
+        let file = |name: &str| files.iter().find(|f| f.path == name).unwrap();
+        let mode = file("script").mode.as_ref().unwrap();
+        assert_eq!(
+            (mode.before.as_str(), mode.after.as_str()),
+            ("100644", "100755")
+        );
+        assert_eq!(file("old-empty").status, FileStatus::Deleted);
+        assert_eq!(file("new-empty").status, FileStatus::Added);
+        assert!(git.patch(&trees, "new-empty").unwrap().hunks.is_empty());
+        assert!(git.patch(&trees, "old-empty").unwrap().hunks.is_empty());
+        assert!(git.patch(&trees, "script").unwrap().hunks.is_empty());
         assert_eq!(git.patch(&trees, "file").unwrap().hunks[0].lines, ["-old"]);
         assert_eq!(
             git.patch(&trees, "file/new").unwrap().hunks[0].lines,
@@ -284,7 +301,7 @@ mod tests {
         );
     }
 
-    fn run(root: &Path, args: &[&str]) {
+    pub(super) fn run(root: &Path, args: &[&str]) {
         let result = Command::new("git")
             .current_dir(root)
             .args([
@@ -378,11 +395,23 @@ mod tests {
             .history(
                 HistoryScope::Tips {
                     commits: vec![main, topic],
+                    search: String::new(),
                 },
                 0,
             )
             .unwrap();
         assert_eq!(history.commits.len(), 4);
+        let found = git
+            .history(
+                HistoryScope::Tips {
+                    commits: vec![trees.head.clone()],
+                    search: "FORK POINT".to_owned(),
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(found.commits.len(), 1);
+        assert_eq!(found.commits[0].id, fork);
         let root_patch = git
             .patch(
                 &Trees {

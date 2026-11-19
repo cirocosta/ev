@@ -1,6 +1,6 @@
 //! One scroll surface keeps the two sides of a split diff aligned.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use ev_draw::{
     color::Paint,
@@ -8,7 +8,10 @@ use ev_draw::{
     instance::Instance,
     text::{Lines, ShapeCache},
 };
-use ev_protocol::DiffFacts;
+use ev_protocol::{
+    DiffFacts,
+    git_review::{Answer, File, FileStatus},
+};
 use ev_ui::{
     Context, Id, SurfaceView, Ui,
     surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
@@ -28,6 +31,7 @@ struct Line {
 
 #[derive(Clone)]
 enum Content {
+    File(Arc<str>),
     Header(Arc<str>),
     Unified(Option<u64>, Option<u64>, Line),
     Split(Option<Line>, Option<Line>),
@@ -36,6 +40,7 @@ enum Content {
 #[derive(Clone)]
 pub(super) struct Item {
     id: u64,
+    group: Option<usize>,
     content: Content,
 }
 
@@ -146,6 +151,23 @@ impl Prepare for Draw {
     fn prepare(&self, row: &Item, cx: &mut PrepareCx<'_>) -> Prepared {
         let width = cx.width;
         let height = match &row.content {
+            Content::File(title) => {
+                let h = self.ink(
+                    cx,
+                    title,
+                    role::TEXT,
+                    Some((width - space::S24).max(space::S8)),
+                    space::S12,
+                    false,
+                );
+                let height = h + space::S8;
+                tint(cx, None, 0.0, width, height);
+                cx.builder.back(Instance::quad(
+                    Rect::new(0.0, height - 1.0, width, 1.0),
+                    Paint::indexed(role::LINE),
+                ));
+                height
+            }
             Content::Header(title) => {
                 let h = self.ink(
                     cx,
@@ -207,9 +229,15 @@ fn copy(row: &Item, _: Option<&Item>, range: Range<u32>, _: bool, out: &mut Stri
     true
 }
 
+struct Group {
+    items: Vec<Item>,
+    ready: bool,
+}
+
 pub(super) struct Diff {
     pub view: SurfaceView<Rows, Draw>,
-    rows: usize,
+    rows: Rows,
+    groups: Vec<Group>,
     serial: u64,
 }
 
@@ -222,86 +250,209 @@ impl Diff {
         view.enable_selection(Paint::indexed(role::FIND), copy);
         Self {
             view,
-            rows: 0,
+            rows: Rows::default(),
+            groups: Vec::new(),
             serial: 0,
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, patch: &DiffFacts, split: bool) {
-        let mut items = Vec::new();
-        for hunk in &patch.hunks {
-            items.push(Content::Header(
-                format!(
-                    "@@ −{},{} +{},{} @@ {}",
-                    hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.section,
-                )
-                .trim_end()
-                .into(),
-            ));
-            let (mut old, mut new) = (hunk.old_start, hunk.new_start);
-            let (mut removed, mut added) = (Vec::new(), Vec::new());
-            for source in &hunk.lines {
-                let Some((sign, text)) = source.split_at_checked(1) else {
-                    continue;
-                };
-                let (before, after) = match sign {
-                    "-" => (Some(old), None),
-                    "+" => (None, Some(new)),
-                    " " => (Some(old), Some(new)),
-                    _ => continue,
-                };
-                old += u64::from(before.is_some());
-                new += u64::from(after.is_some());
-                let line = Line {
-                    sign: sign.as_bytes()[0],
-                    number: before.or(after).unwrap_or_default(),
-                    text: text.into(),
-                };
-                if !split {
-                    items.push(Content::Unified(before, after, line));
-                } else {
-                    match (before, after) {
-                        (Some(_), None) => removed.push(line),
-                        (None, Some(_)) => added.push(line),
-                        (Some(_), Some(number)) => {
-                            flush(&mut items, &mut removed, &mut added);
-                            let after = Line {
-                                number,
-                                ..line.clone()
-                            };
-                            items.push(Content::Split(Some(line), Some(after)));
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-            }
-            flush(&mut items, &mut removed, &mut added);
+    fn item(&mut self, group: Option<usize>, content: Content) -> Item {
+        self.serial += 1;
+        Item {
+            id: self.serial,
+            group,
+            content,
         }
-        if patch.more != 0 {
-            items.push(Content::Header(
-                format!("{} more lines omitted", patch.more).into(),
-            ));
-        }
-        let rows: Arc<[_]> = items
-            .into_iter()
-            .map(|content| {
-                self.serial += 1;
-                Item {
-                    id: self.serial,
-                    content,
-                }
-            })
-            .collect();
-        let new = rows.len();
+    }
+
+    fn set(&mut self, rows: Rows) {
+        let old = &self.rows.0;
+        let new = &rows.0;
+        let prefix = old
+            .iter()
+            .zip(new.iter())
+            .take_while(|(a, b)| a.id == b.id)
+            .count();
+        let suffix = old[prefix..]
+            .iter()
+            .rev()
+            .zip(new[prefix..].iter().rev())
+            .take_while(|(a, b)| a.id == b.id)
+            .count();
         self.view.surface_mut().set_rows(
-            Rows(rows),
+            rows.clone(),
             &[Change {
-                old: 0..self.rows,
-                new: 0..new,
+                old: prefix..old.len() - suffix,
+                new: prefix..new.len() - suffix,
             }],
         );
-        self.rows = new;
+        self.rows = rows;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, patch: &DiffFacts, split: bool) {
+        self.groups.clear();
+        let mut items = Vec::new();
+        append(&mut items, patch, split);
+        let rows = Rows(
+            items
+                .into_iter()
+                .map(|content| self.item(None, content))
+                .collect(),
+        );
+        self.set(rows);
         self.view.scroll_to_top(ui);
+    }
+
+    pub fn show_stack(
+        &mut self,
+        ui: &mut Ui,
+        files: &[File],
+        patches: &BTreeMap<usize, Arc<Answer>>,
+        split: bool,
+        reset: bool,
+    ) {
+        if reset {
+            self.groups.clear();
+        }
+        for (index, file) in files.iter().enumerate() {
+            if index == self.groups.len() {
+                let symbol = if file.added + file.removed == 0 {
+                    String::new()
+                } else {
+                    format!("   +{} −{}", file.added, file.removed)
+                };
+                let item = self.item(
+                    Some(index),
+                    Content::File(format!("{}{symbol}", file.path).into()),
+                );
+                self.groups.push(Group {
+                    items: vec![item],
+                    ready: false,
+                });
+            }
+            if self.groups[index].ready {
+                continue;
+            }
+            let mut items = Vec::new();
+            if let Some(mode) = &file.mode {
+                items.push(Content::Header(
+                    format!("File mode {} → {}", mode.before, mode.after).into(),
+                ));
+            }
+            if file.binary {
+                items.push(Content::Header("Binary file changed.".into()));
+            } else if let Some(Answer::Patch(patch)) = patches.get(&index).map(Arc::as_ref) {
+                if patch.hunks.is_empty() && file.mode.is_none() {
+                    items.push(Content::Header(empty_message(file).into()));
+                }
+                append(&mut items, patch, split);
+            } else {
+                continue;
+            }
+            let rows: Vec<_> = items
+                .into_iter()
+                .map(|content| self.item(Some(index), content))
+                .collect();
+            self.groups[index].items.extend(rows);
+            self.groups[index].ready = true;
+        }
+        self.set(Rows(
+            self.groups
+                .iter()
+                .flat_map(|group| group.items.iter().cloned())
+                .collect(),
+        ));
+        if reset {
+            self.view.scroll_to_top(ui);
+        }
+    }
+
+    pub fn waiting(&self) -> Option<usize> {
+        let range = self.view.layout()?.rows_in_view.clone();
+        self.rows
+            .0
+            .get(range)?
+            .iter()
+            .filter_map(|item| item.group)
+            .find(|&group| self.groups.get(group).is_some_and(|group| !group.ready))
+    }
+
+    pub fn reveal(&mut self, ui: &mut Ui, index: usize) {
+        if let Some(group) = self.groups.get(index)
+            && let Some(first) = group.items.first()
+        {
+            self.view.scroll_to(
+                ui,
+                ev_ui::surface::Anchor::Row {
+                    id: first.id,
+                    offset: 0.0,
+                },
+            );
+        }
+    }
+}
+
+pub(super) fn empty_message(file: &File) -> &'static str {
+    match file.status {
+        FileStatus::Added => "Empty file added.",
+        FileStatus::Deleted => "Empty file deleted.",
+        _ => "No text changes.",
+    }
+}
+
+fn append(items: &mut Vec<Content>, patch: &DiffFacts, split: bool) {
+    for hunk in &patch.hunks {
+        items.push(Content::Header(
+            format!(
+                "@@ −{},{} +{},{} @@ {}",
+                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.section,
+            )
+            .trim_end()
+            .into(),
+        ));
+        let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+        let (mut removed, mut added) = (Vec::new(), Vec::new());
+        for source in &hunk.lines {
+            let Some((sign, text)) = source.split_at_checked(1) else {
+                continue;
+            };
+            let (before, after) = match sign {
+                "-" => (Some(old), None),
+                "+" => (None, Some(new)),
+                " " => (Some(old), Some(new)),
+                _ => continue,
+            };
+            old += u64::from(before.is_some());
+            new += u64::from(after.is_some());
+            let line = Line {
+                sign: sign.as_bytes()[0],
+                number: before.or(after).unwrap_or_default(),
+                text: text.into(),
+            };
+            if !split {
+                items.push(Content::Unified(before, after, line));
+            } else {
+                match (before, after) {
+                    (Some(_), None) => removed.push(line),
+                    (None, Some(_)) => added.push(line),
+                    (Some(_), Some(number)) => {
+                        flush(items, &mut removed, &mut added);
+                        let after = Line {
+                            number,
+                            ..line.clone()
+                        };
+                        items.push(Content::Split(Some(line), Some(after)));
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        flush(items, &mut removed, &mut added);
+    }
+    if patch.more != 0 {
+        items.push(Content::Header(
+            format!("{} more lines omitted", patch.more).into(),
+        ));
     }
 }
 

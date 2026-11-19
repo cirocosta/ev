@@ -2,7 +2,10 @@
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Direction, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+use ev_ui::{
+    Align, Context, Direction, Edges, Id, PaintCx, Sizing, Style, TextFieldState, TextFieldStyle,
+    Ui,
+};
 
 use super::controls::{
     self, Button, IconButton, Kind, State, button, button_as, field_edge, icon_button, segmented,
@@ -15,6 +18,7 @@ use crate::theme::{Styles, radius, role, slots, space};
 pub enum Section {
     Buttons,
     Composers,
+    Changes,
 }
 
 /// Retained widget state; normal application windows do not allocate it.
@@ -25,6 +29,7 @@ pub struct Gallery {
     icon_on: bool,
     choice: usize,
     focus_field: bool,
+    review: Option<crate::review::gallery::Gallery>,
 }
 
 impl Gallery {
@@ -36,6 +41,15 @@ impl Gallery {
             focus_field: section == Section::Buttons,
             icon_on: false,
             choice: 0,
+            review: None,
+        }
+    }
+
+    pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
+        if self.section == Section::Changes
+            && let Some(review) = &mut self.review
+        {
+            review.paint(cx);
         }
     }
 
@@ -43,6 +57,7 @@ impl Gallery {
     pub fn show(
         &mut self,
         ui: &mut Ui,
+        cx: &Context,
         styles: &Styles,
         keys: &crate::keys::Keys,
         marks: &mut Vec<Mark>,
@@ -78,6 +93,7 @@ impl Gallery {
                     for (at, section, label) in [
                         (0, Section::Composers, "Composers"),
                         (1, Section::Buttons, "Controls"),
+                        (2, Section::Changes, "Changes"),
                     ] {
                         if button(
                             ui,
@@ -110,6 +126,7 @@ impl Gallery {
                         self.focus_field = false;
                         self.icon_on = false;
                         self.choice = 0;
+                        self.review = None;
                     }
                 });
             });
@@ -119,6 +136,12 @@ impl Gallery {
                 &styles.small,
                 true,
             );
+            if self.section == Section::Changes {
+                self.review
+                    .get_or_insert_with(|| crate::review::gallery::Gallery::new(cx))
+                    .show(ui, cx, styles, marks);
+                return;
+            }
             ui.scroll(
                 Id::new("specimens"),
                 &Style::column().grow(),
@@ -135,6 +158,7 @@ impl Gallery {
                         );
                     }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
+                    Section::Changes => {}
                 },
             );
         });

@@ -27,6 +27,8 @@ pub(super) fn show(
     width: f32,
     clipboard: &mut FeedClipboard,
 ) -> Option<OpenCommit> {
+    review.graph.marks.clear();
+    review.graph.clip = None;
     let mut open = None;
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("page"), &page, |ui| {
@@ -54,7 +56,7 @@ pub(super) fn show(
         }
         if review.commit.is_some() {
             if let Some(commit) = &review.pinned {
-                metadata(ui, styles, marks, commit);
+                metadata(ui, styles, marks, commit, &mut review.message_open);
                 patch(ui, styles, review, width, false, clipboard);
             } else if review.error.is_none() {
                 state(ui, styles, "Loading commit…");
@@ -66,7 +68,7 @@ pub(super) fn show(
                 open = history(ui, styles, review, width);
             }
             Mode::Compare | Mode::Walk => {
-                refs(ui, styles, review);
+                refs(ui, styles, marks, review, width);
                 if review.trees().is_none() {
                     state(ui, styles, "Choose two refs with commits to compare.");
                 } else if review.mode == Mode::Walk {
@@ -192,7 +194,7 @@ fn ref_label(name: &str) -> &str {
     }
 }
 
-fn refs(ui: &mut Ui, styles: &Styles, rv: &mut Review) {
+fn refs(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, width: f32) {
     ui.container(Id::new("refs"), &bar(), |ui| {
         for (base, label, name) in [
             (true, "Base", rv.base.as_deref().unwrap_or("Select ref")),
@@ -203,7 +205,7 @@ fn refs(ui: &mut Ui, styles: &Styles, rv: &mut Review) {
                 if button(
                     ui,
                     styles,
-                    None,
+                    Some(marks),
                     Id::new("ref"),
                     Button::new(Kind::Secondary, ref_label(name))
                         .truncate()
@@ -212,24 +214,36 @@ fn refs(ui: &mut Ui, styles: &Styles, rv: &mut Review) {
                 ) {
                     rv.ref_picker = (rv.ref_picker != Some(base)).then_some(base);
                     rv.ref_query.set_text("");
+                    rv.ref_grab = rv.ref_picker.is_some();
                     ui.request_frame();
                 }
             });
         }
         spacer(ui);
-        if let Some(base) = &rv.base
-            && rv.mode == Mode::Compare
-            && ui.input().size.w > WIDE
+        if rv.mode == Mode::Compare
+            && width > WIDE
+            && let Some(trees) = rv.trees()
+            && let Some(base) = trees.base
         {
             text(
                 ui,
                 styles,
-                "command",
-                &format!("git diff {}..{}", ref_label(base), ref_label(&rv.head)),
+                "pinned",
+                &format!("{}..{}", short_id(&base), short_id(&trees.head)),
                 Type::MONO,
                 role::TEXT_2,
                 false,
             );
+            if ghost_icon(
+                ui,
+                marks,
+                Id::new("copy-command"),
+                "Copy Git comparison command",
+                Icon::Copy,
+                false,
+            ) {
+                ui.clipboard_set(&format!("git diff {base}..{}", trees.head));
+            }
         }
     });
     if let Some(base) = rv.ref_picker {
@@ -254,6 +268,9 @@ fn ref_picker(ui: &mut Ui, styles: &Styles, rv: &mut Review, base: bool) {
     let mut picked = None;
     ui.container(Id::new("ref-picker"), &column(), |ui| {
         let field = field(ui, styles);
+        if std::mem::take(&mut rv.ref_grab) {
+            ui.focus(Id::new("ref-search"));
+        }
         let response = ui.text_field(
             Id::new("ref-search"),
             &mut rv.ref_query,
@@ -307,7 +324,13 @@ fn ref_picker(ui: &mut Ui, styles: &Styles, rv: &mut Review, base: bool) {
     }
 }
 
-fn metadata(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, commit: &Commit) {
+fn metadata(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    commit: &Commit,
+    message_open: &mut bool,
+) {
     ui.container(Id::new("commit-info"), &column(), |ui| {
         text(
             ui,
@@ -365,16 +388,30 @@ fn metadata(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, commit: &Commit
                 }
             },
         );
-        if !commit.message.trim().is_empty() {
-            text(
-                ui,
-                styles,
-                "message",
-                commit.message.trim(),
-                Type::UI,
-                role::TEXT_2,
-                true,
-            );
+        let message = commit.message.trim();
+        if !message.is_empty() {
+            if message.len() <= 140 && !message.contains('\n') {
+                text(ui, styles, "message", message, Type::UI, role::TEXT_2, true);
+            } else {
+                if button(
+                    ui,
+                    styles,
+                    Some(marks),
+                    Id::new("message-open"),
+                    Button::new(Kind::Ghost, "Commit message")
+                        .on(*message_open)
+                        .menu(),
+                ) {
+                    *message_open = !*message_open;
+                }
+                if *message_open {
+                    ui.scroll(
+                        Id::new("message"),
+                        &Style::column().size(Sizing::GROW, Sizing::Fixed(84.0)),
+                        |ui| text(ui, styles, "body", message, Type::UI, role::TEXT_2, true),
+                    );
+                }
+            }
         }
     });
     rule(ui, "metadata-edge", false);
@@ -416,12 +453,12 @@ fn walk(
         ) {
             rv.walk.selected -= 1;
         }
-        let plus = if rv.walk.next.is_some() { "+" } else { "" };
+        let total = rv.walk.total.unwrap_or(len);
         text(
             ui,
             styles,
             "position",
-            &format!("{} of {len}{plus}", selected + 1),
+            &format!("{} of {total}", selected + 1),
             Type::LABEL,
             role::TEXT_2,
             false,
@@ -471,18 +508,14 @@ fn walk(
     });
     rule(ui, "walk-edge", false);
     rv.sync_patch();
-    if let Some(commit) = rv.context() {
-        metadata(ui, styles, marks, commit);
+    if let Some(commit) = rv.walk.commits.get(rv.walk.selected) {
+        metadata(ui, styles, marks, commit, &mut rv.message_open);
     }
     open
 }
 
 fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<OpenCommit> {
     let wide = width >= WIDE;
-    if !rv.history.loaded {
-        state(ui, styles, "Loading history…");
-        return None;
-    }
     let mut open = None;
     let mut picked = None;
     let body = Style::row().size(Sizing::GROW, Sizing::GROW);
@@ -491,27 +524,22 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
         ui.container(Id::new("commit-list"), &list, |ui| {
             ui.container(Id::new("search-row"), &bar(), |ui| {
                 let field = field(ui, styles);
-                ui.text_field(
+                let search = ui.text_field(
                     Id::new("search"),
                     &mut rv.search,
-                    "Search loaded commits…",
+                    "Search commit messages…",
                     &field,
                 );
+                if search.changed || search.submitted {
+                    rv.search_changed(ui, search.submitted);
+                }
             });
             rule(ui, "search-edge", false);
             let query = rv.search.text().trim().to_lowercase();
             let repo = rv.repo.as_ref();
+            rv.graph.clip = Some(ui.scoped(Id::new("history-list")));
             ui.scroll(Id::new("history-list"), &list, |ui| {
-                let mut matches = 0;
                 for (index, commit) in rv.history.commits.iter().enumerate() {
-                    if !query.is_empty()
-                        && ![&commit.id, &commit.subject, &commit.author, &commit.message]
-                            .into_iter()
-                            .any(|value| value.to_lowercase().contains(&query))
-                    {
-                        continue;
-                    }
-                    matches += 1;
                     let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
                     let branch = repo.and_then(|repo| {
                         repo.refs
@@ -524,28 +552,36 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                         branch.map_or("", |r| ref_label(&r.name))
                     };
                     let row = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .padding(Edges::xy(space::S12, space::S8))
+                        .size(Sizing::GROW, Sizing::Fixed(44.0))
+                        .padding(Edges::xy(space::S12, 0.0))
                         .gap(space::S12)
                         .align(Align::Start, Align::Center)
                         .radius(radius::CONTROL);
                     let id = Id::new("commit").with(index as u64);
                     let row = selectable(ui, row, id, rv.history.selected == index);
                     let response = ui.control(id, Role::Button, &commit.subject, &row, |ui, _| {
-                        let dot = if commit.parents.len() > 1 {
-                            "◇"
+                        if query.is_empty() {
+                            let graph = Id::new("lane");
+                            rv.graph.marks.push((ui.scoped(graph), index));
+                            ui.container(
+                                graph,
+                                &Style::row().size(
+                                    Sizing::Fixed(rv.graph.width(if wide { 8 } else { 4 })),
+                                    Sizing::GROW,
+                                ),
+                                |_| {},
+                            );
                         } else {
-                            "●"
-                        };
-                        text(
-                            ui,
-                            styles,
-                            "dot",
-                            dot,
-                            Type::MONO,
-                            if head { role::BLUE } else { role::TEXT_3 },
-                            false,
-                        );
+                            text(
+                                ui,
+                                styles,
+                                "dot",
+                                "●",
+                                Type::MONO,
+                                if head { role::BLUE } else { role::TEXT_3 },
+                                false,
+                            );
+                        }
                         ui.container(
                             Id::new("summary"),
                             &Style::column().size(Sizing::GROW, Sizing::FIT),
@@ -591,14 +627,16 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                         }
                     }
                 }
-                if matches == 0 {
+                if rv.history.commits.is_empty() && rv.error.is_none() {
                     state(
                         ui,
                         styles,
-                        if query.is_empty() {
+                        if !rv.history.loaded {
+                            "Loading history…"
+                        } else if query.is_empty() {
                             "No commits yet."
                         } else {
-                            "No loaded commits match."
+                            "No commits match."
                         },
                     );
                 }
@@ -716,12 +754,16 @@ fn patch(
         state(ui, styles, "No files changed.");
         return;
     }
-    let wide = rail && width >= WIDE;
+    if !rail {
+        stack(ui, styles, rv, width, clipboard);
+        return;
+    }
+    let wide = width >= WIDE;
     let show_list = wide || !rv.patch.detail;
     let mut picked = None;
     let area = Style::row().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("patch-area"), &area, |ui| {
-        if wide || (rail && show_list) {
+        if show_list {
             let w = if wide {
                 Sizing::Fixed(RAIL)
             } else {
@@ -758,7 +800,7 @@ fn patch(
         if wide {
             rule(ui, "files-edge", true);
         }
-        if wide || !show_list || !rail {
+        if wide || !show_list {
             let can_split = width - if wide { RAIL } else { 0.0 } >= SPLIT;
             let mut back = false;
             let file = &files[rv.patch.selected];
@@ -767,7 +809,7 @@ fn patch(
                 &Style::column().size(Sizing::GROW, Sizing::GROW),
                 |ui| {
                     ui.container(Id::new("diff-actions"), &bar(), |ui| {
-                        if rail && !wide {
+                        if !wide {
                             back = button(
                                 ui,
                                 styles,
@@ -775,43 +817,9 @@ fn patch(
                                 Id::new("back"),
                                 Button::new(Kind::Ghost, "‹ Files"),
                             );
-                        } else if !rail {
-                            file_total(ui, styles, files);
-                            if button(
-                                ui,
-                                styles,
-                                None,
-                                Id::new("previous-file"),
-                                Button::new(Kind::Ghost, "‹")
-                                    .named("Previous file")
-                                    .enabled(rv.patch.selected > 0),
-                            ) {
-                                picked = Some(rv.patch.selected - 1);
-                            }
-                            if button(
-                                ui,
-                                styles,
-                                None,
-                                Id::new("next-file"),
-                                Button::new(Kind::Ghost, "›")
-                                    .named("Next file")
-                                    .enabled(rv.patch.selected + 1 < files.len()),
-                            ) {
-                                picked = Some(rv.patch.selected + 1);
-                            }
                         }
                         spacer(ui);
-                        if can_split
-                            && let Some(next) = segmented(
-                                ui,
-                                styles,
-                                Id::new("format"),
-                                &["Unified", "Split"],
-                                usize::from(rv.patch.split),
-                            )
-                        {
-                            rv.patch.split = next == 1;
-                        }
+                        diff_format(ui, styles, &mut rv.patch.split, can_split);
                     });
                     rule(ui, "actions-edge", false);
                     ui.container(Id::new("filename"), &bar(), |ui| {
@@ -828,11 +836,21 @@ fn patch(
                         counts(ui, styles, file.added, file.removed);
                     });
                     rule(ui, "filename-edge", false);
+                    if let Some(mode) = &file.mode {
+                        state(
+                            ui,
+                            styles,
+                            &format!("File mode {} → {}", mode.before, mode.after),
+                        );
+                    }
                     if file.binary {
                         state(ui, styles, "Binary file changed.");
                     } else if let Some(Answer::Patch(patch)) = rv.patch.answer.as_deref() {
                         if patch.hunks.is_empty() {
-                            state(ui, styles, "No text changes.");
+                            if file.mode.is_none() {
+                                let message = super::diff::empty_message(file);
+                                state(ui, styles, message);
+                            }
                         } else {
                             let split = can_split && rv.patch.split;
                             if rv.diff_dirty || rv.drawn_split != split {
@@ -840,28 +858,7 @@ fn patch(
                                 rv.diff_dirty = false;
                                 rv.drawn_split = split;
                             }
-                            if split {
-                                ui.container(Id::new("split-labels"), &bar(), |ui| {
-                                    for label in ["Before", "After"] {
-                                        ui.container(Id::new(label), &Style::row().grow(), |ui| {
-                                            text(
-                                                ui,
-                                                styles,
-                                                "label",
-                                                label,
-                                                Type::CAPTION,
-                                                role::TEXT_2,
-                                                false,
-                                            );
-                                        });
-                                    }
-                                });
-                                rule(ui, "split-edge", false);
-                            }
-                            let response = rv.diff.view.declare(ui);
-                            if let Some((order, text)) = response.selection_copy {
-                                clipboard.offer(order, FeedCopy::Text(text));
-                            }
+                            diff_body(ui, styles, &mut rv.diff, split, clipboard);
                         }
                     } else if rv.error.is_none() {
                         state(ui, styles, "Loading diff…");
@@ -877,6 +874,106 @@ fn patch(
     if let Some(index) = picked {
         rv.pick_file(index);
         ui.request_frame();
+    }
+}
+
+fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &mut FeedClipboard) {
+    let Some(files) = &rv.patch.files else { return };
+    let can_split = width >= SPLIT;
+    ui.container(Id::new("stack-actions"), &bar(), |ui| {
+        file_total(ui, styles, files);
+        if button(
+            ui,
+            styles,
+            None,
+            Id::new("jump-to-file"),
+            Button::new(Kind::Ghost, "Jump to file")
+                .on(rv.patch.file_picker)
+                .enabled(files.len() > 1),
+        ) {
+            rv.patch.file_picker = !rv.patch.file_picker;
+        }
+        spacer(ui);
+        diff_format(ui, styles, &mut rv.patch.split, can_split);
+    });
+    rule(ui, "stack-edge", false);
+    let Some(files) = &rv.patch.files else { return };
+    let mut picked = None;
+    if rv.patch.file_picker {
+        ui.scroll(
+            Id::new("jump-files"),
+            &Style::column().size(Sizing::GROW, Sizing::Fixed(132.0)),
+            |ui| {
+                for (index, file) in files.iter().enumerate() {
+                    if file_row(ui, styles, file, index, index == rv.patch.selected) {
+                        picked = Some(index);
+                    }
+                }
+            },
+        );
+        rule(ui, "jump-edge", false);
+    }
+    let split = can_split && rv.patch.split;
+    if rv.diff_dirty || rv.drawn_split != split {
+        let reset = std::mem::take(&mut rv.reset_diff) || rv.drawn_split != split;
+        rv.diff
+            .show_stack(ui, files, &rv.patch.patches, split, reset);
+        rv.diff_dirty = false;
+        rv.drawn_split = split;
+    }
+    if let Some(index) = picked {
+        rv.patch.file_picker = false;
+        rv.pick_file(index);
+        ui.request_frame();
+    }
+    if let Some(index) = rv.patch.jump.take() {
+        rv.diff.reveal(ui, index);
+    }
+    diff_body(ui, styles, &mut rv.diff, split, clipboard);
+}
+
+fn diff_format(ui: &mut Ui, styles: &Styles, split: &mut bool, can_split: bool) {
+    if can_split
+        && let Some(next) = segmented(
+            ui,
+            styles,
+            Id::new("format"),
+            &["Unified", "Split"],
+            usize::from(*split),
+        )
+    {
+        *split = next == 1;
+    }
+}
+
+fn diff_body(
+    ui: &mut Ui,
+    styles: &Styles,
+    diff: &mut super::diff::Diff,
+    split: bool,
+    clipboard: &mut FeedClipboard,
+) {
+    if split {
+        ui.container(Id::new("split-labels"), &bar(), |ui| {
+            for label in ["Before", "After"] {
+                ui.container(Id::new(label), &Style::row().grow(), |ui| {
+                    text(
+                        ui,
+                        styles,
+                        "label",
+                        label,
+                        Type::CAPTION,
+                        role::TEXT_2,
+                        false,
+                    );
+                });
+            }
+        });
+        rule(ui, "split-edge", false);
+    }
+    let response = diff.view.declare(ui);
+    if let Some((order, text)) = response.selection_copy {
+        clipboard.offer(order, FeedCopy::Text(text));
     }
 }
 

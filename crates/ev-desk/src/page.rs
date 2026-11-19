@@ -367,8 +367,14 @@ impl Desk {
                     return;
                 }
                 if let Some(gallery) = &mut self.gallery {
-                    let dark =
-                        gallery.show(ui, &self.styles, &self.keys, &mut self.marks, self.dark);
+                    let dark = gallery.show(
+                        ui,
+                        &self.cx,
+                        &self.styles,
+                        &self.keys,
+                        &mut self.marks,
+                        self.dark,
+                    );
                     if let Some(dark) = dark {
                         self.set_dark(ui, dark);
                         ui.request_frame();
@@ -837,6 +843,9 @@ impl Desk {
         self.paint_marks(cx);
         tabs::paint_fades(cx, &self.strip_spans);
         self.paint_home_chips(cx);
+        if let Some(gallery) = &mut self.gallery {
+            gallery.paint(cx);
+        }
         if !self.covered() {
             for at in 0..self.panes.panes().len() {
                 let Some(resource) = self.panes.panes()[at].selected() else {
