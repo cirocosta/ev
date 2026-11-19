@@ -69,67 +69,7 @@ impl Gallery {
             .padding(Edges::all(space::S12))
             .gap(space::S8);
         ui.container(Id::new("component-gallery"), &page, |ui| {
-            let narrow = ui.input().size.w < 700.0;
-            let navigation = if narrow {
-                Style::column()
-            } else {
-                Style::row()
-            }
-            .size(Sizing::GROW, Sizing::FIT)
-            .gap(space::S8)
-            .align(
-                Align::Start,
-                if narrow { Align::Start } else { Align::Center },
-            );
-            ui.container(Id::new("navigation"), &navigation, |ui| {
-                ui.label(
-                    Id::new("title"),
-                    "Synthetic component states",
-                    &styles.title,
-                    false,
-                );
-                let controls = Style::row().size(Sizing::FIT, Sizing::FIT).gap(space::S8);
-                ui.container(Id::new("controls"), &controls, |ui| {
-                    for (at, section, label) in [
-                        (0, Section::Composers, "Composers"),
-                        (1, Section::Buttons, "Controls"),
-                        (2, Section::Changes, "Changes"),
-                    ] {
-                        if button(
-                            ui,
-                            styles,
-                            None,
-                            Id::new("section").with(at),
-                            Button::new(Kind::Secondary, label).on(self.section == section),
-                        ) {
-                            self.section = section;
-                        }
-                    }
-                    if button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new("appearance"),
-                        Button::new(Kind::Secondary, if dark { "Light" } else { "Dark" }),
-                    ) {
-                        appearance = Some(!dark);
-                    }
-                    if button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new("reset"),
-                        Button::new(Kind::Ghost, "Reset"),
-                    ) {
-                        self.composers = super::composer::gallery::Atlas::new();
-                        self.fields = std::array::from_fn(|_| TextFieldState::default());
-                        self.focus_field = false;
-                        self.icon_on = false;
-                        self.choice = 0;
-                        self.review = None;
-                    }
-                });
-            });
+            appearance = self.navigation(ui, styles, dark);
             ui.label(
                 Id::new("local-only"),
                 "Real widgets · local interactions only · no requests are sent",
@@ -161,6 +101,83 @@ impl Gallery {
                     Section::Changes => {}
                 },
             );
+        });
+        appearance
+    }
+
+    fn navigation(&mut self, ui: &mut Ui, styles: &Styles, dark: bool) -> Option<bool> {
+        let mut appearance = None;
+        let narrow = ui.input().size.w < 700.0;
+        let navigation = if narrow {
+            Style::column()
+        } else {
+            Style::row()
+        }
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S8)
+        .align(
+            Align::Start,
+            if narrow { Align::Start } else { Align::Center },
+        );
+        ui.container(Id::new("navigation"), &navigation, |ui| {
+            ui.label(
+                Id::new("title"),
+                "Synthetic component states",
+                &styles.title,
+                false,
+            );
+            let controls = if ui.input().size.w < 460.0 {
+                Style::column()
+            } else {
+                Style::row()
+            }
+            .size(Sizing::FIT, Sizing::FIT)
+            .gap(space::S8);
+            ui.container(Id::new("controls"), &controls, |ui| {
+                let row = Style::row().size(Sizing::FIT, Sizing::FIT).gap(space::S8);
+                ui.container(Id::new("sections"), &row, |ui| {
+                    for (at, section, label) in [
+                        (0, Section::Composers, "Composers"),
+                        (1, Section::Buttons, "Controls"),
+                        (2, Section::Changes, "Changes"),
+                    ] {
+                        if button(
+                            ui,
+                            styles,
+                            None,
+                            Id::new("section").with(at),
+                            Button::new(Kind::Secondary, label).on(self.section == section),
+                        ) {
+                            self.section = section;
+                        }
+                    }
+                });
+                ui.container(Id::new("actions"), &row, |ui| {
+                    if button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("appearance"),
+                        Button::new(Kind::Secondary, if dark { "Light" } else { "Dark" }),
+                    ) {
+                        appearance = Some(!dark);
+                    }
+                    if button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("reset"),
+                        Button::new(Kind::Ghost, "Reset"),
+                    ) {
+                        self.composers = super::composer::gallery::Atlas::new();
+                        self.fields = std::array::from_fn(|_| TextFieldState::default());
+                        self.focus_field = false;
+                        self.icon_on = false;
+                        self.choice = 0;
+                        self.review = None;
+                    }
+                });
+            });
         });
         appearance
     }
