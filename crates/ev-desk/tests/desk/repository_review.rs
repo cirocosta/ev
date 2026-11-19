@@ -294,6 +294,224 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one fixture runs both retargeting races
+fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
+    use ev_desk::wiring::Mail;
+    use ev_draw::geom::Point;
+    use ev_host::{Button, Event, Host, Pointer, PointerKind};
+    use ev_protocol::{
+        DiffFacts, Hunk,
+        git_review::{HistoryScope, Patch},
+    };
+    use std::time::{Duration, Instant};
+
+    fn draw_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
+        rig.pump();
+        let waker = rig.script.host().waker();
+        let inbox = rig.desk().inbox().clone();
+        answer(bus, index, value);
+        // Wait for this callback's actual mail, even when it is stale and
+        // intentionally produces no new request or visible state.
+        let started = Instant::now();
+        let mut pending = Vec::new();
+        loop {
+            if let Some(mail) = inbox.pop() {
+                let arrived = matches!(mail, Mail::Review(..));
+                pending.push(mail);
+                if arrived {
+                    break;
+                }
+            } else {
+                assert!(started.elapsed() < Duration::from_secs(5), "review reply");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        for mail in pending {
+            inbox.push(mail, &waker);
+        }
+        rig.pump();
+    }
+
+    fn assert_commit(rig: &Rig, current: &Commit, absent: &Commit) {
+        let sha = |commit: &Commit| format!("Copy full commit SHA {}", &commit.id[..7]);
+        assert!(rig.rect_of(&sha(current)).is_some());
+        assert!(rig.rect_of(&current.subject).is_some());
+        assert!(rig.rect_of(&current.message).is_some());
+        assert!(rig.rect_of(&sha(absent)).is_none());
+        assert!(rig.rect_of(&absent.message).is_none());
+    }
+
+    fn copy_first_word(rig: &mut Rig, expected: &str) {
+        rig.click_label("Jump to file");
+        rig.click_label("shared.txt");
+        let viewport = rig
+            .script
+            .handler()
+            .geometry()
+            .wheel_target(Point::new(1000.0, 300.0))
+            .expect("the reader owns the wheel")
+            .rect();
+        // The sticky filename is 30pt and the hunk header is 22pt.
+        let at = (viewport.x + 110.0, viewport.y + 61.0);
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(Pointer {
+                clicks: 2,
+                button: Some(Button::Left),
+                ..Pointer::new(kind, at)
+            }));
+        }
+        rig.pump();
+        rig.script.host_mut().clipboard = None;
+        rig.key(Key::char('c'), Modifiers::META, code::C);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+    }
+
+    let id = |ch: char| ch.to_string().repeat(40);
+    let commit = |head, base, subject: &str, message: &str| Commit {
+        id: id(head),
+        parents: vec![id(base)],
+        author: "Alex".to_owned(),
+        date: "2026-11-19T09:00:00Z".to_owned(),
+        subject: subject.to_owned(),
+        message: message.to_owned(),
+    };
+    let first = commit('b', 'a', "First work", "Notes from the first commit.");
+    let second = commit('c', 'b', "Second work", "Notes from the second commit.");
+    let latest = commit('d', 'c', "Final work", "Notes from the final commit.");
+    let stale = commit('a', 'e', "Stale range", "Notes from the previous range.");
+    let range = |commits: Vec<Commit>| {
+        Answer::History(History {
+            total: Some(commits.len()),
+            commits,
+            ..History::default()
+        })
+    };
+    let files = || {
+        Answer::Files(
+            [("shared.txt", false), ("image.png", true)]
+                .into_iter()
+                .map(|(path, binary)| File {
+                    path: path.to_owned(),
+                    status: FileStatus::Modified,
+                    added: u64::from(!binary),
+                    removed: 0,
+                    binary,
+                    unreadable_path: false,
+                    mode: None,
+                })
+                .collect(),
+        )
+    };
+    let patch = |word| {
+        Answer::Patch(Patch {
+            diff: DiffFacts {
+                path: "shared.txt".to_owned(),
+                hunks: vec![Hunk {
+                    old_start: 1,
+                    old_lines: 95,
+                    new_start: 1,
+                    new_lines: 96,
+                    section: String::new(),
+                    lines: std::iter::once(format!("+{word}"))
+                        .chain((1..96).map(|line| format!(" context {line}")))
+                        .collect(),
+                }],
+                more: 0,
+            },
+            ..Patch::default()
+        })
+    };
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1300.0, 640.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some(id('d')),
+            refs: [("main", 'a'), ("older", 'e'), ("tip-parent", 'c')]
+                .into_iter()
+                .map(|(name, at)| Reference {
+                    name: format!("refs/heads/{name}"),
+                    commit: id(at),
+                })
+                .collect(),
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    draw_reply(&mut rig, &bus, 1, Answer::Files(Vec::new()));
+    rig.click_label("Commit walk");
+    wait_for(&mut rig, &bus, 3);
+    answer(
+        &bus,
+        2,
+        range(vec![first.clone(), second.clone(), latest.clone()]),
+    );
+    wait_for(&mut rig, &bus, 4);
+    answer(&bus, 3, files());
+    wait_for(&mut rig, &bus, 5);
+
+    let assert_patch_request = |index: usize, commit: &Commit| {
+        assert_eq!(
+            bus.git.lock().unwrap()[index].query.operation,
+            Operation::Patch {
+                trees: commit.trees(),
+                path: "shared.txt".to_owned()
+            },
+        );
+    };
+    assert_patch_request(4, &first);
+    rig.click_label("Next commit");
+    wait_for(&mut rig, &bus, 6);
+    answer(&bus, 5, files());
+    wait_for(&mut rig, &bus, 7);
+    assert_patch_request(6, &second);
+    draw_reply(&mut rig, &bus, 6, patch("FromSecond"));
+    // A's old patch reuses B's file path and arrives after B's.
+    draw_reply(&mut rig, &bus, 4, patch("FromFirst"));
+    assert_commit(&rig, &second, &first);
+    copy_first_word(&mut rig, "FromSecond");
+
+    let set_base = |rig: &mut Rig, from, to| {
+        rig.click_label(from);
+        rig.type_text(to);
+        rig.enter(false);
+    };
+    let assert_range_request = |index: usize, base| {
+        assert_eq!(
+            bus.git.lock().unwrap()[index].query.operation,
+            Operation::History {
+                scope: HistoryScope::Range {
+                    base: id(base),
+                    head: id('d')
+                },
+                offset: 0,
+            },
+        );
+    };
+    set_base(&mut rig, "main", "older");
+    wait_for(&mut rig, &bus, 8);
+    assert_range_request(7, 'e');
+    set_base(&mut rig, "older", "tip-parent");
+    wait_for(&mut rig, &bus, 9);
+    assert_range_request(8, 'c');
+    answer(&bus, 8, range(vec![latest.clone()]));
+    wait_for(&mut rig, &bus, 10);
+    answer(&bus, 9, files());
+    wait_for(&mut rig, &bus, 11);
+    assert_patch_request(10, &latest);
+    draw_reply(&mut rig, &bus, 10, patch("FromFinal"));
+    draw_reply(&mut rig, &bus, 7, range(vec![stale.clone(), first, second]));
+    assert_commit(&rig, &latest, &stale);
+    assert!(rig.rect_of("1 of 1").is_some());
+    copy_first_word(&mut rig, "FromFinal");
+    assert_eq!(bus.git.lock().unwrap().len(), 11);
+}
+
+#[test]
 fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
     use ev_draw::geom::Point;
     use ev_host::{Button, Event, Pointer, PointerKind, Scroll, ScrollUnit};
