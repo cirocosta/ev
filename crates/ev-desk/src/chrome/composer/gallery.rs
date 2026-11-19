@@ -31,10 +31,25 @@ const NAMES: [&str; 12] = [
 ];
 
 fn models() -> Models {
+    let models = ["gpt-6.1-sol", "gpt-6.1-terra"];
     Models {
-        models: vec!["gpt-6.1-sol".into(), "gpt-6.1-terra".into()],
+        models: Vec::new(),
         efforts: vec!["low".into(), "high".into()],
-        ..Models::default()
+        providers: vec![Provider {
+            name: "codex".into(),
+            models: models.map(String::from).into(),
+            model_efforts: models
+                .map(|model| {
+                    (
+                        model.into(),
+                        ["low", "medium", "high", "xhigh", "max"]
+                            .map(String::from)
+                            .into(),
+                    )
+                })
+                .into(),
+            ..Provider::default()
+        }],
     }
 }
 
@@ -226,14 +241,11 @@ impl Atlas {
                                             Button::new(Kind::Ghost, "Staged"),
                                         ) {
                                             let mut catalog = models();
-                                            catalog.providers = ["codex", "example"]
-                                                .map(|name| Provider {
-                                                    name: name.into(),
-                                                    models: vec!["gpt-6.1-sol".into()],
-                                                    efforts: None,
-                                                    model_efforts: Default::default(),
-                                                })
-                                                .to_vec();
+                                            catalog.providers.push(Provider {
+                                                name: "example".into(),
+                                                models: vec!["gpt-6.1-sol".into()],
+                                                ..Provider::default()
+                                            });
                                             composer.models = Some(Arc::new(catalog));
                                             composer.clear_box();
                                             composer.apply_pick(picker::Out {
