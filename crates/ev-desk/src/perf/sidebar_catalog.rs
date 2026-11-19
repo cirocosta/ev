@@ -69,18 +69,15 @@ fn settle_label(sidebar: &mut Sidebar, pool: &Pool, id: u64, label: &str) {
     let expected = format!("{label} \u{b7} {MACHINE}");
     let surface = sidebar.view().surface_mut();
     for _ in 0..16 {
-        surface.layout(view, Scale(1.0), Duration::ZERO);
-        let text = surface
-            .shown_rows()
-            .find(|row| row.id == id)
-            .and_then(|row| row.chunk?.texts().last());
-        if text.is_some_and(|text| {
-            text.shaped
-                .glyphs()
-                .iter()
-                .filter_map(|glyph| char::from_u32(glyph.glyph))
-                .eq(expected.chars())
-        }) {
+        let layout = surface.layout(view, Scale(1.0), Duration::ZERO);
+        if !layout.needs_frame
+            && layout.placeholders == 0
+            && surface
+                .shown_rows()
+                .find(|row| row.id == id)
+                .and_then(|row| row.chunk?.texts().last())
+                .is_some_and(|text| text.shaped.source() == Some(expected.as_str()))
+        {
             return;
         }
         pool.run_pending(128);
