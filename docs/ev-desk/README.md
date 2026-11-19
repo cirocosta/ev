@@ -470,6 +470,27 @@ verifies successful background enqueues during the drag. The report checks
 the final draft on disk before quit flushes any records. Combine this option
 with the file reply options to exercise both workloads in one window.
 
+### Native live-resize timing
+
+Use the same macOS release build with `native-measure` enabled. Start a
+window with a streaming feed, then drag its native window edge after
+the command prints `ready`.
+
+```sh
+EV_DESK_WINDOW=1000x650 EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcase
+```
+
+Repeat the gesture if the command asks for another resize. The run ends
+after recording at least three frames with AppKit live resize and the
+Metal layer transaction flag both set, followed by a normal frame once
+the drag ends. The feed must continue following new output during the
+trial. The report matches the resize scheduling waits and presentation
+times to their draw serials. Callback-to-display timing starts at the
+host frame callback, and display gaps use pairs within a single gesture.
+
+Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
+draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
+
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
