@@ -656,17 +656,48 @@ fn join(json: &mut Vec<u8>, start: usize, items: &[u8]) {
     }
     json.extend_from_slice(items);
 }
+#[derive(Default)]
 struct Item {
-    value: Value,
+    value: Option<Value>,
     complete: bool,
     arguments: String,
+    parts: BTreeMap<u64, String>,
+}
+impl Item {
+    fn append_text(&self, text: &mut String) {
+        let mut deltas = self.parts.iter().peekable();
+        if let Some(parts) = self
+            .value
+            .as_ref()
+            .and_then(|item| item["content"].as_array())
+        {
+            for (index, part) in parts.iter().enumerate() {
+                if let Some((_, delta)) =
+                    deltas.next_if(|(part_index, _)| **part_index == index as u64)
+                {
+                    text.push_str(delta);
+                } else {
+                    text.push_str(part["text"].as_str().unwrap_or_default());
+                    text.push_str(part["refusal"].as_str().unwrap_or_default());
+                }
+            }
+        }
+        text.extend(deltas.map(|(_, delta)| delta.as_str()));
+    }
+}
+fn check_output_index(index: usize) -> Result<(), Error> {
+    if index >= 256 {
+        return Err(Error::Protocol("Codex output index exceeds limit".into()));
+    }
+    Ok(())
 }
 #[allow(clippy::struct_excessive_bools)] // independent protocol bookkeeping, output and mode flags.
 struct Stream<'a> {
     model: &'a str,
     progress: &'a mut dyn FnMut(Progress),
     items: BTreeMap<usize, Item>,
-    text: String,
+    // older streams omit the indexes needed to associate deltas with an item.
+    legacy_text: String,
     usage: Usage,
     /// Whether `usage` counted the cache.
     reported: CacheReported,
@@ -691,7 +722,7 @@ impl<'a> Stream<'a> {
             model,
             progress,
             items: BTreeMap::new(),
-            text: String::new(),
+            legacy_text: String::new(),
             usage: Usage::default(),
             reported: CacheReported::default(),
             observed: false,
@@ -715,9 +746,7 @@ impl<'a> Stream<'a> {
         self.first.get_or_insert_with(|| self.start.elapsed());
     }
     fn item(&mut self, index: usize, value: Value, complete: bool) -> Result<(), Error> {
-        if index >= 256 {
-            return Err(Error::Protocol("Codex output index exceeds limit".into()));
-        }
+        check_output_index(index)?;
         if !value.is_object() {
             return Err(Error::Protocol("invalid Codex output item".into()));
         }
@@ -741,14 +770,34 @@ impl<'a> Stream<'a> {
         if output {
             self.note_output();
         }
-        self.items.insert(
-            index,
-            Item {
-                value,
-                complete,
-                arguments,
-            },
-        );
+        let item = self.items.entry(index).or_default();
+        if complete {
+            item.parts.clear();
+        } else if item.complete {
+            return Ok(());
+        }
+        item.value = Some(value);
+        item.complete = complete;
+        item.arguments = arguments;
+        Ok(())
+    }
+    fn text_delta(&mut self, value: &Value, delta: &str) -> Result<(), Error> {
+        if let (Some(output), Some(content)) = (
+            value["output_index"]
+                .as_u64()
+                .and_then(|index| usize::try_from(index).ok()),
+            value["content_index"].as_u64(),
+        ) {
+            check_output_index(output)?;
+            let item = self.items.entry(output).or_default();
+            if !item.complete {
+                item.parts.entry(content).or_default().push_str(delta);
+            }
+        } else {
+            self.legacy_text.push_str(delta);
+        }
+        self.note_output();
+        (self.progress)(Progress::Text(delta.into()));
         Ok(())
     }
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
@@ -764,9 +813,7 @@ impl<'a> Stream<'a> {
         match kind {
             "response.output_text.delta" | "response.refusal.delta" => {
                 if let Some(delta) = value["delta"].as_str().filter(|delta| !delta.is_empty()) {
-                    self.note_output();
-                    self.text.push_str(delta);
-                    (self.progress)(Progress::Text(delta.into()));
+                    self.text_delta(&value, delta)?;
                 }
             }
             "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
@@ -797,7 +844,7 @@ impl<'a> Stream<'a> {
                 (self.usage, self.reported) = usage(&value["response"]["usage"]);
                 if let Some(output) = value["response"].get_mut("output") {
                     self.items.clear();
-                    self.text.clear();
+                    self.legacy_text.clear();
                     if !output.is_null() {
                         for (index, item) in output
                             .as_array_mut()
@@ -841,7 +888,11 @@ impl<'a> Stream<'a> {
         let item = self
             .items
             .get_mut(&index)
-            .filter(|i| i.value["type"] == "function_call")
+            .filter(|i| {
+                i.value
+                    .as_ref()
+                    .is_some_and(|value| value["type"] == "function_call")
+            })
             .ok_or_else(|| Error::Protocol("function arguments have no preceding call".into()))?;
         if kind == "response.function_call_arguments.done" {
             item.arguments = value["arguments"].as_str().unwrap_or_default().into();
@@ -859,11 +910,12 @@ impl<'a> Stream<'a> {
     fn into_compaction_response(self) -> Result<Response, Error> {
         let mut checkpoint = None;
         for item in self.items.into_values() {
-            match item.value["type"].as_str() {
+            let Some(value) = item.value else { continue };
+            match value["type"].as_str() {
                 Some("message" | "reasoning") => {}
                 Some("compaction" | "compaction_summary") => {
                     if checkpoint.is_some()
-                        || item.value["encrypted_content"]
+                        || value["encrypted_content"]
                             .as_str()
                             .is_none_or(|v| v.trim().is_empty())
                     {
@@ -872,7 +924,7 @@ impl<'a> Stream<'a> {
                                 .into(),
                         ));
                     }
-                    checkpoint = Some(item.value);
+                    checkpoint = Some(value);
                 }
                 _ => {
                     return Err(Error::Protocol(
@@ -909,31 +961,35 @@ impl<'a> Stream<'a> {
         }
         let mut message = Message {
             role: "assistant".into(),
-            text: self.text,
             ..Message::default()
         };
-        let mut text = String::new();
-        let mut completed_message = false;
+        let completed_message = self.items.values().any(|item| {
+            item.complete
+                && item
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| value["type"] == "message")
+        });
         let mut full = !self.items.is_empty();
         for item in self.items.values() {
             full &= item.complete;
-            match item.value["type"].as_str() {
+            let Some(value) = &item.value else {
+                item.append_text(&mut message.text);
+                continue;
+            };
+            match value["type"].as_str() {
                 Some("message") => {
-                    message.phase = item.value["phase"].as_str().unwrap_or_default().into();
-                    completed_message |= item.complete;
-                    if let Some(parts) = item.value["content"].as_array() {
-                        for part in parts {
-                            text.push_str(part["text"].as_str().unwrap_or_default());
-                            text.push_str(part["refusal"].as_str().unwrap_or_default());
-                        }
+                    message.phase = value["phase"].as_str().unwrap_or_default().into();
+                    if completed_message || !item.parts.is_empty() {
+                        item.append_text(&mut message.text);
                     }
                 }
                 Some("function_call") => {
                     let arguments = serde_json::from_str(&item.arguments).map_err(|_| {
                         Error::Protocol("Codex function arguments are invalid JSON".into())
                     })?;
-                    let id = item.value["call_id"].as_str().unwrap_or_default();
-                    let name = item.value["name"].as_str().unwrap_or_default();
+                    let id = value["call_id"].as_str().unwrap_or_default();
+                    let name = value["name"].as_str().unwrap_or_default();
                     // replay finds a call's arguments by its id.
                     if id.is_empty()
                         || name.is_empty()
@@ -952,14 +1008,20 @@ impl<'a> Stream<'a> {
                 _ => {}
             }
         }
-        if completed_message {
-            message.text = text;
+        if !completed_message {
+            if message.text.is_empty() {
+                message.text = self.legacy_text;
+            } else {
+                message.text.push_str(&self.legacy_text);
+            }
         }
         full &= completed_message || message.text.is_empty();
         let mut replay = Vec::new();
         for item in self.items.into_values() {
-            if item.complete && (full || item.value["type"] == "reasoning") {
-                let mut value = item.value;
+            if item.complete
+                && let Some(mut value) = item.value
+                && (full || value["type"] == "reasoning")
+            {
                 if full && value["type"] == "function_call" {
                     value
                         .as_object_mut()
