@@ -261,6 +261,8 @@ struct Published {
 #[derive(Default)]
 pub struct TextFieldState {
     buf: Buffer,
+    max_bytes: Option<usize>,
+    limit_hit: bool,
     history: History,
     revision: u64,
     affinity: Affinity,
@@ -298,6 +300,29 @@ impl TextFieldState {
         Self::default()
     }
 
+    /// An empty field that rejects insertions beyond `max_bytes` UTF-8 bytes,
+    /// including pasted and marked text.
+    pub fn bounded(max_bytes: usize) -> Self {
+        Self {
+            max_bytes: Some(max_bytes),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn fits(&mut self, removed: usize, added: usize) -> bool {
+        let fits = self
+            .max_bytes
+            .is_none_or(|max| self.buf.len().saturating_sub(removed).saturating_add(added) <= max);
+        self.limit_hit |= !fits;
+        fits
+    }
+
+    /// Whether the field has rejected input at its byte limit since this
+    /// was last read. The owner can show an appropriate error in context.
+    pub fn take_limit_hit(&mut self) -> bool {
+        std::mem::take(&mut self.limit_hit)
+    }
+
     /// The text, marked text of an input method included.
     pub fn text(&self) -> &str {
         &self.buf.text
@@ -306,6 +331,9 @@ impl TextFieldState {
     /// Replaces the text and forgets the undo history. The caret goes to
     /// the end.
     pub fn set_text(&mut self, text: &str) {
+        if !self.fits(self.buf.len(), text.len()) {
+            return;
+        }
         self.buf.text.clear();
         self.buf.text.push_str(text);
         self.buf.comp = None;
@@ -345,6 +373,9 @@ impl TextFieldState {
     /// Replaces the selection with `text`, as typing does.
     pub fn insert(&mut self, text: &str) {
         let range = self.buf.range();
+        if !self.fits(range.len(), text.len()) {
+            return;
+        }
         let text = edit::clean(text, false);
         self.replace(range, &text, edit::Kind::Typing, self.clock);
     }
@@ -655,7 +686,7 @@ impl Ui<'_> {
                     {
                         // A field can gain focus before it has published
                         // its input method geometry.
-                        state.commit(&edit::clean(text, single), &cx);
+                        ended_composition |= state.commit(text, &cx);
                     } else {
                         continue;
                     }
@@ -665,7 +696,7 @@ impl Ui<'_> {
                     }
                 }
                 Event::Text(t, _) if keyboard && !e.consumed() => {
-                    state.text_event(t, &cx);
+                    ended_composition |= state.text_event(t, &cx);
                     e.consume();
                 }
                 Event::Pointer(p) => {

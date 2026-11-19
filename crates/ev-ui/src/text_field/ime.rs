@@ -92,13 +92,16 @@ pub(super) fn byte_to_utf16(text: &str, at: usize) -> usize {
 }
 
 impl TextFieldState {
-    /// What an event of the input method does.
-    pub(super) fn text_event(&mut self, event: &TextEvent, cx: &Cx) {
+    /// Applies an input method event. Rejection asks the host to discard its mark.
+    pub(super) fn text_event(&mut self, event: &TextEvent, cx: &Cx) -> bool {
         let single = cx.style.single_line;
         match event {
-            TextEvent::Commit(text) => self.commit(&super::edit::clean(text, single), cx),
+            TextEvent::Commit(text) => return self.commit(text, cx),
             TextEvent::CommitReplacing { text, range } => {
                 let range = self.read_range(*range);
+                if !self.fits(range.len(), text.len()) {
+                    return self.reject_composition(cx.now);
+                }
                 self.finalize(cx.now);
                 self.replace(
                     range,
@@ -112,16 +115,24 @@ impl TextFieldState {
                 selection,
                 replacement,
             } => {
-                let text = super::edit::clean(text, single);
+                let replacement = replacement.map(|r| self.read_range(r));
+                let replaced = replacement
+                    .clone()
+                    .or_else(|| self.buf.comp.clone())
+                    .unwrap_or_else(|| self.buf.range());
+                if !self.fits(replaced.len(), text.len()) {
+                    return self.reject_composition(cx.now);
+                }
                 self.compose(
-                    &text,
+                    &super::edit::clean(text, single),
                     *selection,
-                    replacement.map(|r| self.read_range(r)),
+                    replacement,
                     cx,
                 );
             }
             TextEvent::CancelCompose => self.cancel(cx.now),
         }
+        false
     }
 
     /// A range of the host's text as bytes of ours.
@@ -188,13 +199,18 @@ impl TextFieldState {
     }
 
     /// Final text: replaces the marked text, or the selection.
-    pub(super) fn commit(&mut self, text: &str, cx: &Cx) {
-        let (Some(range), Some(origin)) = (self.buf.comp.clone(), self.composition.take()) else {
+    /// Rejection asks the host to discard its mark.
+    pub(super) fn commit(&mut self, text: &str, cx: &Cx) -> bool {
+        let replaced = self.buf.comp.clone().unwrap_or_else(|| self.buf.range());
+        if !self.fits(replaced.len(), text.len()) {
+            return self.reject_composition(cx.now);
+        }
+        let (Some(range), Some(origin)) = (self.buf.comp.take(), self.composition.take()) else {
             self.type_text(text, cx);
-            return;
+            return false;
         };
-        self.buf.splice(range.clone(), text);
-        self.buf.comp = None;
+        let text = super::edit::clean(text, cx.style.single_line);
+        self.buf.splice(range.clone(), &text);
         let caret = range.start + text.len();
         self.buf.anchor = caret;
         self.buf.head = caret;
@@ -203,13 +219,25 @@ impl TextFieldState {
         self.history.push(Edit {
             at: range.start,
             removed: origin.removed,
-            inserted: text.to_owned(),
+            inserted: text.into_owned(),
             before: origin.before,
             after: (self.buf.anchor, self.buf.head),
             kind: Kind::Other,
             time: cx.now,
         });
         self.bump(cx.now);
+        false
+    }
+
+    fn reject_composition(&mut self, now: ev_host::Time) -> bool {
+        // the rejected transaction never replaces the original selection.
+        if let (Some(range), Some(origin)) = (self.buf.comp.take(), self.composition.take()) {
+            self.buf.splice(range, &origin.removed);
+            self.restore(origin.before, now);
+        }
+        // the host might already have marked text even when we rejected
+        // the initial composition.
+        true
     }
 
     /// Removes the marked text, with nothing in its place.
