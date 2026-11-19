@@ -1135,6 +1135,57 @@ fn codex_fixture(temp: &tempfile::TempDir, address: &str) -> codex::Codex {
     .unwrap()
 }
 #[test]
+fn codex_retries_a_503_context_code_without_compacting() {
+    let temp = tempfile::tempdir().unwrap();
+    let failed =
+        json!({"error":{"code":"context_length_exceeded","message":"temporarily unavailable"}});
+    let done = event(
+        json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+    );
+    let (address, handle, _) = server(vec![(503, failed.to_string()), (200, done)]);
+    let response = codex_fixture(&temp, &address).complete(
+        &Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                text: "keep the original history".into(),
+                ..Message::default()
+            })],
+            ..Request::default()
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    let requests = handle.join().unwrap();
+    assert_eq!(response.unwrap().message.text, "done");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    let request = String::from_utf8_lossy(&requests[0]);
+    assert!(request.contains("keep the original history"));
+    assert!(!request.contains("remote_compaction_v2"));
+    assert!(!request.contains("compaction_trigger"));
+}
+
+#[test]
+fn codex_context_refusals_before_output_can_trigger_compaction() {
+    let fault = json!({"code":"context_length_exceeded","message":"prompt too long"});
+    for (status, body) in [
+        (400, json!({"error":fault}).to_string()),
+        (
+            200,
+            event(json!({"type":"response.failed","response":{"error":fault}})),
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (address, handle, _) = server(vec![(status, body)]);
+        let error = codex_fixture(&temp, &address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
+        assert_eq!(handle.join().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn codex_compresses_large_bodies_and_falls_back_when_refused() {
     let temp = tempfile::tempdir().unwrap();
     let done = event(

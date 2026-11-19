@@ -929,6 +929,15 @@ pub(crate) fn fault(
     value: &serde_json::Value,
     retry_after: Option<Duration>,
 ) -> Error {
+    fault_with_context(status, value, retry_after, true)
+}
+
+pub(crate) fn fault_with_context(
+    status: u16,
+    value: &serde_json::Value,
+    retry_after: Option<Duration>,
+    recognize_context: bool,
+) -> Error {
     let e = value.get("error").unwrap_or(value);
     let mut code = e
         .get("code")
@@ -987,12 +996,13 @@ pub(crate) fn fault(
         message.push_str(&diagnostic_id(id));
         message.push(']');
     }
-    if [
-        "context_length_exceeded",
-        "context_window_exceeded",
-        "input_too_long",
-    ]
-    .contains(&code.as_str())
+    if recognize_context
+        && [
+            "context_length_exceeded",
+            "context_window_exceeded",
+            "input_too_long",
+        ]
+        .contains(&code.as_str())
     {
         return Error::ContextLimit(message);
     }
