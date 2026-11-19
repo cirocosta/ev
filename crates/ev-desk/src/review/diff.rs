@@ -360,7 +360,7 @@ impl StickyHeader {
 }
 
 fn sticky_rect(view: Rect, natural: f32, next: Option<f32>) -> Option<Rect> {
-    if view.is_empty() || natural >= view.y || view.h <= FILE_HEIGHT + LINE_HEIGHT {
+    if view.is_empty() || natural > view.y || view.h <= FILE_HEIGHT + LINE_HEIGHT {
         return None;
     }
     let y = next.map_or(view.y, |next| view.y.min(next - FILE_HEIGHT));
@@ -735,7 +735,9 @@ mod sticky_tests {
     #[test]
     fn next_file_displaces_the_current_sticky_header() {
         let viewport = Rect::new(30.0, 20.0, 750.0, 260.0);
-        assert!(sticky_rect(viewport, viewport.y, None).is_none());
+        assert!(sticky_rect(viewport, viewport.y + 1.0, None).is_none());
+        let aligned = sticky_rect(viewport, viewport.y, None).unwrap();
+        assert_eq!(aligned.y, viewport.y);
         let top = sticky_rect(viewport, 4.0, Some(140.0)).unwrap();
         assert_eq!(top.y, viewport.y);
         let leaving = sticky_rect(viewport, 4.0, Some(viewport.y + FILE_HEIGHT * 0.5)).unwrap();
