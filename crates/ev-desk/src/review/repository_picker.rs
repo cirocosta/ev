@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use ev_protocol::git_review::Checkouts;
+use ev_protocol::git_review::{Checkouts, Operation, Query};
 use ev_ui::{Id, Sizing, Style, TextFieldState, Ui};
 
 use super::Review;
@@ -15,9 +15,11 @@ use crate::{
 pub(super) struct RepositoryPicker {
     pub workspace: String,
     pub checkouts: Option<Result<Checkouts, ()>>,
+    pub pending: Option<u64>,
     pub requested: Option<String>,
     pub error: Option<String>,
     pub open: bool,
+    pub return_focus: bool,
     grab: bool,
     path: TextFieldState,
 }
@@ -27,11 +29,31 @@ impl RepositoryPicker {
         Self {
             workspace,
             checkouts: None,
+            pending: None,
             requested: None,
             error: None,
             open: false,
+            return_focus: false,
             grab: false,
             path: TextFieldState::new(),
+        }
+    }
+
+    pub fn next(&self) -> Option<Query> {
+        if !self.open || self.pending.is_some() {
+            None
+        } else if let Some(root) = &self.requested {
+            Some(Query {
+                root: root.clone(),
+                operation: Operation::Discover,
+            })
+        } else if self.checkouts.is_none() {
+            Some(Query {
+                root: self.workspace.clone(),
+                operation: Operation::Checkouts,
+            })
+        } else {
+            None
         }
     }
 }
@@ -39,9 +61,8 @@ impl RepositoryPicker {
 impl Review {
     pub(super) fn toggle_repository_picker(&mut self, ui: &mut Ui) {
         if self.picker.open {
-            if self.picker.requested.take().is_some() {
-                self.pending = None;
-            }
+            self.picker.requested = None;
+            self.picker.pending = None;
             self.picker.open = false;
         } else {
             self.picker.open = true;
@@ -60,6 +81,32 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
     let mut chosen = None;
     let mut close = false;
     let ready = picker.requested.is_none();
+    ui.container(Id::new("repository-scope"), &bar(), |ui| {
+        text(
+            ui,
+            styles,
+            "workspace",
+            &picker.workspace,
+            Type::MONO,
+            role::TEXT_2,
+            false,
+        );
+        ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+        let machine = if review.machine.is_empty() {
+            "Local"
+        } else {
+            &review.machine
+        };
+        text(
+            ui,
+            styles,
+            "machine",
+            machine,
+            Type::LABEL,
+            role::TEXT_2,
+            false,
+        );
+    });
     ui.container(Id::new("repository-directory"), &bar(), |ui| {
         let field = field(ui, styles);
         let id = Id::new("directory");
@@ -157,10 +204,11 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
     });
     if close {
         review.toggle_repository_picker(ui);
+        review.picker.return_focus = true;
     } else if let Some(directory) = chosen {
         picker.requested = Some(directory);
         picker.error = None;
-        review.pending = None;
+        picker.pending = None;
         ui.request_frame();
     }
 }

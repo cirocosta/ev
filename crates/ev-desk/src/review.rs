@@ -93,7 +93,7 @@ pub struct Review {
     pub(crate) machine: Arc<str>,
     pub(crate) root: String,
     pub(crate) commit: Option<String>,
-    opened_as: (Arc<str>, String),
+    requested_machine: Arc<str>,
     picker: RepositoryPicker,
     initial_file: Option<String>,
     repo: Option<Repository>,
@@ -118,7 +118,7 @@ pub struct Review {
     reset_diff: bool,
     drawn_split: bool,
     ticket: u64,
-    pending: Option<Operation>,
+    pending: Option<(u64, Operation)>,
     error: Option<String>,
     more: bool,
 }
@@ -134,7 +134,7 @@ impl Review {
             label: commit
                 .as_deref()
                 .map_or_else(|| "Changes".to_owned(), short_id),
-            opened_as: (Arc::clone(&machine), root.clone()),
+            requested_machine: Arc::clone(&machine),
             picker: RepositoryPicker::new(root.clone()),
             machine,
             root,
@@ -174,13 +174,7 @@ impl Review {
     }
 
     pub(crate) fn restore_workspace(&mut self, workspace: &str) {
-        if self.picker.workspace != workspace {
-            if self.picker.requested.is_some() || matches!(self.pending, Some(Operation::Checkouts))
-            {
-                self.pending = None;
-            }
-            self.picker = RepositoryPicker::new(workspace.to_owned());
-        }
+        self.picker.workspace = workspace.to_owned();
     }
 
     fn resolve(&self, name: &str) -> Option<&str> {
@@ -238,25 +232,27 @@ impl Review {
         }
     }
 
-    fn next(&mut self, ui: &mut Ui) -> Option<Query> {
+    fn next(&mut self, ui: &mut Ui) -> Option<(u64, Query)> {
+        if let Some(query) = self.picker.next() {
+            self.ticket += 1;
+            self.picker.pending = Some(self.ticket);
+            return Some((self.ticket, query));
+        }
         if self.pending.is_some() {
             return None;
         }
-        let (root, operation) = if let Some(directory) = &self.picker.requested {
-            (directory.clone(), Operation::Discover)
-        } else if self.picker.open && self.picker.checkouts.is_none() {
-            (self.picker.workspace.clone(), Operation::Checkouts)
-        } else {
-            let operation = self.review_operation(ui)?;
-            (self.root.clone(), operation)
-        };
+        let operation = self.review_operation(ui)?;
         self.sync_patch();
         self.ticket += 1;
-        if operation != Operation::Checkouts {
-            self.more = false;
-        }
-        self.pending = Some(operation.clone());
-        Some(Query { root, operation })
+        self.more = false;
+        self.pending = Some((self.ticket, operation.clone()));
+        Some((
+            self.ticket,
+            Query {
+                root: self.root.clone(),
+                operation,
+            },
+        ))
     }
 
     fn review_operation(&mut self, ui: &mut Ui) -> Option<Operation> {
@@ -356,20 +352,26 @@ impl Review {
     }
 
     fn answer(&mut self, ticket: u64, answer: Result<Received, RequestError>) -> bool {
-        if ticket != self.ticket {
-            return false;
-        }
-        let Some(operation) = self.pending.take() else {
+        let (operation, choosing) = if self.picker.pending == Some(ticket) {
+            self.picker.pending = None;
+            if self.picker.requested.take().is_none() {
+                self.picker.checkouts = Some(match answer {
+                    Ok(Received::Answer(Answer::Checkouts(checkouts))) => {
+                        if !checkouts.machine.is_empty() {
+                            self.machine = Arc::from(checkouts.machine.as_str());
+                        }
+                        Ok(checkouts)
+                    }
+                    _ => Err(()),
+                });
+                return true;
+            }
+            (Operation::Discover, true)
+        } else if let Some((_, operation)) = self.pending.take_if(|(active, _)| *active == ticket) {
+            (operation, false)
+        } else {
             return false;
         };
-        if operation == Operation::Checkouts {
-            self.picker.checkouts = Some(match answer {
-                Ok(Received::Answer(Answer::Checkouts(checkouts))) => Ok(checkouts),
-                _ => Err(()),
-            });
-            return true;
-        }
-        let choosing = operation == Operation::Discover && self.picker.requested.take().is_some();
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
@@ -391,6 +393,10 @@ impl Review {
             (Received::Answer(Answer::Repository(repo)), Operation::Discover) => {
                 if choosing {
                     self.picker.open = false;
+                    self.picker.return_focus = true;
+                    if repo.root == self.root && self.repo.is_some() {
+                        return true;
+                    }
                     self.error = None;
                     if repo.root != self.root {
                         self.reset_repository();
@@ -553,19 +559,6 @@ impl Desk {
 
     pub(crate) fn open_repository_review(&mut self, origin: PaneId, owner: &SessionKey) {
         if let Some(root) = self.repository_review_root(owner) {
-            let existing = self
-                .views
-                .iter()
-                .find(|view| {
-                    matches!(&view.body, Body::Review(review)
-                    if review.commit.is_none() && review.machine == owner.machine
-                        && review.picker.workspace == root)
-                })
-                .map(|view| view.serial);
-            if let Some(serial) = existing {
-                self.show_view(serial);
-                return;
-            }
             self.open_review(origin, Arc::clone(&owner.machine), root, None);
         }
     }
@@ -588,11 +581,13 @@ impl Desk {
             .views
             .iter()
             .find(|view| {
-                matches!(&view.body,
-                    Body::Review(review) if review.commit == commit
-                        && ((review.machine == machine && review.root == root)
-                            || (review.repo.is_none() && review.opened_as.0 == machine && review.opened_as.1 == root))
-                )
+                matches!(&view.body, Body::Review(review) if review.commit == commit
+                && if commit.is_some() {
+                    review.machine == machine && review.root == root
+                } else {
+                    review.picker.workspace == root
+                        && (review.machine == machine || review.requested_machine == machine)
+                })
             })
             .map(|view| view.serial);
         let serial = existing.unwrap_or_else(|| {
@@ -614,9 +609,9 @@ impl Desk {
         width: f32,
         clipboard: &mut FeedClipboard,
     ) {
-        let grab = ui.presentation_visible()
-            && self.command_resource() == Some(Resource::View(serial))
-            && std::mem::take(&mut self.focus_view);
+        let focused =
+            ui.presentation_visible() && self.command_resource() == Some(Resource::View(serial));
+        let grab = focused && std::mem::take(&mut self.focus_view);
         let Some(view) = self
             .views
             .list
@@ -628,6 +623,7 @@ impl Desk {
         let Body::Review(review) = &mut view.body else {
             return;
         };
+        review.picker.return_focus &= focused;
         review.sync_patch();
         let mut open = None;
         ui.scope(Id::new("review").with(serial), |ui| {
@@ -644,20 +640,19 @@ impl Desk {
             );
             open = page::show(ui, &self.styles, &mut self.marks, review, width, clipboard);
         });
-        if ui.presentation_visible()
-            && let Some(query) = review.next(ui)
-        {
-            let inbox = Arc::clone(&self.inbox);
-            let waker = self.cx.waker.clone();
-            let ticket = review.ticket;
-            self.wiring
-                .hub()
-                .git_review(Arc::clone(&review.machine), query, move |answer| {
-                    inbox.push(
-                        Mail::Review(serial, ticket, answer.map(Received::from_shared)),
-                        &waker,
-                    );
-                });
+        if ui.presentation_visible() {
+            while let Some((ticket, query)) = review.next(ui) {
+                let inbox = Arc::clone(&self.inbox);
+                let waker = self.cx.waker.clone();
+                self.wiring
+                    .hub()
+                    .git_review(Arc::clone(&review.machine), query, move |answer| {
+                        inbox.push(
+                            Mail::Review(serial, ticket, answer.map(Received::from_shared)),
+                            &waker,
+                        );
+                    });
+            }
         }
         if let Some(open) = open
             && let Some(origin) = self.panes.placement(Resource::View(serial))
@@ -686,18 +681,15 @@ impl Desk {
         let Body::Review(review) = &mut view.body else {
             return;
         };
-        let discovering = matches!(
-            (&review.pending, &answer),
-            (
-                Some(Operation::Discover),
-                Ok(Received::Answer(Answer::Repository(_)))
-            )
-        );
+        let discovering = matches!(answer, Ok(Received::Answer(Answer::Repository(_))))
+            && (review.pending == Some((ticket, Operation::Discover))
+                || (review.picker.pending == Some(ticket) && review.picker.requested.is_some()));
+        let previous_machine = Arc::clone(&review.machine);
         if !review.answer(ticket, answer) {
             return;
         }
-        if discovering && review.repo.is_some() {
-            let (machine, root) = (Arc::clone(&review.machine), review.root.clone());
+        if discovering || previous_machine != review.machine {
+            let machine = Arc::clone(&review.machine);
             let workspace = review.picker.workspace.clone();
             let existing = self
                 .views
@@ -707,7 +699,7 @@ impl Desk {
                         && matches!(
                             &view.body,
                             Body::Review(review) if review.commit.is_none()
-                                && review.machine == machine && review.root == root
+                                && review.machine == machine && review.picker.workspace == workspace
                         )
                 })
                 .map(|view| view.serial);
@@ -715,16 +707,6 @@ impl Desk {
                 let focus = self.command_resource() == Some(Resource::View(serial));
                 self.close_view(serial);
                 if focus {
-                    if let Some(view) = self
-                        .views
-                        .list
-                        .iter_mut()
-                        .find(|view| view.serial == existing)
-                        && let Body::Review(review) = &mut view.body
-                    {
-                        review.restore_workspace(&workspace);
-                    }
-                    self.tabs_changed();
                     self.show_view(existing);
                 }
             } else {

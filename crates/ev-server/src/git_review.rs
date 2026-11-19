@@ -67,6 +67,7 @@ fn checkouts(workspace: &Path) -> Result<Checkouts, ServerError> {
     Ok(Checkouts {
         directories,
         truncated,
+        ..Checkouts::default()
     })
 }
 

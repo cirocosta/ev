@@ -566,6 +566,7 @@ pub struct Fixture {
     /// The file reads and saves asked for, each waiting for
     /// `Bus::answer_read` or `Bus::answer_save`.
     pub files: Files,
+    pub git: GitAsks,
     /// The images the source took: name, content type, length.
     pub uploaded: Arc<std::sync::Mutex<Vec<(SessionKey, ev_live::Image)>>>,
     /// How many uploads reached the source, held ones included.
@@ -591,6 +592,17 @@ pub struct FileAsk {
 
 /// File requests asked for and not answered, in the order they arrived.
 pub type Files = Arc<std::sync::Mutex<Vec<FileAsk>>>;
+
+pub type GitAsks = Arc<std::sync::Mutex<Vec<GitAsk>>>;
+
+pub struct GitAsk {
+    pub query: ev_protocol::git_review::Query,
+    pub reply: Option<
+        tokio::sync::oneshot::Sender<
+            Result<ev_protocol::git_review::Answer, ev_live::RequestError>,
+        >,
+    >,
+}
 
 /// Folder listings asked for and not answered: the path, and where to
 /// answer.
@@ -620,6 +632,7 @@ impl Fixture {
             host: Arc::default(),
             dirs: Arc::default(),
             files: Arc::default(),
+            git: Arc::default(),
             uploaded: Arc::default(),
             upload_entered: Arc::default(),
             upload_hold: Arc::default(),
@@ -630,6 +643,24 @@ impl Fixture {
 }
 
 impl ev_live::Source for Fixture {
+    fn git_review(
+        &self,
+        _machine: Arc<str>,
+        query: ev_protocol::git_review::Query,
+    ) -> ev_live::BoxFuture<'static, Result<ev_protocol::git_review::Answer, ev_live::RequestError>>
+    {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.git.lock().unwrap().push(GitAsk {
+            query,
+            reply: Some(reply),
+        });
+        Box::pin(async move {
+            answer
+                .await
+                .unwrap_or_else(|_| Err(ev_live::RequestError::new("no reply")))
+        })
+    }
+
     fn follow(
         &self,
         session: SessionKey,
@@ -987,6 +1018,7 @@ pub struct Bus {
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
     pub files: Files,
+    pub git: GitAsks,
     pub uploaded: Arc<std::sync::Mutex<Vec<(SessionKey, ev_live::Image)>>>,
     pub upload_entered: Arc<std::sync::atomic::AtomicUsize>,
     pub upload_hold: Arc<std::sync::atomic::AtomicBool>,
@@ -1334,6 +1366,7 @@ impl Rig {
             host: Arc::clone(&fixture.host),
             dirs: Arc::clone(&fixture.dirs),
             files: Arc::clone(&fixture.files),
+            git: Arc::clone(&fixture.git),
             uploaded: Arc::clone(&fixture.uploaded),
             upload_entered: Arc::clone(&fixture.upload_entered),
             upload_hold: Arc::clone(&fixture.upload_hold),
