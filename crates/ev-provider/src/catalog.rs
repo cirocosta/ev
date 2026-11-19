@@ -148,9 +148,17 @@ pub fn budget_with_window(
     let built = known_model(adapter, model_id);
     let known = built.is_some();
     let mut window = built.map_or(fallback_window.max(1), |m| m.context_tokens.max(1));
-    let incoming = overrides_for(home, id, adapter)
+    let mut overrides = overrides_for(home, id, adapter)
         .into_iter()
-        .find(|m| m.id == model_id);
+        .filter(|model| model.id == model_id);
+    let incoming = overrides.next().map(|first| {
+        if adapter == "codex" && known {
+            // match the ordered overlays used to describe built-in models.
+            overrides.fold(first, |value, local| overlay(value, &local))
+        } else {
+            first
+        }
+    });
     if let Some(m) = &incoming
         && m.context_tokens > 0
     {
@@ -420,6 +428,38 @@ mod tests {
         .unwrap();
         assert_eq!(model.context_tokens, 872_000);
     }
+    #[test]
+    fn codex_budget_and_description_agree_on_duplicate_overrides() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let model_id = "gpt-6.2-astra";
+        std::fs::write(
+            home.join("models.json"),
+            br#"[
+                {"id":"gpt-6.2-astra","context_tokens":350000},
+                {"id":"gpt-6.2-astra","context_tokens":400000},
+                {"id":"gpt-6.2-astra","auto_compact_tokens":315000}
+            ]"#,
+        )
+        .unwrap();
+
+        let description = describe_remote(
+            home,
+            "codex",
+            "codex",
+            model_id,
+            "",
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let budget = budget(home, "codex", "codex", model_id);
+        assert_eq!(
+            budget,
+            (description.context_tokens, description.auto_compact_tokens)
+        );
+        assert_eq!(budget, (400_000, 315_000));
+    }
+
     #[test]
     fn custom_instances_keep_compaction_overrides_with_live_model_windows() {
         let temp = tempfile::tempdir().unwrap();
