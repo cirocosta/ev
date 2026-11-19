@@ -1,10 +1,17 @@
 //! Drawing and annotating through the composer's keys, pointer and upload.
 
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, ThreadId};
+use std::time::{Duration, Instant};
+
 use crate::common::{Bus, Rig, journal_titled, png};
 use ev_desk::chrome::attach::State;
 use ev_desk::chrome::composer::Outcome;
+use ev_desk::wiring::Mail;
+use ev_draw::atlas::{Bitmap, GlyphKey};
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::instance::SEGMENT;
+use ev_draw::text::{FixedShaper, FontError, FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun};
 use ev_host::{
     Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit,
     TextEvent, Time, code,
@@ -1154,6 +1161,156 @@ fn a_label_stays_reachable_at_the_bottom_corner() {
     assert!(
         rig.center_of("Discard label").is_none(),
         "a composition forwarded before Tab cannot leave Done disabled"
+    );
+}
+
+/// Holds preview preparation for the first source-size raster of this glyph.
+/// Apply has a separate export worker, which can still rasterize the same key.
+struct HeldLabelRaster {
+    ui: ThreadId,
+    entered: mpsc::Sender<GlyphKey>,
+    release: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl Shaper for HeldLabelRaster {
+    fn font(&self, family: &str, weight: u16, italic: bool) -> FontId {
+        FixedShaper.font(family, weight, italic)
+    }
+
+    fn register(&self, bytes: &'static [u8]) -> Result<(), FontError> {
+        FixedShaper.register(bytes)
+    }
+
+    fn metrics(&self, font: FontId) -> FontMetrics {
+        FixedShaper.metrics(font)
+    }
+
+    fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>) {
+        FixedShaper.shape(text, runs, out);
+    }
+
+    fn rasterize(&self, key: GlyphKey, out: &mut Bitmap) {
+        // Medium canvas text uses 32 source pixels. The editor uses a
+        // different device-size key, and runs on the scripted UI thread.
+        if key.glyph == u32::from('界') && key.size_q == 32 * 4 && thread::current().id() != self.ui
+        {
+            let release = self.release.lock().unwrap().take();
+            if let Some(release) = release {
+                self.entered.send(key).unwrap();
+                let _ = release.recv_timeout(Duration::from_secs(20));
+            }
+        }
+        FixedShaper.rasterize(key, out);
+    }
+}
+
+#[test]
+fn apply_exports_a_cold_label_before_its_preview_and_ignores_its_late_reply() {
+    let (entered, preview_started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let shaper = Arc::new(HeldLabelRaster {
+        ui: thread::current().id(),
+        entered,
+        release: Mutex::new(Some(held)),
+    });
+    let (mut rig, bus) =
+        Rig::with_bus_and_shaper(&journal_titled("Canvas", &[("hi", "hello")]), shaper);
+    // On unwind, release the worker before the rig drops its runtime.
+    let release = release;
+    let open = |rig: &mut Rig| {
+        rig.cmd('l', code::L);
+        rig.type_text("/draw");
+        rig.enter(false);
+    };
+    open(&mut rig);
+    rig.click_label("Text");
+    pick_mark(&mut rig, 0.25, 0.25);
+    rig.type_text("界");
+    rig.click_label("Done");
+    let cold_key = preview_started
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the cold preview entered the worker");
+    assert!(rig.atlas.glyph_if_ready(cold_key).is_none());
+
+    let red = [239, 68, 68, 255];
+    let label_ink = Paint::Literal(Rgba::new(red[0], red[1], red[2], red[3]));
+    let has_label_ink = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .any(|(instance, _)| instance.glyph != 0 && instance.fill_paint() == label_ink)
+    };
+    assert!(!has_label_ink(&rig), "the committed label has not painted");
+
+    rig.click_label("Attach drawing");
+    rig.settle("Apply uploads and closes while preview is held", |desk| {
+        desk.feed()
+            .is_some_and(|feed| matches!(feed.composer.attach.chips(), [chip] if matches!(chip.state, State::Ready(_))))
+    });
+    assert!(rig.center_of("Drawing surface").is_none());
+    assert!(
+        drawing_pixels(&bus).as_chunks::<4>().0.contains(&red),
+        "the PNG contains the label ink despite the held preview"
+    );
+
+    open(&mut rig);
+    draw_between(&mut rig, (0.5, 0.5), (0.75, 0.75));
+    let strokes = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .filter(|(instance, _)| instance.flags() & SEGMENT != 0)
+            .collect::<Vec<_>>()
+    };
+    let before = strokes(&rig);
+    assert_eq!(before.len(), 3, "a different drawing is open");
+
+    // Witness the real worker reply. Preserve unrelated mail and
+    // deliver it all through the regular UI path. The arrow-only canvas
+    // cannot have produced its own glyph reply.
+    let inbox = Arc::clone(rig.desk().inbox());
+    release.send(()).unwrap();
+    let started = Instant::now();
+    let mut queued = Vec::new();
+    loop {
+        if let Some(mail) = inbox.pop() {
+            let old_reply = matches!(&mail, Mail::Canvas(..));
+            queued.push(mail);
+            if old_reply {
+                break;
+            }
+        } else {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the old preview replied"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let quiet = ev_host::Waker::new(Arc::default(), Arc::new(|| {}));
+    for mail in queued {
+        inbox.push(mail, &quiet);
+    }
+    rig.nudge();
+    assert!(!inbox.waiting(), "the old reply was consumed");
+    assert!(
+        rig.atlas.glyph_if_ready(cold_key).is_none(),
+        "the closed canvas retired the job before it could install the glyph"
+    );
+    assert!(rig.center_of("Drawing surface").is_some());
+    assert_eq!(strokes(&rig), before);
+    assert!(
+        !has_label_ink(&rig),
+        "the old label cannot appear in this canvas"
+    );
+    assert_eq!(
+        bus.uploads().len(),
+        1,
+        "the old glyph reply cannot complete Apply"
     );
 }
 

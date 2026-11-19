@@ -125,10 +125,20 @@ impl Rig {
     }
 
     pub fn with_setup_wakes_atlas(
+        setup: Setup,
+        firehose: Arc<Firehose>,
+        notifications: Option<&wakes::Notifications>,
+        atlas: Atlas,
+    ) -> Rig {
+        Self::with_setup_backend(setup, firehose, notifications, atlas, Arc::new(FixedShaper))
+    }
+
+    fn with_setup_backend(
         mut setup: Setup,
         firehose: Arc<Firehose>,
         notifications: Option<&wakes::Notifications>,
         atlas: Atlas,
+        shaper: Arc<dyn Shaper>,
     ) -> Rig {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
@@ -139,7 +149,6 @@ impl Rig {
             .clone();
         let renderer =
             NullRenderer::new(arena.clone(), heap, atlas.clone()).with_images(images.clone());
-        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
         let pool = Arc::new(Pool::inline(
             Arc::clone(&shaper),
             atlas.clone(),
@@ -1243,6 +1252,19 @@ impl Rig {
         Self::with_control(journal, "")
     }
 
+    /// Like `with_bus`, with a deterministic text backend supplied by the test.
+    pub fn with_bus_and_shaper(journal: &str, shaper: Arc<dyn Shaper>) -> (Rig, Bus) {
+        Self::build_in(
+            journal,
+            "",
+            &[],
+            ev_desk::keys::Keys::defaults(),
+            None,
+            None,
+            shaper,
+        )
+    }
+
     /// Like `with_bus`, for a session that `controller` controls.
     pub fn with_control(journal: &str, controller: &str) -> (Rig, Bus) {
         Self::with_children(journal, controller, &[])
@@ -1302,6 +1324,7 @@ impl Rig {
             ev_desk::keys::Keys::defaults(),
             None,
             Some(dir),
+            Arc::new(FixedShaper),
         )
     }
 
@@ -1331,7 +1354,15 @@ impl Rig {
         keys: ev_desk::keys::Keys,
         clock: Option<ev_desk::app::Clock>,
     ) -> (Rig, Bus) {
-        Self::build_in(journal, controller, children, keys, clock, None)
+        Self::build_in(
+            journal,
+            controller,
+            children,
+            keys,
+            clock,
+            None,
+            Arc::new(FixedShaper),
+        )
     }
 
     fn build_in(
@@ -1341,6 +1372,7 @@ impl Rig {
         keys: ev_desk::keys::Keys,
         clock: Option<ev_desk::app::Clock>,
         records: Option<&std::path::Path>,
+        shaper: Arc<dyn Shaper>,
     ) -> (Rig, Bus) {
         let firehose = Arc::new(Firehose::new(Params {
             sessions: 1,
@@ -1386,7 +1418,7 @@ impl Rig {
             setup.clock = clock;
         }
         setup.open = vec![SessionKey::new("alpha", "fixture")];
-        let mut rig = Rig::with_setup(setup, firehose);
+        let mut rig = Self::with_setup_backend(setup, firehose, None, Atlas::default(), shaper);
         if records.is_some() {
             // what is on screen is what the records say: maybe a file
             return (rig, bus);
