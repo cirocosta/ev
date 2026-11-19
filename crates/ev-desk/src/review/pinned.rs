@@ -19,6 +19,7 @@ use crate::{
 const ROOT: Id = Id::new("commit-reader");
 const INTRO: Id = Id::new("commit-intro");
 const ACTIONS: Id = Id::new("commit-actions");
+const BLOCKS: [Id; 4] = [INTRO, body::VIEW, ACTIONS, diff::VIEW];
 
 #[derive(Clone, Copy)]
 enum Reading {
@@ -54,7 +55,7 @@ impl Reader {
     pub(super) fn new(cx: &Context) -> Self {
         Self {
             root: None,
-            flow: LogicalFlow::new(&[INTRO, body::VIEW, ACTIONS, diff::VIEW]),
+            flow: LogicalFlow::new(&BLOCKS),
             message: body::Body::new(cx),
             show_message: false,
             show_patch: false,
@@ -145,6 +146,9 @@ impl Reader {
             review.patch.file_picker = false;
             review.pick_file(index);
             self.navigation.push((Some(order), Navigation::File(index)));
+            if focus_order.is_none_or(|tab| tab < order) {
+                ui.focus_node(Id::within(root, diff::VIEW));
+            }
             ui.request_frame();
         } else if let Some(index) = review.patch.jump {
             // An initial file target precedes new input from the visible frame.
@@ -317,10 +321,11 @@ impl Reader {
         }
 
         let mut before = self.anchor(diff);
-        if let Some((block, top)) = self.reveal_focus.take().and_then(|id| cx.local_top(id))
-            && let Some(prefix) = self.flow.block_top(block)
-        {
-            let y = prefix + f64::from(top) - self.flow.offset();
+        if let Some((block, top)) = self.reveal_focus.take().and_then(|id| cx.local_top(id)) {
+            let extent: f64 = BLOCKS.iter().filter_map(|&id| cx.block_extent(id)).sum();
+            let limit = (extent - f64::from(cx.viewport_height())).max(0.0);
+            let offset = before.map_or(self.flow.offset(), |anchor| flow_offset(cx, anchor));
+            let y = block_top(cx, block) + f64::from(top) - offset.clamp(0.0, limit);
             if y < 0.0 || y >= f64::from(cx.viewport_height()) {
                 let anchor = FlowAnchor {
                     block,
@@ -334,23 +339,36 @@ impl Reader {
 
         if self.show_patch
             && let Some(delta) = diff.view.flow_edge_delta(cx)
-            && let Some(anchor) = before.filter(|anchor| anchor.block == diff::VIEW)
+            && let Some(anchor) = before
         {
             let surface = diff.view.surface_mut();
-            let limit = (surface.content_extent() - f64::from(cx.viewport_height())).max(0.0);
-            let offset = (anchor.within + f64::from(delta)).clamp(0.0, limit);
-            if (offset - anchor.within).abs() > 0.01 {
-                surface.set_external_offset(offset);
-                self.reading = Some(Reading::Patch(surface.anchor()));
+            let patch_top = block_top(cx, diff::VIEW);
+            let offset = flow_offset(cx, anchor);
+            // downward motion can start while the introduction still leads.
+            // upward motion stops at the first selectable patch row.
+            let start = patch_top.min(offset);
+            let end = (patch_top + surface.content_extent() - f64::from(cx.viewport_height()))
+                .max(offset);
+            let next = (offset + f64::from(delta)).clamp(start, end);
+            if (next - offset).abs() > 0.01 {
+                self.reading = if next >= patch_top {
+                    surface.set_external_offset(next - patch_top);
+                    Some(Reading::Patch(surface.anchor()))
+                } else {
+                    Some(Reading::Block(FlowAnchor {
+                        within: anchor.within + next - offset,
+                        ..anchor
+                    }))
+                };
                 before = self.anchor(diff);
                 cx.request_frame();
             } else if delta == 0.0 {
                 // the first edge sample starts the clock. Its signed zero
                 // carries the drag direction so an already clamped edge sleeps.
                 let can_scroll = if delta.is_sign_negative() {
-                    anchor.within > 0.0
+                    offset > start
                 } else {
-                    anchor.within < limit
+                    offset < end
                 };
                 if can_scroll {
                     cx.request_frame();
@@ -424,6 +442,18 @@ impl Reader {
             self.sticky.paint(cx, rect, viewport);
         }
     }
+}
+
+fn block_top(cx: &LogicalLayoutCx<'_>, block: Id) -> f64 {
+    BLOCKS
+        .iter()
+        .take_while(|&&id| id != block)
+        .filter_map(|&id| cx.block_extent(id))
+        .sum()
+}
+
+fn flow_offset(cx: &LogicalLayoutCx<'_>, anchor: FlowAnchor) -> f64 {
+    block_top(cx, anchor.block) + anchor.within - f64::from(anchor.viewport_y)
 }
 
 fn row_anchor(
