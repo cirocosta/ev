@@ -29,6 +29,7 @@ enum Reading {
     Block(FlowAnchor),
     Message(Anchor),
     Patch(Anchor),
+    ConvertedPatch(Anchor),
 }
 
 #[derive(Clone, Copy)]
@@ -256,7 +257,7 @@ impl Reader {
                 .diff
                 .show_selected(&files[selected], answer, self.split, previous);
             if previous.is_some() {
-                self.reading = anchor.map(Reading::Patch);
+                self.reading = anchor.map(Reading::ConvertedPatch);
             }
             review.diff_dirty = false;
             review.drawn_split = self.split;
@@ -522,7 +523,7 @@ impl Reader {
             cx.set_span_extent(diff::VIEW, diff.view.surface().content_extent());
         }
 
-        let mut before = self.anchor(diff);
+        let mut before = self.anchor(diff, cx.viewport_height());
         if let Some((block, top)) = self.reveal_focus.take().and_then(|id| cx.local_top(id)) {
             let extent: f64 = BLOCKS.iter().filter_map(|&id| cx.block_extent(id)).sum();
             let limit = (extent - f64::from(cx.viewport_height())).max(0.0);
@@ -578,7 +579,7 @@ impl Reader {
                     surface.set_external_offset(next - top);
                     Some(Reading::Patch(surface.anchor()))
                 };
-                before = self.anchor(diff);
+                before = self.anchor(diff, cx.viewport_height());
                 cx.request_frame();
             } else if delta == 0.0 {
                 // the first edge sample starts the clock. Its signed zero
@@ -600,7 +601,7 @@ impl Reader {
             cx.set_span_extent(body::VIEW, surface.content_extent());
             work
         });
-        let before = self.anchor(diff);
+        let before = self.anchor(diff, cx.viewport_height());
         let patch_work = cx.work_area(&self.flow, diff::VIEW, before).map(|area| {
             let budget = ev_ui::inline_budget(
                 Duration::from_millis(1),
@@ -613,7 +614,7 @@ impl Reader {
             work
         });
 
-        let after = self.anchor(diff);
+        let after = self.anchor(diff, cx.viewport_height());
         cx.resolve(&mut self.flow, after);
         if let Some((len, declared)) = &self.inspector_rows
             && self.inspector_window(*len, self.flow.offset(), cx.viewport_height()) != *declared
@@ -628,16 +629,21 @@ impl Reader {
         }
     }
 
-    fn anchor(&self, diff: &diff::Diff) -> Option<FlowAnchor> {
+    fn anchor(&self, diff: &diff::Diff, height: f32) -> Option<FlowAnchor> {
         match self.reading? {
             Reading::Block(anchor) => Some(anchor),
             Reading::Message(anchor) => {
                 let surface = self.message.view.surface();
                 row_anchor(body::VIEW, anchor, |id| surface.row_content_top(id))
             }
-            Reading::Patch(anchor) => {
+            Reading::Patch(anchor) | Reading::ConvertedPatch(anchor) => {
                 let surface = diff.view.surface();
-                row_anchor(diff::VIEW, anchor, |id| surface.row_content_top(id))
+                let mut resolved =
+                    row_anchor(diff::VIEW, anchor, |id| surface.row_content_top(id))?;
+                if matches!(self.reading, Some(Reading::ConvertedPatch(_))) {
+                    resolved.viewport_y = diff::sticky_inset(height);
+                }
+                Some(resolved)
             }
         }
     }

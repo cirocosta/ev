@@ -368,6 +368,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
     }
 
+    /// The clip through which the previous paint presented its rows.
+    pub fn presented_clip(&self) -> Rect {
+        self.presented_clip
+    }
+
     fn presented_hit(&self, point: Point) -> Option<SurfaceHit> {
         if self.presented_clip.contains(point) {
             self.surface.hit(point)

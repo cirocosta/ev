@@ -269,25 +269,43 @@ neighbor
 
 #[test]
 fn comparison_resize_preserves_the_visible_source_line() {
-    use ev_desk::app::Desk;
+    use ev_desk::{app::Desk, theme::Type};
+    use ev_draw::geom::Rect;
     use ev_host::{Event, Scroll, ScrollUnit};
     use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
 
-    fn first_source_line(desk: &Desk) -> Option<&str> {
-        let body = &desk.views().get(desk.views().shown?)?.body;
-        let Body::Review(review) = body else {
-            return None;
-        };
-        review
-            .patch_rows()
-            .filter_map(|row| row.chunk)
-            .find_map(|chunk| {
-                chunk.texts().iter().find_map(|text| {
-                    text.shaped.source().filter(|source| {
-                        source.starts_with("old line ") || source.starts_with("new line ")
+    fn visible_source(desk: &Desk) -> impl Iterator<Item = (&str, Rect, Rect)> {
+        let views = desk.views();
+        let review = views
+            .shown
+            .and_then(|id| views.get(id))
+            .and_then(|view| match &view.body {
+                Body::Review(review) => Some(review),
+                _ => None,
+            });
+        review.into_iter().flat_map(|review| {
+            let clip = review.patch_clip();
+            review.patch_rows().flat_map(move |row| {
+                row.chunk.into_iter().flat_map(move |chunk| {
+                    chunk.texts().iter().filter_map(move |text| {
+                        let source = text.shaped.source()?;
+                        let rect = Rect::new(
+                            row.rect.x + text.origin.x,
+                            row.rect.y + text.origin.y,
+                            text.lines.size.w,
+                            text.lines.size.h,
+                        );
+                        (!rect.intersect(clip).is_empty()
+                            && (source.starts_with("old line ") || source.starts_with("new line ")))
+                        .then_some((source, rect, clip))
                     })
                 })
             })
+        })
+    }
+
+    fn first_source_line(desk: &Desk) -> Option<&str> {
+        visible_source(desk).next().map(|(source, _, _)| source)
     }
 
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
@@ -323,6 +341,7 @@ fn comparison_resize_preserves_the_visible_source_line() {
         }]),
     );
     wait_for(&mut rig, &bus, 3);
+    let wrapped = format!("new line 330{}", " wrapped".repeat(8));
     let hunk = |start, len| Hunk {
         old_start: start,
         old_lines: len,
@@ -331,7 +350,13 @@ fn comparison_resize_preserves_the_visible_source_line() {
         section: String::new(),
         lines: (start..start + len)
             .map(|line| format!("-old line {line:03}"))
-            .chain((start..start + len).map(|line| format!("+new line {line:03}")))
+            .chain((start..start + len).map(|line| {
+                if line == 330 {
+                    format!("+{wrapped}")
+                } else {
+                    format!("+new line {line:03}")
+                }
+            }))
             .collect(),
     };
     answer(
@@ -389,6 +414,44 @@ fn comparison_resize_preserves_the_visible_source_line() {
     rig.resize(1440.0, 500.0);
     rig.resize(500.0, 500.0);
     assert_eq!(first_source_line(rig.desk()), Some(added.as_str()));
+
+    let scroll = |rig: &mut Rig, delta| {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position((430.0, 300.0)),
+        ));
+        rig.pump();
+    };
+    for _ in 0..20 {
+        if visible_source(rig.desk()).any(|(source, _, _)| source == wrapped) {
+            break;
+        }
+        scroll(&mut rig, -120.0);
+    }
+    let (_, text, clip) = visible_source(rig.desk())
+        .find(|(source, _, _)| *source == wrapped)
+        .expect("wrapped added line before the end of the final hunk");
+    assert!(text.h > Type::MONO.line);
+    // put the end of the wrapped source at the edge of readable code.
+    let to_edge = text.y + text.h - clip.y - Type::MONO.line / 2.0;
+    scroll(&mut rig, -to_edge);
+    assert_eq!(first_source_line(rig.desk()), Some(wrapped.as_str()));
+
+    let mut previous: Option<f32> = None;
+    for width in [1440.0, 500.0, 1440.0, 500.0] {
+        rig.resize(width, 500.0);
+        let (_, text, clip) = visible_source(rig.desk())
+            .find(|(source, _, _)| *source == wrapped)
+            .expect("the retained source still paints below the sticky header");
+        let position = text.y - clip.y;
+        assert!(
+            (0.0..=4.0).contains(&position),
+            "source starts at the clip: {position}"
+        );
+        if let Some(old) = previous {
+            assert!((position - old).abs() <= 1.0, "retained source drifted");
+        }
+        previous = Some(position);
+    }
     assert_eq!(bus.git.lock().unwrap().len(), 3);
 }
 
