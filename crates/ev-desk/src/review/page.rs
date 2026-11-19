@@ -728,7 +728,7 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                                         Type::UI,
                                         role::TEXT_2,
                                         true,
-                                    )
+                                    );
                                 },
                             );
                         } else {
