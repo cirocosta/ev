@@ -175,6 +175,7 @@ fn commits() -> Vec<Commit> {
 #[allow(clippy::too_many_lines)] // one fixture response per real operation
 fn answer(operation: Operation, empty: bool) -> Answer {
     match operation {
+        Operation::Checkouts => Answer::Checkouts(Default::default()),
         Operation::Discover => {
             let head = if empty { id(1) } else { id(3) };
             Answer::Repository(Repository {

@@ -211,11 +211,13 @@ operate on that skill's directory instead.
 | --- | --- | --- |
 | `POST /v1/git/review` | client | Reads a Git worktree on this server. Body contains an absolute `root` and a tagged `operation`. |
 
-Discovery resolves the canonical worktree and returns the refs and their
-commit IDs. Review operations read history, commit metadata, changed files
-and one file patch at a time. Use the discovered root and full commit
-IDs for subsequent reads. The endpoint reads committed Git objects
-without fetching or changing repository state.
+The `checkouts` operation suggests directories with Git markers at the
+requested directory and among its direct children. It reports whether the
+list reached its scan limit. Discovery resolves a candidate to its canonical
+worktree and returns the refs and their commit IDs. Review operations read
+history, commit metadata, changed files and one file patch at a time. Use
+the discovered root and full commit IDs for subsequent reads. The endpoint
+reads committed Git objects without fetching or changing repository state.
 
 ## Terminals
 
