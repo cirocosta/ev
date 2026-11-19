@@ -12,7 +12,8 @@ pub mod metrics;
 mod sse;
 
 pub use ev_protocol::model::{
-    Attachment, Breakpoints, CacheReported, Message, Replay, ToolCall, ToolSpec, Usage,
+    Attachment, Breakpoints, CacheReported, Message, ReasoningEffort, Replay, ToolCall, ToolSpec,
+    Usage,
 };
 pub use images::images_left_out;
 use std::{
@@ -80,6 +81,8 @@ pub struct Request {
     pub single_attempt: bool,
     /// Includes reasoning tokens. None uses the transport's default limit.
     pub max_output_tokens: Option<u32>,
+    /// The stable envelope effort of a Codex session that sends typed updates.
+    pub reasoning_base: Option<ReasoningEffort>,
 }
 impl Request {
     fn output_limit(&self) -> Result<Option<u32>, Error> {
@@ -277,6 +280,10 @@ impl From<reqwest::Error> for Error {
 }
 pub trait Provider: Send + Sync {
     fn model(&self) -> &str;
+    /// The effective effort when this provider supports typed history updates.
+    fn history_effort(&self) -> Option<ReasoningEffort> {
+        None
+    }
     fn complete(
         &self,
         request: &Request,

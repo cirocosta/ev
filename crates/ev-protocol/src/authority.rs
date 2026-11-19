@@ -37,6 +37,8 @@ pub struct AuthoritativeState {
     /// The model messages are decoded from them when asked for, rather than
     /// kept a second time.
     pub message_records: Vec<MessageRecord>,
+    reasoning_updates: Vec<(usize, model::ReasoningEffort)>,
+    compacted_reasoning_updates: usize,
     /// Successful MCP selections in completion order, including nested calls.
     /// These are restoration evidence, never additional model messages.
     pub mcp_selections: Vec<McpSelection>,
@@ -108,7 +110,7 @@ pub struct AuthoritativeState {
 /// [`AuthoritativeState::apply_line`], so the record is the `message` of that
 /// journal line rather than a decoded copy; a change copies it first.
 #[derive(Debug, Clone)]
-pub struct MessageRecord(Retained);
+pub struct MessageRecord(Retained, Option<model::ReasoningEffort>);
 #[derive(Debug, Clone)]
 enum Retained {
     /// A synthetic or changed record, shared so a copy knows it by address.
@@ -167,12 +169,15 @@ impl MessageRecord {
     }
     /// The model message the record holds.
     pub fn message(&self) -> model::Message {
-        if let Retained::Line(line) = &self.0
+        let mut message = if let Retained::Line(line) = &self.0
             && let Ok(line) = serde_json::from_slice::<LineMessage<model::Message>>(line)
         {
-            return line.message;
-        }
-        model::Message::deserialize(&*self.value()).expect("admitted message record")
+            line.message
+        } else {
+            model::Message::deserialize(&*self.value()).expect("admitted message record")
+        };
+        message.reasoning_effort = self.1;
+        message
     }
     /// The journal line the record decodes from; `None` once changed.
     pub fn line(&self) -> Option<&Bytes> {
@@ -195,6 +200,9 @@ impl MessageRecord {
     /// Whether `other` is a copy of this record rather than an equal one:
     /// the same journal line, or the same unchanged synthetic value.
     fn same(&self, other: &Self) -> bool {
+        if self.1 != other.1 {
+            return false;
+        }
         match (&self.0, &other.0) {
             (Retained::Line(a), Retained::Line(b)) => {
                 a.as_ptr() == b.as_ptr() && a.len() == b.len()
@@ -209,7 +217,7 @@ fn line_value(line: &[u8]) -> Value {
 }
 impl From<Value> for MessageRecord {
     fn from(message: Value) -> Self {
-        Self(Retained::Message(Arc::new(message)))
+        Self(Retained::Message(Arc::new(message)), None)
     }
 }
 impl PartialEq for MessageRecord {
@@ -467,6 +475,17 @@ impl AuthoritativeState {
     /// after releasing its lock.
     pub fn conversation_records(&self, provider: &str, model: &str) -> Conversation {
         let (start, replay) = self.compaction(provider, model);
+        let skip = if start > 0 || replay.is_some() {
+            self.compacted_reasoning_updates
+        } else {
+            0
+        };
+        let mut records = self.message_records[start..].to_vec();
+        for &(index, effort) in &self.reasoning_updates[skip..] {
+            if index >= start {
+                records[index - start].1 = Some(effort);
+            }
+        }
         let mut prefix = Vec::new();
         if let Some(replay) = replay {
             prefix.push(model::Message {
@@ -483,10 +502,19 @@ impl AuthoritativeState {
                 ..Default::default()
             });
         }
-        Conversation {
-            prefix,
-            records: self.message_records[start.min(self.message_records.len())..].to_vec(),
-        }
+        Conversation { prefix, records }
+    }
+
+    /// The delivered input in the open turn. A turn woken only by a child
+    /// uses its last opening record, which carries the delegated result.
+    pub fn reasoning_boundary(&self) -> Option<usize> {
+        self.turn.as_ref()?;
+        self.last_input
+            .filter(|&index| index >= self.turn_messages)
+            .or_else(|| {
+                (self.message_records.len() > self.turn_messages)
+                    .then(|| self.message_records.len() - 1)
+            })
     }
 
     /// Every retained model message, decoded from its record.
@@ -686,6 +714,7 @@ impl AuthoritativeState {
             "companion.boundary" => "companion_boundary",
             "bug.report" => "bug_report",
             "mail.sent" => "mail_sent",
+            "reasoning.effort" => "reasoning_effort",
             other => other,
         };
         wire::check(&e.kind, &raw[key])?;
@@ -717,6 +746,19 @@ impl AuthoritativeState {
             }
             "turn.start" if self.view.compaction_paused.is_some() => {
                 Err("compaction recovery awaits new human input".into())
+            }
+            "reasoning.effort" => {
+                let index = self
+                    .reasoning_boundary()
+                    .ok_or("reasoning effort needs a delivered input")?;
+                if self
+                    .reasoning_updates
+                    .last()
+                    .is_some_and(|&(last, _)| last >= index)
+                {
+                    return Err("reasoning effort already recorded for this input".into());
+                }
+                reasoning_effort(raw).map(drop)
             }
             "compact" => self.check_compact(payload(raw, "compact")?),
             "compact.attempt" => self.check_compact_attempt(payload(raw, "compact_attempt")?),
@@ -1181,7 +1223,15 @@ impl AuthoritativeState {
             }
             "file.edit" => self.retain_file_edit(raw),
             "codemode.call" | "codemode.result" => self.retain_codemode(raw, line, e),
-            "compact" => self.compact = raw["compact"].clone(),
+            "reasoning.effort" => self.reasoning_updates.push((
+                self.reasoning_boundary()
+                    .expect("validated reasoning boundary"),
+                reasoning_effort(raw).expect("validated reasoning effort"),
+            )),
+            "compact" => {
+                self.compact = raw["compact"].clone();
+                self.compacted_reasoning_updates = self.reasoning_updates.len();
+            }
             "turn.end" => self.retain_turn_end(raw, e),
             "memory" => self.remember(raw["memory"].clone()),
             "voice" => self.retain_voice(&raw["voice"]),
@@ -1232,7 +1282,7 @@ impl AuthoritativeState {
     ) {
         let record = line.map_or_else(
             || MessageRecord::from(raw.clone()),
-            |line| MessageRecord(Retained::Line(line.clone())),
+            |line| MessageRecord(Retained::Line(line.clone()), None),
         );
         if fields
             .tool_calls
@@ -1620,6 +1670,11 @@ const EVENT_ONLY: &[&str] = &[
     "goal",
     "meta",
 ];
+
+fn reasoning_effort(raw: &Value) -> Result<model::ReasoningEffort> {
+    model::ReasoningEffort::deserialize(&raw["reasoning_effort"]["effort"])
+        .map_err(|error| format!("invalid reasoning effort: {error}"))
+}
 
 fn payload<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
     v.get(key)

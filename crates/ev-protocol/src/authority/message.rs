@@ -444,6 +444,7 @@ fn lines_cover_every_field(
         tool_call_id: _,
         replay: _,
         attachments: _,
+        reasoning_effort: _,
     } = model;
     let crate::Facts {
         shell: _,

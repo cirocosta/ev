@@ -277,6 +277,9 @@ impl Provider for Measured {
     fn model(&self) -> &str {
         self.inner.model()
     }
+    fn history_effort(&self) -> Option<crate::ReasoningEffort> {
+        self.inner.history_effort()
+    }
     fn complete(
         &self,
         request: &Request,

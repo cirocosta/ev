@@ -9,7 +9,7 @@ use crate::{
 };
 use ev_protocol::authority::DecodedMessages;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
-use ev_provider::{Progress, Provider, Request};
+use ev_provider::{Progress, Provider, ReasoningEffort, Request};
 use std::{
     collections::BTreeSet,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -594,9 +594,60 @@ impl Session {
                 })),
                 single_attempt: false,
                 max_output_tokens: None,
+                reasoning_base: None,
             },
             record_end,
         )
+    }
+    /// Pin the wire effort for an uninterrupted conversation generation.
+    /// Only the effective selection, established by the constructed provider,
+    /// can add an update to the delivered input's durable history.
+    fn pin_reasoning(
+        &self,
+        settings: &Settings,
+        provider: &dyn Provider,
+        cancel: &AtomicBool,
+    ) -> Result<Option<ReasoningEffort>> {
+        let selected = provider.history_effort();
+        let mut owner = lock(&self.inner);
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let Some(effort) = selected else {
+            owner.reasoning_pin = None;
+            return Ok(None);
+        };
+        if owner.state.reasoning_boundary().is_none() {
+            return Ok(None);
+        }
+        let connection = if settings.provider.is_empty() {
+            "codex"
+        } else {
+            &settings.provider
+        };
+        let model = provider.model();
+        let previous = owner
+            .reasoning_pin
+            .as_ref()
+            .filter(|pin| pin.connection == connection && pin.model == model);
+        let base = previous.map_or(effort, |pin| pin.base);
+        if previous.is_some_and(|pin| pin.last == effort) {
+            return Ok(Some(base));
+        }
+        self.append(
+            &mut owner,
+            "reasoning.effort",
+            "reasoning_effort",
+            json!({"effort":effort}),
+            AppendClass::Normal,
+        )?;
+        owner.reasoning_pin = Some(crate::ReasoningPin {
+            connection: connection.into(),
+            model: model.into(),
+            base,
+            last: effort,
+        });
+        Ok(Some(base))
     }
     #[expect(
         clippy::too_many_lines,
@@ -665,6 +716,10 @@ impl Session {
         if compact {
             return self.compact_on_request(provider.as_ref(), settings, &tools, cancel);
         }
+        let mut reasoning_base = match self.pin_reasoning(settings, provider.as_ref(), cancel) {
+            Ok(base) => base,
+            Err(error) => return (Usage::default(), Some(error.to_string())),
+        };
         let factory = &self.config.provider;
         let adapter = factory
             .store()
@@ -714,6 +769,7 @@ impl Session {
                 Offer::Tools(&tools),
                 Some(&mut decoded),
             );
+            request.reasoning_base = reasoning_base;
             if threshold > 0
                 && estimate(provider.as_ref(), &request) >= threshold
                 && request.messages.len() > 4
@@ -736,6 +792,7 @@ impl Session {
                     Offer::Tools(&tools),
                     Some(&mut decoded),
                 );
+                reasoning_base = None;
             }
             if let Err(error) = self.capture_prompt(&request, "system") {
                 return (usage, Some(error.to_string()));
@@ -777,6 +834,7 @@ impl Session {
                     match self.compact(provider.as_ref(), &request, record_end, &mut usage, cancel)
                     {
                         Ok(()) => {
+                            reasoning_base = None;
                             failed_compaction = true;
                             continue;
                         }
@@ -1126,6 +1184,7 @@ impl Session {
             json!({"start":start,"summary":response.message.text,"replay":response.message.replay}),
             AppendClass::Normal,
         )?;
+        owner.reasoning_pin = None;
         Ok(response.stats)
     }
     fn calls(

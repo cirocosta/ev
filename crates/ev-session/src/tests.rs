@@ -11,6 +11,7 @@ mod origins;
 mod prefix;
 mod provider_calls;
 mod read_only;
+mod reasoning_effort;
 mod requests;
 mod retries;
 mod shell_lifecycle;
