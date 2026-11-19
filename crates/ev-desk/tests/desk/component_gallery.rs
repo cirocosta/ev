@@ -615,6 +615,7 @@ fn comparison_file_scroll_leaves_the_rail_in_place() {
     );
 
     rig.resize(710.0, 490.0);
+    rig.click_label("‹ Files");
     rig.click_label(file);
     assert!(rig.rect_of("‹ Files").is_some());
     rig.click_label("‹ Files");
