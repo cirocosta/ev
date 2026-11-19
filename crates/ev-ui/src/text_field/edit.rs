@@ -177,7 +177,7 @@ impl TextFieldState {
     /// Replaces `range` with `with` as one step of the history, and puts
     /// the caret after it.
     pub(super) fn replace(&mut self, range: Range<usize>, with: &str, kind: Kind, now: Time) {
-        if range.is_empty() && with.is_empty() {
+        if (range.is_empty() && with.is_empty()) || !self.fits(range.len(), with.len()) {
             return;
         }
         let before = (self.buf.anchor, self.buf.head);
@@ -267,7 +267,9 @@ impl TextFieldState {
             Cmd::Paste => {
                 if let Some(text) = cx.clipboard {
                     let range = self.buf.range();
-                    self.replace(range, &clean(text, single), Kind::Other, now);
+                    if self.fits(range.len(), text.len()) {
+                        self.replace(range, &clean(text, single), Kind::Other, now);
+                    }
                 }
             }
             Cmd::Undo => self.undo(now),
@@ -414,7 +416,7 @@ impl TextFieldState {
         self.restore(selection, now);
     }
 
-    fn restore(&mut self, selection: (usize, usize), now: Time) {
+    pub(super) fn restore(&mut self, selection: (usize, usize), now: Time) {
         self.buf.comp = None;
         self.composition = None;
         self.buf.anchor = selection.0;

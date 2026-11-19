@@ -142,6 +142,46 @@ fn undo_during_preedit_restores_the_original_selection_and_ends_the_native_mark(
 }
 
 #[test]
+fn oversized_ime_input_preserves_the_text_it_would_replace() {
+    let oversized = "日本語";
+    for (preedit, event) in [
+        (false, compose(oversized, (0, 3), None)),
+        (true, compose(oversized, (0, 3), None)),
+        (true, common::events::text_commit(oversized)),
+        (true, commit_replacing(oversized, (1, 2))),
+    ] {
+        let mut f = Field::new();
+        *f.state.borrow_mut() = ev_ui::TextFieldState::bounded(8);
+        f.focus();
+        f.set("abcdef", 4, 1);
+        if preedit {
+            f.send(compose("界", (1, 1), None));
+            assert_eq!(f.text(), "a界ef");
+        }
+        let composition_ends = |f: &Field| {
+            f.rig
+                .script
+                .window(f.rig.window)
+                .expect("window")
+                .composition_ends()
+        };
+        let before = composition_ends(&f);
+
+        f.send(event);
+
+        assert_eq!(f.text(), "abcdef");
+        assert!(f.state.borrow_mut().take_limit_hit());
+        assert_eq!(f.selection(), (4, 1));
+        assert_eq!(f.state.borrow().composition(), None);
+        assert_eq!(f.state.borrow().undo_steps(), 0);
+        assert_eq!(composition_ends(&f), before + 1);
+        let input = f.text_input().expect("the field still owns input");
+        assert_eq!(input.text, "abcdef");
+        assert_eq!(input.selection, (4, 1));
+    }
+}
+
+#[test]
 fn cancel_after_a_selection_keeps_it_deleted() {
     let mut f = field("abcdef", 1, 4);
     f.send(compose("x", (1, 1), None));
