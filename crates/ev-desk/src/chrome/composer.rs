@@ -276,8 +276,8 @@ pub struct Composer {
     /// The input id of the last failed send, with what it carried (see
     /// [`fingerprint`]).
     retry: Option<(String, String)>,
-    pub(crate) initial: Option<String>,
-    pub(crate) initial_auto: bool,
+    /// The draft handed off from Start, authorized to send once its images upload.
+    initial_draft: Option<(u64, u64)>,
     /// The images above the box.
     pub attach: Attachments,
     /// The revision of the chips the records last saw.
@@ -615,6 +615,39 @@ impl Composer {
         }
     }
 
+    pub(crate) fn start_draft(&mut self, text: &str, images: Attachments) {
+        self.field.set_text(text);
+        self.attach = images;
+        self.initial_draft =
+            (!text.is_empty() || !self.attach.is_empty()).then(|| self.draft_revision());
+    }
+
+    fn draft_revision(&self) -> (u64, u64) {
+        (self.field.revision(), self.attach.content_revision())
+    }
+
+    /// Attempts the first send after the presented composer has handled this frame's edits.
+    pub(crate) fn submit_initial(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
+        let Some(draft) = self.initial_draft else {
+            return false;
+        };
+        if draft != self.draft_revision() {
+            self.initial_draft = None;
+            return false;
+        }
+        if self.draft.is_some()
+            || !self
+                .attach
+                .chips()
+                .iter()
+                .all(|chip| matches!(chip.state, super::attach::State::Ready(_)))
+        {
+            return false;
+        }
+        self.submit(hub, session, (Send::Queue, closed));
+        true
+    }
+
     /// Sends the field's text to `session` as `mode`; returns whether a
     /// request went out. Nothing is sent for empty text, while a send
     /// waits, or in a closed session (which says so). When another client
@@ -626,6 +659,8 @@ impl Composer {
         session: &SessionKey,
         (mode, closed): (Send, bool),
     ) -> bool {
+        // an explicit attempt owns subsequent Send, including a control confirmation
+        self.initial_draft = None;
         let text = self.field.text().trim_end().to_owned();
         if (text.trim().is_empty() && self.attach.is_empty()) || self.sent.is_some() {
             return false;
@@ -661,11 +696,7 @@ impl Composer {
         // knows whether it ever arrived; other text or other images are a
         // new message
         let print = fingerprint(&text, &attachments);
-        let input = match self
-            .retry
-            .take()
-            .or_else(|| self.initial.take().map(|id| (id, print.clone())))
-        {
+        let input = match self.retry.take() {
             Some((id, was)) if was == print => id,
             _ => ev_client::new_input_id(),
         };

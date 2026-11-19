@@ -70,9 +70,6 @@ pub(crate) struct Prep {
     pub create: Create,
     /// Why the server did not start it, or that its answer was lost.
     pub failed: Option<String>,
-    /// The input id of the first message: what the box holds when the
-    /// session opens goes out under it.
-    pub input: String,
 }
 
 /// The page that replaces the conversation.
@@ -409,7 +406,6 @@ impl Desk {
                 machine,
                 create: Create::default(),
                 failed: failed.map(str::to_owned),
-                input: ev_client::new_input_id(),
             });
             // as a refusal leaves it: nothing changed since
             start.retry = failed.is_some();
@@ -895,11 +891,6 @@ impl Desk {
     }
 
     fn begin(&mut self, machine: String, create: Create, status: String) {
-        let input = match self.start.as_ref().and_then(|s| s.prep.as_ref()) {
-            // the same session asked again: its first message keeps its id
-            Some(old) if old.id == create.id => old.input.clone(),
-            _ => ev_client::new_input_id(),
-        };
         let prep = Prep {
             origin: self
                 .start
@@ -912,7 +903,6 @@ impl Desk {
             status,
             create,
             failed: None,
-            input,
         };
         let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
         // sent: nothing is kept for the next page
@@ -969,7 +959,6 @@ impl Desk {
         };
         match answer {
             Ok(key) => {
-                let id = prep.input.clone();
                 let origin = prep.origin;
                 if self.panes.pane(origin).is_none() {
                     self.close_start();
@@ -1000,12 +989,7 @@ impl Desk {
                 if let Some(at) = self.tabs.find(&key)
                     && let Some(tab) = self.tabs.get_mut(at)
                 {
-                    tab.data.composer.field.set_text(&text);
-                    tab.data.composer.attach = images;
-                    if !text.is_empty() || !tab.data.composer.attach.is_empty() {
-                        tab.data.composer.initial = Some(id);
-                        tab.data.composer.initial_auto = true;
-                    }
+                    tab.data.composer.start_draft(&text, images);
                 }
                 for work in uploads {
                     self.attach_start(&key, work);
