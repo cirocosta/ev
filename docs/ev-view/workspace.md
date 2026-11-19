@@ -192,8 +192,7 @@ conversation. The viewer creates that column when needed. Opening an
 existing tab focuses it in its current column.
 
 [File](documents.md) and [Changes](panels.md#changes) tabs open in the
-focused column. A session has at most one Changes tab, titled
-`Changes: TITLE`. Closing the conversation's tab also closes its Changes tab.
+focused column. Changes stays open when you close the conversation.
 
 | Action | Default key |
 | --- | --- |
@@ -266,12 +265,10 @@ session.
 | `view-fork-intents/` | Forks that are not finished yet, so that the viewer can retry them; see [Forks](forks.md). |
 
 The viewer saves the workbench within 750 ms of a change and restores it
-at the next launch. Terminal tabs are restored by identity. A Changes tab
-is restored with its session's tab; one whose conversation tab is gone is
-dropped. It opens on its first file, as a new one does. File tabs are not
-restored. A workbench saved before Changes tabs existed loads unchanged.
-A viewer from before Changes tabs cannot read a workbench that holds one;
-it reports the record as unavailable, as described below.
+at the next launch. Terminal tabs restore by identity. Git Changes tabs
+restore their selected checkout. Individual commit tabs restore their
+repository and commit ID. File tabs restore and read their content when
+first shown.
 
 A draft larger than 64 KiB is stored as a recovery file instead of inline.
 After a restart the viewer reports `Oversized draft needs recovery`; open
