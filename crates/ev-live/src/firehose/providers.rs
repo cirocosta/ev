@@ -85,10 +85,10 @@ impl Machine {
                     } else {
                         c.models.clone()
                     },
-                    model_efforts: Default::default(),
                     auth_configured: !source.is_empty(),
                     auth_source: source,
                     problem: String::new(),
+                    ..ProviderInfo::default()
                 }
             })
             .collect();

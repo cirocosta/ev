@@ -360,6 +360,9 @@ pub struct Provider {
     pub name: String,
     #[serde(default)]
     pub models: Vec<String>,
+    /// The model used for an empty selection; absent on older servers.
+    #[serde(default)]
+    pub default_model: Option<String>,
     /// Connection-specific choices; absent on older servers.
     #[serde(default)]
     pub efforts: Option<Vec<String>>,
@@ -379,7 +382,10 @@ impl Models {
         self.provider(provider)
             .and_then(|p| {
                 let model = if model.is_empty() {
-                    p.models.first().map_or("", String::as_str)
+                    p.default_model
+                        .as_deref()
+                        .or_else(|| p.models.first().map(String::as_str))
+                        .unwrap_or_default()
                 } else {
                     model
                 };

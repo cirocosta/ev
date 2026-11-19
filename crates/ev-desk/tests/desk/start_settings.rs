@@ -28,6 +28,7 @@ struct Ledger {
     /// How the next creates answer, in turn; then they succeed.
     answers: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
+    provider_settings: Option<Providers>,
 }
 
 struct Server(Arc<Ledger>);
@@ -90,7 +91,7 @@ impl Source for Server {
             name: name.into(),
             models: models.iter().map(|m| (*m).to_owned()).collect(),
             efforts: None,
-            model_efforts: Default::default(),
+            ..Default::default()
         };
         let models = Models {
             models: Vec::new(),
@@ -108,6 +109,9 @@ impl Source for Server {
         _machine: Arc<str>,
         _request: ProviderRequest,
     ) -> ev_live::BoxFuture<'static, Result<Providers, ProviderError>> {
+        if let Some(providers) = self.0.provider_settings.clone() {
+            return Box::pin(async move { Ok(providers) });
+        }
         let info = |id: &str, signed_in: bool| ProviderInfo {
             id: id.into(),
             name: id.into(),
@@ -153,7 +157,11 @@ impl Source for Server {
 
 /// A window on Home whose pickers rest on the server's defaults.
 fn rig() -> (Rig, Arc<Ledger>) {
-    let ledger = Arc::new(Ledger::default());
+    rig_with(Ledger::default())
+}
+
+fn rig_with(ledger: Ledger) -> (Rig, Arc<Ledger>) {
+    let ledger = Arc::new(ledger);
     let setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 0,
@@ -210,6 +218,45 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
     assert_eq!(create.permissions, "ask");
     assert_eq!((&*create.provider, &*create.model), ("codex", "gpt-b"));
     assert_eq!(create.effort, "", "an effort not picked is the server's");
+}
+
+#[test]
+fn defaults_show_the_inherited_models_efforts_and_saved_selection() {
+    let snapshot = serde_json::from_value(serde_json::json!({
+        "revision":"fixture",
+        "can_manage":true,
+        "can_set_defaults":true,
+        "config":{
+            "connections":[{"id":"codex","name":"Codex","adapter":"codex","models":[]}],
+            "defaults":{"work":{"connection":"codex","model":"","effort":"max","enabled":true}}
+        },
+        "providers":[{
+            "id":"codex","name":"Codex","adapter":"codex","capabilities":["session"],
+            "models":[],"default_model":"gpt-6.1-terra",
+            "model_efforts":{"gpt-6.1-terra":["low","medium","high","xhigh","max"]}
+        }]
+    }))
+    .unwrap();
+    let (mut rig, _) = rig_with(Ledger {
+        provider_settings: Some(Providers {
+            snapshot,
+            local: true,
+        }),
+        ..Ledger::default()
+    });
+    rig.cmd(',', ev_host::code::COMMA);
+    let before = rig.desk().settings_consumed();
+    rig.click_label("Defaults");
+    rig.settle("the provider settings arrived", |d| {
+        d.settings_consumed() > before
+    });
+    assert!(rig.center_of("Use default").is_some());
+    assert!(rig.center_of("xhigh").is_some());
+    assert!(rig.center_of("minimal").is_none());
+    rig.click_label("max");
+    assert!(!rig.desk().providers_dirty(), "the saved selection is max");
+    rig.click_label("xhigh");
+    assert!(rig.desk().providers_dirty());
 }
 
 #[test]
