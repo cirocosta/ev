@@ -103,8 +103,8 @@ fn an_empty_query_suggests_and_typing_filters_and_ranks_an_exact_name_first() {
         .map(|tab| tab.data.label().to_owned())
         .expect("a tab");
     assert!(!suggestions.contains(&open_title));
-    rig.type_text("toggle changes");
-    assert_eq!(labels(&mut rig)[0], "Toggle Changes");
+    rig.type_text("open changes");
+    assert_eq!(labels(&mut rig)[0], "Open Changes");
     // an action's second column is its key now
     assert_eq!(
         palette(&mut rig).row(0).expect("a row").detail,

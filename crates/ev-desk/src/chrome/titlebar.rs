@@ -140,9 +140,6 @@ struct One<'a> {
     entry: Resource,
     /// The end of the name matters (a file): cut in the middle.
     middle: bool,
-    /// The lines added and removed, after the label when the tab has room
-    /// (a Changes tab).
-    counts: Option<(&'a str, &'a str)>,
 }
 
 /// The stable local tab id and borrowed caption used by a drag.
@@ -190,7 +187,6 @@ fn one_of<'a>(
                 selected: selected == Some(entry),
                 entry,
                 middle: false,
-                counts: None,
             })
         }
         Resource::View(serial) => {
@@ -210,7 +206,6 @@ fn one_of<'a>(
                     selected,
                     entry,
                     middle: true,
-                    counts: None,
                 },
                 Body::Terminal(tab) => One {
                     id: Id::new("term-tab").with(serial),
@@ -219,12 +214,10 @@ fn one_of<'a>(
                     selected,
                     entry,
                     middle: false,
-                    counts: None,
                 },
                 Body::Files(_)
                 | Body::Details
                 | Body::Prompt(_)
-                | Body::Changes(_)
                 | Body::Review(_)
                 | Body::Timeline(_) => One {
                     id: Id::new("view-tab").with(serial),
@@ -232,17 +225,13 @@ fn one_of<'a>(
                     lead: Lead::Icon(match &view.body {
                         Body::Files(_) => Icon::Folder,
                         Body::Details => Icon::Info,
-                        Body::Changes(_) | Body::Review(_) => Icon::FilePen,
+                        Body::Review(_) => Icon::FilePen,
                         Body::Timeline(_) => Icon::ChartGantt,
                         _ => Icon::MessageSquareText,
                     }),
                     selected,
                     entry,
                     middle: false,
-                    counts: match &view.body {
-                        Body::Changes(changes) => changes.counts_made(),
-                        _ => None,
-                    },
                 },
             })
         }
@@ -457,15 +446,7 @@ fn least(selected: bool) -> f32 {
 
 /// The width a tab asks for.
 fn natural(widths: &mut Widths, shaper: &dyn Shaper, styles: &Styles, one: &One) -> f32 {
-    let mut label = widths.of(shaper, styles.control, one.label);
-    if let Some((added, removed)) = one.counts {
-        // a count of zero is empty: neither it nor its gap takes room
-        label += space::S8 + widths.of(shaper, styles.control, added);
-        if !added.is_empty() && !removed.is_empty() {
-            label += space::S4;
-        }
-        label += widths.of(shaper, styles.control, removed);
-    }
+    let label = widths.of(shaper, styles.control, one.label);
     (space::S8 + one.lead.room() + label + space::S8 + CLOSE + space::S8)
         .clamp(least(one.selected), MAX_TAB)
 }
@@ -570,31 +551,13 @@ fn one_tab(
             .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
             .gap(space::S4)
             .align(Align::Start, Align::Center);
-        // a Changes tab says its totals after its name when it has room
-        let counts = tab.counts.filter(|_| width >= MIN_SELECTED);
         ui.container(Id::new("title-box"), &title, |ui| {
             let how = if tab.middle {
                 ev_ui::Truncate::Middle
             } else {
                 ev_ui::Truncate::End
             };
-            if let Some((added, removed)) = counts {
-                ui.label(Id::new("title"), tab.label, &text, false);
-                ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                let tint = |slot: u8| ev_draw::text::TextStyle {
-                    paint: Paint::indexed(slot),
-                    ..styles.control
-                };
-                // a count of zero is empty and not drawn
-                if !added.is_empty() {
-                    ui.label(Id::new("added"), added, &tint(slots::RUNNING), false);
-                }
-                if !removed.is_empty() {
-                    ui.label(Id::new("removed"), removed, &tint(slots::FAILED), false);
-                }
-            } else {
-                ui.label_truncating(Id::new("title"), tab.label, &text, how);
-            }
+            ui.label_truncating(Id::new("title"), tab.label, &text, how);
         });
         let close = IconButton {
             size: (CLOSE, CLOSE),

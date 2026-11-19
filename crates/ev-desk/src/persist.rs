@@ -937,7 +937,11 @@ fn merge_placement(
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, tab)| !emitted(tab) && !claimed.iter().any(|one| one.same_resource(tab)))
+            .filter(|(_, tab)| {
+                !matches!(tab, Tab::Changes { .. })
+                    && !emitted(tab)
+                    && !claimed.iter().any(|one| one.same_resource(tab))
+            })
             .map(|(at, tab)| (at, tab.clone()))
             .collect();
         if opaque.is_empty() {

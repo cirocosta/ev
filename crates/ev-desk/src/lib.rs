@@ -21,8 +21,6 @@ pub use attach_ops::checked_on;
 pub mod auto;
 mod canvas;
 mod canvas_ops;
-pub mod changes;
-mod changes_ops;
 pub mod chrome;
 pub mod cli;
 mod details_ops;

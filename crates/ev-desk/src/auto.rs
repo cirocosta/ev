@@ -121,8 +121,6 @@ enum Staging {
     MemoryEmpty,
     /// A machine refresh held or refused after its chart history fills.
     MachineRefresh(bool),
-    /// A session that changed files, and its server's answers.
-    Changed(crate::staged::ChangesWorld),
     /// A staged feed of one part of the feed's parity page.
     Feed(crate::staged_feed::FeedWorld),
     /// A session whose time the Timeline shows.
@@ -186,7 +184,6 @@ impl World {
                     let (source, key) = crate::staged::remembering(false);
                     one((source.with_machine_refresh(refused), key), idle)
                 }
-                Staging::Changed(world) => one(crate::staged::changed(world), idle),
                 Staging::Feed(world) => one(crate::staged_feed::staged(world), idle),
                 Staging::Timed(world) => one(crate::staged::timeline(world), idle),
                 Staging::Archived => (Arc::new(crate::staged::archived()), idle, Vec::new()),
@@ -297,26 +294,6 @@ const ASK_APPROVED: World = World {
     staged: Staging::AskApproved,
     ..MESSAGES
 };
-/// A session and its subagent that changed files in several folders.
-const CHANGED: World = World {
-    staged: Staging::Changed(crate::staged::ChangesWorld::Normal),
-    ..MESSAGES
-};
-/// A session that changed nothing.
-const CHANGED_NONE: World = World {
-    staged: Staging::Changed(crate::staged::ChangesWorld::Empty),
-    ..MESSAGES
-};
-/// A server that never answers for the net diffs.
-const CHANGED_LOADING: World = World {
-    staged: Staging::Changed(crate::staged::ChangesWorld::Loading),
-    ..MESSAGES
-};
-/// A server that refuses the net diffs.
-const CHANGED_REFUSED: World = World {
-    staged: Staging::Changed(crate::staged::ChangesWorld::Refused),
-    ..MESSAGES
-};
 /// Two finished turns of a session for the Timeline.
 const TIMED: World = World {
     staged: Staging::Timed(crate::staged::TimelineWorld::Normal),
@@ -335,11 +312,6 @@ const TIMED_EMPTY: World = World {
 const TIMED_DENSE: World = World {
     staged: Staging::Timed(crate::staged::TimelineWorld::Dense),
     ..TIMED
-};
-/// One file whose net diff is 10,000 lines.
-const CHANGED_LONG: World = World {
-    staged: Staging::Changed(crate::staged::ChangesWorld::Long),
-    ..MESSAGES
 };
 /// A shell process followed over two turns.
 const SHELL: World = World {
@@ -599,23 +571,6 @@ const PHASES: [Def; 10] = [
     },
 ];
 
-/// How the Changes view is posed.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ChangesPose {
-    /// The first file's net diff.
-    Net,
-    /// The first file's steps.
-    Steps,
-    /// The list, in a narrow window.
-    List,
-    /// The first file's diff in a narrow window.
-    NarrowDiff,
-    /// The first file's net diff is asked and never answered.
-    Loading,
-    /// The list's last file, scrolled to.
-    Last,
-}
-
 /// How a Markdown file tab is posed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PreviewPose {
@@ -691,8 +646,6 @@ enum Pose {
     Recovery(bool),
     /// The Timeline view, as [`TimelinePose`] says.
     Timeline(TimelinePose),
-    /// The Changes view, as [`ChangesPose`] says.
-    Changes(ChangesPose),
     /// A Markdown file tab, as [`PreviewPose`] says.
     MdPreview(PreviewPose),
     /// A ready Mermaid diagram fitted independently to the window.
@@ -1461,81 +1414,6 @@ static SHOTS: &[Shot] = &[
         MESSAGES,
         true,
         Pose::Typed,
-        NARROW,
-    ),
-    shot(
-        "220-changes-wide-light",
-        CHANGED,
-        false,
-        Pose::Changes(ChangesPose::Net),
-    ),
-    shot(
-        "221-changes-wide-dark",
-        CHANGED,
-        true,
-        Pose::Changes(ChangesPose::Net),
-    ),
-    shot(
-        "222-changes-steps-light",
-        CHANGED,
-        false,
-        Pose::Changes(ChangesPose::Steps),
-    ),
-    shot(
-        "223-changes-steps-dark",
-        CHANGED,
-        true,
-        Pose::Changes(ChangesPose::Steps),
-    ),
-    shot(
-        "224-changes-empty-light",
-        CHANGED_NONE,
-        false,
-        Pose::Changes(ChangesPose::Net),
-    ),
-    shot(
-        "225-changes-loading-light",
-        CHANGED_LOADING,
-        false,
-        Pose::Changes(ChangesPose::Loading),
-    ),
-    shot(
-        "226-changes-refused-light",
-        CHANGED_REFUSED,
-        false,
-        Pose::Changes(ChangesPose::Net),
-    ),
-    shot(
-        "227-changes-long-light",
-        CHANGED_LONG,
-        false,
-        Pose::Changes(ChangesPose::Net),
-    ),
-    shot(
-        "228-changes-subagent-light",
-        CHANGED,
-        false,
-        Pose::Changes(ChangesPose::Last),
-    ),
-    sized(
-        "229-changes-narrow-list-light",
-        CHANGED,
-        false,
-        Pose::Changes(ChangesPose::List),
-        NARROW,
-    ),
-    sized(
-        "230-changes-narrow-diff-light",
-        CHANGED,
-        false,
-        Pose::Changes(ChangesPose::NarrowDiff),
-        NARROW,
-    ),
-    sized(
-        "231-changes-narrow-diff-dark",
-        CHANGED,
-        true,
-        Pose::Changes(ChangesPose::NarrowDiff),
         NARROW,
     ),
     shot(
@@ -2893,7 +2771,6 @@ impl Auto {
                 desk.open_archives();
                 desk.archive_pose(3, true);
             }
-            Pose::Changes(pose) => desk.pose_changes(pose),
             Pose::Timeline(pose) => desk.pose_timeline(pose),
             Pose::PromptOpen => {
                 // the cut row of the last prompt opens
@@ -3477,7 +3354,6 @@ impl Script for Auto {
                         self.late.is_some_and(|at| posed >= Some(at + 8))
                             && (!refused || !desk.machine_page_refreshing())
                     }
-                    Pose::Changes(pose) => desk.changes_posed(pose),
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::ExpandedPreview => expanded_preview::ready(desk),
                     Pose::MissingDetails => missing::ready(desk),

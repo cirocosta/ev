@@ -155,7 +155,6 @@ impl Desk {
             Body::Files(_)
             | Body::Details
             | Body::Prompt(_)
-            | Body::Changes(_)
             | Body::Review(_)
             | Body::Timeline(_) => {}
         }
@@ -248,7 +247,7 @@ impl Desk {
             .filter(|view| {
                 matches!(
                     view.body,
-                    Body::Details | Body::Prompt(_) | Body::Changes(_) | Body::Timeline(_)
+                    Body::Details | Body::Prompt(_) | Body::Timeline(_)
                 )
             })
             .map(|view| view.serial)
@@ -265,7 +264,6 @@ impl Desk {
             Some(Body::Files(_)) => self.files_page(ui, serial),
             Some(Body::Details) => self.details_page(ui, serial),
             Some(Body::Prompt(_)) => self.prompt_page(ui, serial),
-            Some(Body::Changes(_)) => self.changes_page(ui, serial),
             Some(Body::Timeline(_)) => self.timeline_page(ui, serial),
             _ => {}
         }
@@ -413,7 +411,9 @@ impl Desk {
             Item {
                 label: "Changes",
                 key: key("app.changes"),
-                enabled,
+                enabled: self
+                    .resource_owner(resource)
+                    .is_some_and(|owner| self.repository_review_root(owner).is_some()),
             },
             Item {
                 label: "Timeline",
@@ -424,13 +424,6 @@ impl Desk {
                 label: "Terminal",
                 key: key("app.terminal"),
                 enabled,
-            },
-            Item {
-                label: "Repository Changes",
-                key: String::new(),
-                enabled: self
-                    .resource_owner(resource)
-                    .is_some_and(|owner| self.repository_review_root(owner).is_some()),
             },
         ]);
     }
@@ -463,11 +456,7 @@ impl Desk {
         }) else {
             return;
         };
-        if pick == 5 {
-            self.open_repository_review(origin, &owner);
-        } else {
-            self.open_view_in(origin, &owner, pick);
-        }
+        self.open_view_in(origin, &owner, pick);
     }
 
     pub(crate) fn open_view_in(
@@ -494,6 +483,10 @@ impl Desk {
         if self.panes.pane(origin).is_none() || self.covered() {
             return;
         }
+        if choice == 2 {
+            self.open_repository_review(origin, owner);
+            return;
+        }
         if choice >= 4 {
             self.open_terminal_in(origin, owner, false);
             return;
@@ -502,7 +495,6 @@ impl Desk {
         let existing = match choice {
             0 => self.views.find_files(&owner.machine, &root),
             1 => self.views.find_details(owner),
-            2 => self.views.find_changes(owner),
             _ => self.views.find_timeline(owner),
         };
         let serial = if let Some(serial) = existing {
@@ -520,14 +512,7 @@ impl Desk {
                 ),
                 1 if beside => self.push_companion_view(origin, owner, Body::Details),
                 1 => self.push_view_in(origin, owner, Body::Details),
-                _ => {
-                    let body = if choice == 2 {
-                        self.new_changes(owner)
-                    } else {
-                        self.new_timeline(owner)
-                    };
-                    self.push_view_in(origin, owner, body)
-                }
+                _ => self.push_view_in(origin, owner, self.new_timeline(owner)),
             }
         };
         self.show_view(serial);
@@ -557,15 +542,6 @@ impl Desk {
                         continue;
                     }
                     self.push_view(&session, Body::Details)
-                }
-                // a Changes tab comes back with its conversation's, on its
-                // first file, as a new one opens
-                "changes" if self.tabs.find(&session).is_some() => {
-                    if self.views.find_changes(&session).is_some() {
-                        continue;
-                    }
-                    let body = self.new_changes(&session);
-                    self.push_view(&session, body)
                 }
                 // a Timeline tab likewise, unzoomed
                 "timeline" if self.tabs.find(&session).is_some() => {
@@ -603,7 +579,6 @@ impl Desk {
                 let (session, kind, root) = match &view.body {
                     Body::Files(files) => (&files.session, "files", files.root.to_string()),
                     Body::Details => (&view.owner, "details", String::new()),
-                    Body::Changes(_) => (&view.owner, "changes", String::new()),
                     Body::Timeline(_) => (&view.owner, "timeline", String::new()),
                     _ => return None,
                 };

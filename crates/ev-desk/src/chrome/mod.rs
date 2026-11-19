@@ -6,7 +6,6 @@
 pub mod answer;
 pub mod archives;
 pub mod attach;
-pub mod changes;
 pub mod chips;
 pub mod composer;
 pub mod controls;

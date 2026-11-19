@@ -71,7 +71,7 @@ pub const CATALOG: &[Entry] = &[
     app("app.next", "Next Session Needing You", "cmd-j"),
     Entry {
         id: "app.changes",
-        name: "Toggle Changes",
+        name: "Open Changes",
         default: Some("cmd-shift-c"),
         scope: Scope::OutsideTerminal,
     },

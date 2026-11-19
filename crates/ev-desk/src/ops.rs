@@ -388,10 +388,8 @@ impl Desk {
                 && workbench
                     .visible
                     .contains(&crate::panes::Resource::View(view.serial));
-            match &mut view.body {
-                crate::views::Body::Timeline(timeline) => timeline.set_watched(visible),
-                crate::views::Body::Changes(changes) => changes.set_watched(visible),
-                _ => {}
+            if let crate::views::Body::Timeline(timeline) = &mut view.body {
+                timeline.set_watched(visible);
             }
         }
     }
@@ -432,7 +430,11 @@ impl Desk {
             Action::NewSession => self.open_home(),
             Action::NewDirectory => self.open_directory_page(),
             Action::ToggleDetails => self.toggle_details(),
-            Action::ToggleChanges => self.open_changes_view(),
+            Action::ToggleChanges => {
+                if let Some(owner) = self.active_key().cloned() {
+                    self.open_view_in(self.panes.command(), &owner, 2);
+                }
+            }
             Action::ToggleTimeline => self.toggle_timeline(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
@@ -737,11 +739,9 @@ impl Desk {
                 Mail::ProjectRepos(ticket, repos) => self.project_repositories(ticket, &repos),
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
-                Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
                 Mail::Review(serial, ticket, answer) => {
                     self.review_answer(ui, serial, ticket, answer);
                 }
-                Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
                 Mail::MdPreviewImage(serial, answer) => {
                     if let Some(preview) = self

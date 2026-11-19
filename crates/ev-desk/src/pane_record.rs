@@ -27,9 +27,6 @@ impl Desk {
                         owner: record_key(&view.owner),
                         id: tab.id().to_string(),
                     },
-                    Body::Changes(_) => Tab::Changes {
-                        changes: record_key(&view.owner),
-                    },
                     Body::Review(review) => Tab::ViewReference {
                         view: ViewReference::Review {
                             machine: review.machine.to_string(),
@@ -210,24 +207,23 @@ impl Desk {
                 self.add_view(&owner, Body::Review(Box::new(review)));
                 continue;
             }
-            let (owner, kind) = match record {
-                Tab::Changes { changes } => (changes, 0),
+            let (owner, timeline) = match record {
                 Tab::ViewReference {
                     view: ViewReference::Details { session, .. },
                     ..
-                } => (session, 1),
+                } => (session, false),
                 Tab::ViewReference {
                     view: ViewReference::Timeline { session, .. },
                     ..
-                } => (session, 2),
+                } => (session, true),
                 _ => continue,
             };
             let owner = SessionKey::new(&owner.0, &owner.1);
             self.ensure_tab(&owner);
-            let body = match kind {
-                0 => self.new_changes(&owner),
-                1 => Body::Details,
-                _ => self.new_timeline(&owner),
+            let body = if timeline {
+                self.new_timeline(&owner)
+            } else {
+                Body::Details
             };
             self.push_view(&owner, body);
         }
