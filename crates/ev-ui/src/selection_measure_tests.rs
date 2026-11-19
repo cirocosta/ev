@@ -330,8 +330,39 @@ fn clipped_selection_only_matches_the_revealed_serial() {
     let first = report.first_presentations();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].serial, Some(reveal));
-    assert_eq!(first[0].highlight.unwrap().input, Time::from_nanos(4));
+    assert_eq!(
+        first[0].highlight.unwrap().source,
+        Source::Pointer(Time::from_nanos(4))
+    );
     assert_eq!(first[0].presented, Some(Time::from_nanos(30)));
+}
+
+#[test]
+fn a_stationary_edge_drag_attributes_new_extents_without_pointer_packets() {
+    let window = WindowId(1);
+    let pointer = Pointer::new(PointerKind::Moved, (0.0, 0.0));
+    let extended = [RANGE[0], (2, 0, 5)];
+    let contracted = [RANGE[0], (2, 0, 2)];
+    start(window, SURFACE);
+    applied(window, pointer, None, Some(RANGE));
+    // The outside move is coalesced with the first scroll update.
+    edge(window, Some(RANGE), Some(extended));
+    painted(window, extended);
+    let first = ACTIVE.with(|active| active.borrow().as_ref().unwrap().frame.unwrap());
+    edge(window, Some(extended), Some(extended));
+    painted(window, extended);
+    let still = ACTIVE.with(|active| active.borrow().as_ref().unwrap().frame.unwrap());
+    edge(window, Some(extended), Some(contracted));
+    painted(window, contracted);
+    let last = ACTIVE.with(|active| active.borrow().as_ref().unwrap().frame.unwrap());
+    let report = stop().unwrap();
+
+    assert_eq!(report.applied.len(), 1);
+    assert_eq!(report.edge_changes, 2);
+    assert_eq!(first.source, Source::Edge(1));
+    assert_eq!(first.generation, still.generation);
+    assert_eq!(last.source, Source::Edge(2));
+    assert_eq!(first.generation + 1, last.generation);
 }
 
 #[test]

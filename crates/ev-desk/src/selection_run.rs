@@ -17,7 +17,7 @@ use ev_host::mac::{DragEvent, PointerInjector, PointerReceipt};
 use ev_host::{Button, FrameTime, Modifiers, PointerKind, Time};
 use ev_live::row::model::{BlockKind, Role, RowBody};
 use ev_live::{Firehose, SessionKey, Status};
-use ev_ui::selection_measure::{self, DRAIN_TIMER};
+use ev_ui::selection_measure::{self, DRAIN_TIMER, Source};
 use ev_ui::surface::Anchor;
 use ev_ui::{EventCx, Id, Ui};
 
@@ -579,12 +579,16 @@ fn display_report(
     println!(
         "final painted generation={} attributed to final release={}",
         final_highlight.generation,
-        final_highlight.input == end
+        final_highlight.source == Source::Pointer(end)
     );
     let first = trace.first_presentations();
     for draw in &first {
         let h = draw.highlight.expect("first paint");
-        if !(Some(h.input) <= h.applied
+        let ordered = match h.source {
+            Source::Pointer(input) => Some(input) <= h.applied,
+            Source::Edge(_) => h.applied.is_some(),
+        };
+        if !(ordered
             && h.applied <= h.painted
             && h.painted <= Some(draw.begin)
             && Some(draw.begin) <= draw.presented)
@@ -622,6 +626,16 @@ fn display_report(
             .iter()
             .map(|draw| (draw.presented.expect("presentation timestamp") - draw.begin).as_nanos()),
     );
+    metrics(
+        "edge extent applied to display (ns)",
+        first.iter().filter_map(|draw| {
+            let highlight = draw.highlight?;
+            let Source::Edge(_) = highlight.source else {
+                return None;
+            };
+            Some((draw.presented? - highlight.applied?).as_nanos())
+        }),
+    );
     for after in [false, true] {
         let name = if after {
             "producer to display, after final input (ns)"
@@ -632,8 +646,10 @@ fn display_report(
             name,
             first.iter().filter_map(|draw| {
                 let presented = draw.presented?;
-                ((presented > end) == after)
-                    .then(|| (presented - draw.highlight.expect("first paint").input).as_nanos())
+                let Source::Pointer(input) = draw.highlight?.source else {
+                    return None;
+                };
+                ((presented > end) == after).then(|| (presented - input).as_nanos())
             }),
         );
     }
@@ -647,9 +663,14 @@ fn coverage(
     let painted: HashSet<_> = trace
         .draws
         .iter()
-        .filter_map(|draw| draw.highlight.map(|h| h.input))
+        .filter_map(|draw| draw.highlight.map(|h| h.source))
         .collect();
     let changed = trace.applied.iter().filter(|input| input.changed).count();
+    let painted_edges = painted
+        .iter()
+        .filter(|s| matches!(s, Source::Edge(_)))
+        .count();
+    let painted_inputs = painted.len() - painted_edges;
     let submitted = trace
         .draws
         .iter()
@@ -686,8 +707,12 @@ fn coverage(
         active_submitted.count()
     );
     println!(
-        "changed={changed} changed without a new highlighted paint={} painted={} first reported={} painted without a report={}",
-        changed - painted.len(),
+        "pointer changes={changed} without new paint={} edge changes={} painted edge updates={painted_edges}",
+        changed - painted_inputs,
+        trace.edge_changes
+    );
+    println!(
+        "painted updates={} first reported={} painted without a report={}",
         painted.len(),
         displayed,
         painted.len() - displayed

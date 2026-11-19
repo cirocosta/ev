@@ -25,11 +25,18 @@ pub struct Input {
     pub changed: bool,
 }
 
-/// The effective pointer input shown by a painted selection.
+/// The update responsible for a painted selection.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Source {
+    Pointer(Time),
+    Edge(usize),
+}
+
+/// The effective update shown by a painted selection.
 #[derive(Clone, Copy, Debug)]
 pub struct Highlight {
     pub generation: usize,
-    pub input: Time,
+    pub source: Source,
     pub applied: Option<Time>,
     pub painted: Option<Time>,
 }
@@ -52,6 +59,7 @@ pub struct Draw {
 pub struct Report {
     pub received: Vec<Input>,
     pub applied: Vec<Input>,
+    pub edge_changes: usize,
     pub draws: Vec<Draw>,
     pub evicted: usize,
     pub overflow: usize,
@@ -77,7 +85,7 @@ struct Probe {
     surface: Id,
     report: Report,
     pending: [Option<usize>; PENDING],
-    effective: Option<(Extent, Input)>,
+    effective: Option<(Extent, Source, Option<Time>)>,
     last_painted: Option<(Extent, Highlight)>,
     generation: usize,
     frame: Option<Highlight>,
@@ -98,6 +106,7 @@ pub fn start(window: WindowId, surface: Id) {
             report: Report {
                 received: Vec::with_capacity(RECORDS),
                 applied: Vec::with_capacity(RECORDS),
+                edge_changes: 0,
                 draws: Vec::with_capacity(RECORDS),
                 evicted: 0,
                 overflow: 0,
@@ -176,7 +185,8 @@ pub(crate) fn applied(
             changed: before != after,
         };
         if record.changed {
-            probe.effective = after.map(|extent| (extent, record));
+            probe.effective =
+                after.map(|extent| (extent, Source::Pointer(pointer.time), record.at));
         }
         push(
             &mut probe.report.applied,
@@ -184,6 +194,16 @@ pub(crate) fn applied(
             &mut probe.report.overflow,
         );
     });
+}
+
+pub(crate) fn edge(window: WindowId, before: Option<Extent>, after: Option<Extent>) {
+    if before != after {
+        with_probe(window, |probe| {
+            probe.report.edge_changes += 1;
+            let source = Source::Edge(probe.report.edge_changes);
+            probe.effective = after.map(|extent| (extent, source, clock()));
+        });
+    }
 }
 
 pub(crate) fn frame_start(window: WindowId) {
@@ -202,14 +222,14 @@ pub(crate) fn painted(window: WindowId, extent: Extent) {
         let highlight = if let Some((_, highlight)) = probe.last_painted.filter(|p| p.0 == extent) {
             highlight
         } else {
-            let Some((_, input)) = probe.effective.filter(|p| p.0 == extent) else {
+            let Some((_, source, applied)) = probe.effective.filter(|p| p.0 == extent) else {
                 return;
             };
             probe.generation += 1;
             Highlight {
                 generation: probe.generation,
-                input: input.pointer.time,
-                applied: input.at,
+                source,
+                applied,
                 painted: clock(),
             }
         };
