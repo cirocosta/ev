@@ -1434,6 +1434,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "http",
+ "httpdate",
  "nix 0.31.3",
  "reqwest",
  "serde",

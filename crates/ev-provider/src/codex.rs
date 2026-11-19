@@ -5,7 +5,10 @@ use crate::{
     images::{self, Budget},
     sse,
 };
-use reqwest::{StatusCode, header::HeaderValue};
+use reqwest::{
+    StatusCode,
+    header::{HeaderValue, RETRY_AFTER},
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -14,7 +17,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone)]
@@ -60,6 +63,7 @@ pub struct Codex {
     runtime: &'static tokio::runtime::Runtime,
     client: reqwest::Client,
     endpoint: String,
+    wall_time: fn() -> SystemTime,
     owner: Mutex<Option<Owner>>,
     route: OnceLock<HeaderValue>,
     budget: Option<(usize, usize)>,
@@ -77,11 +81,17 @@ impl Codex {
             runtime: &shared.runtime,
             client: shared.codex.clone(),
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
+            wall_time: SystemTime::now,
             owner: Mutex::default(),
             route: OnceLock::new(),
             budget: None,
             sent: std::sync::Mutex::default(),
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn with_wall_time(mut self, wall_time: fn() -> SystemTime) -> Self {
+        self.wall_time = wall_time;
+        self
     }
     #[must_use]
     pub fn with_context_budget(mut self, budget: (usize, usize)) -> Self {
@@ -186,7 +196,8 @@ impl Codex {
         };
         let mut confirm_encoding_refusal = false;
         loop {
-            let mut state = Stream::new(&self.config.model, progress, start, compact);
+            let mut state =
+                Stream::new(&self.config.model, progress, start, compact, self.wall_time);
             let request = |zstd: bool, credentials: &Credentials| {
                 let send = client
                     .post(&self.endpoint)
@@ -268,7 +279,9 @@ impl Codex {
                         credentials = self.credentials(&auth, cancel)?;
                         continue;
                     }
-                    let delay = crate::retry_after(response.headers());
+                    let delay = response.headers().get(RETRY_AFTER).and_then(|hint| {
+                        parse_retry_after(hint.to_str().ok()?, (self.wall_time)())
+                    });
                     let body = crate::refusal_bytes(response, cancel).await?;
                     let value = serde_json::from_slice(&body).unwrap_or_default();
                     if zstd && status == StatusCode::BAD_REQUEST && encoding_refused(&value, &body)
@@ -455,27 +468,59 @@ fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             "policy_capacity_unavailable" | "server_is_overloaded"
         ) =>
         {
-            *retry_after
+            retry_after.filter(|hint| *hint <= crate::RATE_LIMIT_MAX_DELAY)
         }
-        _ => crate::retry_delay(attempt, error),
+        _ => {
+            let delay = crate::retry_delay(attempt, error)?;
+            // the shared policy caps delays. do not dispatch before valid
+            // advice just because this call cannot wait that long.
+            if let Error::Provider {
+                retry_after: Some(hint),
+                ..
+            } = error
+                && *hint > delay
+            {
+                return None;
+            }
+            Some(delay)
+        }
     }
 }
 
-fn stream_retry_after(value: &Value) -> Option<Duration> {
+fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        // an unrepresentably large bound is still above any retry budget.
+        return Some(value.parse().map_or(Duration::MAX, Duration::from_secs));
+    }
+    Some(
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(now)
+            .unwrap_or_default(),
+    )
+}
+
+fn stream_retry_after(value: &Value, now: SystemTime) -> Option<Duration> {
     let error = value.get("error").unwrap_or(value);
-    let seconds = error
+    error
         .get("headers")?
         .as_object()?
         .iter()
         .find_map(|(name, value)| {
-            if !name.eq_ignore_ascii_case("retry-after") {
+            if !name.eq_ignore_ascii_case(RETRY_AFTER.as_str()) {
                 return None;
             }
-            value
-                .as_u64()
-                .or_else(|| value.as_str()?.trim().parse().ok())
-        })?;
-    Some(Duration::from_secs(seconds).min(crate::RATE_LIMIT_MAX_DELAY))
+            if let Some(hint) = value.as_str() {
+                return parse_retry_after(hint, now);
+            }
+            value.as_u64().map(Duration::from_secs).or_else(|| {
+                // serde represents JSON numbers above u64 as floats.
+                let seconds = value.as_f64()?;
+                (seconds.is_sign_positive() && Duration::try_from_secs_f64(seconds).is_err())
+                    .then_some(Duration::MAX)
+            })
+        })
 }
 
 fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
@@ -726,6 +771,7 @@ struct Stream<'a> {
     complete: bool,
     thinking: bool,
     start: Instant,
+    wall_time: fn() -> SystemTime,
     first: Option<Duration>,
     compact: bool,
     /// The stream's total bytes and events, bounded as Chat bounds them.
@@ -738,6 +784,7 @@ impl<'a> Stream<'a> {
         progress: &'a mut dyn FnMut(Progress),
         start: Instant,
         compact: bool,
+        wall_time: fn() -> SystemTime,
     ) -> Self {
         Self {
             model,
@@ -750,6 +797,7 @@ impl<'a> Stream<'a> {
             complete: false,
             thinking: false,
             start,
+            wall_time,
             first: None,
             compact,
             bytes: 0,
@@ -911,7 +959,8 @@ impl<'a> Stream<'a> {
                         value["response"]["incomplete_details"]["reason"]
                     )));
                 }
-                let mut error = crate::fault(0, fault, stream_retry_after(fault));
+                let mut error =
+                    crate::fault(0, fault, stream_retry_after(fault, (self.wall_time)()));
                 error = crate::with_request_id(error, value["request_id"].as_str());
                 return Err(error);
             }
@@ -1114,6 +1163,44 @@ fn usage(value: &Value) -> (Usage, CacheReported) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_distinguishes_nonnegative_delays_from_malformed_values() {
+        let before_date = SystemTime::UNIX_EPOCH + Duration::from_secs(784_111_776);
+        for date in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(
+                parse_retry_after(date, before_date),
+                Some(Duration::from_secs(1))
+            );
+            assert_eq!(
+                parse_retry_after(date, before_date + Duration::from_secs(2)),
+                Some(Duration::ZERO)
+            );
+        }
+        assert_eq!(parse_retry_after(" 0 ", before_date), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after("120", before_date),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            parse_retry_after("18446744073709551616", before_date),
+            Some(Duration::MAX)
+        );
+        for invalid in [
+            "",
+            "-1",
+            "+1",
+            "1.5",
+            "soon",
+            "Sun, 32 Nov 1994 08:49:37 GMT",
+        ] {
+            assert_eq!(parse_retry_after(invalid, before_date), None, "{invalid}");
+        }
+    }
     use crate::{Attachment, Replay};
 
     /// What a fresh build sends: the encoding of `body`.
@@ -1226,7 +1313,13 @@ mod tests {
 
     fn run(events: Vec<Value>, compact: bool) -> Result<Response, Error> {
         let mut progress = |_| {};
-        let mut stream = Stream::new("test-model", &mut progress, Instant::now(), compact);
+        let mut stream = Stream::new(
+            "test-model",
+            &mut progress,
+            Instant::now(),
+            compact,
+            SystemTime::now,
+        );
         for event in events {
             stream.consume(&serde_json::to_vec(&event)?)?;
         }
@@ -1297,7 +1390,13 @@ mod tests {
     #[test]
     fn a_stream_past_its_total_budget_is_refused() {
         let mut progress = |_| {};
-        let mut stream = Stream::new("test-model", &mut progress, Instant::now(), false);
+        let mut stream = Stream::new(
+            "test-model",
+            &mut progress,
+            Instant::now(),
+            false,
+            SystemTime::now,
+        );
         let delta = serde_json::to_vec(
             &json!({"type":"response.output_text.delta","delta":"x".repeat(1 << 20)}),
         )
@@ -1311,7 +1410,13 @@ mod tests {
     #[test]
     fn metadata_does_not_count_toward_first_output() {
         let mut progress = |_| {};
-        let mut stream = Stream::new("test-model", &mut progress, Instant::now(), false);
+        let mut stream = Stream::new(
+            "test-model",
+            &mut progress,
+            Instant::now(),
+            false,
+            SystemTime::now,
+        );
         stream
             .consume(br#"{"type":"response.metadata","metadata":{}}"#)
             .unwrap();
@@ -1329,7 +1434,13 @@ mod tests {
         let mut progress = Vec::new();
         {
             let mut callback = |p| progress.push(p);
-            let mut stream = Stream::new("test-model", &mut callback, Instant::now(), false);
+            let mut stream = Stream::new(
+                "test-model",
+                &mut callback,
+                Instant::now(),
+                false,
+                SystemTime::now,
+            );
             for event in [
                 json!({"type":"response.reasoning_summary_text.delta","delta":"summary "}),
                 json!({"type":"response.reasoning_text.delta","delta":"readable"}),
