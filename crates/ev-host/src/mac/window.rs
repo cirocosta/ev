@@ -118,7 +118,7 @@ impl WindowShared {
     /// Reports a visibility change, if there is one.
     fn set_visible(&self, visible: bool) {
         if self.visible.replace(visible) != visible {
-            self.invalidate_drawable();
+            self.drawable_visibility_changed(visible);
             if !visible {
                 self.drawable_needed.set(false);
             }
