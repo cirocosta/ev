@@ -1,0 +1,204 @@
+//! Git objects in a worktree the client explicitly opened on this host.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ev_protocol::git_review::{Reference, Repository, valid_commit};
+
+use crate::ServerError;
+use crate::routes::{Call, Reply, json_response};
+
+pub(crate) fn discover(call: &Call) -> Reply {
+    Ok(json_response(repository(call.query("root"))?))
+}
+
+fn repository(directory: &str) -> Result<Repository, ServerError> {
+    let request = Git::new(directory)?;
+    let location = request.read(&["rev-parse", "--is-inside-work-tree", "--show-toplevel"])?;
+    let root = location
+        .strip_prefix("true\n")
+        .and_then(|path| path.strip_suffix('\n'))
+        .ok_or_else(invalid_output)?;
+    let requested = Path::new(directory).canonicalize()?;
+    let canonical = Path::new(root).canonicalize()?;
+    if !requested.starts_with(&canonical) {
+        return Err(ServerError::invalid(
+            "directory is outside the Git worktree",
+        ));
+    }
+    let root = canonical.to_str().ok_or_else(invalid_output)?;
+    let git = Git {
+        root,
+        deadline: request.deadline,
+    };
+    if requested != canonical
+        && request.read(&["rev-parse", "--absolute-git-dir"])?
+            != git.read(&["rev-parse", "--absolute-git-dir"])?
+    {
+        return Err(ServerError::invalid(
+            "directory and worktree use different Git metadata",
+        ));
+    }
+
+    let refs = git.read(&[
+        "for-each-ref",
+        "--format=%(HEAD)%00%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)",
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+    ])?;
+    let mut branch = None;
+    let mut references = Vec::new();
+    for line in refs.lines() {
+        let [current, name, kind, id, peeled_kind, peeled_id] =
+            <[&str; 6]>::try_from(line.split('\0').collect::<Vec<_>>())
+                .map_err(|_| invalid_output())?;
+        let id = match (kind, peeled_kind) {
+            ("commit", _) => id,
+            ("tag", "commit") => peeled_id,
+            _ => continue,
+        };
+        if !valid_commit(id) {
+            return Err(invalid_output());
+        }
+        if current == "*" {
+            branch = Some(name.to_owned());
+        }
+        references.push(Reference {
+            name: name.to_owned(),
+            commit: id.to_owned(),
+        });
+    }
+    // An unborn branch has a symbolic HEAD, but no matching ref or tree.
+    let head = match git.read(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]) {
+        Ok(id) if valid_commit(id.trim_end()) => Some(id.trim_end().to_owned()),
+        Ok(_) => return Err(invalid_output()),
+        Err(error) if error.status == axum::http::StatusCode::BAD_REQUEST => {
+            let symbolic = git.read(&["symbolic-ref", "-q", "HEAD"])?;
+            let symbolic = symbolic.trim_end();
+            if !symbolic.starts_with("refs/heads/") || references.iter().any(|r| r.name == symbolic)
+            {
+                return Err(error);
+            }
+            branch = Some(symbolic.to_owned());
+            None
+        }
+        Err(error) => return Err(error),
+    };
+
+    if head.is_some()
+        && branch.as_ref().is_some_and(|name| {
+            references
+                .iter()
+                .all(|r| r.name != *name || Some(&r.commit) != head.as_ref())
+        })
+    {
+        branch = None;
+    }
+    Ok(Repository {
+        root: root.to_owned(),
+        head,
+        branch,
+        refs: references,
+    })
+}
+
+struct Git<'a> {
+    root: &'a str,
+    deadline: Instant,
+}
+
+impl<'a> Git<'a> {
+    fn new(root: &'a str) -> Result<Self, ServerError> {
+        if !Path::new(root).is_absolute() || root.as_bytes().contains(&0) {
+            return Err(ServerError::invalid(
+                "choose an absolute repository directory on this machine",
+            ));
+        }
+        Ok(Self {
+            root,
+            deadline: Instant::now() + Duration::from_secs(5),
+        })
+    }
+
+    fn read(&self, args: &[&str]) -> Result<String, ServerError> {
+        let mut read_only = vec!["--no-replace-objects"];
+        read_only.extend_from_slice(args);
+        let bytes = crate::files::git_with_timeout(
+            self.root,
+            &read_only,
+            self.deadline.saturating_duration_since(Instant::now()),
+        )?;
+        String::from_utf8(bytes).map_err(|_| invalid_output())
+    }
+}
+
+fn invalid_output() -> ServerError {
+    ServerError::invalid("Git returned repository metadata that could not be read")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn discovery_resolves_nested_directories_and_keeps_ref_identities() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        run(root, &["init", "-q", "-b", "main"]);
+        assert_eq!(repository(root.to_str().unwrap()).unwrap().head, None);
+        run(root, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        run(root, &["branch", "topic"]);
+        run(root, &["tag", "-a", "topic", "-m", "same name as branch"]);
+        let nested = root.join("src");
+        std::fs::create_dir(&nested).unwrap();
+
+        let result = repository(nested.to_str().unwrap()).unwrap();
+        assert_eq!(Path::new(&result.root), root.canonicalize().unwrap());
+        assert_eq!(result.branch.as_deref(), Some("refs/heads/main"));
+        assert!(result.head.as_deref().is_some_and(valid_commit));
+        assert_eq!(
+            result
+                .refs
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["refs/heads/main", "refs/heads/topic", "refs/tags/topic"]
+        );
+        assert!(
+            result
+                .refs
+                .iter()
+                .all(|r| Some(r.commit.as_str()) == result.head.as_deref())
+        );
+    }
+
+    fn run(root: &Path, args: &[&str]) {
+        let result = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Review",
+                "-c",
+                "user.email=review@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
