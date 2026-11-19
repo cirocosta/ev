@@ -35,7 +35,7 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Toggle Sidebar | Cmd-B | `app.sidebar` |
 | Toggle Details | Cmd-R | `app.inspector` |
 | Toggle Files | Cmd-E | `app.explorer` |
-| Toggle Changes | Cmd-Shift-C | `app.changes` |
+| Open Changes | Cmd-Shift-C | `app.changes` |
 | Toggle File Preview | Cmd-Shift-V | `app.file_preview` |
 | Open Terminal | Ctrl-` | `app.terminal` |
 | New Terminal | Cmd-T | `app.new_terminal` |
@@ -61,10 +61,9 @@ These toggles act on the session in focus:
   conversation. **Toggle Details** opens the session's Details there.
   Each shortcut returns focus to the conversation when its view already
   has focus.
-- **Toggle Changes** opens the session's Changes tab, which lists the
-  files that the session and its subagents changed, or focuses it when it
-  is open; `/changes` does the same. It does not close the tab. It does
-  not apply while a terminal has focus: there Cmd-Shift-C copies.
+- **Open Changes** opens or focuses Git review for the session's
+  workspace. `/changes` does the same. While a terminal has focus,
+  Cmd-Shift-C copies.
 - **Toggle File Preview** applies to an open Markdown file: it switches
   between the editor and the rendered preview. For any other file it does
   nothing.

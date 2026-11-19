@@ -3,7 +3,7 @@
 Most of your time in the ev viewer goes to a session's feed and its
 message box. This page describes the other surfaces: pages that replace
 the session area (a machine, projects, archives, memory), the Settings
-window content, the session's Changes tab, and panes that open beside a
+window content, Git Changes, and panes that open beside a
 session (the inspector, the timeline).
 
 Several pages open from the sidebar's **More** menu. Its entries include
@@ -27,7 +27,7 @@ Deleting an archived session removes its history for good. Read
 | Notifications | The bell |
 | Archives | **More** > **Archives…**, or the sidebar's **Archive** row |
 | Archive review | Opens when an archive needs a decision, or **Review this archive** in Archives |
-| Changes | The bar's `+N,-N` button, `cmd-shift-c`, or `/changes` |
+| Changes | **+** → **Changes**, Cmd-Shift-C, or `/changes` |
 | Inspector | `cmd-r` |
 | Timeline | `/timeline` |
 
@@ -315,35 +315,13 @@ was removed stays removed.
 
 ## Changes
 
-Changes lists every file that the session and its subagents changed,
-grouped by machine and directory, with how much each changed and who
-changed it. It opens as a tab of its own in the focused column, so the
-conversation stays where it was; drag the tab to the side of a column to
-see both at once ([Workspace](workspace.md#columns)). The bar's
-`+N,-N` button, `cmd-shift-c`, and `/changes` open the tab, or focus it
-when it is open. Select a file and choose a view:
+Changes opens a Git review tab. Compare two committed trees, search the
+repository history, or step through the commits in a range. Click the
+repository name to switch between worktrees in the session's directory.
+Open individual commits in their own tabs.
 
-| View | Shows |
-| --- | --- |
-| **Net** | The file's net diff, computed by the server of the session that changed it |
-| **Steps** | Each edit in order; **Show in transcript** jumps to the tool call |
-
-**Edit** opens the file in the editor; see [Documents](documents.md). A
-diff preview shows its first 10 lines, then **Show N more lines**. With
-the tab focused, `j` and `k` or the arrow keys pick a file, Enter
-switches between **Net** and **Steps**, and Esc goes back to the
-conversation's tab; the Changes tab stays open. **Show in transcript**
-also leaves the Changes tab open. Close it as any tab, with Cmd-W or its
-close button. It keeps the file you picked while it is open; the file
-list's width lasts while the session is open.
-
-You can review from here. **Add comment** or **Suggest edit** on a diff
-line or range writes the comment in that session's message box, and the
-line shows `Commenting in composer`. The conversation comes into view and
-takes the keys; when it shared a column with the Changes tab, it moves to
-a column of its own on the left, so the diff and the box both show. Comments also attach to parts of an
-answer, prompts, tool calls, and plan steps. Drafts stay local until you
-send them, and they go to the session together as one message.
+See [Repository Changes](../ev-desk/repository-changes.md) for the
+checkout picker, comparison options and commit navigation.
 
 ## Inspector
 

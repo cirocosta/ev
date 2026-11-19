@@ -158,7 +158,6 @@ marked beside the line numbers.
 | The file picker | `cmd-p` (**Open File**) |
 | The workspace file list | `cmd-e` (**Toggle Files**) or `/files` |
 | An answer | Click a file link |
-| The Changes tab | **Edit** on a changed file |
 
 One file is open per session. With unsaved edits, opening another file is
 refused: `Save or explicitly discard the open draft before opening another

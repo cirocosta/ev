@@ -1,16 +1,16 @@
 # Repository Changes
 
-Run `ev view review [DIRECTORY]` from a local checkout. In a host
-session, open the pane's **+** menu and choose **Repository Changes**
-to review its checkout on the same machine. A subdirectory opens the
-whole Git worktree. The session's **Changes** tab still shows that
-session's Net and Steps.
+From a host session, open **+** → **Changes**, press Cmd-Shift-C, or
+type `/changes`. Changes reviews Git on the session's machine. You can
+also run `ev view review [DIRECTORY]` to open a local directory.
 
 Click the repository name to switch checkouts on the same machine.
 The picker suggests repositories in the starting directory and directly
 inside it, including named Git inputs. Enter a path relative to the
-starting directory or an absolute path for a deeper checkout. Commit
-tabs keep their original repository when you switch.
+starting directory or an absolute path for a deeper checkout. If the
+starting directory has no Git worktree, Changes opens the picker. The
+workspace tab keeps the selected checkout when it restores, and commit
+tabs stay pinned to their original repository.
 
 **Compare** defaults to `main` and `HEAD` when available. Choose Base and
 Head to compare their committed trees. The copy icon copies a command
