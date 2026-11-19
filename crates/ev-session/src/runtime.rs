@@ -1148,12 +1148,16 @@ impl Session {
                 let quoted: Vec<&Message> = prefix.messages.iter().map(|m| &**m).collect();
                 let transcript = serde_json::to_string(&quoted)?;
                 let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],..Request::default()};
-                provider
-                    .complete(&summary, cancel, &mut shown)
-                    .map_err(|e| {
-                        usage.add(e.usage());
-                        SessionError::unavailable(e.to_string())
-                    })?
+                let mut response =
+                    provider
+                        .complete(&summary, cancel, &mut shown)
+                        .map_err(|e| {
+                            usage.add(e.usage());
+                            SessionError::unavailable(e.to_string())
+                        })?;
+                // fallback compaction persists only the textual summary.
+                response.message.replay = None;
+                response
             }
             Err(error) => {
                 usage.add(error.usage());

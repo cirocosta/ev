@@ -48,6 +48,29 @@ fn last_turn_end(session: &Session) -> Value {
         .clone()
 }
 
+fn reasoning_reply(text: &str, reasoning: &str) -> Message {
+    Message {
+        role: "assistant".into(),
+        text: text.into(),
+        replay: Some(ev_protocol::model::Replay {
+            provider: "router".into(),
+            model: "test-model".into(),
+            items: vec![json!({"reasoning_content":reasoning})],
+        }),
+        ..Message::default()
+    }
+}
+
+fn chat_fixture(script: &Script) -> (PathBuf, Manager, Arc<Session>) {
+    fixture_as(
+        Arc::new(script.clone()),
+        Settings {
+            provider: "router".into(),
+            ..settings_for_test()
+        },
+    )
+}
+
 struct CheckpointFactory {
     factory: Arc<ev_provider::Factory>,
     requests: Arc<Mutex<Vec<Value>>>,
@@ -426,11 +449,7 @@ fn a_turn_only_compacts_on_a_genuine_context_refusal() {
         converse(&session, 2);
         *lock(&script.failure) = Some(failure);
         if should_compact {
-            script.reply(Message {
-                role: "assistant".into(),
-                text: "checkpoint".into(),
-                ..Default::default()
-            });
+            script.reply(reasoning_reply("checkpoint", "context recovery reasoning"));
         }
 
         converse_from(&session, 3, 3);
@@ -514,23 +533,108 @@ fn a_compaction_request_compacts_once_and_sends_no_message() {
 }
 
 #[test]
+fn fallback_compaction_keeps_only_its_summary_across_reopen() {
+    let summary = "the work so far";
+    let retained = "retained reply reasoning";
+    let discarded = "discarded summary reasoning";
+    let script = Script::new(vec![
+        Message {
+            role: "assistant".into(),
+            text: "earlier reply".into(),
+            ..Message::default()
+        },
+        reasoning_reply("retained reply", retained),
+        reasoning_reply(summary, discarded),
+    ]);
+    let (root, manager, session) = chat_fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    converse(&session, 2);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 3);
+    let end = last_turn_end(&session);
+    assert_eq!(end["status"], "done", "{end}");
+    let compact = session
+        .events()
+        .into_iter()
+        .find(|event| text(event, "type") == "compact")
+        .unwrap();
+    assert_eq!(compact["compact"]["summary"], summary);
+    assert!(compact["compact"]["replay"].is_null(), "{compact}");
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    converse_from(&session, 4, 4);
+    let request = script.requests().pop().unwrap();
+    let chat = ev_provider::chat::Chat::new(ev_provider::chat::Config::new(
+        "router".into(),
+        "test-model".into(),
+        "http://127.0.0.1:1".into(),
+        Arc::new(|| panic!("encoding a body does not need credentials")),
+    ))
+    .unwrap();
+    let body = chat.body(&request).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(
+        &messages[1..],
+        &[
+            json!({"role":"assistant","content":format!("Summary of the earlier conversation:\n{summary}")}),
+            json!({"role":"user","content":"question 2"}),
+            json!({"role":"assistant","content":"retained reply","reasoning_content":retained}),
+            json!({"role":"user","content":"question 4"}),
+        ]
+    );
+    assert!(!body.to_string().contains(discarded));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_compaction_keeps_the_fallback_summary() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = chat_fixture(&script);
+    converse(&session, 2);
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("models-router.json"),
+        br#"[{"id":"test-model","auto_compact_tokens":40}]"#,
+    )
+    .unwrap();
+    script.reply(reasoning_reply(
+        "checkpoint",
+        "automatic compaction reasoning",
+    ));
+
+    converse_from(&session, 3, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    assert_eq!(count(&session, "compact"), 1);
+    let requests = script.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[2].instructions.starts_with("Summarize"));
+    assert!(requests[3].messages[0].text.ends_with("\ncheckpoint"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_failed_compaction_request_is_the_turns_error_and_does_not_pause() {
     let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
+    let (root, manager, session) = chat_fixture(&script);
     converse(&session, 2);
-    // an empty summary is an empty checkpoint.
-    script.reply(Message {
-        role: "assistant".into(),
-        ..Message::default()
-    });
+    script.reply(reasoning_reply("", "only summary reasoning"));
     session.submit("client", compact_request()).unwrap();
     ended(&session, 3);
     let end = last_turn_end(&session);
     assert_eq!(end["status"], "error");
     assert_eq!(end["reason"], "");
-    assert!(
-        text(&end, "error").starts_with("compaction failed:"),
-        "{end}"
+    assert_eq!(
+        end["error"],
+        "compaction failed: compaction returned an empty checkpoint"
     );
     assert!(lock(&session.inner).state.view.compaction_paused.is_none());
     assert_eq!(count(&session, "compact"), 0);
