@@ -1,12 +1,15 @@
 //! Home images stay local until creation, then use composer acceptance.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::common::{Rig, calm, png};
 use ev_desk::app::Setup;
 use ev_desk::chrome::attach::State;
 use ev_desk::wiring::{Asked, Mail};
-use ev_host::{Event, Host, code};
+use ev_host::{
+    Button, Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code,
+};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Image, Params, RequestError, SessionKey, Source,
     UploadError,
@@ -152,6 +155,40 @@ fn submissions(ledger: &Ledger) -> Vec<(SessionKey, String, String, Vec<ev_proto
         })
         .collect()
 }
+
+fn take_answer(rig: &mut Rig, wanted: impl Fn(&Mail) -> bool) -> Mail {
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    let mut rest = Vec::new();
+    let started = Instant::now();
+    loop {
+        match inbox.pop() {
+            Some(answer) if wanted(&answer) => {
+                for other in rest {
+                    inbox.push(other, &waker);
+                }
+                return answer;
+            }
+            Some(other) => rest.push(other),
+            None => {
+                assert!(started.elapsed() < Duration::from_secs(20), "worker answer");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+fn draw_on_home_image(rig: &mut Rig) {
+    rig.click_label("Annotate");
+    let started = Instant::now();
+    while rig.center_of("Loading image…").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(20), "image loaded");
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    super::canvas::draw_arrow(rig);
+}
+
 #[test]
 fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     let (mut rig, ledger) = rig();
@@ -160,17 +197,9 @@ fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     let id = rig.desk().home_chips()[0].id;
     let ticket = rig.desk().home_chips()[0].ticket();
     rig.click_label("Annotate");
-    rig.settle("local canvas loaded", |_| true);
     rig.click_label("Cancel");
     assert_eq!(rig.desk().home_chips()[0].ticket(), ticket);
-    rig.click_label("Annotate");
-    let start = std::time::Instant::now();
-    while rig.center_of("Loading image…").is_some() {
-        assert!(start.elapsed() < std::time::Duration::from_secs(20));
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    super::canvas::draw_arrow(&mut rig);
+    draw_on_home_image(&mut rig);
     rig.click_label("Replace attachment");
     rig.settle("annotation replaced locally", |d| {
         d.home_chips()[0].ticket() != ticket
@@ -192,6 +221,66 @@ fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     let annotated = pixels(&uploads[0].1.bytes);
     assert_eq!((annotated.width, annotated.height), (320, 160));
     assert_ne!(annotated.rgba, original.rgba);
+}
+
+#[test]
+fn cancel_wins_over_a_queued_home_annotation_export() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    let ticket = rig.desk().home_chips()[0].ticket();
+    draw_on_home_image(&mut rig);
+    let at = rig.center_of("Replace attachment").expect("Apply");
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+        ));
+    }
+    // keep the real export queued until Escape reaches the modal
+    let answer = take_answer(&mut rig, |mail| matches!(mail, Mail::Canvas(..)));
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(answer, &waker);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("Drawing surface").is_none());
+    assert_eq!(rig.desk().home_chips()[0].ticket(), ticket);
+    local_only(&ledger);
+}
+
+#[test]
+fn a_home_prepare_reply_after_creation_reaches_the_created_session() {
+    let (mut rig, ledger) = rig();
+    rig.script.host_mut().clipboard_image = Some(png(320, 160));
+    let key = KeyEvent::new(KeyState::Down, Key::char('v'))
+        .with_modifiers(Modifiers::META)
+        .with_code(code::V);
+    rig.send(Event::Key(key));
+    // paste starts preparation after this frame's inbox drain
+    assert!(rig.script.frame(rig.window));
+    let answer = take_answer(&mut rig, |mail| {
+        matches!(mail, Mail::HomeAttach(.., ev_desk::Step::Prepared(_)))
+    });
+    let chip = &rig.desk().home_chips()[0];
+    assert_eq!(chip.state, State::Preparing);
+    let id = chip.id;
+    rig.enter(false);
+    rig.settle("session opened while image prepares", |d| {
+        d.feed().is_some()
+    });
+    let chip = &rig.desk().feed().unwrap().composer.attach.chips()[0];
+    assert_eq!(chip.id, id);
+    assert_eq!(chip.state, State::Preparing);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(submissions(&ledger).is_empty());
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(answer, &waker);
+    rig.settle("late prepare uploaded and submitted", |_| {
+        submissions(&ledger).len() == 1
+    });
+    let sent = submissions(&ledger);
+    let uploads = ledger.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(sent[0].0, uploads[0].0);
+    assert_eq!(sent[0].0.id.as_ref(), "created");
+    assert_eq!(sent[0].3[0].reference, "owned-reference");
 }
 #[test]
 fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
