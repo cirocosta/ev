@@ -436,11 +436,20 @@ impl WindowShared {
         self.post_frame(FrameKind::Resize);
     }
 
-    pub(super) fn resume_drawable_frame(&self) {
+    pub(super) fn resume_drawable_frame(&self, pace_retry: bool) {
         if self.clock.live_resize.get() {
             // This is a new resize callback for the latest geometry, never a
             // continuation of the frame whose transaction has ended.
             self.post_resize_frame();
+        } else if pace_retry {
+            // A visible bit can outlive its surface. A fast nil reply must
+            // not turn an unanswered request into an immediate retry loop.
+            let clock = &self.clock;
+            clock.requested.set(true);
+            clock.fresh_request.set(true);
+            if !clock.running.get() {
+                self.resume();
+            }
         } else {
             self.request_frame(|| false);
         }

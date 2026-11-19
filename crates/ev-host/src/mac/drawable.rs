@@ -1,7 +1,6 @@
 //! A single outstanding ordinary Metal drawable request per window.
 
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
@@ -92,21 +91,12 @@ impl Acquisition {
             .name("ev drawable".into())
             .spawn(move || {
                 while let Ok(layer) = requests.recv() {
-                    let started = Instant::now();
                     let drawable = autoreleasepool(|_| {
                         try_appkit("acquire Metal drawable", || layer.0.nextDrawable())
                             .flatten()
                             .map(Acquired)
                     });
                     drop(layer);
-                    if drawable.is_none() {
-                        // a visible bit can outlive the surface, e.g. during a
-                        // screen change. Pace a fast nil reply before retrying.
-                        let wait = Duration::from_millis(16).saturating_sub(started.elapsed());
-                        if !wait.is_zero() {
-                            std::thread::sleep(wait);
-                        }
-                    }
                     if replies.send(drawable).is_err() {
                         break;
                     }
@@ -150,13 +140,13 @@ impl Acquisition {
         };
     }
 
-    pub(super) fn receive(&mut self, geometry: Option<Geometry>) -> bool {
+    /// Retires the acquisition and reports whether a nil reply needs pacing.
+    fn receive(&mut self, geometry: Option<Geometry>) -> Option<bool> {
         let Slot::Acquiring { current } = self.slot else {
-            return false;
+            return None;
         };
-        let Ok(reply) = self.receive.try_recv() else {
-            return false;
-        };
+        let reply = self.receive.try_recv().ok()?;
+        let pace_retry = reply.is_none();
         self.slot = match (current, reply) {
             (true, Some(Acquired(drawable)))
                 if geometry.is_some_and(|target| target.matches(&drawable)) =>
@@ -165,7 +155,7 @@ impl Acquisition {
             }
             _ => Slot::Idle,
         };
-        true
+        Some(pace_retry)
     }
 }
 
@@ -251,9 +241,11 @@ impl WindowShared {
             if self.transaction.get() && !acquisition.busy() {
                 self.drawable_needed.set(false);
                 drop(acquisition_borrow);
-                return try_appkit("acquire resize drawable", || self.layer.nextDrawable())
-                    .flatten()
-                    .map_or(MetalTarget::Pending, MetalTarget::acquired);
+                return autoreleasepool(|_| {
+                    try_appkit("acquire resize drawable", || self.layer.nextDrawable())
+                        .flatten()
+                        .map_or(MetalTarget::Pending, MetalTarget::acquired)
+                });
             }
         } else if !self.transaction.get() {
             if let Some(drawable) = acquisition.take() {
@@ -269,17 +261,15 @@ impl WindowShared {
     }
 
     pub(super) fn drawable_ready(&self) {
-        let received = self
+        let paced = self
             .acquisition
             .borrow_mut()
             .as_mut()
-            .is_some_and(|acquisition| acquisition.receive(self.geometry.get()));
-        if !received {
-            return;
-        }
+            .and_then(|acquisition| acquisition.receive(self.geometry.get()));
+        let Some(paced) = paced else { return };
         self.apply_layer_changes();
         if self.drawable_needed.replace(false) && self.is_visible() {
-            self.resume_drawable_frame();
+            self.resume_drawable_frame(paced);
         }
     }
 }
