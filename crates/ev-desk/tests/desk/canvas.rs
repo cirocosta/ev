@@ -6,7 +6,8 @@ use ev_desk::chrome::composer::Outcome;
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::instance::SEGMENT;
 use ev_host::{
-    Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, TextEvent, Time, code,
+    Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit,
+    TextEvent, Time, code,
 };
 use ev_live::Command;
 
@@ -252,11 +253,20 @@ fn a_ready_chip_name_opens_the_editor_and_remove_only_removes() {
 #[test]
 fn annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
-    let chip = annotate_ready_chip(&mut rig, &bus);
+    rig.resize(640.0, 420.0);
+    rig.cmd('l', code::L);
+    rig.type_text("Keep this draft");
+    let chip = stage_chip(&mut rig, &bus, png(800, 1200), (800, 1200));
+    rig.click_label("Edit image Screenshot 1");
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    draw_arrow(&mut rig);
+    assert_eq!(segments(&rig), 3);
     let attach = &rig.desk().feed().unwrap().composer.attach;
     let before = attach.saved_revision();
     let ticket = attach.chips()[0].ticket();
-    bus.refuse_upload("temporary refusal");
+    let reason = "The server declined the replacement.\nThe original image is still stored.\nWait for the session connection to recover.\nThen retry the annotation.";
+    bus.refuse_upload(reason);
     rig.click_label("Apply");
     let started = std::time::Instant::now();
     while rig.center_of("Retry").is_none() {
@@ -273,8 +283,37 @@ fn annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry() {
         attach.saved()[0].attachment.as_ref().unwrap().reference,
         ORIGINAL
     );
+    assert_eq!(segments(&rig), 3, "the annotation stays on screen");
 
-    rig.click_label("Retry");
+    let status = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        let label = (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .find(|node| node.label().ends_with(reason))
+            .expect("full upload error");
+        (label.rect(), label.clip())
+    };
+    let (text, clip) = status(&rig);
+    assert!(text.y + text.h > clip.y + clip.h, "the reason overflows");
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -500.0), ScrollUnit::Pixels)
+            .with_position((clip.x + clip.w / 2.0, clip.y + clip.h / 2.0)),
+    ));
+    rig.pump();
+    let (text, clip) = status(&rig);
+    assert!(
+        text.y + text.h <= clip.y + clip.h + 1.0,
+        "the last line is reachable"
+    );
+    for label in ["Cancel", "Retry"] {
+        let (x, y, width, height) = rig.rect_of(label).expect(label);
+        assert!(x >= 0.0 && x + width <= 640.0 && y >= 0.0 && y + height <= 420.0);
+    }
+    rig.click_label("Arrow");
+    for _ in 0..7 {
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    }
+    rig.enter(false);
     rig.settle("the chip was replaced", |desk| {
         let attach = &desk.feed().unwrap().composer.attach;
         attach.saved_revision() > before
@@ -293,6 +332,10 @@ fn annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry() {
     assert_eq!(saved.name, "Screenshot 1.png");
     assert_eq!(saved.mime, "image/png");
     assert_eq!(bus.uploads_entered(), 2);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "Keep this draft"
+    );
 }
 
 #[test]
