@@ -173,6 +173,10 @@ fn state(ui: &mut Ui, styles: &Styles, message: &str) {
 
 fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, width: f32) {
     ui.container(Id::new("heading"), &bar(), |ui| {
+        let picker = Id::new("repository");
+        if std::mem::take(&mut rv.picker.return_focus) {
+            ui.focus(picker);
+        }
         let title = rv
             .root
             .trim_end_matches('/')
@@ -185,12 +189,18 @@ fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review,
             ui,
             styles,
             Some(marks),
-            Id::new("repository"),
-            Button::new(Kind::Secondary, title)
-                .named("Choose repository")
-                .truncate()
-                .menu()
-                .on(rv.picker.open),
+            picker,
+            Button::new(
+                Kind::Secondary,
+                if rv.repo.is_none() && rv.error.is_some() {
+                    "Choose repository"
+                } else {
+                    title
+                },
+            )
+            .truncate()
+            .menu()
+            .on(rv.picker.open),
         ) {
             rv.toggle_repository_picker(ui);
         }

@@ -104,6 +104,29 @@ fn old_index_keyed_state_is_ignored_but_kept() {
 }
 
 #[test]
+fn switching_a_checkout_keeps_the_workspace_tab_identity() {
+    let review = |root: &str, workspace: Option<&str>, commit: Option<&str>| {
+        serde_json::from_value::<Tab>(json!({
+            "view": {"kind":"review", "machine":"mac", "root":root,
+                     "workspace":workspace, "commit":commit}
+        }))
+        .unwrap()
+    };
+    let original = review("/work", None, None);
+    let switched = review("/work/api", Some("/work"), None);
+    let standalone = review("/work/api", None, None);
+    assert!(original.same_resource(&switched));
+    assert!(!switched.same_resource(&standalone));
+    assert!(
+        review("/work/api", None, Some("commit")).same_resource(&review(
+            "/work/api",
+            Some("/work"),
+            Some("commit")
+        ))
+    );
+}
+
+#[test]
 fn a_rewrite_round_trips_the_old_file_exactly() {
     let mut expected = old_file();
     // the only addition is this viewer's own (empty) versioned part.

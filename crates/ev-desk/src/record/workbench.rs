@@ -91,7 +91,7 @@ pub enum Tab {
         /// The session whose workspace holds it.
         owner: SessionKey,
     },
-    /// What a session changed.
+    /// A retired session changes tab. Kept readable for older records.
     Changes {
         /// The session.
         changes: SessionKey,
@@ -159,16 +159,26 @@ impl Tab {
                         ViewReference::Review {
                             machine: a,
                             root: ar,
+                            workspace: aw,
                             commit: ac,
                             ..
                         },
                         ViewReference::Review {
                             machine: b,
                             root: br,
+                            workspace: bw,
                             commit: bc,
                             ..
                         },
-                    ) => a == b && ar == br && ac == bc,
+                    ) => {
+                        a == b
+                            && ac == bc
+                            && if ac.is_some() {
+                                ar == br
+                            } else {
+                                aw.as_ref().unwrap_or(ar) == bw.as_ref().unwrap_or(br)
+                            }
+                    }
                     _ => false,
                 }
             }

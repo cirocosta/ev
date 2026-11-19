@@ -92,13 +92,10 @@ impl Gallery {
                 view.sync_patch();
                 open = page::show(ui, styles, marks, view, width, &mut clipboard);
                 if matches!(self.state, 0 | 2)
-                    && let Some(query) = view.next(ui)
+                    && let Some((ticket, query)) = view.next(ui)
                 {
                     let reply = answer(query, self.state == 2);
-                    view.answer(
-                        view.ticket,
-                        Ok(super::Received::from_shared(Arc::new(reply))),
-                    );
+                    view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
                     ui.request_frame();
                 }
             },
@@ -180,7 +177,7 @@ fn answer(query: Query, empty: bool) -> Answer {
     match query.operation {
         Operation::Checkouts => Answer::Checkouts(Checkouts {
             directories: vec!["/work/docs".to_owned(), "/work/ev".to_owned()],
-            truncated: false,
+            ..Checkouts::default()
         }),
         Operation::Discover => {
             let head = if empty || docs { id(1) } else { id(3) };

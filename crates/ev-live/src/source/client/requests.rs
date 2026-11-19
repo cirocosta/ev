@@ -563,8 +563,11 @@ pub(super) async fn git_review(
     }
     answer
         .map(|mut answer| {
-            if let ev_protocol::git_review::Answer::Repository(repo) = &mut answer {
-                repo.machine = machine.to_string();
+            use ev_protocol::git_review::Answer;
+            match &mut answer {
+                Answer::Repository(repo) => repo.machine = machine.to_string(),
+                Answer::Checkouts(checkouts) => checkouts.machine = machine.to_string(),
+                _ => {}
             }
             answer
         })

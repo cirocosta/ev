@@ -77,6 +77,9 @@ pub enum Answer {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkouts {
+    /// Route that answered the listing. Filled in by the live client.
+    #[serde(default)]
+    pub machine: String,
     pub directories: Vec<String>,
     pub truncated: bool,
 }
