@@ -230,6 +230,164 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
     assert!(rig.center_of("Copy full parent SHA aaaaaaa").is_none());
 }
 
+#[test]
+fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
+    use ev_draw::geom::Point;
+    use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
+    use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
+
+    fn lines(path: &str, first: &str) -> Answer {
+        Answer::Patch(Patch {
+            diff: DiffFacts {
+                path: path.to_owned(),
+                hunks: vec![Hunk {
+                    old_start: 1,
+                    old_lines: 96,
+                    new_start: 1,
+                    new_lines: 96,
+                    section: String::new(),
+                    lines: std::iter::once(format!(" {first}"))
+                        .chain((1..96).map(|at| format!(" continuation {at}")))
+                        .collect(),
+                }],
+                more: 0,
+            },
+            ..Patch::default()
+        })
+    }
+
+    fn draw_answer(rig: &mut Rig, bus: &Bus, index: usize, patch: Answer) {
+        rig.pump();
+        let before = rig.frames();
+        answer(bus, index, patch);
+        let started = std::time::Instant::now();
+        while rig.frames() == before {
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rig.pump();
+        }
+        rig.pump();
+    }
+
+    for (split, superseded) in [(false, false), (true, false), (false, true)] {
+        let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+        rig.resize(1300.0, 640.0);
+        rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+        wait_for(&mut rig, &bus, 1);
+
+        let commit = Commit {
+            id: "b".repeat(40),
+            parents: vec!["a".repeat(40)],
+            subject: "Check a delayed patch".to_owned(),
+            author: "Alex".to_owned(),
+            date: "2026-11-19T09:00:00Z".to_owned(),
+            message: String::new(),
+        };
+        answer(
+            &bus,
+            0,
+            Answer::Repository(Repository {
+                root: "/w".to_owned(),
+                head: Some(commit.id.clone()),
+                refs: vec![Reference {
+                    name: "refs/heads/main".to_owned(),
+                    commit: commit.parents[0].clone(),
+                }],
+                ..Repository::default()
+            }),
+        );
+        wait_for(&mut rig, &bus, 2);
+        answer(&bus, 1, Answer::Files(Vec::new()));
+        rig.click_label("History");
+        wait_for(&mut rig, &bus, 3);
+        answer(
+            &bus,
+            2,
+            Answer::History(History {
+                commits: vec![commit.clone()],
+                ..History::default()
+            }),
+        );
+        wait_for(&mut rig, &bus, 4);
+        answer(&bus, 3, Answer::Files(Vec::new()));
+        rig.click_label("Open as tab");
+        wait_for(&mut rig, &bus, 5);
+        assert!(matches!(
+            bus.git.lock().unwrap()[4].query.operation,
+            Operation::Commit { .. }
+        ));
+        answer(&bus, 4, Answer::Commit(commit));
+        wait_for(&mut rig, &bus, 6);
+        answer(
+            &bus,
+            5,
+            Answer::Files(
+                ["earlier.txt", "last.txt"]
+                    .into_iter()
+                    .map(|path| File {
+                        path: path.to_owned(),
+                        status: FileStatus::Modified,
+                        added: 1,
+                        removed: 1,
+                        binary: false,
+                        unreadable_path: false,
+                        mode: None,
+                    })
+                    .collect(),
+            ),
+        );
+        wait_for(&mut rig, &bus, 7);
+        draw_answer(&mut rig, &bus, 6, lines("earlier.txt", "Earlier"));
+        if split {
+            rig.click_label("Split");
+        }
+        rig.click_label("Jump to file");
+        rig.click_label("last.txt");
+        wait_for(&mut rig, &bus, 8);
+        assert!(matches!(
+            &bus.git.lock().unwrap()[7].query.operation,
+            Operation::Patch { path, .. } if path == "last.txt"
+        ));
+
+        if superseded {
+            rig.send(Event::Scroll(
+                Scroll::new((0.0, 20_000.0), ScrollUnit::Pixels).with_position((1000.0, 300.0)),
+            ));
+            rig.pump();
+        }
+        draw_answer(&mut rig, &bus, 7, lines("last.txt", "Target"));
+
+        let geometry = rig.script.handler().geometry();
+        let sha = geometry
+            .iter()
+            .find(|node| node.label() == "Copy full commit SHA bbbbbbb")
+            .expect("commit metadata remains declared");
+        if superseded {
+            assert!(!sha.clip().is_empty(), "the reader stayed at the top");
+        } else {
+            assert!(sha.clip().is_empty(), "the jump scrolled past metadata");
+            let viewport = geometry
+                .wheel_target(Point::new(1000.0, 300.0))
+                .expect("the reader owns the wheel")
+                .rect();
+            // The first content row follows a 30pt filename and a 22pt hunk
+            // heading. Use their public presentation to copy from that row.
+            let x = viewport.x + if split { 64.0 } else { 110.0 };
+            let y = viewport.y + 61.0;
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                rig.send(Event::Pointer(Pointer {
+                    clicks: 2,
+                    button: Some(ev_host::Button::Left),
+                    ..Pointer::new(kind, (x, y))
+                }));
+            }
+            rig.pump();
+            rig.key(Key::char('c'), Modifiers::META, code::C);
+            assert_eq!(rig.script.host().clipboard.as_deref(), Some("Target"));
+        }
+    }
+}
+
 fn decline_discovery(bus: &Bus) {
     bus.git.lock().unwrap()[0]
         .reply

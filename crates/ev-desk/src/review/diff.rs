@@ -578,6 +578,10 @@ impl Diff {
         Some(self.groups.get(index)?.items.first()?.id)
     }
 
+    pub(super) fn patch_ready(&self, index: usize) -> bool {
+        self.groups.get(index).is_some_and(|group| group.ready)
+    }
+
     pub fn waiting(&self) -> Option<usize> {
         let range = self.view.layout()?.rows_in_view.clone();
         self.rows
