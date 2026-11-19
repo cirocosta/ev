@@ -169,7 +169,9 @@ impl Before {
             | RowBody::Diff(_)
             | RowBody::Tests(_)
             | RowBody::TestFile(_)
-            | RowBody::TestCase(_) => Self::Detail,
+            | RowBody::TestCase(_)
+            | RowBody::MemoryFact(_)
+            | RowBody::MemoryMore(_) => Self::Detail,
             RowBody::Tool(_)
             | RowBody::Child(_)
             | RowBody::Group(_)

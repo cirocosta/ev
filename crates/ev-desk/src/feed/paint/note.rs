@@ -5,13 +5,13 @@ use std::fmt::Write as _;
 
 use ev_draw::geom::{Point, Rect};
 use ev_live::row::{
-    MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, ThinkingHead, ThinkingState,
+    MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, ThinkingHead, ThinkingState,
 };
 use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
 use crate::feed::hit::Hit;
-use crate::theme::slots;
+use crate::theme::{height, slots, space};
 
 /// The workspace line's height.
 pub const ESTIMATE_SETUP: f32 = LABEL;
@@ -27,15 +27,18 @@ pub fn estimate_note(n: &NoteRow, width: f32) -> f32 {
     lines_guess(&n.text, width - LEVEL, 6.4) * 16.0 + detail
 }
 
-pub fn estimate_memory(m: &MemoryRow, width: f32, open: bool) -> f32 {
-    if !open {
-        return HEAD;
-    }
+/// Room for the level label and the gap before a fact's text.
+const FACT_INSET: f32 = space::S48 + space::S16;
+
+pub fn estimate_memory(m: &MemoryRow, width: f32) -> f32 {
     HEAD + m
-        .facts
-        .iter()
-        .map(|f| lines_guess(&f.text, width - 60.0, 6.4) * 16.0 + 4.0)
-        .sum::<f32>()
+        .available
+        .as_deref()
+        .map_or(0.0, |text| space::S4 + lines_guess(text, width, 6.4) * 16.0)
+}
+
+pub fn estimate_fact(fact: &MemoryFact, width: f32) -> f32 {
+    (lines_guess(fact.text(), width - FACT_INSET, 6.4) * 16.0).max(LABEL)
 }
 
 /// A note: what the system did, in small ink, with its detail under it.
@@ -101,38 +104,49 @@ fn rule_note(c: &mut Canvas, text: &str) -> f32 {
     top + LABEL
 }
 
-/// A recall of memories: the label, and the facts when open.
-pub fn memory(c: &mut Canvas, m: &MemoryRow) -> f32 {
+/// A recall's heading and the count of other searchable memories.
+pub fn memory(c: &mut Canvas, memory: &MemoryRow) -> f32 {
     let st = c.st;
-    let (x, w) = (c.left, c.w);
-    let foldable = c.row.foldable();
-    let open = !foldable || c.row.open();
-    if foldable {
-        c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
+    let x = c.left + LEVEL;
+    c.label(&memory.label, tint(st.row_title, slot::TEXT_DIM), x, 0.0);
+    HEAD + memory.available.as_deref().map_or(0.0, |text| {
+        space::S4
+            + c.put(
+                text,
+                st.small,
+                Point::new(x, HEAD + space::S4),
+                Some(c.w - LEVEL),
+            )
+    })
+}
+
+pub fn memory_fact(c: &mut Canvas, fact: &MemoryFact) -> f32 {
+    let st = c.st;
+    let text = fact.text();
+    if fact.range.start == 0 {
+        let level = c.fit(&fact.level, st.mono_dim, FACT_INSET - space::S8);
+        c.label(&level, st.mono_dim, c.left, 0.0);
     }
-    c.label(&m.label, tint(st.row_title, slot::TEXT_DIM), x + LEVEL, 0.0);
-    if foldable {
-        c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);
+    if text.is_empty() {
+        return LABEL;
     }
-    let mut y = HEAD;
-    if !open {
-        return y;
-    }
-    for fact in &m.facts {
-        let level = c.label(&fact.level, st.mono_dim, x + LEVEL, y);
-        let indent = LEVEL + 8.0 + level.max(44.0);
-        y += c.put(
-            &fact.text,
-            st.muted,
-            Point::new(x + indent, y - 1.0),
-            Some(w - indent),
-        ) + 4.0;
-    }
-    if m.more > 0 {
-        c.label(&format!("+{} more", m.more), st.small, x + LEVEL, y);
-        y += LABEL;
-    }
-    y
+    let used = c.put(
+        text,
+        st.muted,
+        Point::new(c.left + FACT_INSET, 0.0),
+        Some((c.w - FACT_INSET).max(24.0)),
+    );
+    c.cx.builder.select_last_text(0);
+    used.max(LABEL)
+}
+
+/// Reserve the geometry for the feed's real keyboard-focusable control.
+pub fn memory_control(c: &mut Canvas) -> f32 {
+    c.cx.builder.hit(
+        Rect::new(c.left, 0.0, c.w, height::CONTROL),
+        crate::feed::recall::CONTROL_BOUNDS,
+    );
+    height::CONTROL
 }
 
 /// The workspace line before the first turn.

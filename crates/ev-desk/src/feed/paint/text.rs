@@ -470,7 +470,11 @@ pub(crate) fn append_selected(
                     && (std::sync::Arc::ptr_eq(&a.source, &b.source)
                         || b.more && b.source.get(a.range.start as usize..a.range.end as usize)
                             == Some(a.text())));
-        if !joined_output {
+        let joined_fact = matches!((previous.body(), row.body()),
+            (RowBody::MemoryFact(a), RowBody::MemoryFact(b))
+                if a.range.end == b.range.start
+                    && std::sync::Arc::ptr_eq(&a.source, &b.source));
+        if !joined_output && !joined_fact {
             out.push('\n');
         }
     }
@@ -483,6 +487,7 @@ pub(crate) fn append_selected(
         {
             chunk.text()
         }
+        RowBody::MemoryFact(fact) => fact.text(),
         RowBody::Text(block) => match &block.kind {
             BlockKind::Paragraph => {
                 let text = &block.text[..shown_end(row, block)];
