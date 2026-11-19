@@ -7,9 +7,12 @@ mod settled;
 mod text;
 mod toolbar;
 
+pub use text::WarmReply;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
+use ev_draw::atlas::Atlas;
 use ev_draw::chunk::{Chunk, ChunkBuilder};
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
@@ -502,7 +505,7 @@ pub(crate) enum Action {
 
 struct Settled {
     scale: [u32; 3],
-    vectors: Chunk,
+    vectors: Option<Chunk>,
     raster: Option<settled::Raster>,
 }
 
@@ -582,6 +585,7 @@ pub(crate) struct Canvas {
     float: Option<Id>,
     shown: Option<Rect>,
     settled: Option<Settled>,
+    warm: text::Warm,
 }
 
 impl Canvas {
@@ -615,6 +619,7 @@ impl Canvas {
             float: None,
             shown: None,
             settled: None,
+            warm: text::Warm::default(),
         }
     }
 
@@ -897,7 +902,47 @@ impl Canvas {
 
     fn changed(&mut self) {
         self.settled = None;
+        self.warm.changed();
         self.save = Save::Idle;
+    }
+
+    pub(crate) fn glyph_job(
+        &mut self,
+        atlas: &Atlas,
+        shaper: &Arc<dyn Shaper>,
+    ) -> Option<text::WarmJob> {
+        if !self.editable() || self.cancel {
+            return None;
+        }
+        let labels = self
+            .marks
+            .iter()
+            .rev()
+            .filter_map(Mark::label)
+            .map(|label| &*label.layout);
+        let previous = (self.warm.scanned(), self.warm.synchronous());
+        let job = self.warm.request(atlas, shaper, labels);
+        if (self.warm.scanned(), self.warm.synchronous()) != previous {
+            // another view may have filled previously missing keys after
+            // an eviction, so this canvas never got a worker reply.
+            self.invalidate_vectors();
+        }
+        job
+    }
+
+    pub(crate) fn glyph_reply(&mut self, reply: WarmReply, epoch: u64) {
+        if self.warm.complete(reply, epoch) {
+            self.invalidate_vectors();
+        }
+    }
+
+    fn invalidate_vectors(&mut self) {
+        if let Some(settled) = &mut self.settled {
+            settled.vectors = None;
+        }
+        if let Some(moving) = &mut self.label_move {
+            moving.ink = None;
+        }
     }
 
     pub(crate) fn sync_settled(&mut self) -> bool {
@@ -1462,6 +1507,7 @@ impl Canvas {
             .frame()
             .slot(Slot::new(Point::new(rect.x, rect.y), clip, 1.0));
         let paper = Size::new(rect.w, rect.h);
+        let synchronous = self.warm.synchronous().then_some(&*context.shaper);
         let moving = self
             .label_move
             .as_mut()
@@ -1483,7 +1529,8 @@ impl Canvas {
                 ];
                 moving.ink = Some(MovingInk {
                     scale: scale_key,
-                    chunks: marks.map(|marks| mark_chunk(marks, context, paper, scale)),
+                    chunks: marks
+                        .map(|marks| mark_chunk(marks, context, paper, scale, synchronous)),
                 });
             }
             offset = Point::new(moving.delta.x * scale.w, moving.delta.y * scale.h);
@@ -1497,9 +1544,11 @@ impl Canvas {
             cx.frame().draw(label, shifted);
             cx.frame().draw(after, slot);
         } else if !self.marks.is_empty() {
-            if self.settled.as_ref().is_none_or(|settled| {
-                settled.scale != scale_key || settled.vectors.is_stale(&context.atlas)
-            }) {
+            if self
+                .settled
+                .as_ref()
+                .is_none_or(|settled| settled.scale != scale_key)
+            {
                 self.settled = None;
                 let raster = settled::Raster::request(
                     images,
@@ -1511,7 +1560,7 @@ impl Canvas {
                 );
                 self.settled = Some(Settled {
                     scale: scale_key,
-                    vectors: mark_chunk(&self.marks, context, paper, scale),
+                    vectors: None,
                     raster,
                 });
             }
@@ -1524,7 +1573,16 @@ impl Canvas {
                         slot,
                     );
                 } else {
-                    cx.frame().draw(&settled.vectors, slot);
+                    if settled
+                        .vectors
+                        .as_ref()
+                        .is_none_or(|chunk| chunk.is_stale(&context.atlas))
+                    {
+                        settled.vectors =
+                            Some(mark_chunk(&self.marks, context, paper, scale, synchronous));
+                    }
+                    cx.frame()
+                        .draw(settled.vectors.as_ref().expect("current ink"), slot);
                 }
             }
         }
@@ -1563,24 +1621,33 @@ impl Canvas {
                 slot,
             );
         }
-        if motion {
-            // keep the display clock running while new points arrive.
-            // a frame with no movement lets it pause again.
+        if motion
+            || (self.warm.epoch_changed(&context.atlas)
+                && self.marks.iter().any(|mark| mark.label().is_some()))
+        {
             cx.request_frame();
         }
     }
 }
 
-fn mark_chunk(marks: &[Mark], context: &ev_ui::Context, paper: Size, scale: Size) -> Chunk {
+fn mark_chunk(
+    marks: &[Mark],
+    context: &ev_ui::Context,
+    paper: Size,
+    scale: Size,
+    synchronous: Option<&dyn Shaper>,
+) -> Chunk {
     let mut builder = ChunkBuilder::new();
+    let mut scratch = text::Preview::default();
     for mark in marks {
         if let Some(label) = mark.label() {
             label.preview(
                 &mut builder,
                 &context.atlas,
-                &*context.shaper,
+                synchronous,
                 mark.brush.ink.color(),
                 scale,
+                &mut scratch,
             );
         } else {
             for instance in mark.instances(scale) {

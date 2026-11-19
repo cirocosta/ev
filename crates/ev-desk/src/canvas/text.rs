@@ -1,18 +1,191 @@
 //! One image-space layout for a label's selection, preview and PNG.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use ev_draw::atlas::{Atlas, Bitmap, GlyphKey};
+use ev_draw::atlas::{Atlas, Bitmap, GlyphKey, GlyphSlot, ReadyGlyph, SlotEntry};
 use ev_draw::chunk::ChunkBuilder;
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Lines, Shaper, StyleRun, TextStyle, shape};
+use rustc_hash::FxHashSet;
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, PixmapRef, Transform};
 
 pub(super) const MAX_BYTES: usize = 512;
 pub(super) const MAX_LINES: usize = 12;
 pub(super) const MAX_GLYPHS: usize = 4096;
+
+const WARM_BATCH: usize = 128;
+
+/// A canvas requests source glyphs independently of its display scale.
+#[derive(Default)]
+pub(super) struct Warm {
+    scanned: Option<u64>,
+    pending: Option<Arc<AtomicBool>>,
+    reset_seen: bool,
+    synchronous: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WarmReply {
+    epoch: u64,
+    unplaceable: bool,
+}
+
+pub(crate) struct WarmJob {
+    atlas: Atlas,
+    shaper: Arc<dyn Shaper>,
+    keys: FxHashSet<GlyphKey>,
+    epoch: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl WarmJob {
+    pub(crate) fn run(self) -> WarmReply {
+        WarmReply {
+            epoch: self.epoch,
+            unplaceable: !warm(
+                &self.atlas,
+                &*self.shaper,
+                self.keys,
+                self.epoch,
+                &self.cancelled,
+            ),
+        }
+    }
+}
+
+impl Warm {
+    pub(super) fn changed(&mut self) {
+        self.cancel();
+        self.scanned = None;
+        self.reset_seen = false;
+    }
+
+    pub(super) fn synchronous(&self) -> bool {
+        self.synchronous
+    }
+
+    pub(super) fn scanned(&self) -> Option<u64> {
+        self.scanned
+    }
+
+    pub(super) fn epoch_changed(&self, atlas: &Atlas) -> bool {
+        !self.synchronous && self.scanned.is_some_and(|epoch| epoch != atlas.epoch())
+    }
+
+    pub(super) fn request<'a>(
+        &mut self,
+        atlas: &Atlas,
+        shaper: &Arc<dyn Shaper>,
+        labels: impl Iterator<Item = &'a Layout>,
+    ) -> Option<WarmJob> {
+        let epoch = atlas.epoch();
+        if self.synchronous || self.pending.is_some() || self.scanned == Some(epoch) {
+            return None;
+        }
+        let mut keys = FxHashSet::default();
+        for placed in labels.flat_map(|label| &label.glyphs) {
+            match atlas.glyph_if_ready(placed.key) {
+                Some(ReadyGlyph::Slot(..)) => {}
+                Some(ReadyGlyph::Unplaceable) => {
+                    self.synchronous = true;
+                    return None;
+                }
+                None => {
+                    keys.insert(placed.key);
+                    if keys.len() == WARM_BATCH {
+                        break;
+                    }
+                }
+            }
+        }
+        if keys.is_empty() {
+            self.scanned = Some(epoch);
+            return None;
+        }
+        let cancelled = Arc::<AtomicBool>::default();
+        self.pending = Some(Arc::clone(&cancelled));
+        Some(WarmJob {
+            atlas: atlas.clone(),
+            shaper: Arc::clone(shaper),
+            keys,
+            epoch,
+            cancelled,
+        })
+    }
+
+    pub(super) fn complete(&mut self, reply: WarmReply, current_epoch: u64) -> bool {
+        // The owner routes by canvas ticket and permits just one job.
+        let Some(cancelled) = self.pending.take() else {
+            return false;
+        };
+        if cancelled.load(Ordering::Relaxed) {
+            return false;
+        }
+        let reset = reply.epoch != current_epoch;
+        // Try once after an ordinary eviction. Further churn uses the
+        // original synchronous preview until this canvas closes.
+        self.synchronous |= reply.unplaceable || (reset && self.reset_seen);
+        self.reset_seen |= reset;
+        true
+    }
+
+    fn cancel(&self) {
+        if let Some(flag) = &self.pending {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Warm {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn warm(
+    atlas: &Atlas,
+    shaper: &dyn Shaper,
+    keys: FxHashSet<GlyphKey>,
+    epoch: u64,
+    cancelled: &AtomicBool,
+) -> bool {
+    let pending = || !cancelled.load(Ordering::Relaxed) && atlas.epoch() == epoch;
+    let mut bitmap = Bitmap::default();
+    for key in keys {
+        if !pending() {
+            break;
+        }
+        match atlas.glyph_if_ready(key) {
+            Some(ReadyGlyph::Slot(..)) => continue,
+            Some(ReadyGlyph::Unplaceable) => return false,
+            None => {}
+        }
+        let mut data = std::mem::take(&mut bitmap.data);
+        data.clear();
+        bitmap = Bitmap {
+            data,
+            ..Bitmap::default()
+        };
+        // Do expensive native work before acquiring an atlas reservation.
+        // A normal text painter with this key can only wait for packing.
+        shaper.rasterize(key, &mut bitmap);
+        if !pending() {
+            break;
+        }
+        let has_ink = bitmap.width != 0 && bitmap.height != 0;
+        let (_, entry) = atlas.glyph_entry(key, &mut |out| std::mem::swap(&mut bitmap, out));
+        if has_ink && (entry.w == 0 || entry.h == 0) {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Default)]
+pub(super) struct Preview(Vec<(Placed, GlyphSlot, SlotEntry)>);
 
 #[derive(Clone)]
 pub(super) struct Label {
@@ -131,20 +304,32 @@ impl Label {
         &self,
         builder: &mut ChunkBuilder,
         atlas: &Atlas,
-        shaper: &dyn Shaper,
+        synchronous: Option<&dyn Shaper>,
         ink: Rgba,
         scale: Size,
+        scratch: &mut Preview,
     ) {
         builder.use_atlas(atlas);
-        // keep annotation glyphs at their image resolution. A window resize
-        // only changes their rectangles and cannot cold-rasterize the labels.
+        let epoch = atlas.epoch();
+        scratch.0.clear();
         for placed in self.placed() {
-            let (slot, entry) = atlas.glyph_entry(placed.key, &mut |out| {
-                shaper.rasterize(placed.key, out);
-            });
-            if entry.w == 0 || entry.h == 0 {
-                continue;
+            let (slot, entry) = if let Some(shaper) = synchronous {
+                atlas.glyph_entry(placed.key, &mut |out| shaper.rasterize(placed.key, out))
+            } else if let Some(ReadyGlyph::Slot(slot, entry)) = atlas.glyph_if_ready(placed.key) {
+                (slot, entry)
+            } else {
+                return;
+            };
+            if entry.w != 0 && entry.h != 0 {
+                scratch.0.push((placed, slot, entry));
             }
+        }
+        // A reset can make every slot from this label stale, but can't
+        // put a mixture of old and new slots in a ready-only label.
+        if synchronous.is_none() && epoch != atlas.epoch() {
+            return;
+        }
+        for &(placed, slot, entry) in &scratch.0 {
             let (x, y) = placed.bitmap_origin(entry.left, entry.top);
             let rect = Rect::new(
                 x as f32 * scale.w,
@@ -209,4 +394,105 @@ impl Label {
 
 fn multiply(a: u8, b: u8) -> u8 {
     u8::try_from((u16::from(a) * u16::from(b) + 127) / 255).expect("product fits a channel")
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::text::{FixedShaper, FontId};
+
+    fn label(shaper: &dyn Shaper, source: &str) -> Label {
+        let ink = Rgba::new(240, 50, 50, 255);
+        let style = TextStyle {
+            font: FontId(0),
+            size: 16.0,
+            line_height: 20.0,
+            paint: Paint::Literal(ink),
+            underline: false,
+            strike: false,
+            background: None,
+        };
+        Label {
+            origin: Point::default(),
+            layout: Arc::new(Layout::new(shaper, style, source, 100.0).unwrap()),
+        }
+    }
+
+    #[test]
+    fn cold_canvas_ink_waits_for_the_current_warm_job() {
+        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+        let label = label(&*shaper, "AA");
+        let atlas = Atlas::new(64);
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 14);
+        let draw = || {
+            let mut builder = ChunkBuilder::new();
+            label.preview(
+                &mut builder,
+                &atlas,
+                None,
+                Rgba::new(240, 50, 50, 255),
+                Size::new(1.0, 1.0),
+                &mut Preview::default(),
+            );
+            builder
+                .finish(Size::new(100.0, 20.0), &arena)
+                .instance_count()
+        };
+        let mut warm = Warm::default();
+        let labels = || std::iter::once(&*label.layout);
+        assert_eq!(draw(), 0);
+        assert_eq!(atlas.stats().misses, 0, "paint cannot rasterize");
+        let old = warm.request(&atlas, &shaper, labels()).unwrap();
+        warm.changed();
+        assert!(
+            warm.request(&atlas, &shaper, labels()).is_none(),
+            "one reserved job"
+        );
+        assert!(!warm.complete(old.run(), atlas.epoch()));
+        assert_eq!(atlas.stats().misses, 0, "canceled glyphs never ran");
+        let current = warm.request(&atlas, &shaper, labels()).unwrap();
+        let unique = label
+            .layout
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.key)
+            .collect::<FxHashSet<_>>();
+        assert!(warm.complete(current.run(), atlas.epoch()));
+        assert_eq!(atlas.stats().misses, u64::try_from(unique.len()).unwrap());
+        assert_eq!(draw(), 2);
+        assert!(warm.request(&atlas, &shaper, labels()).is_none());
+    }
+
+    #[test]
+    fn canvas_atlas_eviction_retries_once() {
+        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+        let label = label(&*shaper, "AB");
+        let atlas = Atlas::with_page_limit(16, 1);
+        let labels = || std::iter::once(&*label.layout);
+        let mut warm = Warm::default();
+        for expected_epoch in 1..=2 {
+            let job = warm.request(&atlas, &shaper, labels()).unwrap();
+            let reply = job.run();
+            assert_eq!(atlas.epoch(), expected_epoch);
+            assert!(warm.complete(reply, atlas.epoch()));
+            assert_eq!(warm.synchronous(), expected_epoch == 2);
+        }
+        assert!(warm.request(&atlas, &shaper, labels()).is_none());
+    }
+
+    #[test]
+    fn canvas_glyphs_oversized_for_the_atlas_select_synchronous_preview() {
+        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+        let label = label(&*shaper, "AA");
+        let atlas = Atlas::new(8);
+        let labels = || std::iter::once(&*label.layout);
+        // The main text renderer may already have looked up this key. A
+        // persistent unplaceable entry must not look like no-ink whitespace.
+        atlas.glyph(label.layout.glyphs[0].key, &mut |bitmap| {
+            shaper.rasterize(label.layout.glyphs[0].key, bitmap);
+        });
+        let mut warm = Warm::default();
+        assert!(warm.request(&atlas, &shaper, labels()).is_none());
+        assert!(warm.synchronous());
+    }
 }
