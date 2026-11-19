@@ -3,6 +3,7 @@ use crate::{
     Error,
     auth::{Stamp, lock, private_read, private_read_stamped, private_stamp, replace},
 };
+use ev_protocol::providers::{CODEX_REALTIME_MODEL, LEGACY_CODEX_REALTIME_MODEL};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -110,9 +111,10 @@ impl Store {
         Ok(SEEDED.get_or_init(|| parsed))
     }
     fn parse(bytes: &[u8]) -> Result<(Config, String), Error> {
-        let config: Config = serde_json::from_slice(bytes).map_err(|_| {
+        let mut config: Config = serde_json::from_slice(bytes).map_err(|_| {
             Error::Protocol("invalid provider settings JSON; repair or remove the file".into())
         })?;
+        upgrade_realtime_model(&mut config);
         validate(&config)?;
         Ok((config, format!("{:x}", Sha256::digest(bytes))))
     }
@@ -236,7 +238,7 @@ impl Store {
             json!({"id":c.id,"name":c.name,"adapter":c.adapter,"models":c.models,"capabilities":capabilities(&c.adapter),"auth_configured":configured,"auth_source":source,"problem":problem})
         }).collect();
         Ok(
-            json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides}),
+            json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides,"codex_realtime_model":CODEX_REALTIME_MODEL}),
         )
     }
     pub fn save(&self, revision: &str, config: Config) -> Result<Value, Error> {
@@ -258,7 +260,8 @@ impl Store {
         if revision != current {
             return Err(Error::Conflict);
         }
-        let config = update(c);
+        let mut config = update(c);
+        upgrade_realtime_model(&mut config);
         validate(&config)?;
         let bytes = serde_json::to_vec_pretty(&config)?;
         if bytes.len() > 1 << 20 {
@@ -474,6 +477,13 @@ fn default_models(adapter: &str) -> Vec<String> {
         .map(|m| m.id)
         .collect()
 }
+fn upgrade_realtime_model(config: &mut Config) {
+    let model = &mut config.defaults.realtime.model;
+    if model.as_str() == LEGACY_CODEX_REALTIME_MODEL {
+        CODEX_REALTIME_MODEL.clone_into(model);
+    }
+}
+
 fn seed() -> Config {
     let mut config = Config {
         connections: vec![],
@@ -524,7 +534,7 @@ fn seed() -> Config {
     };
     config.defaults.realtime = Assignment {
         connection: "codex".into(),
-        model: "gpt-live-1-codex".into(),
+        model: CODEX_REALTIME_MODEL.into(),
         voice: "maple".into(),
         enabled: true,
         ..Assignment::default()
@@ -677,7 +687,7 @@ pub fn validate(config: &Config) -> Result<(), Error> {
         {
             return Err(Error::Protocol("unsupported realtime voice".into()));
         }
-        if role == "realtime" && a.model != "gpt-live-1-codex"
+        if role == "realtime" && a.model != CODEX_REALTIME_MODEL
             || role == "dictation" && !a.model.is_empty()
         {
             return Err(Error::Protocol("invalid role model".into()));
@@ -771,6 +781,11 @@ mod tests {
         assert_eq!(config.defaults.work.model, "gpt-6.1-terra");
         assert_eq!(store.defaults().unwrap().model, "gpt-6.1-terra");
         assert_eq!(config.defaults.background.model, "gpt-6-luna");
+        assert_eq!(config.defaults.realtime.model, "gpt-live-1.1-codex");
+        assert_eq!(
+            store.read().unwrap()["codex_realtime_model"],
+            "gpt-live-1.1-codex"
+        );
         let codex = config.connections.iter().find(|c| c.id == "codex").unwrap();
         assert_eq!(
             codex.models,
@@ -792,6 +807,44 @@ mod tests {
         config.defaults.work.model = "gpt-6.1-sol".into();
         store.save(&revision, config).unwrap();
         assert_eq!(store.defaults().unwrap().model, "gpt-6.1-sol");
+    }
+    #[test]
+    fn saved_realtime_model_is_upgraded_on_read_and_save() {
+        for enabled in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("providers.json");
+            let store = store_in(&temp);
+            let mut saved = seed();
+            saved.defaults.realtime.model = "gpt-live-1-codex".into();
+            saved.defaults.realtime.voice = "cove".into();
+            saved.defaults.realtime.enabled = enabled;
+            let older_editor_defaults = saved.defaults.clone();
+            let bytes = serde_json::to_vec(&saved).unwrap();
+            replace(&path, &bytes).unwrap();
+
+            let (loaded, revision) = store.config().unwrap();
+            saved.defaults.realtime.model = "gpt-live-1.1-codex".into();
+            assert_eq!(loaded, saved);
+            assert_eq!(revision, format!("{:x}", Sha256::digest(&bytes)));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            store.save_defaults(&revision, loaded.defaults).unwrap();
+            let reread: Config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(reread, saved);
+            let (reloaded, saved_revision) = store.config().unwrap();
+            assert_eq!(reloaded, saved);
+            store
+                .save_defaults(&saved_revision, older_editor_defaults)
+                .unwrap();
+            assert_eq!(store.config().unwrap().0, saved);
+            assert_eq!(
+                serde_json::from_slice::<Config>(&fs::read(&path).unwrap()).unwrap(),
+                saved
+            );
+
+            saved.defaults.realtime.model = "gpt-live-1.1".into();
+            replace(&path, &serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert!(store.config().is_err());
+        }
     }
     #[test]
     fn adapter_auth_files_do_not_supply_built_in_keys() {

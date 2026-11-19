@@ -651,8 +651,12 @@ mod tests {
             post(move |axum::Json(body): axum::Json<serde_json::Value>| {
                 let peer = server_peer.clone();
                 async move {
-                    assert_eq!(body["session"]["model"], "gpt-live-1-codex");
-                    assert_eq!(body["session"]["delegation"]["type"], "client");
+                    assert_eq!(body["session"]["model"], "gpt-live-1.1-codex");
+                    assert_eq!(body["session"]["audio"]["output"]["voice"], "cove");
+                    assert_eq!(
+                        body["session"]["delegation"],
+                        json!({"type":"client","ack_filler":false})
+                    );
                     peer.set_remote_description(
                         RTCSessionDescription::offer(body["sdp"].as_str().unwrap().into()).unwrap(),
                     )
@@ -709,6 +713,7 @@ mod tests {
         let config = Config {
             base_url,
             sideband_url: Some(sideband_url),
+            voice: "cove".into(),
             ..Config::default()
         };
         let (session, mut events, mut audio) =

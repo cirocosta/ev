@@ -1,7 +1,7 @@
 use crate::{Error, transcription::Credentials};
+use ev_protocol::providers::CODEX_REALTIME_MODEL;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-const DEFAULT_MODEL: &str = "gpt-live-1-codex";
 const DEFAULT_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub trait TokenSource: Send + Sync {
     fn credentials(&self, force: bool) -> Result<Credentials, Error>;
@@ -35,7 +35,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model: DEFAULT_MODEL.into(),
+            model: CODEX_REALTIME_MODEL.into(),
             voice: "maple".into(),
             base_url: DEFAULT_BASE.into(),
             instructions: String::new(),
@@ -46,8 +46,10 @@ impl Default for Config {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.model != DEFAULT_MODEL {
-            return Err("realtime requires the subscription gpt-live-1-codex model".into());
+        if self.model != CODEX_REALTIME_MODEL {
+            return Err(
+                format!("realtime requires the subscription {CODEX_REALTIME_MODEL} model").into(),
+            );
         }
         endpoint(&self.base_url, Some(DEFAULT_BASE), &["http", "https"])?;
         if let Some(sideband) = &self.sideband_url {

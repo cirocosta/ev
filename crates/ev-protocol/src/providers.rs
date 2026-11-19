@@ -1,6 +1,11 @@
 //! Machine-owned provider configuration shared by server and clients.
 use serde::{Deserialize, Serialize};
 
+/// The realtime model for Codex subscription calls.
+pub const CODEX_REALTIME_MODEL: &str = "gpt-live-1.1-codex";
+/// The fixed model on older servers that do not advertise it in settings.
+pub const LEGACY_CODEX_REALTIME_MODEL: &str = "gpt-live-1-codex";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Connection {
@@ -102,6 +107,8 @@ pub struct Snapshot {
     pub providers: Vec<ProviderInfo>,
     pub adapters: Vec<AdapterInfo>,
     pub overrides: Vec<String>,
+    /// The model to assign when selecting Codex for an unassigned realtime role.
+    pub codex_realtime_model: String,
     pub can_manage: bool,
     pub can_set_defaults: bool,
 }
