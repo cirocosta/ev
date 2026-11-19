@@ -45,6 +45,14 @@ Forced button states remain labeled appearance samples.
 `--gallery` and `--auto` cannot be combined; the numbered button and feed
 poses remain available through ordinary `showcase --auto`.
 
+## Repository review
+
+`ev-view showcase --gallery changes` opens the production
+[Repository Changes](repository-changes.md) view with a synthetic graph,
+commit messages and file patches. Switch among Compare, History and
+Commit walk, open a commit, or try the loading, empty and unavailable
+states. Light/Dark applies the same palette used in a live review.
+
 ## Details title editor
 
 These native poses show the focused title editor in dark mode and its
