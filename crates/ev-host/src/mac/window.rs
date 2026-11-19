@@ -28,6 +28,7 @@ use objc2_quartz_core::CAMetalLayer;
 use super::app::{Queued, post};
 use super::clock::Clock;
 use super::cursor;
+use super::drawable::{Acquisition, Geometry, LayerChanges, MetalTarget};
 use super::guard::{guard, try_appkit};
 use super::input::{self, Marked};
 use super::view::EvView;
@@ -39,6 +40,11 @@ use crate::{
 pub(super) struct WindowShared {
     pub(super) id: WindowId,
     pub(super) layer: Retained<CAMetalLayer>,
+    pub(super) acquisition: RefCell<Option<Acquisition>>,
+    pub(super) geometry: Cell<Option<Geometry>>,
+    pub(super) layer_changes: Cell<LayerChanges>,
+    pub(super) transaction: Cell<bool>,
+    pub(super) drawable_needed: Cell<bool>,
     /// The frame clock.
     pub(super) clock: Clock,
     /// The input method description, `None` when text input is off.
@@ -80,6 +86,11 @@ impl WindowShared {
         Rc::new(Self {
             id,
             layer,
+            acquisition: RefCell::new(None),
+            geometry: Cell::new(None),
+            layer_changes: Cell::new(LayerChanges::default()),
+            transaction: Cell::new(false),
+            drawable_needed: Cell::new(false),
             clock: Clock::new(),
             input: RefCell::new(None),
             marked: RefCell::new(None),
@@ -107,6 +118,10 @@ impl WindowShared {
     /// Reports a visibility change, if there is one.
     fn set_visible(&self, visible: bool) {
         if self.visible.replace(visible) != visible {
+            self.invalidate_drawable();
+            if !visible {
+                self.drawable_needed.set(false);
+            }
             self.post(Event::Visibility(visible));
         }
         if !visible {
@@ -298,6 +313,20 @@ pub struct MacWindow {
 }
 
 impl MacWindow {
+    /// Starts acquisition after the renderer has configured the Metal layer.
+    /// After opting in, acquire targets through [`Self::draw_target`].
+    pub fn prefetch_drawables(&self) -> std::io::Result<()> {
+        let mut acquisition = self.shared.acquisition.borrow_mut();
+        if acquisition.is_none() {
+            *acquisition = Some(Acquisition::start(self.shared.id)?);
+        }
+        Ok(())
+    }
+
+    /// Takes an ordinary drawable or reserves this callback's resize target.
+    pub fn draw_target(&self, resize: bool) -> MetalTarget {
+        self.shared.draw_target(resize)
+    }
     pub(super) fn open(mtm: MainThreadMarker, id: WindowId, options: &WindowOptions) -> Self {
         let layer = CAMetalLayer::new();
         layer.setFramebufferOnly(true);
@@ -452,7 +481,7 @@ impl Window for MacWindow {
     }
 
     fn set_display_sync(&mut self, enabled: bool) {
-        self.shared.layer.setDisplaySyncEnabled(enabled);
+        self.shared.set_layer_display_sync(enabled);
     }
 
     fn set_frame_lead(&mut self, lead: Option<Duration>) {

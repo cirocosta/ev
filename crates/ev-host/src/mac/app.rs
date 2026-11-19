@@ -38,6 +38,7 @@ use crate::{Command, Event, Handler, WindowId};
 /// Something for the handler to see.
 pub(super) enum Queued {
     Start,
+    DrawableReady(WindowId),
     Event(WindowId, Event),
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
@@ -135,6 +136,11 @@ impl Core {
                 let host: &mut MacHost = &mut host;
                 match item {
                     Queued::Start => handler.start(host),
+                    Queued::DrawableReady(window) => {
+                        if let Some(w) = host.windows.get(&window) {
+                            w.shared().drawable_ready();
+                        }
+                    }
                     Queued::Event(window, Event::Frame(frame)) => {
                         Self::run_frame(&mut **handler, host, window, frame);
                     }

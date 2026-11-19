@@ -163,6 +163,8 @@ pub struct WindowOptions {
     /// refresh deeper, which raised input-to-present latency by about 4 ms
     /// in the measurements of `docs/ev-desk/README.md`.
     pub drawable_count: u8,
+    /// Ask the native UI presenter to acquire ordinary drawables off the UI thread.
+    pub prefetch_drawables: bool,
 }
 
 impl Default for WindowOptions {
@@ -175,6 +177,7 @@ impl Default for WindowOptions {
             transparent_titlebar: false,
             frame_lead: None,
             drawable_count: 2,
+            prefetch_drawables: false,
         }
     }
 }

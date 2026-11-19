@@ -63,6 +63,7 @@ mod app;
 mod clipboard;
 mod clock;
 mod cursor;
+mod drawable;
 mod guard;
 mod host;
 mod inbox;
@@ -83,6 +84,7 @@ mod wake;
 mod window;
 
 pub use app::run;
+pub use drawable::MetalTarget;
 #[cfg(feature = "native-measure")]
 pub use host::measurement_now;
 pub use present::on_presented;

@@ -23,8 +23,8 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol, NSPoint, NSRange,
     NSRangePointer, NSRect, NSSize, NSString, NSUInteger,
 };
-use objc2_quartz_core::CATransaction;
 
+use super::drawable::Geometry;
 use super::guard::{guard, guard_or};
 use super::host::appearance_of;
 use super::pointer::{dropped_paths, other_button, scroll_phase, to_f32};
@@ -462,16 +462,7 @@ impl EvView {
         let displayed = self.display_link_can_tick();
         let bounds = self.bounds();
         let scale = window.backingScaleFactor();
-        // implicit animations would make the layer trail the window edge.
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        shared.layer.setFrame(bounds);
-        shared.layer.setContentsScale(scale);
-        shared.layer.setDrawableSize(NSSize::new(
-            (bounds.size.width * scale).round(),
-            (bounds.size.height * scale).round(),
-        ));
-        CATransaction::commit();
+        shared.sync_geometry(Geometry(bounds, scale));
         let size = (to_f32(bounds.size.width), to_f32(bounds.size.height));
         let reported = (size, to_f32(scale));
         if shared.reported.replace(reported) != reported {

@@ -277,6 +277,9 @@ impl WindowShared {
             // asked from inside a frame: `end_frame` resumes the link.
             return;
         }
+        if clock.deferred.get() != Some(Deferred::Resize) {
+            self.prefetch_drawable();
+        }
         clock.fresh_request.set(true);
         if clock.running.get() {
             return;
@@ -433,6 +436,16 @@ impl WindowShared {
         self.post_frame(FrameKind::Resize);
     }
 
+    pub(super) fn resume_drawable_frame(&self) {
+        if self.clock.live_resize.get() {
+            // This is a new resize callback for the latest geometry, never a
+            // continuation of the frame whose transaction has ended.
+            self.post_resize_frame();
+        } else {
+            self.request_frame(|| false);
+        }
+    }
+
     /// Whether the frame about to run is still wanted; if so the clock is
     /// in the frame. A resize frame is always wanted and answers any
     /// request made before it.
@@ -442,7 +455,7 @@ impl WindowShared {
             FrameKind::Resize => {
                 clock.deferred.set(None);
                 clock.requested.set(false);
-                self.layer.setPresentsWithTransaction(true);
+                self.set_transaction(true);
             }
             FrameKind::Immediate if clock.deferred.get() == Some(Deferred::Resize) => return false,
             FrameKind::Clock
@@ -472,7 +485,10 @@ impl WindowShared {
         clock.in_frame.set(false);
         clock.fresh_request.set(false);
         if !clock.live_resize.get() {
-            self.layer.setPresentsWithTransaction(false);
+            self.set_transaction(false);
+            if clock.requested.get() && clock.deferred.get() != Some(Deferred::Resize) {
+                self.prefetch_drawable();
+            }
         }
         match (clock.requested.get(), clock.running.get()) {
             (true, false) => self.resume(),
@@ -484,7 +500,11 @@ impl WindowShared {
     /// A live resize starts or ends.
     pub(super) fn set_live_resize(&self, on: bool) {
         self.clock.live_resize.set(on);
-        self.layer.setPresentsWithTransaction(on);
+        if on {
+            // A missed ordinary draw must not synthesize a resize on reply.
+            self.drawable_needed.set(false);
+        }
+        self.set_transaction(on);
     }
 
     /// One tick of the display link, about one refresh before `target`.
