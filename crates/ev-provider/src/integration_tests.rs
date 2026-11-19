@@ -1160,11 +1160,20 @@ fn codex_fixture(temp: &tempfile::TempDir, address: &str) -> codex::Codex {
 }
 #[test]
 fn codex_keeps_streamed_final_text_after_reopening_the_journal() {
+    for content_index in [Some(0), None] {
+        check_codex_streamed_final_text_after_reopen(content_index);
+    }
+}
+fn check_codex_streamed_final_text_after_reopen(content_index: Option<u64>) {
     let temp = tempfile::tempdir().unwrap();
+    let mut delta = json!({"type":"response.output_text.delta","output_index":1,"delta":"answer"});
+    if let Some(content_index) = content_index {
+        delta["content_index"] = json!(content_index);
+    }
     let streamed = [
         json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"checking"}]}}),
         json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message","phase":"final_answer","content":[]}}),
-        json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"answer"}),
+        delta,
         json!({"type":"response.completed","response":{}}),
     ]
     .into_iter()

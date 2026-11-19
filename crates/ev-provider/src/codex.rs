@@ -662,9 +662,23 @@ struct Item {
     complete: bool,
     arguments: String,
     parts: BTreeMap<u64, String>,
+    unindexed_part: Option<String>,
 }
 impl Item {
-    fn append_text(&self, text: &mut String) {
+    fn has_deltas(&self) -> bool {
+        !self.parts.is_empty() || self.unindexed_part.is_some()
+    }
+    fn append_text(&self, text: &mut String) -> Result<(), Error> {
+        if let Some(part) = &self.unindexed_part {
+            // without part indices, deltas can only be ordered within their own stream.
+            if !self.parts.is_empty() {
+                return Err(Error::Protocol(
+                    "Codex text deltas mix indexed and unindexed parts".into(),
+                ));
+            }
+            text.push_str(part);
+            return Ok(());
+        }
         let mut deltas = self.parts.iter().peekable();
         if let Some(parts) = self
             .value
@@ -683,6 +697,7 @@ impl Item {
             }
         }
         text.extend(deltas.map(|(_, delta)| delta.as_str()));
+        Ok(())
     }
 }
 fn check_output_index(index: usize) -> Result<(), Error> {
@@ -775,6 +790,7 @@ impl<'a> Stream<'a> {
         }
         if complete || kind != Some("message") {
             item.parts.clear();
+            item.unindexed_part = None;
         }
         item.value = Some(value);
         item.complete = complete;
@@ -788,12 +804,11 @@ impl<'a> Stream<'a> {
         Ok(())
     }
     fn text_delta(&mut self, value: &Value, delta: &str) -> Result<(), Error> {
-        if let (Some(output), Some(content)) = (
-            value["output_index"]
+        if let Some(output) = value.get("output_index") {
+            let output = output
                 .as_u64()
-                .and_then(|index| usize::try_from(index).ok()),
-            value["content_index"].as_u64(),
-        ) {
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or_else(|| Error::Protocol("invalid Codex output index".into()))?;
             check_output_index(output)?;
             let item = self.items.entry(output).or_default();
             if item.complete
@@ -805,7 +820,16 @@ impl<'a> Stream<'a> {
                 // finished items and known non-message items cannot accept text.
                 return Ok(());
             }
-            item.parts.entry(content).or_default().push_str(delta);
+            let part = match value.get("content_index") {
+                Some(content) => {
+                    let content = content
+                        .as_u64()
+                        .ok_or_else(|| Error::Protocol("invalid Codex content index".into()))?;
+                    item.parts.entry(content).or_default()
+                }
+                None => item.unindexed_part.get_or_insert_with(String::new),
+            };
+            part.push_str(delta);
         } else {
             self.legacy_text.push_str(delta);
         }
@@ -983,14 +1007,16 @@ impl<'a> Stream<'a> {
         for item in self.items.values() {
             full &= item.complete;
             let Some(value) = &item.value else {
-                item.append_text(&mut message.text);
+                item.append_text(&mut message.text)?;
+                // text without a message frame has no phase of its own.
+                message.phase.clear();
                 continue;
             };
             match value["type"].as_str() {
                 Some("message") => {
                     message.phase = value["phase"].as_str().unwrap_or_default().into();
-                    if completed_message || !item.parts.is_empty() {
-                        item.append_text(&mut message.text);
+                    if completed_message || item.has_deltas() {
+                        item.append_text(&mut message.text)?;
                     }
                 }
                 Some("function_call") => {
@@ -1325,6 +1351,7 @@ mod tests {
                 vec![
                     json!({"type":"response.output_text.delta","delta":"discard legacy"}),
                     json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"discard indexed"}),
+                    json!({"type":"response.output_text.delta","output_index":1,"delta":"discard unindexed part"}),
                     json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"old","name":"shell","arguments":"{}"}}),
                     json!({"type":"response.completed","response":{"output":terminal}}),
                 ],
@@ -1415,8 +1442,9 @@ mod tests {
             let mut events = vec![
                 json!({"type":"response.refusal.delta","output_index":4,"content_index":4_294_967_296_u64,"delta":"refusal."}),
                 json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"check"}),
+                json!({"type":"response.output_text.delta","output_index":1,"delta":"ing"}),
                 json!({"type":"response.output_text.delta","output_index":4,"content_index":2,"delta":"Answer "}),
-                json!({"type":"response.output_item.done","output_index":1,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Checking. "}]}}),
+                json!({"type":"response.output_item.done","output_index":1,"item":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking. "}]}}),
             ];
             if announced_final {
                 events.push(json!({"type":"response.output_item.added","output_index":4,"item":{"type":"message","role":"assistant","content":[]}}));
@@ -1429,6 +1457,7 @@ mod tests {
             let message = run(events, false).unwrap().message;
             let expected = "Checking. Answer before refusal.";
             assert_eq!(message.text, expected);
+            assert!(message.phase.is_empty(), "{message:?}");
             assert_eq!(message.replay.as_ref().unwrap().provider, "codex");
             let request = Request {
                 messages: vec![Arc::new(message)],
@@ -1463,6 +1492,37 @@ mod tests {
             progress,
             [Progress::Text("untyped".into()), Progress::Thinking]
         );
+    }
+    #[test]
+    fn mixed_part_indices_require_authoritative_item_text() {
+        let response = run(
+            vec![
+                json!({"type":"response.output_text.delta","output_index":1,"content_index":1,"delta":"indexed"}),
+                json!({"type":"response.output_text.delta","output_index":1,"delta":"unknown order"}),
+                json!({"type":"response.completed","response":{}}),
+            ],
+            false,
+        );
+        assert!(matches!(
+            response,
+            Err(Error::Protocol(message)) if message == "Codex text deltas mix indexed and unindexed parts"
+        ));
+    }
+    #[test]
+    fn text_deltas_reject_invalid_output_indices_even_without_a_part_index() {
+        for output_index in [json!(256), json!(-1), json!("0"), Value::Null] {
+            let response = run(
+                vec![
+                    json!({"type":"response.output_text.delta","output_index":output_index,"delta":"invalid"}),
+                    json!({"type":"response.completed","response":{}}),
+                ],
+                false,
+            );
+            assert!(
+                matches!(response, Err(Error::Protocol(message)) if message.contains("output index")),
+                "{output_index}"
+            );
+        }
     }
     #[test]
     fn tool_arguments_need_preceding_call() {
