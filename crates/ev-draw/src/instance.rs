@@ -25,6 +25,8 @@ pub const SOFT: u32 = 1 << 27;
 /// A segment: `rect` holds its start and delta, with the stroke radius
 /// in `shape`.
 pub const SEGMENT: u32 = 1 << 28;
+/// An atlas glyph sampled like an image, with raw mask coverage.
+pub const GLYPH_IMAGE: u32 = 1 << 29;
 
 const FLAGS: u32 = 0xFF00_0000;
 const RADIUS_MAX: f32 = 65535.0;
@@ -110,6 +112,15 @@ impl Instance {
         }
     }
 
+    /// An atlas glyph drawn at its image scale with linear filtering.
+    /// A mask uses its raw coverage, independent of text contrast settings.
+    /// Use [`Self::color_bitmap`] for an RGBA8 glyph.
+    pub fn image_glyph(rect: Rect, slot: GlyphSlot, color: Paint) -> Self {
+        let mut glyph = Self::glyph(rect, slot, color);
+        glyph.shape |= GLYPH_IMAGE;
+        glyph
+    }
+
     /// Rounds the corners.
     pub fn radius(mut self, radius: f32) -> Self {
         self.shape = (self.shape & !0xFFFF) | sixteenths(radius, RADIUS_MAX);
@@ -192,7 +203,7 @@ impl Instance {
     }
 
     /// The flag bits (`FILL_INDEXED`, `BORDER_INDEXED`, `GLYPH_COLOR`,
-    /// `SOFT`, `SEGMENT`).
+    /// `SOFT`, `SEGMENT`, `GLYPH_IMAGE`).
     pub fn flags(&self) -> u32 {
         self.shape & FLAGS
     }

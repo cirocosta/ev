@@ -52,6 +52,7 @@ constant uint BORDER_INDEXED = 1u << 25;
 constant uint GLYPH_COLOR = 1u << 26;
 constant uint SOFT = 1u << 27;  // a soft shadow: `border` holds the blur
 constant uint SEGMENT = 1u << 28;
+constant uint GLYPH_IMAGE = 1u << 29;
 
 // how the fragment stage covers the quad
 constant uint MODE_PLAIN = 0;  // an axis-aligned rectangle: no radius, no border
@@ -59,6 +60,7 @@ constant uint MODE_ROUND = 1;  // signed distance: rounded corners and/or border
 constant uint MODE_MASK = 2;   // glyph coverage from an R8 page, tinted by fill
 constant uint MODE_COLOR = 3;  // premultiplied RGBA8 page, paint ignored
 constant uint MODE_SEGMENT = MODE_ROUND | (2u << 2);
+constant uint MODE_IMAGE_GLYPH = 1u << 31;
 
 struct VertexOut {
   float4 position [[position]];
@@ -67,7 +69,7 @@ struct VertexOut {
   float4 border [[flat]]; // border paint, or the segment's device-space clip
   float4 geometry [[flat]];  // half width, half height, radius, border width
   uint4 texels [[flat]];     // glyph x, y, w, h in its page
-  uint mode [[flat]];        // mode in the low two bits, page layer above
+  uint mode [[flat]];        // mode, page layer, and image-glyph bit
 };
 
 // premultiplied color from a literal or a palette reference
@@ -126,6 +128,7 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
     return out;
   }
   bool is_glyph = in.glyph != 0;
+  uint image_mode = (in.shape & GLYPH_IMAGE) != 0 ? MODE_IMAGE_GLYPH : 0u;
   Entry entry = Entry{0, 0, 0, 0, 0, 0, 0, 0};
   if (is_glyph) {
     // an id outside the table is stale (a chunk from an earlier atlas
@@ -138,9 +141,11 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
     if (entry.w == 0 || entry.h == 0) {
       return out;
     }
-    // glyph bitmaps are sampled 1:1, so the quad sits on whole device pixels
-    low = floor(low + 0.5);
-    size = floor(size + 0.5);
+    if (image_mode == 0u) {
+      // text bitmaps are sampled 1:1 on whole device pixels
+      low = floor(low + 0.5);
+      size = floor(size + 0.5);
+    }
   }
   low += shift;
   if (!(size.x > 0.0 && size.y > 0.0)) {
@@ -183,12 +188,15 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
   if (is_glyph && (in.shape & GLYPH_COLOR) != 0) {
     // the bitmap keeps its own colors; only opacity applies
     out.fill = float4(slot.opacity);
-    out.mode = MODE_COLOR | (uint(entry.page) << 2);
+    out.mode = MODE_COLOR | (uint(entry.page) << 2) | image_mode;
     return out;
   }
   out.fill = paint(in.fill, (in.shape & FILL_INDEXED) != 0, palette) * slot.opacity;
   if (is_glyph) {
-    out.mode = MODE_MASK | (uint(entry.page) << 2);
+    out.mode = MODE_MASK | (uint(entry.page) << 2) | image_mode;
+    if (image_mode != 0u) {
+      return out;
+    }
     // CoreGraphics draws light text on dark grounds heavier than a plain
     // coverage blend does, and a coverage mask cannot know its color, so
     // the correction happens here: coverage is raised to the power
@@ -261,9 +269,19 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
   // glyphs: map this pixel to a texel; at 1:1 this is exact
   float2 span = in.geometry.xy * 2.0;
   float2 unit = (in.local + in.geometry.xy) / span;
+  uint layer = (in.mode & ~MODE_IMAGE_GLYPH) >> 2;
+  if ((in.mode & MODE_IMAGE_GLYPH) != 0u) {
+    constexpr sampler linear_clamp(coord::pixel, address::clamp_to_edge, filter::linear);
+    // clamp to the glyph's outer texel centers, even on a shared page
+    float2 size = float2(in.texels.zw);
+    float2 at = float2(in.texels.xy) + clamp(unit * size, float2(0.5), size - 0.5);
+    if (mode == MODE_MASK) {
+      return in.fill * masks[layer].sample(linear_clamp, at).r;
+    }
+    return colors[layer].sample(linear_clamp, at) * in.fill.a;
+  }
   uint2 texel = uint2(unit * float2(in.texels.zw));
   texel = min(texel, in.texels.zw - 1u) + in.texels.xy;
-  uint layer = in.mode >> 2;
   if (mode == MODE_MASK) {
     float coverage = masks[layer].read(texel).r;
     // pow(0, e) is 0, and an exponent of 1 (contrast 0) is exact

@@ -424,6 +424,65 @@ fn a_color_bitmap_draws_its_own_pixels() {
 }
 
 #[test]
+fn image_glyphs_filter_inside_their_bitmap_with_raw_coverage() {
+    use ev_draw::atlas::GlyphKey;
+    use ev_draw::text::FontId;
+
+    let Some(mut env) = env(1 << 12, 64) else {
+        return;
+    };
+    env.renderer.set_text_contrast(1.0);
+    let mut b = ChunkBuilder::new();
+    b.use_atlas(&env.atlas);
+    let mask = env.atlas.glyph(
+        GlyphKey {
+            font: FontId(0),
+            glyph: 1,
+            size_q: 40,
+            subpixel: 0,
+        },
+        &mut |bitmap| {
+            bitmap.width = 2;
+            bitmap.height = 1;
+            bitmap.data.extend_from_slice(&[64, 192]);
+        },
+    );
+    let color = env.atlas.image(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+    b.fore(Instance::image_glyph(
+        Rect::new(1.0, 1.0, 4.0, 1.0),
+        mask,
+        WHITE.into(),
+    ));
+    b.fore(Instance::glyph(
+        Rect::new(1.0, 2.0, 2.0, 1.0),
+        mask,
+        WHITE.into(),
+    ));
+    b.fore(
+        Instance::image_glyph(Rect::new(1.0, 3.0, 4.0, 1.0), color, GREEN.into()).color_bitmap(),
+    );
+    let chunk = b.finish(Size::new(8.0, 8.0), &env.arena);
+    env.begin(8.0, 8.0, 1.0, BLACK);
+    let slot = env.slot(0.0, 0.0);
+    env.frame.draw(&chunk, slot);
+    let (pixels, _) = env.render(&Palette::default());
+
+    for (x, coverage) in [64, 96, 160, 192].into_iter().enumerate() {
+        let actual = rgba(pixels.at(x + 1, 1));
+        assert!(actual[..3].iter().all(|&c| c.abs_diff(coverage) <= 1));
+        assert_eq!(actual[3], 255);
+    }
+    assert!(pixels.at(1, 2).r > 64, "ordinary text keeps contrast");
+    for (x, red) in [255, 191, 64, 0].into_iter().enumerate() {
+        let actual = pixels.at(x + 1, 3);
+        assert!(actual.r.abs_diff(red) <= 1);
+        assert_eq!(actual.g, 0);
+        assert!(actual.b.abs_diff(255 - red) <= 1);
+        assert_eq!(actual.a, 255);
+    }
+}
+
+#[test]
 fn layers_draw_back_mid_fore_over() {
     let Some(mut env) = env(1 << 12, 256) else {
         return;
