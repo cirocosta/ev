@@ -454,13 +454,19 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
         self.surface.paint_clipped(cx.frame(), clip);
         if let Some(selection) = &mut self.selection {
-            if let Some(point) = edge
-                && selection.update_edge(&mut self.surface, point)
-            {
-                cx.request_frame();
-            }
             #[cfg(feature = "native-measure")]
             let measure = crate::selection_measure::observing(cx.window(), Some(self.full));
+            if let Some(point) = edge {
+                #[cfg(feature = "native-measure")]
+                let before = measure.then(|| selection.extent()).flatten();
+                if selection.update_edge(&mut self.surface, point) {
+                    cx.request_frame();
+                }
+                #[cfg(feature = "native-measure")]
+                if measure {
+                    crate::selection_measure::edge(cx.window(), before, selection.extent());
+                }
+            }
             #[cfg(feature = "native-measure")]
             let mut visible = false;
             selection.paint(
