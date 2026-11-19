@@ -272,21 +272,39 @@ impl Codex {
                         }
                         return sse::read(response, cancel, |data| state.consume(data)).await;
                     }
-                    // a 415 conclusively rejects the encoding, even if the plain body also fails.
-                    if zstd && status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+                    let now = (self.wall_time)();
+                    let delay = response
+                        .headers()
+                        .get_all(RETRY_AFTER)
+                        .iter()
+                        .filter_map(|hint| parse_retry_after(hint.to_str().ok()?, now))
+                        .max();
+                    let fallback_delay = delay.unwrap_or_default();
+                    let can_fallback = fallback_delay <= crate::RATE_LIMIT_MAX_DELAY;
+                    // a 415 conclusively rejects the encoding, even when no resend follows.
+                    let unsupported_encoding = zstd && status == StatusCode::UNSUPPORTED_MEDIA_TYPE;
+                    if unsupported_encoding {
                         COMPRESS.store(false, Ordering::Relaxed);
-                        zstd = false;
-                        credentials = self.credentials(&auth, cancel)?;
-                        continue;
                     }
-                    let delay = response.headers().get(RETRY_AFTER).and_then(|hint| {
-                        parse_retry_after(hint.to_str().ok()?, (self.wall_time)())
-                    });
-                    let body = crate::refusal_bytes(response, cancel).await?;
-                    let value = serde_json::from_slice(&body).unwrap_or_default();
-                    if zstd && status == StatusCode::BAD_REQUEST && encoding_refused(&value, &body)
-                    {
-                        confirm_encoding_refusal = true;
+                    let (value, bad_encoding) = if unsupported_encoding && can_fallback {
+                        // the status alone is enough to attempt plain JSON.
+                        drop(response);
+                        (Value::Null, false)
+                    } else {
+                        let body = crate::refusal_bytes(response, cancel).await?;
+                        let value = serde_json::from_slice(&body).unwrap_or_default();
+                        let bad_encoding = zstd
+                            && status == StatusCode::BAD_REQUEST
+                            && encoding_refused(&value, &body);
+                        (value, bad_encoding)
+                    };
+                    if can_fallback && (unsupported_encoding || bad_encoding) {
+                        confirm_encoding_refusal |= bad_encoding;
+                        // encoding negotiation uses no model attempt, but it
+                        // must wait for server advice before sending plain.
+                        if !fallback_delay.is_zero() {
+                            metrics.retry_wait += crate::wait_retry(fallback_delay, cancel).await?;
+                        }
                         zstd = false;
                         credentials = self.credentials(&auth, cancel)?;
                         continue;
@@ -296,7 +314,7 @@ impl Codex {
                         status.as_u16(),
                         &value,
                         delay,
-                        status == StatusCode::BAD_REQUEST,
+                        status == StatusCode::BAD_REQUEST && !bad_encoding,
                     ));
                 }
             }
@@ -488,7 +506,14 @@ fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
 }
 
 fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
-    let value = value.trim();
+    // streamed advice must be valid field text before trimming HTTP whitespace.
+    if !value
+        .bytes()
+        .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
+    {
+        return None;
+    }
+    let value = value.trim_matches([' ', '\t']);
     if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
         // an unrepresentably large bound is still above any retry budget.
         return Some(value.parse().map_or(Duration::MAX, Duration::from_secs));
@@ -507,7 +532,7 @@ fn stream_retry_after(value: &Value, now: SystemTime) -> Option<Duration> {
         .get("headers")?
         .as_object()?
         .iter()
-        .find_map(|(name, value)| {
+        .filter_map(|(name, value)| {
             if !name.eq_ignore_ascii_case(RETRY_AFTER.as_str()) {
                 return None;
             }
@@ -521,6 +546,7 @@ fn stream_retry_after(value: &Value, now: SystemTime) -> Option<Duration> {
                     .then_some(Duration::MAX)
             })
         })
+        .max()
 }
 
 fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
