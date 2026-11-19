@@ -3,6 +3,7 @@
 use std::{ops::Range, sync::Arc, time::Duration};
 
 use ev_draw::{
+    color::Paint,
     geom::{Point, Size},
     text::{Lines, ShapeCache, Shaper, TextStyle},
 };
@@ -12,11 +13,14 @@ use ev_ui::{
     surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::{
     chrome::{
         controls::{Button, Kind, button},
         page_shell::typed,
     },
+    feed::copy::{FeedClipboard, FeedCopy},
     text::{put, run},
     theme::{Styles, Type, role, space},
 };
@@ -62,7 +66,10 @@ impl Source {
         let preview_end = text[..bound]
             .match_indices('\n')
             .nth(PREVIEW_LINES)
-            .map_or(bound, |(at, _)| at);
+            .map_or_else(
+                || grapheme_cut(&text, bound),
+                |(at, _)| text[..at].strip_suffix('\r').map_or(at, str::len),
+            );
         let mut spans = Vec::new();
         let mut start = 0;
         while start < text.len() {
@@ -70,9 +77,10 @@ impl Source {
             let end = if limit == text.len() {
                 limit
             } else {
-                text[start..limit]
-                    .rfind('\n')
-                    .map_or(limit, |at| start + at + 1)
+                text[start..limit].rfind('\n').map_or_else(
+                    || start + grapheme_cut(&text[start..], limit - start),
+                    |at| start + at + 1,
+                )
             };
             // The next span begins on its own display line.
             let ends_line = end < text.len() && text.as_bytes()[end - 1] == b'\n';
@@ -107,6 +115,25 @@ impl Source {
                 .collect(),
         }
     }
+}
+
+// one scalar of lookahead reveals a cluster that crosses the byte bound
+// without segmenting the rest of the body
+fn grapheme_cut(text: &str, end: usize) -> usize {
+    if end == text.len() {
+        return end;
+    }
+    let window = &text[..text.ceil_char_boundary(end + 1)];
+    let mut last = 0;
+    for (at, cluster) in window.grapheme_indices(true) {
+        let next = at + cluster.len();
+        if next > end {
+            break;
+        }
+        last = next;
+    }
+    // a cluster larger than the whole span still has to make progress
+    if last == 0 { end } else { last }
 }
 
 struct Cut {
@@ -181,11 +208,35 @@ impl Prepare for Draw {
             Point::new(space::S16, 0.0),
             Some((width - 2.0 * space::S16).max(1.0)),
         );
+        cx.builder.select_last_text(0);
         Prepared {
             height,
             chunk: cx.builder.finish(Size::new(width, height), cx.arena),
         }
     }
+}
+
+fn copy(
+    row: &BodyRow,
+    previous: Option<&BodyRow>,
+    bytes: Range<u32>,
+    _: u8,
+    _: bool,
+    out: &mut String,
+) -> bool {
+    let text = &row.source[row.span.bytes.clone()];
+    let start = (bytes.start as usize).min(text.len());
+    let end = (bytes.end as usize).min(text.len());
+    let Some(selected) = text.get(start..end) else {
+        return false;
+    };
+    if let Some(previous) = previous {
+        // a hard line break is omitted from the preceding display span
+        // while a byte-bounded wrap has no separator
+        out.push_str(&row.source[previous.span.bytes.end..row.span.bytes.start]);
+    }
+    out.push_str(selected);
+    true
 }
 
 pub(super) struct Body {
@@ -203,6 +254,7 @@ impl Body {
         surface.set_rows(BodyRows::default(), &[]);
         let mut view = SurfaceView::new(VIEW, surface);
         view.set_line_height(Type::UI.line);
+        view.enable_selection(Paint::indexed(role::FIND), copy);
         view.set_describe(|row| row.source[row.span.bytes.clone()].to_owned());
         // The expanded body can always wait for worker preparation.
         view.set_budget(Duration::ZERO, Duration::ZERO);
@@ -272,7 +324,12 @@ impl Body {
         expanded
     }
 
-    pub(super) fn declare(&mut self, ui: &mut Ui, commit: &PreparedCommit) {
+    pub(super) fn declare(
+        &mut self,
+        ui: &mut Ui,
+        commit: &PreparedCommit,
+        clipboard: &mut FeedClipboard,
+    ) {
         let source = &commit.body;
         if self.indexed < source.spans.len() {
             let start = self.indexed;
@@ -292,7 +349,10 @@ impl Body {
                 ui.request_frame();
             }
         }
-        self.view.declare_in_flow(ui);
+        let response = self.view.declare_in_flow(ui);
+        if let Some((order, text)) = response.selection_copy {
+            clipboard.offer(order, FeedCopy::Text(text));
+        }
     }
 }
 
@@ -323,6 +383,58 @@ mod tests {
         let narrow = source.cut(&shaper, &shapes, style, 100.0);
         assert_eq!(narrow.lines.len(), 6);
         assert!(narrow.more);
+    }
+
+    #[test]
+    fn preview_and_spans_cut_at_graphemes_with_a_bounded_fallback() {
+        for cluster in ["e\u{301}", "👩\u{200d}💻", "\r\n"] {
+            let text = format!(
+                "{}{cluster}z",
+                "a".repeat(SPAN_BYTES - cluster.chars().next().unwrap().len_utf8())
+            );
+            let source = Source::new(text);
+            let cut = SPAN_BYTES - cluster.chars().next().unwrap().len_utf8();
+            assert_eq!(source.preview_end, cut, "{cluster:?}");
+            assert_eq!(source.spans[0].bytes, 0..cut, "{cluster:?}");
+            assert!(source.text[source.spans[1].bytes.clone()].starts_with(cluster));
+        }
+
+        let text = format!("e{}z", "\u{301}".repeat(SPAN_BYTES));
+        let source = Source::new(text);
+        assert_eq!(source.preview_end, SPAN_BYTES - 1);
+        assert_eq!(source.spans[0].bytes, 0..SPAN_BYTES - 1);
+        assert!(
+            source
+                .spans
+                .iter()
+                .all(|span| span.bytes.len() <= SPAN_BYTES)
+        );
+    }
+
+    #[test]
+    fn copy_preserves_the_separator_between_spans() {
+        let prefix = "a".repeat(SPAN_BYTES - 1);
+        let text = format!("{prefix}e\u{301}z\r\n\n{}", "b".repeat(SPAN_BYTES));
+        let source = Source::new(text);
+        let rows = BodyRows {
+            len: source.spans.len(),
+            source,
+        };
+        let first = rows.get(0).unwrap();
+        let second = rows.get(1).unwrap();
+        let third = rows.get(2).unwrap();
+        let mut copied = String::new();
+        assert!(copy(&first, None, 2045..u32::MAX, 0, true, &mut copied));
+        assert!(copy(
+            &second,
+            Some(&first),
+            0..u32::MAX,
+            0,
+            true,
+            &mut copied
+        ));
+        assert!(copy(&third, Some(&second), 0..2, 0, true, &mut copied));
+        assert_eq!(copied, "aae\u{301}z\r\n\nbb");
     }
 
     #[test]

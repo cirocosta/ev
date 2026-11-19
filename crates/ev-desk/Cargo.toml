@@ -50,6 +50,7 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "pn
 # the staged worlds of the screenshots implement `ev_live::Source`.
 tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
+unicode-segmentation.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"

@@ -1263,6 +1263,7 @@ dependencies = [
  "tiny-skia",
  "tokio",
  "tokio-util",
+ "unicode-segmentation",
 ]
 
 [[package]]

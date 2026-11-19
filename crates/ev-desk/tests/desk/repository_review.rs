@@ -4,7 +4,7 @@ use ev_protocol::git_review::{
     Answer, Checkouts, Commit, File, FileStatus, History, Operation, Reference, Repository,
 };
 
-use crate::common::{Bus, Rig, journal};
+use crate::common::{Bus, Rig, journal, text_point};
 
 #[test]
 fn shortcut_and_slash_open_the_same_git_review() {
@@ -410,4 +410,86 @@ fn answer(bus: &Bus, index: usize, value: Answer) {
         .unwrap()
         .send(Ok(value))
         .unwrap();
+}
+
+#[test]
+fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    let id = "b".repeat(40);
+    let parent = "a".repeat(40);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some(id.clone()),
+            branch: Some("refs/heads/topic".to_owned()),
+            refs: vec![Reference {
+                name: "refs/heads/main".to_owned(),
+                commit: parent.clone(),
+            }],
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    answer(&bus, 1, Answer::Files(Vec::new()));
+    rig.click_label("History");
+    wait_for(&mut rig, &bus, 3);
+    let commit = Commit {
+        id: id.clone(),
+        parents: vec![parent],
+        author: "Alex".to_owned(),
+        date: "2026-11-19T09:00:00Z".to_owned(),
+        subject: "Review the body".to_owned(),
+        message: format!("{}e\u{301}z!", "a".repeat(2047)),
+    };
+    answer(
+        &bus,
+        2,
+        Answer::History(History {
+            commits: vec![commit.clone()],
+            ..History::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 4);
+    answer(&bus, 3, Answer::Files(Vec::new()));
+    rig.pump();
+    rig.click_label("Open as tab");
+    wait_for(&mut rig, &bus, 5);
+    assert_eq!(
+        bus.git.lock().unwrap()[4].query.operation,
+        Operation::Commit { id }
+    );
+    answer(&bus, 4, Answer::Commit(commit));
+    wait_for(&mut rig, &bus, 6);
+    answer(&bus, 5, Answer::Files(Vec::new()));
+    rig.pump();
+    rig.click_label("View more");
+
+    fn body_rows(desk: &ev_desk::app::Desk) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
+        match &desk.views().get(desk.views().shown.unwrap()).unwrap().body {
+            Body::Review(review) => review.commit_body_rows(),
+            _ => panic!("expected the pinned commit"),
+        }
+    }
+    rig.settle("both commit body spans are painted", |desk| {
+        body_rows(desk).filter(|row| row.chunk.is_some()).count() == 2
+    });
+    let (before, after) = {
+        let mut rows = body_rows(rig.desk());
+        let first = rows.next().unwrap();
+        let second = rows.next().unwrap();
+        let text = &second.chunk.unwrap().texts()[0];
+        assert_eq!(text.shaped.source(), Some("e\u{301}z!"));
+        (text_point(first, 2045), text_point(second, 4))
+    };
+    for (start, end) in [(before, after), (after, before)] {
+        rig.drag_text(start, end);
+        rig.script.host_mut().clipboard = None;
+        rig.key(Key::char('c'), Modifiers::META, code::C);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some("aae\u{301}z"));
+    }
 }
