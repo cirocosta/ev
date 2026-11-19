@@ -1199,7 +1199,11 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 },
             );
         }
-        let oldest = self.oldest_input.take();
+        let oldest = if self.stats.render.skipped && serial == previous {
+            self.oldest_input
+        } else {
+            self.oldest_input.take()
+        };
         let (presenter, latency) = (&self.presenter, &mut self.core.latency);
         if serial != previous {
             latency.submit(serial, oldest);

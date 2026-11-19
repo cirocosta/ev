@@ -23,7 +23,7 @@ use ev_draw::render::RenderStats;
 #[cfg(feature = "native-measure")]
 use ev_draw::render::RenderTiming;
 use ev_draw::text::{CoreTextShaper, DEFAULT_CACHE_BYTES, ShapeCache, Shaper};
-use ev_host::mac::metal_layer;
+use ev_host::mac::{MacWindow, MetalTarget};
 use ev_host::{
     Command, Event, FrameKind, FrameTime, Handler, Host, Time, Window, WindowId, WindowOptions,
 };
@@ -50,7 +50,7 @@ pub struct MetalPresenter {
     offscreen: Option<OffscreenTarget>,
     /// The target `capture` reads back, kept while the size holds.
     scratch: Option<OffscreenTarget>,
-    covered: bool,
+    unsubmitted: bool,
 }
 
 impl MetalPresenter {
@@ -63,7 +63,7 @@ impl MetalPresenter {
             layer: None,
             offscreen: None,
             scratch: None,
-            covered: false,
+            unsubmitted: false,
         }
     }
 
@@ -112,33 +112,45 @@ impl MetalPresenter {
         time: &FrameTime,
         #[cfg(feature = "native-measure")] timing: Option<&mut RenderTiming>,
     ) -> RenderStats {
-        self.covered = false;
+        self.unsubmitted = false;
         let present = if time.kind == FrameKind::Resize {
             Present::InTransaction
         } else {
             Present::Now
         };
-        let layer;
+        let target;
         let (target, present) = if let Some(target) = &mut self.offscreen {
             (Target::Offscreen(target), Present::Now)
         } else {
-            if time.kind != FrameKind::Resize && !window.is_visible() {
-                self.covered = true;
+            if !window.is_visible() {
+                self.unsubmitted = true;
                 return RenderStats {
                     skipped: true,
                     ..RenderStats::default()
                 };
             }
-            let Some(window_layer) = metal_layer(window) else {
+            let Some(native) = window.as_any().downcast_ref::<MacWindow>() else {
                 return RenderStats::default();
             };
-            layer = window_layer;
-            let key = std::ptr::from_ref(&*layer).addr();
-            if self.layer != Some(key) {
-                self.renderer.configure_layer(&layer);
-                self.layer = Some(key);
+            target = native.draw_target(time.kind == FrameKind::Resize);
+            match &target {
+                MetalTarget::Drawable(drawable) => (Target::Drawable(drawable), present),
+                MetalTarget::Layer(layer) => {
+                    let key = std::ptr::from_ref(&**layer).addr();
+                    if self.layer != Some(key) {
+                        self.renderer.configure_layer(layer);
+                        self.layer = Some(key);
+                    }
+                    (Target::Layer(layer), present)
+                }
+                MetalTarget::Pending => {
+                    self.unsubmitted = true;
+                    return RenderStats {
+                        skipped: true,
+                        ..RenderStats::default()
+                    };
+                }
             }
-            (Target::Layer(&layer), present)
         };
         #[cfg(feature = "native-measure")]
         let stats = if let Some(timing) = timing {
@@ -162,7 +174,7 @@ impl MetalPresenter {
 
 impl Presenter for MetalPresenter {
     fn finish_frame(&mut self, frame: &mut Frame) {
-        if self.covered {
+        if self.unsubmitted {
             self.renderer.discard_frame(frame);
         }
     }
@@ -320,7 +332,19 @@ where
         };
         let app = (setup.app)(&cx);
         let theme = (setup.theme)(&cx);
-        let presenter = MetalPresenter::new(device, renderer);
+        let mut presenter = MetalPresenter::new(device, renderer);
+        if setup.options.prefetch_drawables
+            && let Some(native) = host
+                .window(window)
+                .and_then(|window| window.as_any().downcast_ref::<MacWindow>())
+        {
+            let layer = native.metal_layer();
+            presenter.renderer.configure_layer(&layer);
+            presenter.layer = Some(std::ptr::from_ref(&*layer).addr());
+            native
+                .prefetch_drawables()
+                .map_err(|e| format!("start drawable acquisition: {e}"))?;
+        }
         let mut driver = Driver::new(app, presenter, shaper, atlas, arena, setup.options, theme);
         driver.adopt_window(window);
         self.driver = Some(driver);

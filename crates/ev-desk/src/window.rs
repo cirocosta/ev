@@ -30,6 +30,10 @@ fn options() -> WindowOptions {
         // latch input 3 ms before the refresh: fresh input, and a frame
         // takes far less (measured on the M4 Pro at 120 Hz by ev-host)
         frame_lead: Some(Duration::from_millis(3)),
+        // one drawable can be on its way from the acquisition worker
+        // while the other two are still in the presentation pipeline.
+        drawable_count: 3,
+        prefetch_drawables: true,
         ..WindowOptions::default()
     }
 }
