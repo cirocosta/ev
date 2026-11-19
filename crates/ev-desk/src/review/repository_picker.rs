@@ -4,12 +4,13 @@ use std::path::Path;
 
 use ev_host::{Event, Key, KeyState};
 use ev_protocol::git_review::{Checkouts, Operation, Query};
-use ev_ui::{Id, Sizing, Style, TextFieldState, Ui};
+use ev_ui::{Id, Sizing, Style, TextFieldState, Truncate, Ui};
 
 use super::Review;
 use super::page::{bar, column, field, text};
 use crate::{
     chrome::controls::{Button, Kind, button},
+    chrome::page_shell::typed,
     theme::{Styles, Type, role},
 };
 
@@ -110,16 +111,18 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
     let mut close = false;
     let ready = picker.requested.is_none();
     ui.container(Id::new("repository-scope"), &bar(), |ui| {
-        text(
-            ui,
-            styles,
-            "workspace",
-            &picker.workspace,
-            Type::MONO,
-            role::TEXT_2,
-            false,
+        ui.container(
+            Id::new("workspace"),
+            &Style::row().size(Sizing::GROW, Sizing::FIT),
+            |ui| {
+                ui.label_truncating(
+                    Id::new("path"),
+                    &picker.workspace,
+                    &typed(styles, Type::MONO, role::TEXT_2),
+                    Truncate::Middle,
+                );
+            },
         );
-        ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         let machine = if review.machine.is_empty() {
             "Local"
         } else {
@@ -169,21 +172,39 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
             text(ui, styles, "error", error, Type::UI, role::DANGER, true);
         });
     }
+    let (suggestion, escaped) = suggestions(ui, styles, picker, &review.root);
+    if close || escaped {
+        review.toggle_repository_picker(ui);
+        review.picker.focus = Focus::Trigger;
+    } else if let Some(directory) = chosen.or(suggestion) {
+        picker.requested = Some(directory);
+        picker.error = None;
+        picker.pending = None;
+        ui.request_frame();
+    }
+}
+
+fn suggestions(
+    ui: &mut Ui,
+    styles: &Styles,
+    picker: &RepositoryPicker,
+    root: &str,
+) -> (Option<String>, bool) {
+    let mut chosen = None;
+    let mut close = false;
+    let ready = picker.requested.is_none();
     ui.container(Id::new("checkout-suggestions"), &column(), |ui| {
-        let detail = if !ready {
-            "Opening Git repository…"
-        } else {
-            match &picker.checkouts {
-                Some(Ok(choices)) if choices.truncated => {
-                    "Showing some repositories in the workspace"
-                }
-                Some(Ok(choices)) if choices.directories.is_empty() => {
-                    "No repositories found at this level"
-                }
-                Some(Ok(_)) => "Repositories in the workspace",
-                Some(Err(())) => "Repository suggestions unavailable",
-                None => "Finding repositories…",
+        let detail = match (ready, &picker.checkouts) {
+            (false, _) => "Opening Git repository…",
+            (_, Some(Ok(choices))) if choices.truncated => {
+                "Showing some repositories in the workspace"
             }
+            (_, Some(Ok(choices))) if choices.directories.is_empty() => {
+                "No repositories found at this level"
+            }
+            (_, Some(Ok(_))) => "Repositories in the workspace",
+            (_, Some(Err(()))) => "Repository suggestions unavailable",
+            (_, None) => "Finding repositories…",
         };
         text(
             ui,
@@ -207,10 +228,11 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
                 &Style::column().size(Sizing::GROW, height),
                 |ui| {
                     for (index, directory) in choices.directories.iter().enumerate() {
-                        let name = directory
+                        let name = Path::new(directory)
                             .strip_prefix(&picker.workspace)
-                            .filter(|tail| tail.is_empty() || tail.starts_with('/'))
-                            .map_or(directory.as_str(), |tail| tail.trim_start_matches('/'));
+                            .ok()
+                            .and_then(Path::to_str)
+                            .unwrap_or(directory);
                         let label = if name.is_empty() {
                             "Workspace root"
                         } else {
@@ -226,7 +248,7 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
                             Button::new(Kind::Ghost, label)
                                 .truncate()
                                 .enabled(ready)
-                                .on(*directory == review.root),
+                                .on(directory == root),
                         ) {
                             chosen = Some(directory.clone());
                         }
@@ -235,13 +257,5 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
             );
         }
     });
-    if close {
-        review.toggle_repository_picker(ui);
-        review.picker.focus = Focus::Trigger;
-    } else if let Some(directory) = chosen {
-        picker.requested = Some(directory);
-        picker.error = None;
-        picker.pending = None;
-        ui.request_frame();
-    }
+    (chosen, close)
 }

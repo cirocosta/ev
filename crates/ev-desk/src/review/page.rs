@@ -59,7 +59,7 @@ pub(super) fn show(
             });
         }
         if review.commit.is_none() && review.repo.is_none() {
-            if review.error.is_none() {
+            if review.error.is_none() && !review.picker.open {
                 state(ui, styles, "Opening Git repository…");
             }
             return;
