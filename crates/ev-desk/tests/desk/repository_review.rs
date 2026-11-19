@@ -790,6 +790,7 @@ fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
     copy_first_word(&mut rig, "FromSecond");
 
     let set_base = |rig: &mut Rig, from, to| {
+        rig.key(Key::Home, Modifiers::NONE, code::HOME);
         rig.click_label(from);
         rig.type_text(to);
         rig.enter(false);
