@@ -542,7 +542,10 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                 {
                     let model = roles[i][0].text();
                     let model = if model.is_empty() {
-                        p.models.first().map_or("", String::as_str)
+                        p.default_model
+                            .as_deref()
+                            .or_else(|| p.models.first().map(String::as_str))
+                            .unwrap_or_default()
                     } else {
                         model
                     };

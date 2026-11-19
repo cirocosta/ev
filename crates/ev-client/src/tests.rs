@@ -273,6 +273,28 @@ fn model_efforts_keep_the_provider_fallback() {
     );
 }
 
+#[test]
+fn blank_model_efforts_follow_the_advertised_default() {
+    let mut models: Models = serde_json::from_value(serde_json::json!({
+        "providers":[{
+            "name":"codex",
+            "default_model":"gpt-6.1-terra",
+            "models":[],
+            "efforts":["minimal","low","medium","high"],
+            "model_efforts":{"gpt-6.1-terra":["low","medium","high","xhigh","max"]}
+        }]
+    }))
+    .unwrap();
+    let expected = ["low", "medium", "high", "xhigh", "max"];
+    assert_eq!(models.efforts_for("codex", ""), expected);
+    models.providers[0].models.push("custom".into());
+    assert_eq!(models.efforts_for("codex", ""), expected);
+    assert_eq!(
+        models.efforts_for("codex", "custom"),
+        ["minimal", "low", "medium", "high"]
+    );
+}
+
 /// Serves one canned answer per request on a local port and returns
 /// the If-None-Match of each request.
 fn serve(answers: Vec<String>) -> (Endpoint, std::thread::JoinHandle<Vec<Option<String>>>) {

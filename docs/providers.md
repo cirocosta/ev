@@ -321,8 +321,10 @@ command fails with `provider has no default model; specify --model`. An
 unknown ID fails with `unknown provider connection`.
 
 `GET /v1/models` lists the connections that can run sessions, with their
-models and effort levels: `low`, `medium`, `high` for a `claude`
-connection, and `minimal`, `low`, `medium`, `high` for the others.
+models and provider-wide effort choices. `model_efforts` lists the
+available choices for individual models when known. The catalog and
+provider settings report `default_model` for Codex, which the connection
+uses when the model selection is blank.
 
 What the effort does depends on the adapter:
 

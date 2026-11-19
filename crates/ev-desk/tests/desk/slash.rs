@@ -425,7 +425,7 @@ fn a_multiline_model_draft_is_a_message() {
             name: "codex".into(),
             models: vec!["next".into()],
             efforts: None,
-            model_efforts: Default::default(),
+            ..Default::default()
         }],
     }));
     typed(&mut rig, "/model next");
@@ -461,7 +461,7 @@ fn duplicate_model_names_keep_the_actual_provider_when_switching() {
                 name: name.into(),
                 models: vec!["shared".into()],
                 efforts: None,
-                model_efforts: Default::default(),
+                ..Default::default()
             })
             .to_vec(),
     }));

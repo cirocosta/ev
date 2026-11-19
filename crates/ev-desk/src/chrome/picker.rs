@@ -493,13 +493,13 @@ mod tests {
                     name: "codex".into(),
                     models: vec!["gpt-a".into(), "gpt-b".into()],
                     efforts: None,
-                    model_efforts: Default::default(),
+                    ..Default::default()
                 },
                 Provider {
                     name: "claude".into(),
                     models: vec!["opus".into()],
                     efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
-                    model_efforts: Default::default(),
+                    ..Default::default()
                 },
             ],
         }

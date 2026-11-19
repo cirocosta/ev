@@ -179,12 +179,16 @@ impl Store {
     pub fn defaults(&self) -> Result<ev_protocol::Settings, Error> {
         let (connection, mut a) = self.resolve("work")?;
         if a.model.is_empty() {
-            a.model = connection
-                .models
-                .first()
-                .cloned()
-                .or_else(|| default_models(&connection.adapter).into_iter().next())
-                .unwrap_or_default();
+            a.model = if connection.adapter == "codex" {
+                codex_model(&connection, "").into()
+            } else {
+                connection
+                    .models
+                    .first()
+                    .cloned()
+                    .or_else(|| default_models(&connection.adapter).into_iter().next())
+                    .unwrap_or_default()
+            };
         }
         Ok(ev_protocol::Settings {
             provider: a.connection,
@@ -201,7 +205,8 @@ impl Store {
             .filter(|c| supports(&c.adapter, "session"))
             .map(|c| {
                 let mut models = Vec::new();
-                if c.id == config.defaults.work.connection && !config.defaults.work.model.is_empty() {
+                if c.id == config.defaults.work.connection && !config.defaults.work.model.is_empty()
+                {
                     models.push(config.defaults.work.model.clone());
                 }
                 for id in if c.models.is_empty() {
@@ -213,7 +218,19 @@ impl Store {
                         models.push(id);
                     }
                 }
-                json!({"name":c.id,"models":models,"efforts":if c.adapter == "claude" { vec!["low","medium","high"] } else { vec!["minimal","low","medium","high"] },"model_efforts":crate::catalog::model_efforts(&c.adapter)})
+                let efforts: &[&str] = if c.adapter == "claude" {
+                    &["low", "medium", "high"]
+                } else {
+                    &["minimal", "low", "medium", "high"]
+                };
+                let mut entry = json!({
+                    "name": c.id, "models": models, "efforts": efforts,
+                    "model_efforts": crate::catalog::model_efforts(&c.adapter)
+                });
+                if c.adapter == "codex" {
+                    entry["default_model"] = json!(codex_model(c, ""));
+                }
+                entry
             })
             .collect();
         let models = providers
@@ -233,10 +250,35 @@ impl Store {
         let mut effective = config.clone();
         let overrides = self.overrides(&mut effective);
         validate(&effective)?;
-        let providers:Vec<_>=config.connections.iter().map(|c|{
-            let result=self.credentials(c);let(source,problem,configured)=match result{Ok((source,_))=>(source,String::new(),true),Err(e)=>(if c.adapter=="claude"{"cli"}else{"unavailable"}.into(),e.to_string(),false)};
-            json!({"id":c.id,"name":c.name,"adapter":c.adapter,"models":c.models,"model_efforts":crate::catalog::model_efforts(&c.adapter),"capabilities":capabilities(&c.adapter),"auth_configured":configured,"auth_source":source,"problem":problem})
-        }).collect();
+        let providers: Vec<_> = config
+            .connections
+            .iter()
+            .map(|c| {
+                let (source, problem, configured) = match self.credentials(c) {
+                    Ok((source, _)) => (source, String::new(), true),
+                    Err(error) => (
+                        if c.adapter == "claude" {
+                            "cli"
+                        } else {
+                            "unavailable"
+                        }
+                        .into(),
+                        error.to_string(),
+                        false,
+                    ),
+                };
+                let mut entry = json!({
+                    "id": c.id, "name": c.name, "adapter": c.adapter, "models": c.models,
+                    "model_efforts": crate::catalog::model_efforts(&c.adapter),
+                    "capabilities": capabilities(&c.adapter), "auth_configured": configured,
+                    "auth_source": source, "problem": problem
+                });
+                if c.adapter == "codex" {
+                    entry["default_model"] = json!(codex_model(c, ""));
+                }
+                entry
+            })
+            .collect();
         Ok(
             json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides,"codex_realtime_model":CODEX_REALTIME_MODEL}),
         )
@@ -722,6 +764,41 @@ mod tests {
             BTreeMap::new(),
         )
     }
+    #[test]
+    fn codex_advertises_the_default_of_a_blank_assignment() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
+        let (mut config, revision) = store.config().unwrap();
+        let codex = config
+            .connections
+            .iter_mut()
+            .find(|c| c.id == "codex")
+            .unwrap();
+        codex.models.clear();
+        config.defaults.work.model.clear();
+        config.defaults.work.effort = "max".into();
+        store.save(&revision, config).unwrap();
+
+        let snapshot: ev_protocol::providers::Snapshot =
+            serde_json::from_value(store.read().unwrap()).unwrap();
+        assert!(snapshot.config.defaults.work.model.is_empty());
+        assert_eq!(snapshot.config.defaults.work.effort, "max");
+        let settings = store.defaults().unwrap();
+        assert_eq!(settings.model, "gpt-6.1-terra");
+        assert_eq!(settings.effort, "max");
+        let codex = store.read().unwrap()["providers"][0].clone();
+        assert_eq!(codex["models"], json!([]));
+        assert_eq!(codex["default_model"], settings.model);
+        assert_eq!(
+            store.catalog().unwrap()["providers"][0]["default_model"],
+            settings.model
+        );
+        assert_eq!(
+            codex["model_efforts"][&settings.model],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+    }
+
     #[test]
     fn router_offers_three_tiers_and_defaults_to_smart() {
         let temp = tempfile::tempdir().unwrap();

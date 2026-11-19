@@ -86,6 +86,9 @@ pub struct ProviderInfo {
     pub adapter: String,
     pub capabilities: Vec<String>,
     pub models: Vec<String>,
+    /// The model this connection resolves when the assignment leaves it blank.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub model_efforts: BTreeMap<String, Vec<String>>,
     pub auth_configured: bool,
