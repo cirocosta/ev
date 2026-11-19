@@ -43,6 +43,8 @@ pub struct PlacedText {
     pub lines: Arc<Lines>,
     /// Byte offset in the row's selectable text, when this is content.
     pub selection_start: Option<u32>,
+    /// Text in distinct groups can be selected independently.
+    pub selection_group: u8,
 }
 
 /// What a [`Mark`] is.
@@ -395,13 +397,20 @@ impl ChunkBuilder {
             shaped: Arc::clone(shaped),
             lines: Arc::clone(lines),
             selection_start: None,
+            selection_group: 0,
         });
     }
 
     /// Gives the most recent text placement a position in the row's text.
     pub fn select_last_text(&mut self, start: u32) {
+        self.select_last_text_in(0, start);
+    }
+
+    /// Sets the selection group and row-relative byte offset.
+    pub fn select_last_text_in(&mut self, group: u8, start: u32) {
         if let Some(text) = self.texts.last_mut() {
             text.selection_start = Some(start);
+            text.selection_group = group;
         }
     }
 

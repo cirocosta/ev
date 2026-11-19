@@ -173,6 +173,7 @@ impl Desk {
             })
     }
 
+    #[allow(clippy::too_many_lines)] // restore materialized views before placing all resources
     pub(crate) fn restore_arrangement(&mut self) {
         let bench = std::mem::take(&mut self.restored.workbench);
         if bench.columns.is_empty() {

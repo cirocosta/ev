@@ -5,7 +5,8 @@ use std::sync::Arc;
 use ev_protocol::{
     DiffFacts, Hunk,
     git_review::{
-        Answer, Commit, File, FileStatus, History, HistoryScope, Operation, Reference, Repository,
+        Answer, Commit, File, FileStatus, History, HistoryScope, Operation, Patch, Reference,
+        Repository,
     },
 };
 use ev_ui::{Context, Edges, Id, PaintCx, Style, Ui};
@@ -13,7 +14,7 @@ use ev_ui::{Context, Edges, Id, PaintCx, Style, Ui};
 use super::{Review, page};
 use crate::{
     chrome::controls::{Button, Kind, button, segmented},
-    feed::copy::FeedClipboard,
+    feed::copy::{FeedClipboard, FeedCopy},
     icons::Mark,
     theme::{Styles, space},
 };
@@ -94,11 +95,17 @@ impl Gallery {
                     && let Some(query) = view.next(ui)
                 {
                     let reply = answer(query.operation, self.state == 2);
-                    view.answer(view.ticket, Ok(Arc::new(reply)));
+                    view.answer(
+                        view.ticket,
+                        Ok(super::Received::from_shared(Arc::new(reply))),
+                    );
                     ui.request_frame();
                 }
             },
         );
+        if let Some(FeedCopy::Text(text)) = clipboard.latest() {
+            ui.clipboard_set(&text);
+        }
         if let Some(open) = open {
             let mut view = Review::new(
                 cx,
@@ -165,6 +172,7 @@ fn commits() -> Vec<Commit> {
     .collect()
 }
 
+#[allow(clippy::too_many_lines)] // one fixture response per real operation
 fn answer(operation: Operation, empty: bool) -> Answer {
     match operation {
         Operation::Discover => {
@@ -211,8 +219,8 @@ fn answer(operation: Operation, empty: bool) -> Answer {
                 .find(|commit| commit.id == id)
                 .unwrap_or_else(|| commits().remove(0)),
         ),
-        Operation::Files { .. } => {
-            let files = if empty {
+        Operation::Files { trees } => {
+            let files = if empty || trees.base.as_deref() == Some(trees.head.as_str()) {
                 Vec::new()
             } else {
                 vec![
@@ -223,6 +231,7 @@ fn answer(operation: Operation, empty: bool) -> Answer {
                         removed: 2,
                         binary: false,
                         mode: None,
+                        unreadable_path: false,
                     },
                     File {
                         path: "docs/ev-desk/changes.md".to_owned(),
@@ -231,13 +240,16 @@ fn answer(operation: Operation, empty: bool) -> Answer {
                         removed: 0,
                         binary: false,
                         mode: None,
+                        unreadable_path: false,
                     },
                 ]
             };
             Answer::Files(files)
         }
         Operation::Patch { path, .. } => {
-            let source = path.ends_with(".rs");
+            let source = std::path::Path::new(&path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
             let lines = if source {
                 vec![
                     " pub struct Review {",
@@ -259,17 +271,20 @@ fn answer(operation: Operation, empty: bool) -> Answer {
                     "+Open a commit in its own tab to keep your place.",
                 ]
             };
-            Answer::Patch(DiffFacts {
-                path,
-                hunks: vec![Hunk {
-                    old_start: if source { 18 } else { 0 },
-                    old_lines: if source { 7 } else { 0 },
-                    new_start: if source { 18 } else { 1 },
-                    new_lines: if source { 9 } else { 3 },
-                    section: String::new(),
-                    lines: lines.into_iter().map(str::to_owned).collect(),
-                }],
-                more: 0,
+            Answer::Patch(Patch {
+                diff: DiffFacts {
+                    path,
+                    hunks: vec![Hunk {
+                        old_start: if source { 18 } else { 0 },
+                        old_lines: if source { 7 } else { 0 },
+                        new_start: if source { 18 } else { 1 },
+                        new_lines: if source { 9 } else { 3 },
+                        section: String::new(),
+                        lines: lines.into_iter().map(str::to_owned).collect(),
+                    }],
+                    more: 0,
+                },
+                ..Patch::default()
             })
         }
     }

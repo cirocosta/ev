@@ -70,7 +70,7 @@ pub enum Answer {
     History(History),
     Commit(Commit),
     Files(Vec<File>),
-    Patch(crate::DiffFacts),
+    Patch(Patch),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +107,8 @@ pub struct File {
     pub added: u64,
     pub removed: u64,
     pub binary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable_path: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ModeChange>,
 }
@@ -124,4 +126,16 @@ pub enum FileStatus {
 pub struct ModeChange {
     pub before: String,
     pub after: String,
+}
+
+/// Git-specific metadata stays separate from the hunk's numbered lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Patch {
+    pub diff: crate::DiffFacts,
+    #[serde(default)]
+    pub unreadable_text: bool,
+    #[serde(default)]
+    pub no_newline_before: bool,
+    #[serde(default)]
+    pub no_newline_after: bool,
 }

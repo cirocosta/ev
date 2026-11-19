@@ -3,6 +3,7 @@
 use ev_draw::color::Paint;
 use ev_protocol::git_review::{Commit, File, FileStatus};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
+use std::ops::Range;
 
 use super::{Mode, OpenCommit, Review, short_id};
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
 const RAIL: f32 = 252.0;
 const WIDE: f32 = 820.0;
 const SPLIT: f32 = 540.0;
+const HISTORY_ROW: f32 = 44.0;
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -123,6 +125,28 @@ fn text(ui: &mut Ui, styles: &Styles, id: &str, value: &str, kind: Type, ink: u8
         ui.label(Id::new(id), value, &style, true);
     } else {
         ui.label_truncated(Id::new(id), value, &style);
+    }
+}
+
+// These rows have a fixed height. Keep the ordinary widget focus and
+// accessibility roles while declaring only the viewport and a small margin.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn visible_rows(ui: &mut Ui, scroll: Id, len: usize, height: f32) -> Range<usize> {
+    let y = ui.scroll_offset_of(scroll);
+    let viewport = ui.rect(scroll).map_or(ui.input().size.h, |rect| rect.h);
+    let first = (y / height) as usize;
+    let last = ((y + viewport) / height).ceil() as usize;
+    first.saturating_sub(4).min(len)..last.saturating_add(4).min(len)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn skipped_rows(ui: &mut Ui, id: &str, rows: usize, height: f32) {
+    if rows != 0 {
+        ui.container(
+            Id::new(id),
+            &Style::row().size(Sizing::GROW, Sizing::Fixed(rows as f32 * height)),
+            |_| {},
+        );
     }
 }
 
@@ -242,7 +266,10 @@ fn refs(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, wi
                 Icon::Copy,
                 false,
             ) {
-                ui.clipboard_set(&format!("git diff {base}..{}", trees.head));
+                ui.clipboard_set(&format!(
+                    "git diff --no-renames --no-ext-diff --no-textconv {base}..{}",
+                    trees.head
+                ));
             }
         }
     });
@@ -514,6 +541,7 @@ fn walk(
     open
 }
 
+#[allow(clippy::too_many_lines)] // commit list and its inspector share the row selection
 fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<OpenCommit> {
     let wide = width >= WIDE;
     let mut open = None;
@@ -535,11 +563,20 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                 }
             });
             rule(ui, "search-edge", false);
-            let query = rv.search.text().trim().to_lowercase();
+            let searching = !rv.search.text().trim().is_empty();
             let repo = rv.repo.as_ref();
-            rv.graph.clip = Some(ui.scoped(Id::new("history-list")));
-            ui.scroll(Id::new("history-list"), &list, |ui| {
-                for (index, commit) in rv.history.commits.iter().enumerate() {
+            let id = Id::new("history-list");
+            let len = rv.history.commits.len();
+            if rv.history_reset_scroll {
+                ui.set_scroll_offset(id, 0.0);
+                rv.history_reset_scroll = false;
+            }
+            let rows = visible_rows(ui, id, len, HISTORY_ROW);
+            rv.graph.clip = Some(ui.scoped(id));
+            ui.scroll(id, &list, |ui| {
+                skipped_rows(ui, "before", rows.start, HISTORY_ROW);
+                for index in rows.clone() {
+                    let commit = &rv.history.commits[index];
                     let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
                     let branch = repo.and_then(|repo| {
                         repo.refs
@@ -552,7 +589,7 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                         branch.map_or("", |r| ref_label(&r.name))
                     };
                     let row = Style::row()
-                        .size(Sizing::GROW, Sizing::Fixed(44.0))
+                        .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
                         .padding(Edges::xy(space::S12, 0.0))
                         .gap(space::S12)
                         .align(Align::Start, Align::Center)
@@ -560,15 +597,13 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                     let id = Id::new("commit").with(index as u64);
                     let row = selectable(ui, row, id, rv.history.selected == index);
                     let response = ui.control(id, Role::Button, &commit.subject, &row, |ui, _| {
-                        if query.is_empty() {
+                        if !searching && let Some(width) = rv.graph.width(if wide { 8 } else { 4 })
+                        {
                             let graph = Id::new("lane");
                             rv.graph.marks.push((ui.scoped(graph), index));
                             ui.container(
                                 graph,
-                                &Style::row().size(
-                                    Sizing::Fixed(rv.graph.width(if wide { 8 } else { 4 })),
-                                    Sizing::GROW,
-                                ),
+                                &Style::row().size(Sizing::Fixed(width), Sizing::GROW),
                                 |_| {},
                             );
                         } else {
@@ -627,13 +662,14 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                         }
                     }
                 }
+                skipped_rows(ui, "after", len - rows.end, HISTORY_ROW);
                 if rv.history.commits.is_empty() && rv.error.is_none() {
                     state(
                         ui,
                         styles,
                         if !rv.history.loaded {
                             "Loading history…"
-                        } else if query.is_empty() {
+                        } else if !searching {
                             "No commits yet."
                         } else {
                             "No commits match."
@@ -736,6 +772,7 @@ fn commit_line(commit: &Commit, suffix: &str) -> String {
     line
 }
 
+#[allow(clippy::too_many_lines)] // one responsive declaration for the file rail and patch
 fn patch(
     ui: &mut Ui,
     styles: &Styles,
@@ -777,23 +814,16 @@ fn patch(
                         file_total(ui, styles, files);
                     });
                     rule(ui, "list-edge", false);
-                    ui.scroll(
-                        Id::new("file-list"),
-                        &Style::column().size(Sizing::GROW, Sizing::GROW),
-                        |ui| {
-                            for (index, file) in files.iter().enumerate() {
-                                if file_row(
-                                    ui,
-                                    styles,
-                                    file,
-                                    index,
-                                    wide && index == rv.patch.selected,
-                                ) {
-                                    picked = Some(index);
-                                }
-                            }
-                        },
-                    );
+                    if let Some(index) = file_list(
+                        ui,
+                        styles,
+                        "file-list",
+                        files,
+                        wide.then_some(rv.patch.selected),
+                        Sizing::GROW,
+                    ) {
+                        picked = Some(index);
+                    }
                 },
             );
         }
@@ -843,10 +873,22 @@ fn patch(
                             &format!("File mode {} → {}", mode.before, mode.after),
                         );
                     }
-                    if file.binary {
+                    if file.unreadable_path {
+                        state(
+                            ui,
+                            styles,
+                            "The filename is not UTF-8. Preview unavailable.",
+                        );
+                    } else if file.binary {
                         state(ui, styles, "Binary file changed.");
-                    } else if let Some(Answer::Patch(patch)) = rv.patch.answer.as_deref() {
-                        if patch.hunks.is_empty() {
+                    } else if let Some(patch) = rv.patch.answer.as_ref() {
+                        if patch.unreadable {
+                            state(
+                                ui,
+                                styles,
+                                "The file contents are not UTF-8. Preview unavailable.",
+                            );
+                        } else if patch.empty {
                             if file.mode.is_none() {
                                 let message = super::diff::empty_message(file);
                                 state(ui, styles, message);
@@ -900,24 +942,25 @@ fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &
     let Some(files) = &rv.patch.files else { return };
     let mut picked = None;
     if rv.patch.file_picker {
-        ui.scroll(
-            Id::new("jump-files"),
-            &Style::column().size(Sizing::GROW, Sizing::Fixed(132.0)),
-            |ui| {
-                for (index, file) in files.iter().enumerate() {
-                    if file_row(ui, styles, file, index, index == rv.patch.selected) {
-                        picked = Some(index);
-                    }
-                }
-            },
+        picked = file_list(
+            ui,
+            styles,
+            "jump-files",
+            files,
+            Some(rv.patch.selected),
+            Sizing::Fixed(132.0),
         );
         rule(ui, "jump-edge", false);
     }
     let split = can_split && rv.patch.split;
     if rv.diff_dirty || rv.drawn_split != split {
-        let reset = std::mem::take(&mut rv.reset_diff) || rv.drawn_split != split;
+        let reset = std::mem::take(&mut rv.reset_diff);
+        let changed_format = rv.drawn_split != split;
+        if changed_format && !reset && rv.patch.jump.is_none() {
+            rv.patch.jump = rv.diff.leading_file();
+        }
         rv.diff
-            .show_stack(ui, files, &rv.patch.patches, split, reset);
+            .show_stack(ui, files, &rv.patch.patches, split, reset || changed_format);
         rv.diff_dirty = false;
         rv.drawn_split = split;
     }
@@ -926,8 +969,10 @@ fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &
         rv.pick_file(index);
         ui.request_frame();
     }
-    if let Some(index) = rv.patch.jump.take() {
-        rv.diff.reveal(ui, index);
+    if let Some(index) = rv.patch.jump
+        && rv.diff.reveal(ui, index)
+    {
+        rv.patch.jump = None;
     }
     diff_body(ui, styles, &mut rv.diff, split, clipboard);
 }
@@ -985,6 +1030,30 @@ fn selectable(ui: &Ui, style: Style, id: Id, selected: bool) -> Style {
     } else {
         style
     }
+}
+
+fn file_list(
+    ui: &mut Ui,
+    styles: &Styles,
+    id: &str,
+    files: &[File],
+    selected: Option<usize>,
+    h: Sizing,
+) -> Option<usize> {
+    let id = Id::new(id);
+    let rows = visible_rows(ui, id, files.len(), height::LIST);
+    let list = Style::column().size(Sizing::GROW, h);
+    let mut pick = None;
+    ui.scroll(id, &list, |ui| {
+        skipped_rows(ui, "before", rows.start, height::LIST);
+        for index in rows.clone() {
+            if file_row(ui, styles, &files[index], index, selected == Some(index)) {
+                pick = Some(index);
+            }
+        }
+        skipped_rows(ui, "after", files.len() - rows.end, height::LIST);
+    });
+    pick
 }
 
 fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: bool) -> bool {
@@ -1066,5 +1135,3 @@ fn counts(ui: &mut Ui, styles: &Styles, added: u64, removed: u64) {
         );
     }
 }
-
-use ev_protocol::git_review::Answer;

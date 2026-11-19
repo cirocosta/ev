@@ -313,7 +313,7 @@ fn selection_script(rows: usize, options: WindowOptions) -> Script<Driver<Clippe
     );
     surface.scroll_to_top();
     let mut view = SurfaceView::new(SURFACE, surface);
-    view.enable_selection(Paint::indexed(3), |_, previous, range, _, out| {
+    view.enable_selection(Paint::indexed(3), |_, previous, range, _, _, out| {
         if previous.is_some() {
             out.push('\n');
         }

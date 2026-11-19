@@ -163,18 +163,21 @@ impl<'a> Git<'a> {
     }
 
     fn read(&self, args: &[&str]) -> Result<String, ServerError> {
+        String::from_utf8(self.bytes(args)?).map_err(|_| invalid_output())
+    }
+
+    fn bytes(&self, args: &[&str]) -> Result<Vec<u8>, ServerError> {
         let mut read_only = vec![
             "--no-replace-objects",
             "-c",
             "diff.suppressBlankEmpty=false",
         ];
         read_only.extend_from_slice(args);
-        let bytes = crate::files::git_with_timeout(
+        crate::files::git_with_timeout(
             self.root,
             &read_only,
             self.deadline.saturating_duration_since(Instant::now()),
-        )?;
-        String::from_utf8(bytes).map_err(|_| invalid_output())
+        )
     }
 }
 
@@ -287,16 +290,31 @@ mod tests {
         );
         assert_eq!(file("old-empty").status, FileStatus::Deleted);
         assert_eq!(file("new-empty").status, FileStatus::Added);
-        assert!(git.patch(&trees, "new-empty").unwrap().hunks.is_empty());
-        assert!(git.patch(&trees, "old-empty").unwrap().hunks.is_empty());
-        assert!(git.patch(&trees, "script").unwrap().hunks.is_empty());
-        assert_eq!(git.patch(&trees, "file").unwrap().hunks[0].lines, ["-old"]);
+        assert!(
+            git.patch(&trees, "new-empty")
+                .unwrap()
+                .diff
+                .hunks
+                .is_empty()
+        );
+        assert!(
+            git.patch(&trees, "old-empty")
+                .unwrap()
+                .diff
+                .hunks
+                .is_empty()
+        );
+        assert!(git.patch(&trees, "script").unwrap().diff.hunks.is_empty());
         assert_eq!(
-            git.patch(&trees, "file/new").unwrap().hunks[0].lines,
+            git.patch(&trees, "file").unwrap().diff.hunks[0].lines,
+            ["-old"]
+        );
+        assert_eq!(
+            git.patch(&trees, "file/new").unwrap().diff.hunks[0].lines,
             ["+added"]
         );
         assert_eq!(
-            git.patch(&trees, "text").unwrap().hunks[0].lines,
+            git.patch(&trees, "text").unwrap().diff.hunks[0].lines,
             [" same", " ", "-old", "+new"]
         );
     }
@@ -373,7 +391,10 @@ mod tests {
         assert_eq!(files[1].status, FileStatus::Added);
         assert!(files[1].binary);
         let patch = git.patch(&trees, ":notes[1].rs").unwrap();
-        assert_eq!(patch.hunks[0].lines, ["-only on main", "+only on topic"]);
+        assert_eq!(
+            patch.diff.hunks[0].lines,
+            ["-only on main", "+only on topic"]
+        );
         let walk = git
             .history(
                 HistoryScope::Range {
@@ -421,6 +442,6 @@ mod tests {
                 ":notes[1].rs",
             )
             .unwrap();
-        assert_eq!(root_patch.hunks[0].lines, ["+original"]);
+        assert_eq!(root_patch.diff.hunks[0].lines, ["+original"]);
     }
 }
