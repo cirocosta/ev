@@ -1206,7 +1206,7 @@ impl AuthoritativeState {
                 self.retain_turn_notice(e.turn_start.as_ref().expect("validated turn start"));
             }
             "message" => {
-                self.retain_message(raw, line, e, message.expect("validated message fields"));
+                self.retain_message(raw, line, e, &message.expect("validated message fields"));
             }
             "file.edit" => self.retain_file_edit(raw),
             "codemode.call" | "codemode.result" => self.retain_codemode(raw, line, e),
@@ -1245,7 +1245,7 @@ impl AuthoritativeState {
         raw: &Value,
         line: Option<&Bytes>,
         e: &Event,
-        message: MessageFields<'_>,
+        message: &MessageFields<'_>,
     ) {
         // null for a message folded from its line, which holds no
         // mail or memory facts: only those are read from it.
@@ -1257,10 +1257,10 @@ impl AuthoritativeState {
         if message.voice {
             self.voice_pending.clear();
         }
-        self.remember_message(record, &message);
-        self.index_message(record, &message);
-        self.track_calls(&message);
-        self.retain_message_record(record, line, &message);
+        self.remember_message(record, message);
+        self.index_message(record, message);
+        self.track_calls(message);
+        self.retain_message_record(record, line, message);
         self.model_delegation_result(e);
         if self.turn_open.is_empty() {
             self.flush_file_notices();
