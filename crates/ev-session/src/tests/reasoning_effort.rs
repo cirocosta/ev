@@ -7,6 +7,9 @@ const SOL: &str = "gpt-6.2-sol";
 #[derive(Clone, Default)]
 struct Capture {
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    compactions: Arc<Mutex<Vec<Vec<u8>>>>,
+    replies: Arc<Mutex<VecDeque<&'static str>>>,
+    context_limit: Arc<AtomicBool>,
     fail_compaction: Arc<AtomicBool>,
 }
 
@@ -48,10 +51,14 @@ impl Provider for Adapter {
         let encoded = self.codex.encode(request, false)?;
         assert_eq!(serde_json::to_vec(&self.codex.body(request)?)?, encoded);
         lock(&self.capture.requests).push(encoded);
+        if self.capture.context_limit.swap(false, Ordering::AcqRel) {
+            return Err(Error::ContextLimit("fixture context limit".into()));
+        }
+        let text = lock(&self.capture.replies).pop_front().unwrap_or("done");
         Ok(Response {
             message: Message {
                 role: "assistant".into(),
-                text: "done".into(),
+                text: text.into(),
                 ..Message::default()
             },
             ..Response::default()
@@ -60,10 +67,12 @@ impl Provider for Adapter {
 
     fn compact(
         &self,
-        _: &Request,
+        request: &Request,
         _: &AtomicBool,
         _: &mut dyn FnMut(Progress),
     ) -> std::result::Result<Response, Error> {
+        let encoded = self.codex.encode(request, true)?;
+        lock(&self.capture.compactions).push(encoded);
         if self.capture.fail_compaction.load(Ordering::Acquire) {
             return Err(Error::Protocol("fixture compaction failure".into()));
         }
@@ -245,15 +254,31 @@ fn reasoning_effort_retires_only_after_a_durable_compaction() {
         done(&session);
     };
     turn(&session, "first");
-    configure(&session, "", "high");
     turn(&session, "second");
     capture.fail_compaction.store(true, Ordering::Release);
+    configure(&session, "gpt-6.2-astra", "max");
+    compact();
+    configure(&session, SOL, "high");
     compact();
     turn(&session, "keep the pin after failed compaction");
     capture.fail_compaction.store(false, Ordering::Release);
     compact();
     turn(&session, "start a new pin");
 
+    let compactions = lock(&capture.compactions);
+    assert_eq!(compactions.len(), 3);
+    let expected = [("gpt-6.2-astra", "max"), (SOL, "medium"), (SOL, "medium")];
+    for (encoded, (model, effort)) in compactions.iter().zip(expected) {
+        let wire: Value = serde_json::from_slice(encoded).unwrap();
+        assert_eq!(wire["model"], model);
+        assert_eq!(wire["reasoning"]["effort"], effort);
+        assert_eq!(updates(&wire), ["medium"]);
+        assert_eq!(
+            wire["input"].as_array().unwrap().last().unwrap()["type"],
+            "compaction_trigger"
+        );
+    }
+    drop(compactions);
     let encoded = lock(&capture.requests);
     let before: Value = serde_json::from_slice(&encoded[2]).unwrap();
     let after: Value = serde_json::from_slice(&encoded[3]).unwrap();
@@ -269,6 +294,42 @@ fn reasoning_effort_retires_only_after_a_durable_compaction() {
             .count(),
         3
     );
+    drop(encoded);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reasoning_effort_diagram_repair_follows_the_request_generation() {
+    let (capture, root, manager, session) = fixture();
+    let diagram = "```svg\n<svg><unclosed>\n```";
+    let corrected = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>\n```";
+    turn(&session, "first");
+    configure(&session, "", "high");
+    lock(&capture.replies).extend([diagram, corrected]);
+    turn(&session, "repair a diagram before compaction");
+    capture.context_limit.store(true, Ordering::Release);
+    lock(&capture.replies).extend([diagram, corrected]);
+    turn(&session, "repair after context-limit recovery");
+
+    let encoded = lock(&capture.requests);
+    let requests: Vec<Value> = encoded
+        .iter()
+        .map(|bytes| serde_json::from_slice(bytes).unwrap())
+        .collect();
+    assert_eq!(requests.len(), 6);
+    for (index, envelope, markers) in [
+        (2, "medium", ["medium", "high"].as_slice()),
+        (5, "high", &[]),
+    ] {
+        let repair = &requests[index];
+        let ordinary = &requests[index - 1];
+        assert_eq!(ordinary["reasoning"]["effort"], envelope);
+        assert_eq!(repair["reasoning"], ordinary["reasoning"]);
+        assert_eq!(repair["max_output_tokens"], 4096);
+        assert_eq!(updates(repair), markers);
+    }
+    assert_eq!(lock(&capture.compactions).len(), 1);
     drop(encoded);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

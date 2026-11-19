@@ -137,6 +137,7 @@ impl Fixture {
         self.session.repair_diagrams(
             provider,
             &self.settings,
+            None,
             self.seq,
             markdown,
             &AtomicBool::new(false),
@@ -259,6 +260,7 @@ fn valid_visual_and_cancelled_work_make_no_provider_calls() {
         .repair_diagrams(
             &script,
             &fixture.settings,
+            None,
             fixture.seq,
             INVALID,
             &AtomicBool::new(true),
@@ -309,6 +311,7 @@ fn stopped_batch_does_not_restart_on_a_new_answer_in_the_same_turn() {
         .repair_diagrams(
             &Script::messages(vec![]),
             &fixture.settings,
+            None,
             seq,
             next,
             &AtomicBool::new(false),
@@ -350,6 +353,7 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
             fixture.session.repair_diagrams(
                 &Blocking(entered),
                 &fixture.settings,
+                None,
                 fixture.seq,
                 INVALID,
                 &main_cancel,
