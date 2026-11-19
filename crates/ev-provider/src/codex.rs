@@ -188,7 +188,8 @@ impl Codex {
                 if status!=200 {
                     let delay=crate::retry_after(response.headers());
                     let value=crate::refusal_body(response,cancel).await?;
-                    return Err(crate::fault(status,&value,delay));
+                    // only a bad request can refuse context; a 5xx may still carry that code.
+                    return Err(crate::fault_with_context(status,&value,delay,status==400));
                 }
                 if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("Codex did not return an event stream".into()));}
                 sse::read(response,cancel,|data|state.consume(data)).await
