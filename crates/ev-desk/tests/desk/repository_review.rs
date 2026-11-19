@@ -196,6 +196,78 @@ fn a_delayed_discovery_failure_does_not_reopen_the_dismissed_picker() {
 }
 
 #[test]
+fn comparison_command_copy_follows_input_order_across_panes() {
+    use ev_host::{Event, Pointer, PointerKind};
+    use ev_live::SessionKey;
+
+    let child = journal(&[(
+        "copy this",
+        "```text
+neighbor
+```",
+    )]);
+    let (mut rig, bus) = Rig::with_children(
+        &journal(&[("hello", "hi")]),
+        "",
+        &[("neighbor", child.as_str())],
+    );
+    rig.resize(2400.0, 760.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    let base = "a".repeat(40);
+    let head = "b".repeat(40);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some(head.clone()),
+            refs: vec![Reference {
+                name: "refs/heads/main".to_owned(),
+                commit: base.clone(),
+            }],
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    answer(&bus, 1, Answer::Files(Vec::new()));
+
+    let pane = rig.desk().panes().command();
+    rig.desk()
+        .open_session_beside(pane, &SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    rig.settle("the neighboring feed has painted", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot().status == ev_live::Status::Live
+                && feed
+                    .view()
+                    .layout()
+                    .is_some_and(|layout| !layout.needs_frame)
+        })
+    });
+
+    let command = rig
+        .center_of("Copy Git comparison command")
+        .expect("comparison copy control");
+    let code = rig
+        .center_of("Copy code")
+        .expect("neighbor code copy control");
+    let expected = format!("git diff --no-renames --no-ext-diff --no-textconv {base}..{head}");
+    for (actions, latest) in [
+        ([code, command], expected.as_str()),
+        ([command, code], "neighbor"),
+    ] {
+        for point in actions {
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+            }
+        }
+        rig.pump();
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(latest));
+    }
+}
+
+#[test]
 fn history_copies_full_shas_without_changing_the_selected_commit() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.resize(1440.0, 800.0);
