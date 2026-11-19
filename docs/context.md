@@ -259,7 +259,7 @@ it pauses a running [goal](goals.md). Over HTTP, `/compact` is
 
 | Model | Window | Threshold |
 | --- | --- | --- |
-| A Codex model in ev's built-in list | From the list, for example 500000 tokens for `gpt-6.2-sol` | 90% of the window |
+| A Codex model with built-in metadata | From that metadata, for example 500000 tokens for `gpt-6.2-sol` or 272000 for `gpt-6.2-astra` | 90% of the window |
 | Any other model | From the built-in list, from OpenRouter's public model listing, or 128000 when unknown | 80% of the window after subtracting a reserve of 8192 tokens (a quarter of the window when that is less) |
 
 For a 128000-token window the threshold is 95846 tokens; for a
@@ -271,13 +271,13 @@ configuration directory: `models.json` for the `codex` connection,
 
 ```json
 [
-  {"id": "gpt-6.2-sol", "context_tokens": 400000, "auto_compact_tokens": 200000}
+  {"id": "gpt-6.2-astra", "context_tokens": 500000}
 ]
 ```
 
 | Field | Effect |
 | --- | --- |
-| `context_tokens` | Replaces the window. The threshold follows it. |
+| `context_tokens` | Replaces the window. The Astra override above sets ev's threshold to 450000 tokens. |
 | `auto_compact_tokens` | Sets the threshold. A value above the threshold in the table is lowered to it, so you can compact earlier but not later. `0` or absent keeps the default. |
 
 [Model providers and settings](providers.md) describes the files and the
