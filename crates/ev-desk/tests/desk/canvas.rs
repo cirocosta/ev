@@ -1122,6 +1122,24 @@ fn a_label_stays_reachable_at_the_bottom_corner() {
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(rig.center_of("Discard label").is_none());
     assert!(rig.center_of("Drawing surface").is_some());
+
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    let at = (x + w * 0.5, y + h * 0.5);
+    queue_stroke(&mut rig, at, at);
+    rig.send(Event::Text(
+        TextEvent::Compose {
+            text: "候".into(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        Time::default(),
+    ));
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    rig.click_label("Done");
+    assert!(
+        rig.center_of("Discard label").is_none(),
+        "a composition forwarded before Tab cannot leave Done disabled"
+    );
 }
 
 fn drawing_pixels(bus: &Bus) -> Vec<u8> {

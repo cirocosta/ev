@@ -1293,7 +1293,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let handover = owner != self.text_owner;
         // undo can end marked text without moving its keyboard owner.
         let end_composition = (handover && self.text_input.is_some())
-            || ended.is_some_and(|id| self.text_owner == Some(id) || focus == Some(id));
+            || ended.is_some_and(|id| {
+                self.text_owner.is_none_or(|owner| owner == id) || focus == Some(id)
+            });
         if end_composition && let Some(w) = self.window.and_then(|id| host.window(id)) {
             w.end_composition();
         }
