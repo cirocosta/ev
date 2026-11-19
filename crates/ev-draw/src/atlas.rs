@@ -314,6 +314,14 @@ pub struct AtlasStats {
 struct Resolved {
     slot: GlyphSlot,
     entry: SlotEntry,
+    unplaceable: bool,
+}
+
+/// A key whose atlas lookup has finished.
+pub enum ReadyGlyph {
+    Slot(GlyphSlot, SlotEntry),
+    /// The rasterizer supplied ink the atlas could not store.
+    Unplaceable,
 }
 
 /// One shard of the key map, padded to 128 bytes (a cache line pair on
@@ -443,6 +451,19 @@ impl Atlas {
     /// The pages' edge in pixels.
     pub fn page_size(&self) -> u16 {
         self.inner.page_size
+    }
+
+    /// Reads an already resolved glyph, including a resolved empty bitmap.
+    /// Absent and in-flight slots return None without starting or waiting on
+    /// rasterization.
+    pub fn glyph_if_ready(&self, key: GlyphKey) -> Option<ReadyGlyph> {
+        let shard = self.inner.shards[shard_of(&key)].0.read();
+        let resolved = shard.get(&key)?.get()?;
+        Some(if resolved.unplaceable {
+            ReadyGlyph::Unplaceable
+        } else {
+            ReadyGlyph::Slot(resolved.slot, resolved.entry)
+        })
     }
 
     /// The slot for `key`. On a miss `rasterize` runs once, outside every
@@ -661,9 +682,16 @@ impl Inner {
         };
         let slot = core.push_entry(entry);
         self.seal_if_full(&mut core);
+        let unplaceable = bitmap.width != 0
+            && bitmap.height != 0
+            && (entry.w == 0 || entry.h == 0 || slot == EXHAUSTED);
         drop(core);
         self.pool.lock().push(bitmap);
-        Resolved { slot, entry }
+        Resolved {
+            slot,
+            entry,
+            unplaceable,
+        }
     }
 }
 
