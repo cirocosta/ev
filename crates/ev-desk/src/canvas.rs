@@ -536,8 +536,8 @@ impl LabelMove {
         }
         self.started = true;
         let delta = Point::new(
-            (self.origin.x + dx).clamp(0.0, self.limit.x) - self.origin.x,
-            (self.origin.y + dy).clamp(0.0, self.limit.y) - self.origin.y,
+            (self.origin.x + dx).round().clamp(0.0, self.limit.x) - self.origin.x,
+            (self.origin.y + dy).round().clamp(0.0, self.limit.y) - self.origin.y,
         );
         std::mem::replace(&mut self.delta, delta) != delta
     }
@@ -1161,7 +1161,10 @@ impl Canvas {
         let limit = layout.max_origin(pixels);
         let mark = Mark {
             geometry: Geometry::Text(text::Label {
-                origin: Point::new(draft.origin.x.min(limit.x), draft.origin.y.min(limit.y)),
+                origin: Point::new(
+                    draft.origin.x.round().min(limit.x),
+                    draft.origin.y.round().min(limit.y),
+                ),
                 layout: Arc::new(layout),
             }),
             brush: draft.brush,
