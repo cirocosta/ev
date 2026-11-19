@@ -8,7 +8,7 @@ use ev_draw::color::{Paint, Rgba};
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Lines, Shaper, StyleRun, TextStyle, shape};
-use tiny_skia::{Pixmap, PixmapPaint, PixmapRef, Transform};
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, PixmapRef, Transform};
 
 pub(super) const MAX_BYTES: usize = 512;
 pub(super) const MAX_LINES: usize = 12;
@@ -22,11 +22,12 @@ pub(super) struct Label {
 
 pub(super) struct Layout {
     pub source: Box<str>,
-    glyphs: Vec<(GlyphKey, Point)>,
+    glyphs: Vec<Placed>,
     size: Size,
 }
 
 impl Layout {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // image positions are bounded
     pub(super) fn new(
         shaper: &dyn Shaper,
         style: TextStyle,
@@ -48,15 +49,18 @@ impl Layout {
         for line in &lines.lines {
             let mut pen = line.left;
             for glyph in &shaped.glyphs()[line.glyphs.start as usize..line.glyphs.end as usize] {
-                glyphs.push((
-                    GlyphKey {
+                let x = pen + glyph.x_offset;
+                let whole = x.floor();
+                glyphs.push(Placed {
+                    key: GlyphKey {
                         font: glyph.font,
                         glyph: glyph.glyph,
                         size_q,
-                        subpixel: 0,
+                        subpixel: (((x - whole) * 4.0) as u8).min(3),
                     },
-                    Point::new(pen + glyph.x_offset, line.baseline + glyph.y_offset),
-                ));
+                    x: whole as i32,
+                    y: (line.baseline + glyph.y_offset).round() as i32,
+                });
                 pen += glyph.advance;
             }
         }
@@ -77,8 +81,8 @@ impl Layout {
 
     pub(super) fn max_origin(&self, pixels: Size) -> Point {
         Point::new(
-            (pixels.w - self.size.w).max(0.0),
-            (pixels.h - self.size.h).max(0.0),
+            (pixels.w - self.size.w).floor().max(0.0),
+            (pixels.h - self.size.h).floor().max(0.0),
         )
     }
 }
@@ -111,19 +115,14 @@ impl Label {
         )
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // source and device sizes are bounded
-    fn placed(&self, scale: Size) -> impl Iterator<Item = Placed> + '_ {
-        self.layout.glyphs.iter().map(move |&(mut key, at)| {
-            let x = (self.origin.x + at.x) * scale.w;
-            let y = (self.origin.y + at.y) * scale.h;
-            let whole = x.floor();
-            key.size_q = size_q(f32::from(key.size_q) / 4.0 * scale.w.min(scale.h));
-            key.subpixel = (((x - whole) * 4.0) as u8).min(3);
-            Placed {
-                key,
-                x: whole as i32,
-                y: y.round() as i32,
-            }
+    #[allow(clippy::cast_possible_truncation)] // origins are integral source pixels
+    fn placed(&self) -> impl Iterator<Item = Placed> + '_ {
+        let x = self.origin.x as i32;
+        let y = self.origin.y as i32;
+        self.layout.glyphs.iter().map(move |&glyph| Placed {
+            x: x + glyph.x,
+            y: y + glyph.y,
+            ..glyph
         })
     }
 
@@ -139,7 +138,7 @@ impl Label {
         builder.use_atlas(atlas);
         // keep annotation glyphs at their image resolution. A window resize
         // only changes their rectangles and cannot cold-rasterize the labels.
-        for placed in self.placed(Size::new(1.0, 1.0)) {
+        for placed in self.placed() {
             let (slot, entry) = atlas.glyph_entry(placed.key, &mut |out| {
                 shaper.rasterize(placed.key, out);
             });
@@ -153,7 +152,7 @@ impl Label {
                 f32::from(entry.w) * scale.w,
                 f32::from(entry.h) * scale.h,
             );
-            let instance = Instance::glyph(rect, slot, Paint::Literal(ink));
+            let instance = Instance::image_glyph(rect, slot, Paint::Literal(ink));
             builder.fore(if entry.kind == 1 {
                 instance.color_bitmap()
             } else {
@@ -165,8 +164,12 @@ impl Label {
     pub(super) fn raster(&self, layer: &mut Pixmap, shaper: &dyn Shaper, ink: Rgba, scale: Size) {
         let mut bitmap = Bitmap::default();
         let mut rgba = Vec::new();
-        let paint = PixmapPaint::default();
-        for placed in self.placed(scale) {
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        let transform = Transform::from_scale(scale.w, scale.h);
+        for placed in self.placed() {
             // A shaper may leave a space untouched. Reuse only the allocation.
             let mut data = std::mem::take(&mut bitmap.data);
             data.clear();
@@ -199,7 +202,7 @@ impl Label {
                 continue;
             };
             let (x, y) = placed.bitmap_origin(bitmap.left, bitmap.top);
-            layer.draw_pixmap(x, y, glyph, &paint, Transform::identity(), None);
+            layer.draw_pixmap(x, y, glyph, &paint, transform, None);
         }
     }
 }
