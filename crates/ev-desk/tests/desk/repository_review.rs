@@ -268,6 +268,114 @@ neighbor
 }
 
 #[test]
+fn comparison_resize_preserves_the_visible_source_line() {
+    use ev_desk::app::Desk;
+    use ev_host::{Event, Scroll, ScrollUnit};
+    use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
+
+    fn first_old_line(desk: &Desk) -> Option<&str> {
+        let body = &desk.views().get(desk.views().shown?)?.body;
+        let Body::Review(review) = body else {
+            return None;
+        };
+        review
+            .patch_rows()
+            .filter_map(|row| row.chunk)
+            .find_map(|chunk| {
+                chunk.texts().iter().find_map(|text| {
+                    text.shaped
+                        .source()
+                        .filter(|source| source.starts_with("old line "))
+                })
+            })
+    }
+
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 500.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some("b".repeat(40)),
+            refs: vec![Reference {
+                name: "refs/heads/main".to_owned(),
+                commit: "a".repeat(40),
+            }],
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    let file = "review.txt";
+    answer(
+        &bus,
+        1,
+        Answer::Files(vec![File {
+            path: file.to_owned(),
+            status: FileStatus::Modified,
+            added: 180,
+            removed: 180,
+            binary: false,
+            mode: None,
+            unreadable_path: false,
+        }]),
+    );
+    wait_for(&mut rig, &bus, 3);
+    let hunk = |start, len| Hunk {
+        old_start: start,
+        old_lines: len,
+        new_start: start,
+        new_lines: len,
+        section: String::new(),
+        lines: (start..start + len)
+            .map(|line| format!("-old line {line:03}"))
+            .chain((start..start + len).map(|line| format!("+new line {line:03}")))
+            .collect(),
+    };
+    answer(
+        &bus,
+        2,
+        Answer::Patch(Patch {
+            diff: DiffFacts {
+                path: file.to_owned(),
+                hunks: vec![hunk(1, 64), hunk(250, 116)],
+                more: 0,
+            },
+            ..Patch::default()
+        }),
+    );
+    rig.settle("the comparison patch is presented", |desk| {
+        first_old_line(desk).is_some()
+    });
+    // selecting the file keeps it open when the rail becomes a separate list.
+    rig.click_label(file);
+    rig.click_label("Split");
+    let legend = rig.center_of("After").expect("Split legend");
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -2250.0), ScrollUnit::Pixels).with_position((legend.x, legend.y + 100.0)),
+    ));
+    rig.pump();
+    let line = first_old_line(rig.desk())
+        .expect("deep Split source line")
+        .to_owned();
+    assert!(
+        line.as_str() >= "old line 250",
+        "fixture scrolled to the second hunk: {line}"
+    );
+
+    rig.resize(500.0, 500.0);
+    assert!(rig.rect_of("Before").is_none() && rig.rect_of("After").is_none());
+    assert_eq!(first_old_line(rig.desk()), Some(line.as_str()));
+
+    rig.resize(1440.0, 500.0);
+    assert!(rig.rect_of("Before").is_some() && rig.rect_of("After").is_some());
+    assert_eq!(first_old_line(rig.desk()), Some(line.as_str()));
+    assert_eq!(bus.git.lock().unwrap().len(), 3);
+}
+
+#[test]
 fn history_copies_full_shas_without_changing_the_selected_commit() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.resize(1440.0, 800.0);

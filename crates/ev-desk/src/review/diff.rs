@@ -14,7 +14,7 @@ use ev_edit::highlight::{Language, highlight_language};
 use ev_protocol::git_review::{File, FileStatus, Patch};
 use ev_ui::{
     Context, Id, PaintCx, SurfaceView,
-    surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
+    surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
 use crate::text::run;
@@ -46,6 +46,20 @@ enum Content {
     Header(Arc<str>),
     Unified(Option<u64>, Option<u64>, Line),
     Split(Option<Line>, Option<Line>),
+}
+
+impl Content {
+    fn same_source(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Unified(before, after, _), Self::Split(old, new))
+            | (Self::Split(old, new), Self::Unified(before, after, _)) => {
+                old.as_ref()
+                    .is_some_and(|line| Some(line.number) == *before)
+                    || new.as_ref().is_some_and(|line| Some(line.number) == *after)
+            }
+            _ => self == other,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -510,7 +524,22 @@ impl Diff {
     }
 
     /// The comparison rail owns file selection. Only index the selected patch.
-    pub(super) fn show_selected(&mut self, file: &File, patch: &PreparedPatch, split: bool) {
+    pub(super) fn show_selected(
+        &mut self,
+        file: &File,
+        patch: &PreparedPatch,
+        split: bool,
+        anchor: Option<Anchor>,
+    ) -> Option<Anchor> {
+        let previous = match anchor {
+            Some(Anchor::Row { id, offset }) => self
+                .rows
+                .0
+                .binary_search_by_key(&id, |row| row.id)
+                .ok()
+                .map(|at| (self.rows.0[at].content.clone(), offset)),
+            _ => None,
+        };
         let heading = self.file_item(file, 0);
         self.groups.clear();
         self.groups.push(Group {
@@ -526,7 +555,16 @@ impl Diff {
                 .cloned()
                 .map(|content| self.item(Some(0), content)),
         );
+        let anchor = previous.and_then(|(content, offset)| {
+            let row = rows.iter().find(|row| content.same_source(&row.content))?;
+            Some(Anchor::Row {
+                id: row.id,
+                // a formerly wrapped row can be shorter after conversion.
+                offset: offset.max(1.0 - LINE_HEIGHT),
+            })
+        });
         self.set(Rows(rows.into()));
+        anchor
     }
 
     pub fn show_stack(
