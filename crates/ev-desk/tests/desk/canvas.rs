@@ -309,10 +309,8 @@ fn annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry() {
         let (x, y, width, height) = rig.rect_of(label).expect(label);
         assert!(x >= 0.0 && x + width <= 640.0 && y >= 0.0 && y + height <= 420.0);
     }
-    rig.click_label("Arrow");
-    for _ in 0..7 {
-        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
-    }
+    rig.click_label("Select");
+    rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
     rig.enter(false);
     rig.settle("the chip was replaced", |desk| {
         let attach = &desk.feed().unwrap().composer.attach;
