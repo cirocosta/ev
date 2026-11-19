@@ -128,7 +128,7 @@ pub(super) fn show(
                 } else if review.mode == Mode::Walk {
                     open = show_reader(ui, marks, review, clipboard);
                 } else {
-                    patch(ui, styles, review, width, clipboard);
+                    compare(ui, cx, styles, review, width, clipboard, keys);
                 }
             }
         }
@@ -906,8 +906,15 @@ fn commit_line(commit: &Commit, suffix: &str) -> String {
     line
 }
 
-#[allow(clippy::too_many_lines)] // one responsive declaration for the file rail and patch
-fn patch(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &mut FeedClipboard) {
+fn compare(
+    ui: &mut Ui,
+    cx: &Context,
+    styles: &Styles,
+    rv: &mut Review,
+    width: f32,
+    clipboard: &mut FeedClipboard,
+    keys: Id,
+) {
     let Some(files) = &rv.patch.files else {
         if rv.error.is_none() {
             state(ui, styles, "Loading changed files…");
@@ -945,7 +952,8 @@ fn patch(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &
                         wide.then_some(rv.patch.selected),
                         Sizing::GROW,
                     ) {
-                        picked = Some(index);
+                        let row = Id::within(ui.scoped(Id::new("file-list")), file_id(index));
+                        picked = Some((index, ui.focused() == Some(row)));
                     }
                 },
             );
@@ -954,92 +962,114 @@ fn patch(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &
             rule(ui, "files-edge", true);
         }
         if wide || !show_list {
-            let can_split = width - if wide { RAIL } else { 0.0 } >= SPLIT;
-            let mut back = false;
-            let file = &files[rv.patch.selected];
-            ui.container(
-                Id::new("diff-area"),
-                &Style::column().size(Sizing::GROW, Sizing::GROW),
-                |ui| {
-                    ui.container(Id::new("diff-actions"), &bar(), |ui| {
-                        if !wide {
-                            back = button(
-                                ui,
-                                styles,
-                                None,
-                                Id::new("back"),
-                                Button::new(Kind::Ghost, "‹ Files"),
-                            );
-                        }
-                        spacer(ui);
-                        diff_format(ui, styles, &mut rv.patch.split, can_split);
-                    });
-                    rule(ui, "actions-edge", false);
-                    ui.container(Id::new("filename"), &bar(), |ui| {
-                        text(
-                            ui,
-                            styles,
-                            "path",
-                            &file.path,
-                            Type::MONO,
-                            role::TEXT,
-                            false,
-                        );
-                        spacer(ui);
-                        counts(ui, styles, file.added, file.removed);
-                    });
-                    rule(ui, "filename-edge", false);
-                    if let Some(mode) = &file.mode {
-                        state(
-                            ui,
-                            styles,
-                            &format!("File mode {} → {}", mode.before, mode.after),
-                        );
-                    }
-                    if file.unreadable_path {
-                        state(
-                            ui,
-                            styles,
-                            "The filename is not UTF-8. Preview unavailable.",
-                        );
-                    } else if file.binary {
-                        state(ui, styles, "Binary file changed.");
-                    } else if let Some(patch) = rv.patch.answer.as_ref() {
-                        if patch.unreadable {
-                            state(
-                                ui,
-                                styles,
-                                "The file contents are not UTF-8. Preview unavailable.",
-                            );
-                        } else if patch.empty {
-                            if file.mode.is_none() {
-                                let message = super::diff::empty_message(file);
-                                state(ui, styles, message);
-                            }
-                        } else {
-                            let split = can_split && rv.patch.split;
-                            if rv.diff_dirty || rv.drawn_split != split {
-                                rv.diff.show(ui, patch, split);
-                                rv.diff_dirty = false;
-                                rv.drawn_split = split;
-                            }
-                            diff_body(ui, styles, &mut rv.diff, split, clipboard);
-                        }
-                    } else if rv.error.is_none() {
-                        state(ui, styles, "Loading diff…");
-                    }
-                },
+            let mut reader = rv
+                .reader
+                .take()
+                .unwrap_or_else(|| Box::new(super::pinned::Reader::new(cx, keys)));
+            reader.show_compare(
+                ui,
+                styles,
+                rv,
+                width - if wide { RAIL } else { 0.0 },
+                wide,
+                clipboard,
             );
-            if back {
+            rv.reader = Some(reader);
+        }
+    });
+    if let Some((index, row_focused)) = picked {
+        rv.pick_file(index);
+        if !wide && row_focused {
+            ui.focus_node(keys);
+        }
+        ui.request_frame();
+    }
+}
+
+pub(super) fn compare_intro(
+    ui: &mut Ui,
+    styles: &Styles,
+    rv: &mut Review,
+    can_split: bool,
+    wide: bool,
+) -> bool {
+    let file = &rv.patch.files.as_ref().expect("selected comparison files")[rv.patch.selected];
+    ui.group(
+        Id::new("diff-actions"),
+        Role::Group,
+        &file.path,
+        &bar(),
+        |ui| {
+            if !wide
+                && button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("back"),
+                    Button::new(Kind::Ghost, "‹ Files"),
+                )
+            {
                 rv.patch.detail = false;
                 ui.request_frame();
             }
-        }
-    });
-    if let Some(index) = picked {
-        rv.pick_file(index);
-        ui.request_frame();
+            spacer(ui);
+            diff_format(ui, styles, &mut rv.patch.split, can_split);
+        },
+    );
+    rule(ui, "actions-edge", false);
+    let patch = rv.patch.answer.as_ref();
+    let show_code = !file.unreadable_path
+        && !file.binary
+        && patch.is_some_and(|patch| !patch.unreadable && !patch.empty);
+    if !show_code {
+        ui.container(Id::new("filename"), &bar(), |ui| {
+            text(
+                ui,
+                styles,
+                "path",
+                &file.path,
+                Type::MONO,
+                role::TEXT,
+                false,
+            );
+            spacer(ui);
+            counts(ui, styles, file.added, file.removed);
+        });
+        rule(ui, "filename-edge", false);
     }
+    if let Some(mode) = &file.mode {
+        state(
+            ui,
+            styles,
+            &format!("File mode {} → {}", mode.before, mode.after),
+        );
+    }
+    if file.unreadable_path {
+        state(
+            ui,
+            styles,
+            "The filename is not UTF-8. Preview unavailable.",
+        );
+    } else if file.binary {
+        state(ui, styles, "Binary file changed.");
+    } else if let Some(patch) = patch {
+        if patch.unreadable {
+            state(
+                ui,
+                styles,
+                "The file contents are not UTF-8. Preview unavailable.",
+            );
+        } else if patch.empty {
+            if file.mode.is_none() {
+                state(ui, styles, super::diff::empty_message(file));
+            }
+        } else {
+            split_labels(ui, styles, can_split && rv.patch.split);
+        }
+    } else if rv.error.is_none() {
+        state(ui, styles, "Loading diff…");
+    }
+    show_code
 }
 
 pub(super) fn stack_controls(
@@ -1102,20 +1132,6 @@ fn diff_format(ui: &mut Ui, styles: &Styles, split: &mut bool, can_split: bool) 
     }
 }
 
-fn diff_body(
-    ui: &mut Ui,
-    styles: &Styles,
-    diff: &mut super::diff::Diff,
-    split: bool,
-    clipboard: &mut FeedClipboard,
-) {
-    split_labels(ui, styles, split);
-    let response = diff.view.declare(ui);
-    if let Some((order, text)) = response.selection_copy {
-        clipboard.offer(order, FeedCopy::Text(text));
-    }
-}
-
 pub(super) fn split_labels(ui: &mut Ui, styles: &Styles, split: bool) {
     if split {
         ui.container(Id::new("split-labels"), &bar(), |ui| {
@@ -1164,6 +1180,7 @@ fn file_list(
         for index in rows.clone() {
             if file_row(ui, styles, &files[index], index, selected == Some(index))
                 && let Some(order) = ui.last_click_order(ui.scoped(file_id(index)))
+                && pick.is_none_or(|(_, previous)| order > previous)
             {
                 pick = Some((index, order));
             }

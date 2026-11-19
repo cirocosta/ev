@@ -48,6 +48,7 @@ pub(super) struct Reader {
     sticky: diff::StickyHeader,
     reading: Option<Reading>,
     file_jump: Option<usize>,
+    comparison_file: Option<usize>,
     focus: Option<Id>,
     reveal_focus: Option<Id>,
     cancelled: bool,
@@ -67,6 +68,7 @@ impl Reader {
             sticky: diff::StickyHeader::new(cx),
             reading: None,
             file_jump: None,
+            comparison_file: None,
             focus: None,
             reveal_focus: None,
             cancelled: false,
@@ -101,15 +103,8 @@ impl Reader {
         clipboard: &mut FeedClipboard,
     ) -> Option<OpenCommit> {
         let walking = review.commit.is_none();
-        let root = ui.scoped(ROOT);
-        self.root = Some(root);
-        let height = ui.rect(ROOT).map_or(0.0, |rect| rect.h);
-        self.navigation.clear();
-        let focus_order = self.read_input(ui, root, height);
+        let (root, height, focus_order) = self.inputs(ui);
         let block = Style::column().size(Sizing::GROW, Sizing::FIT);
-        self.show_message = false;
-        self.show_patch = false;
-
         let mut selected = None;
         let mut open = None;
         let mut changed = false;
@@ -170,10 +165,7 @@ impl Reader {
                 });
             }
             if self.show_patch {
-                let response = review.diff.view.declare_in_flow(ui);
-                if let Some((order, text)) = response.selection_copy {
-                    clipboard.offer(order, FeedCopy::Text(text));
-                }
+                declare_diff(ui, &mut review.diff, clipboard);
             }
         });
 
@@ -197,15 +189,83 @@ impl Reader {
         }
         review.patch.jump = None;
 
+        let focus_order = if walking && changed {
+            None
+        } else {
+            focus_order
+        };
+        self.finish_navigation(review, height, focus_order);
+        self.prepare_patch(review, can_split);
+        open
+    }
+
+    pub(super) fn show_compare(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        review: &mut Review,
+        width: f32,
+        wide: bool,
+        clipboard: &mut FeedClipboard,
+    ) {
+        let (_, height, focus_order) = self.inputs(ui);
+        let selected = review.patch.selected;
+        let mut reset = self.comparison_file != Some(selected);
+        self.comparison_file = Some(selected);
+        let can_split = width >= page::SPLIT;
+        let block = Style::column().size(Sizing::GROW, Sizing::FIT);
+        ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
+            ui.flow_block(INTRO, &block, |ui| {
+                self.show_patch = page::compare_intro(ui, styles, review, can_split, wide);
+            });
+            if self.show_patch {
+                let split = can_split && review.patch.split;
+                self.split = split;
+                declare_diff(ui, &mut review.diff, clipboard);
+                if review.diff_dirty || review.drawn_split != split {
+                    let files = review
+                        .patch
+                        .files
+                        .as_deref()
+                        .expect("selected comparison files");
+                    let answer = review
+                        .patch
+                        .answer
+                        .as_ref()
+                        .expect("comparison patch ready");
+                    review.diff.show_selected(&files[selected], answer, split);
+                    review.diff_dirty = false;
+                    review.drawn_split = split;
+                    reset = true;
+                }
+            }
+        });
+        if reset {
+            // Input routed to the previous patch cannot address this one.
+            self.flow.set_offset(0.0);
+            self.navigation.clear();
+        }
+        self.finish_navigation(review, height, if reset { None } else { focus_order });
+    }
+
+    fn inputs(&mut self, ui: &Ui) -> (Id, f32, Option<usize>) {
+        let root = ui.scoped(ROOT);
+        self.root = Some(root);
+        let height = ui.rect(ROOT).map_or(0.0, |rect| rect.h);
+        self.navigation.clear();
+        let focus_order = self.read_input(ui, root, height);
+        self.show_message = false;
+        self.show_patch = false;
+        (root, height, focus_order)
+    }
+
+    fn finish_navigation(&mut self, review: &mut Review, height: f32, focus_order: Option<usize>) {
         self.navigation.sort_by_key(|(order, _)| *order);
-        self.reveal_focus = ((!walking || !changed)
-            && focus_order.is_some()
+        self.reveal_focus = (focus_order.is_some()
             && focus_order >= self.navigation.last().and_then(|(order, _)| *order))
         .then_some(self.focus)
         .flatten();
         self.navigate(review, height);
-        self.prepare_patch(review, can_split);
-        open
     }
 
     // Navigation is replayed against the frame on which the events arrived.
@@ -500,6 +560,13 @@ impl Reader {
         if let Some((rect, viewport)) = sticky {
             self.sticky.paint(cx, rect, viewport);
         }
+    }
+}
+
+fn declare_diff(ui: &mut Ui, diff: &mut diff::Diff, clipboard: &mut FeedClipboard) {
+    let response = diff.view.declare_in_flow(ui);
+    if let Some((order, text)) = response.selection_copy {
+        clipboard.offer(order, FeedCopy::Text(text));
     }
 }
 
