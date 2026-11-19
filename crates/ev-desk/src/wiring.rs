@@ -157,6 +157,11 @@ pub enum Mail {
     /// The net diff a Changes view asked for: the view's serial and the
     /// answer, with the ticket it is for.
     ChangesNet(u64, ev_live::NetAnswer),
+    Review(
+        u64,
+        u64,
+        Result<Arc<ev_protocol::git_review::Answer>, ev_live::RequestError>,
+    ),
     /// The steps a Changes view asked for.
     ChangesSteps(u64, ev_live::StepsAnswer),
     /// The repositories of a project's sessions, for the project page

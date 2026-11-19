@@ -32,6 +32,7 @@ pub enum Body {
     Prompt(Box<prompt::Page>),
     /// The files the owner's session and its subagents changed.
     Changes(Box<ChangesView>),
+    Review(Box<crate::review::Review>),
     /// Where the owner's session's time went.
     Timeline(Box<TimelineView>),
 }
@@ -83,6 +84,7 @@ impl View {
             Body::Details => "Details",
             Body::Prompt(_) => "Prompt",
             Body::Changes(_) => "Changes",
+            Body::Review(review) => &review.label,
             Body::Timeline(_) => "Timeline",
         }
     }

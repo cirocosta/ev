@@ -63,7 +63,18 @@ impl Desk {
                 .find_serial(serial)
                 .and_then(|at| self.tabs.get(at))
                 .map(|tab| &tab.key),
-            Resource::View(serial) => self.views.get(serial).map(|view| &view.owner),
+            Resource::View(serial) => self
+                .views
+                .get(serial)
+                .filter(|view| !matches!(view.body, crate::views::Body::Review(_)))
+                .map(|view| &view.owner),
+        }
+    }
+
+    pub(crate) fn resource_exists(&self, resource: Resource) -> bool {
+        match resource {
+            Resource::Session(serial) => self.tabs.find_serial(serial).is_some(),
+            Resource::View(serial) => self.views.get(serial).is_some(),
         }
     }
 
@@ -126,7 +137,7 @@ impl Desk {
             .panes()
             .iter()
             .flat_map(|pane| pane.tabs().iter().copied())
-            .filter(|resource| self.resource_owner(*resource).is_none())
+            .filter(|resource| !self.resource_exists(*resource))
             .collect();
         for resource in removed {
             self.panes.remove(resource);
@@ -149,7 +160,7 @@ impl Desk {
     }
 
     pub(crate) fn select_resource(&mut self, resource: Resource) -> bool {
-        if self.resource_owner(resource).is_none() {
+        if !self.resource_exists(resource) {
             return false;
         }
         if let Resource::View(serial) = resource {

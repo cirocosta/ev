@@ -912,6 +912,10 @@ fn merge_placement(
                             | (
                                 workbench::ViewReference::Files { extra, .. },
                                 workbench::ViewReference::Files { extra: old, .. },
+                            )
+                            | (
+                                workbench::ViewReference::Review { extra, .. },
+                                workbench::ViewReference::Review { extra: old, .. },
                             ) => extra.clone_from(old),
                             _ => {}
                         }

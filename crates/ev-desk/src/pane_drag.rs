@@ -191,7 +191,7 @@ impl Desk {
             return;
         };
         if !self.can_drag_pane()
-            || self.resource_owner(drag.resource).is_none()
+            || !self.resource_exists(drag.resource)
             || self.panes.placement(drag.resource) != Some(drag.source)
         {
             return;
@@ -236,7 +236,7 @@ impl Desk {
         let Some(mut drag) = self.tab_drag.take() else {
             return;
         };
-        if self.resource_owner(drag.resource).is_none()
+        if !self.resource_exists(drag.resource)
             || self.panes.placement(drag.resource) != Some(drag.source)
         {
             return;

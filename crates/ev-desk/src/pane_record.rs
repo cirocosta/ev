@@ -30,6 +30,15 @@ impl Desk {
                     Body::Changes(_) => Tab::Changes {
                         changes: record_key(&view.owner),
                     },
+                    Body::Review(review) => Tab::ViewReference {
+                        view: ViewReference::Review {
+                            machine: review.machine.to_string(),
+                            root: review.root.clone(),
+                            commit: review.commit.clone(),
+                            extra: extra.clone(),
+                        },
+                        extra,
+                    },
                     Body::Details => Tab::ViewReference {
                         view: ViewReference::Details {
                             session: record_key(&view.owner),
@@ -172,6 +181,27 @@ impl Desk {
         // owner facts may be needed even when no conversation tab was persisted.
         for record in bench.columns.iter().flat_map(|column| &column.tabs) {
             if self.resolve_record(record).is_some() {
+                continue;
+            }
+            if let Tab::ViewReference {
+                view:
+                    ViewReference::Review {
+                        machine,
+                        root,
+                        commit,
+                        ..
+                    },
+                ..
+            } = record
+            {
+                let owner = SessionKey::new(machine, "");
+                let body = Body::Review(Box::new(crate::review::Review::new(
+                    &self.cx,
+                    machine.as_str().into(),
+                    root.clone(),
+                    commit.clone(),
+                )));
+                self.add_view(&owner, body);
                 continue;
             }
             let (owner, kind) = match record {

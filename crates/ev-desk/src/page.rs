@@ -543,6 +543,9 @@ impl Desk {
                             self.file_page(ui, serial, width, clipboard);
                         }
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
+                        Some(crate::views::Body::Review(_)) => {
+                            self.review_page(ui, serial, width, clipboard)
+                        }
                         Some(_) => self.view_page(ui, serial),
                         None => {}
                     },
@@ -863,6 +866,7 @@ impl Desk {
                         if !self.paint_file(cx, serial)
                             && !self.views.paint_term(cx, serial)
                             && !self.paint_changes(cx, serial)
+                            && !self.paint_review(cx, serial)
                         {
                             self.paint_timeline(cx, serial);
                         }

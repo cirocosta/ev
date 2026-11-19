@@ -711,6 +711,10 @@ impl Desk {
                     self.want(&session, false);
                     self.bring_forward();
                 }
+                Mail::Request(Request::Review { root }) => {
+                    self.open_local_review(root);
+                    self.bring_forward();
+                }
                 Mail::Request(Request::OpenLocal { session }) => {
                     self.want(&session, true);
                     self.bring_forward();
@@ -734,6 +738,9 @@ impl Desk {
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
+                Mail::Review(serial, ticket, answer) => {
+                    self.review_answer(ui, serial, ticket, answer)
+                }
                 Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
                 Mail::MdPreviewImage(serial, answer) => {
