@@ -27,6 +27,7 @@ use ev_ui::{
     Align, Anchor, Edges, EventCx, Id, PaintCx, Role, Sizing, Style, Submit, TextFieldState,
     TextFieldStyle, Ui,
 };
+use rustc_hash::FxHashSet;
 
 use crate::chrome::attach::ReadyImage;
 use crate::chrome::controls::{Button, Kind, button};
@@ -846,6 +847,9 @@ impl Canvas {
     }
 
     fn apply_edit(&mut self, edit: Edit) -> Edit {
+        if self.label_keys_changed(&edit) {
+            self.warm.keys_changed();
+        }
         let inverse = match edit {
             Edit::Insert(at, mark) => {
                 self.segments += mark.segment_count();
@@ -865,8 +869,52 @@ impl Canvas {
             }
         };
         self.clear_selection();
-        self.changed();
+        self.settled = None;
+        self.save = Save::Idle;
         inverse
+    }
+
+    fn label_keys_changed(&self, edit: &Edit) -> bool {
+        let (at, before, after) = match edit {
+            Edit::Insert(_, mark) => (None, None, mark.label()),
+            Edit::Remove(at) => (Some(*at), self.marks[*at].label(), None),
+            Edit::ReplaceLabel(at, mark) => (Some(*at), self.marks[*at].label(), mark.label()),
+        };
+        match (before, after) {
+            (None, None) => return false,
+            (Some(before), Some(after)) if Arc::ptr_eq(&before.layout, &after.layout) => {
+                return false;
+            }
+            _ => {}
+        }
+
+        let keys = |label: Option<&text::Label>| {
+            label
+                .into_iter()
+                .flat_map(|label| label.layout.glyph_keys())
+                .collect::<FxHashSet<_>>()
+        };
+        let mut changed = keys(before);
+        let mut added = keys(after);
+        changed.retain(|key| !added.remove(key));
+        changed.extend(added);
+        if changed.is_empty() {
+            return false;
+        }
+        // A key used by an untouched label stays in the document either way.
+        for (index, mark) in self.marks.iter().enumerate() {
+            if Some(index) != at
+                && let Some(label) = mark.label()
+            {
+                for key in label.layout.glyph_keys() {
+                    changed.remove(&key);
+                }
+                if changed.is_empty() {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn freehand_budget(&self) -> usize {
@@ -898,12 +946,6 @@ impl Canvas {
             && self.live.is_none()
             && self.label_draft.is_none()
             && self.label_move.is_none()
-    }
-
-    fn changed(&mut self) {
-        self.settled = None;
-        self.warm.changed();
-        self.save = Save::Idle;
     }
 
     pub(crate) fn glyph_job(
@@ -1661,6 +1703,121 @@ fn mark_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_the_last_unplaceable_label_restores_ready_only_preview() {
+        use ev_draw::arena::{Arena, HeapBlocks};
+        use ev_draw::text::{FixedShaper, FontId, ShapeCache};
+        use ev_host::{Appearance, Waker};
+
+        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+        let atlas = Atlas::new(16);
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 14);
+        let context = ev_ui::Context {
+            shaper: Arc::clone(&shaper),
+            shapes: Arc::new(ShapeCache::new(1 << 20)),
+            pool: Arc::new(ev_ui::surface::Pool::inline(
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+            )),
+            atlas: atlas.clone(),
+            arena,
+            scale: 1.0,
+            waker: Waker::new(Arc::default(), Arc::new(|| {})),
+            appearance: Appearance::Dark,
+        };
+        let mark = |weight: Weight, source| {
+            let brush = Brush {
+                weight,
+                ..Brush::default()
+            };
+            let layout = text::Layout::new(
+                &*shaper,
+                TextStyle {
+                    font: FontId(0),
+                    size: weight.label_size(),
+                    line_height: weight.label_size(),
+                    paint: Paint::Literal(brush.ink.color()),
+                    underline: false,
+                    strike: false,
+                    background: None,
+                },
+                source,
+                100.0,
+            )
+            .unwrap();
+            Mark {
+                geometry: Geometry::Text(text::Label {
+                    origin: Point::default(),
+                    layout: Arc::new(layout),
+                }),
+                brush,
+            }
+        };
+
+        let pane = crate::panes::Arrangement::default().command();
+        let mut canvas = Canvas::new((pane, None), SessionKey::new("local", "test"), 1);
+        canvas.edit(Edit::Insert(0, mark(Weight::Thick, "A")));
+        let oversized = canvas.glyph_job(&atlas, &shaper).unwrap().run();
+        canvas.glyph_reply(oversized, atlas.epoch());
+        assert!(canvas.warm.synchronous());
+
+        let mut moved = canvas.marks[0].clone();
+        if let Geometry::Text(label) = &mut moved.geometry {
+            label.origin.x += 20.0;
+        }
+        canvas.edit(Edit::ReplaceLabel(0, moved));
+        canvas.edit(Edit::Insert(
+            1,
+            Mark::shape(
+                Shape::Line,
+                Brush::default(),
+                Point::default(),
+                Point::new(30.0, 0.0),
+            ),
+        ));
+        let mut stroke =
+            Mark::freehand(Brush::default(), Point::default(), canvas.freehand_budget());
+        stroke.advance(Point::new(30.0, 0.0), true);
+        canvas.edit(Edit::Insert(2, stroke));
+        canvas.edit(Edit::Insert(1, mark(Weight::Thick, "A")));
+        canvas.edit(Edit::Remove(0));
+        assert!(canvas.warm.synchronous(), "the same key is still present");
+
+        canvas.edit(Edit::Remove(0));
+        assert!(!canvas.warm.synchronous());
+        assert!(canvas.undo());
+        assert!(canvas.glyph_job(&atlas, &shaper).is_none());
+        assert!(canvas.warm.synchronous(), "undo put back the culprit");
+        assert!(canvas.redo());
+        assert!(!canvas.warm.synchronous());
+
+        let at = canvas.marks.len();
+        canvas.edit(Edit::Insert(at, mark(Weight::Thin, "B")));
+        let draw = |canvas: &Canvas| {
+            mark_chunk(
+                &canvas.marks[at..],
+                &context,
+                Size::new(100.0, 30.0),
+                Size::new(1.0, 1.0),
+                canvas.warm.synchronous().then_some(&*shaper),
+            )
+            .instance_count()
+        };
+        let misses = atlas.stats().misses;
+        assert_eq!(draw(&canvas), 0);
+        assert_eq!(
+            atlas.stats().misses,
+            misses,
+            "cold paint did no rasterization"
+        );
+
+        let ordinary = canvas.glyph_job(&atlas, &shaper).unwrap().run();
+        canvas.glyph_reply(ordinary, atlas.epoch());
+        assert_eq!(draw(&canvas), 1);
+        assert_eq!(atlas.stats().misses, misses + 1);
+    }
 
     #[test]
     fn freehand_scene_budget_returns_on_undo_and_is_used_again_on_redo() {
