@@ -1,6 +1,6 @@
 //! Claude Code owns its tool loop; ev mediates permissions and durable records.
 mod protocol;
-use crate::{Attachment, Error, Message, Progress, Request, ToolCall, Usage};
+use crate::{Attachment, Error, Message, Progress, Request, ToolCall, Usage, json_len};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
@@ -458,21 +458,6 @@ pub fn history(request: &Request) -> Result<Value, Error> {
     }
     Ok(json!(blocks))
 }
-fn json_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Error> {
-    struct Counter(usize);
-    impl Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value)?;
-    Ok(counter.0)
-}
 fn validate_image(attachment: &Attachment) -> Result<(), Error> {
     if attachment.r#ref.len() != 64
         || !attachment.r#ref.bytes().all(|b| b.is_ascii_hexdigit())
@@ -496,18 +481,4 @@ fn image(attachment: &Attachment, request: &Request) -> Result<Value, Error> {
     Ok(
         json!({"type":"image","source":{"type":"base64","media_type":attachment.mime,"data":STANDARD.encode(bytes)}}),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn json_len_matches_encoded_bytes_with_escapes_and_non_ascii() {
-        let value = json!({"text": "quoted \"text\", backslash \\, newline\n, tab\t, control\u{0000}, café 日本語 🦀"});
-        assert_eq!(
-            json_len(&value).unwrap(),
-            serde_json::to_vec(&value).unwrap().len()
-        );
-    }
 }

@@ -25,6 +25,40 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Counts the bytes of compact JSON without retaining the encoded value.
+pub fn json_len(value: &impl serde::Serialize) -> Result<usize, serde_json::Error> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
+#[cfg(test)]
+#[test]
+fn json_len_matches_compact_json_bytes() {
+    use serde_json::json;
+
+    for value in [
+        json!(null),
+        json!({}),
+        json!([]),
+        json!(""),
+        json!({"items": ["quoted \"text\", backslash \\, newline\n, tab\t, control\u{0000}, café 日本語 🦀", [], {"number": -1.25}]}),
+    ] {
+        assert_eq!(json_len(&value).unwrap(), value.to_string().len());
+    }
+}
+
 pub trait BlobReader: Send + Sync {
     fn read(&self, reference: &str) -> Result<Vec<u8>, Error>;
 }

@@ -1855,12 +1855,16 @@ pub(crate) fn model_call(
     }
     call
 }
+fn json_len(value: &Value) -> usize {
+    ev_provider::json_len(value).expect("JSON values serialize to a counting writer")
+}
+
 pub(crate) fn estimate(provider: &dyn Provider, request: &Request) -> usize {
     request.instructions.len() / 3
         + request
             .tools
             .iter()
-            .map(|t| t.description.len() + t.parameters.to_string().len())
+            .map(|t| t.description.len() + json_len(&t.parameters))
             .sum::<usize>()
             / 3
         + messages_estimate(provider, &request.messages)
@@ -1872,7 +1876,7 @@ fn messages_estimate(provider: &dyn Provider, messages: &[Arc<Message>]) -> usiz
             m.text.len() / 3
                 + m.tool_calls
                     .iter()
-                    .map(|c| c.arguments.to_string().len() / 3 + 20)
+                    .map(|c| json_len(&c.arguments) / 3 + 20)
                     .sum::<usize>()
                 + provider.replay_size(m) / 3
                 + m.attachments.len() * 1024
@@ -2028,6 +2032,42 @@ mod compaction_tests {
             Err(ev_provider::Error::Protocol("fixture unavailable".into()))
         }
     }
+
+    #[test]
+    fn context_estimate_keeps_rounding_at_compaction_boundaries() {
+        let mut messages = ["user", "assistant", "tool", "assistant", "user"].map(|role| Message {
+            role: role.into(),
+            ..Message::default()
+        });
+        messages[1].text = "界".into();
+        messages[1].tool_calls = [json!({}), json!(""), json!("界")]
+            .into_iter()
+            .map(|arguments| ToolCall {
+                arguments,
+                ..ToolCall::default()
+            })
+            .collect();
+        let request = Request {
+            instructions: "界!".into(),
+            tools: [("", json!({})), ("xy", json!([]))]
+                .into_iter()
+                .map(|(description, parameters)| ToolSpec {
+                    description: description.into(),
+                    parameters,
+                    ..ToolSpec::default()
+                })
+                .collect(),
+            messages: messages.into_iter().map(Arc::new).collect(),
+            ..Request::default()
+        };
+
+        // Schema bytes are rounded together; each call's arguments round alone.
+        assert_eq!(estimate(&Unavailable, &request), 85);
+        // The first three messages contribute 74, exactly 749 / 10.
+        assert!(compaction_frees(&Unavailable, &request, 749));
+        assert!(!compaction_frees(&Unavailable, &request, 750));
+    }
+
     #[test]
     fn exact_turn_capture_limits_are_visible_before_later_reasoning() {
         for (chunk, per_segment, segments) in [

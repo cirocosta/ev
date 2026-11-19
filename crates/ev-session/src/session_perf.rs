@@ -899,6 +899,20 @@ fn sends(
         size,
         &samples,
     );
+    let samples = perf::repeat(2, 10, budget, || {
+        codex.encode(&earlier, false).unwrap();
+        let timer = Timer::start();
+        black_box(crate::runtime::estimate(codex, request));
+        black_box(codex.encode(request, false).unwrap());
+        timer.stop()
+    });
+    perf::report(
+        "request.build",
+        &format!("{case} estimate + codex encode, later call"),
+        count,
+        size,
+        &samples,
+    );
     let json = codex.encode(request, false).unwrap();
     let samples = perf::repeat(2, 10, budget, || {
         let timer = Timer::start();
