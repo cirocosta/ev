@@ -756,7 +756,8 @@ impl<'a> Stream<'a> {
                 "function arguments exceed byte limit".into(),
             ));
         }
-        let output = match value["type"].as_str() {
+        let kind = value["type"].as_str();
+        let output = match kind {
             Some("reasoning" | "function_call") => true,
             Some("message") => value["content"].as_array().is_some_and(|parts| {
                 parts.iter().any(|part| {
@@ -767,18 +768,23 @@ impl<'a> Stream<'a> {
             }),
             _ => false,
         };
-        if output {
-            self.note_output();
-        }
+        let reasoning_started = !complete && kind == Some("reasoning");
         let item = self.items.entry(index).or_default();
-        if complete {
-            item.parts.clear();
-        } else if item.complete {
+        if !complete && item.complete {
             return Ok(());
+        }
+        if complete || kind != Some("message") {
+            item.parts.clear();
         }
         item.value = Some(value);
         item.complete = complete;
         item.arguments = arguments;
+        if output {
+            self.note_output();
+        }
+        if reasoning_started {
+            self.thinking();
+        }
         Ok(())
     }
     fn text_delta(&mut self, value: &Value, delta: &str) -> Result<(), Error> {
@@ -790,9 +796,16 @@ impl<'a> Stream<'a> {
         ) {
             check_output_index(output)?;
             let item = self.items.entry(output).or_default();
-            if !item.complete {
-                item.parts.entry(content).or_default().push_str(delta);
+            if item.complete
+                || item
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| value["type"] != "message")
+            {
+                // finished items and known non-message items cannot accept text.
+                return Ok(());
             }
+            item.parts.entry(content).or_default().push_str(delta);
         } else {
             self.legacy_text.push_str(delta);
         }
@@ -831,11 +844,7 @@ impl<'a> Stream<'a> {
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or_else(|| Error::Protocol("missing Codex output index".into()))?;
                 let complete = kind == "response.output_item.done";
-                let reasoning_started = !complete && value["item"]["type"] == "reasoning";
                 self.item(index, value["item"].take(), complete)?;
-                if reasoning_started {
-                    self.thinking();
-                }
             }
             "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
                 self.record_arguments(&value, kind)?;
@@ -1312,7 +1321,16 @@ mod tests {
     #[test]
     fn explicit_empty_and_null_terminal_output_discard_streamed_work() {
         for terminal in [Value::Null, json!([])] {
-            let response=run(vec![json!({"type":"response.output_text.delta","delta":"discard"}),json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"old","name":"shell","arguments":"{}"}}),json!({"type":"response.completed","response":{"output":terminal}})],false).unwrap();
+            let response = run(
+                vec![
+                    json!({"type":"response.output_text.delta","delta":"discard legacy"}),
+                    json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"discard indexed"}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"old","name":"shell","arguments":"{}"}}),
+                    json!({"type":"response.completed","response":{"output":terminal}}),
+                ],
+                false,
+            )
+            .unwrap();
             assert_eq!(response.message.text, "");
             assert_eq!(
                 response.message.tool_calls,
@@ -1337,7 +1355,11 @@ mod tests {
     fn ordered_full_replay_replaces_generic_projection_and_restores_arguments() {
         let output = json!([{"type":"reasoning","id":"r","encrypted_content":"opaque"},{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"searching"}]},{"type":"function_call","call_id":"c","name":"read","arguments":"{\"path\":\"a\"}"},{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}]);
         let response = run(
-            vec![json!({"type":"response.completed","response":{"output":output}})],
+            vec![
+                json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"discard done"}]}}),
+                json!({"type":"response.output_text.delta","output_index":4,"content_index":0,"delta":"discard pending"}),
+                json!({"type":"response.completed","response":{"output":output}}),
+            ],
             false,
         )
         .unwrap();
@@ -1357,9 +1379,7 @@ mod tests {
             ..Request::default()
         };
         let wire = body("test-model", "high", &request).unwrap();
-        assert_eq!(wire["input"].as_array().unwrap().len(), 4);
-        assert_eq!(wire["input"][2]["arguments"], "{\"path\":\"a\"}");
-        assert_eq!(wire["input"][3]["phase"], "final_answer");
+        assert_eq!(wire["input"], output);
     }
     #[test]
     fn legacy_replay_supplements_and_cross_model_replay_falls_back() {
@@ -1387,6 +1407,62 @@ mod tests {
     fn completed_message_text_overrides_streamed_delta() {
         let response=run(vec![json!({"type":"response.output_text.delta","delta":"wrong"}),json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"right"}]}}),json!({"type":"response.completed","response":{}})],false).unwrap();
         assert_eq!(response.message.text, "right");
+    }
+    #[test]
+    fn interleaved_parts_keep_index_order_and_replay_only_complete_reasoning() {
+        let reasoning = json!({"type":"reasoning","id":"r","encrypted_content":"opaque"});
+        for announced_final in [false, true] {
+            let mut events = vec![
+                json!({"type":"response.refusal.delta","output_index":4,"content_index":4_294_967_296_u64,"delta":"refusal."}),
+                json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"check"}),
+                json!({"type":"response.output_text.delta","output_index":4,"content_index":2,"delta":"Answer "}),
+                json!({"type":"response.output_item.done","output_index":1,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Checking. "}]}}),
+            ];
+            if announced_final {
+                events.push(json!({"type":"response.output_item.added","output_index":4,"item":{"type":"message","role":"assistant","content":[]}}));
+            }
+            events.extend([
+                json!({"type":"response.output_text.delta","output_index":4,"content_index":2,"delta":"before "}),
+                json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
+                json!({"type":"response.completed","response":{}}),
+            ]);
+            let message = run(events, false).unwrap().message;
+            let expected = "Checking. Answer before refusal.";
+            assert_eq!(message.text, expected);
+            assert_eq!(message.replay.as_ref().unwrap().provider, "codex");
+            let request = Request {
+                messages: vec![Arc::new(message)],
+                ..Request::default()
+            };
+            assert_eq!(
+                body("test-model", "high", &request).unwrap()["input"],
+                json!([reasoning, {"type":"message","role":"assistant","content":[{"type":"output_text","text":expected}]}])
+            );
+        }
+    }
+    #[test]
+    fn text_deltas_do_not_override_incompatible_or_completed_items() {
+        let mut progress = Vec::new();
+        let mut callback = |p| progress.push(p);
+        let mut stream = Stream::new("test-model", &mut callback, Instant::now(), false);
+        for event in [
+            json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"untyped"}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning"}}),
+            json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"wrong kind"}),
+            json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}),
+            json!({"type":"response.output_item.done","output_index":1,"item":{"type":"message","content":[{"type":"output_text","text":"canonical"}]}}),
+            json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"too late"}),
+            json!({"type":"response.completed","response":{}}),
+        ] {
+            stream
+                .consume(&serde_json::to_vec(&event).unwrap())
+                .unwrap();
+        }
+        assert_eq!(stream.into_response().unwrap().message.text, "canonical");
+        assert_eq!(
+            progress,
+            [Progress::Text("untyped".into()), Progress::Thinking]
+        );
     }
     #[test]
     fn tool_arguments_need_preceding_call() {
