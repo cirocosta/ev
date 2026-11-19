@@ -662,7 +662,11 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let events = &mut self.core.events;
         let order = next_event_order(events);
         if events.len() >= EVENT_LIMIT {
-            events.remove(0);
+            let oldest = events.remove(0).order;
+            let pastes = &mut self.core.clipboard.pastes;
+            if pastes.first().is_some_and(|(sample, _)| *sample == oldest) {
+                pastes.remove(0);
+            }
         }
         events.push(UiEvent::new(event.clone(), order, target, consumed));
         events.last_mut().expect("queued event")
@@ -820,17 +824,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 // paste shortcut reads the clipboard now, for the field
                 // that will handle it in the build
                 if crate::text_field::is_paste(k) {
-                    core.clipboard.text = host.clipboard_text();
+                    let text = host.clipboard_text();
                     // a copied image has no text: it goes to whoever asks
                     // for it in the frame (`Ui::take_pasted_image`)
                     // and only while the widget that takes it has the keyboard:
                     // reading costs the UI thread, and nobody else wants it
                     let wanted =
                         core.inter.focus.is_some() && core.inter.focus == core.clipboard.accepts;
-                    core.clipboard.image = match core.clipboard.text {
-                        None if wanted => host.clipboard_image(),
-                        _ => None,
+                    core.clipboard.image = if text.is_none() && wanted {
+                        host.clipboard_image()
+                    } else {
+                        None
                     };
+                    core.clipboard.pastes.push((order, text));
                 }
                 let routed = core.inter.key(&core.prev, &mut core.input, k, order);
                 match routed {
@@ -888,12 +894,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if let InputDisposition::Field(field) = disposition
             && matches!(event, Event::Key(_) | Event::Text(..))
         {
+            let queued = self.queue(event, Some(field), false);
+            queued.forwarded = true;
+            let order = queued.order;
             if let Event::Key(key) = event
                 && crate::text_field::is_paste(key)
             {
-                self.core.clipboard.text = host.clipboard_text();
+                self.core
+                    .clipboard
+                    .pastes
+                    .push((order, host.clipboard_text()));
             }
-            self.queue(event, Some(field), false).forwarded = true;
             self.want(host, Cause::of("input"));
             self.note_input(event);
             return true;
@@ -1243,7 +1254,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if let Some(text) = core.clipboard.pending.take() {
             host.set_clipboard_text(&text);
             core.clipboard.text = Some(text);
+        } else if let Some((_, text)) = core.clipboard.pastes.pop() {
+            core.clipboard.text = text;
         }
+        core.clipboard.pastes.clear();
         // the paste that read an image was handled in this frame or by
         // no one
         core.clipboard.image = None;

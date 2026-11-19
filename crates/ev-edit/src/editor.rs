@@ -831,10 +831,6 @@ impl Editor {
         focused: bool,
         copy: &mut Option<(usize, String)>,
     ) -> Vec<FindInput> {
-        let cx = Cx {
-            clipboard: ui.clipboard_get(),
-            now: self.clock,
-        };
         let mut find_inputs = Vec::<FindInput>::new();
         for (at, e) in ui.events().enumerate() {
             if matches!(e.event, Event::Pointer(_)) {
@@ -855,6 +851,13 @@ impl Editor {
             {
                 continue;
             }
+            let cx = Cx {
+                clipboard: copy
+                    .as_ref()
+                    .map(|(_, text)| text.as_str())
+                    .or_else(|| ui.clipboard_sample_at(e.order)),
+                now: self.clock,
+            };
             let wants_find_focus = self.want_find_focus;
             if self.handle(&e.event, mine, focused, &cx, ui, Some(e.press_epoch())) {
                 if let Some(text) = self.doc.take_copy() {
@@ -872,8 +875,14 @@ impl Editor {
         }
         // preserve earlier moves, then stop capture before layout/edge scrolling.
         self.reconcile_capture(ui.press_epoch(), ui.pressed());
-        while let Some(event) = self.injected.pop_front() {
-            self.handle(&event, true, true, &cx, ui, None);
+        if !self.injected.is_empty() {
+            let cx = Cx {
+                clipboard: ui.clipboard_get(),
+                now: self.clock,
+            };
+            while let Some(event) = self.injected.pop_front() {
+                self.handle(&event, true, true, &cx, ui, None);
+            }
         }
         find_inputs
     }
