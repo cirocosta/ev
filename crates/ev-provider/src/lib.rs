@@ -324,6 +324,15 @@ impl Factory {
     ) -> Result<Box<dyn Provider>, Error> {
         self.provider_with_cancel(name, model, effort, &AtomicBool::new(false))
     }
+    /// Model selection for a new session turn, using provider configuration alone.
+    pub fn configured_session_model(&self, name: &str, model: &str) -> Option<(String, String)> {
+        let captured = self
+            .store()
+            .connection(session_connection_name(name))
+            .ok()?;
+        let model = selected_session_model(&captured, model)?.to_owned();
+        Some((captured.id, model))
+    }
     pub fn provider_with_cancel(
         &self,
         name: &str,
@@ -333,17 +342,16 @@ impl Factory {
     ) -> Result<Box<dyn Provider>, Error> {
         check_cancel(cancel)?;
         let store = self.store();
-        let captured = store.connection(if name.is_empty() { "codex" } else { name })?;
+        let captured = store.connection(session_connection_name(name))?;
         store.session_enabled(&captured)?;
+        if captured.adapter == "claude" {
+            return Err(Error::Protocol(
+                "Claude Code requires the hosted turn runtime".into(),
+            ));
+        }
+        let selected = selected_session_model(&captured, model)
+            .ok_or_else(|| Error::Protocol("connection does not support native sessions".into()))?;
         if captured.adapter == "codex" {
-            let selected = if model.is_empty() {
-                captured
-                    .models
-                    .first()
-                    .map_or("gpt-6.1-terra", String::as_str)
-            } else {
-                model
-            };
             let budget = catalog::budget(&self.home, &captured.id, &captured.adapter, selected);
             return Ok(metrics::wrap(
                 Box::new(
@@ -360,19 +368,14 @@ impl Factory {
                 effort,
             ));
         }
-        if captured.adapter == "claude" {
-            return Err(Error::Protocol(
-                "Claude Code requires the hosted turn runtime".into(),
-            ));
-        }
-        self.chat_provider(&store, &captured, model, cancel)
+        self.chat_provider(&store, &captured, selected, cancel)
             .map(|provider| metrics::wrap(provider, &captured.id, effort))
     }
     fn chat_provider(
         &self,
         store: &config::Store,
         captured: &config::Connection,
-        model: &str,
+        selected: &str,
         cancel: &AtomicBool,
     ) -> Result<Box<dyn Provider>, Error> {
         let base = match captured.adapter.as_str() {
@@ -384,16 +387,6 @@ impl Factory {
                     "connection does not support native sessions".into(),
                 ));
             }
-        };
-        let fallback = if captured.adapter == "router" {
-            "Smart"
-        } else {
-            "z-ai/glm-5.3-flash"
-        };
-        let selected = if model.is_empty() {
-            captured.models.first().map_or(fallback, String::as_str)
-        } else {
-            model
         };
         let key = store.key_for(captured)?;
         let mut cfg = chat::Config::new(
@@ -430,6 +423,28 @@ impl Factory {
         }
         Ok(Box::new(chat::Chat::new(cfg)?))
     }
+}
+
+fn session_connection_name(name: &str) -> &str {
+    if name.is_empty() { "codex" } else { name }
+}
+
+fn selected_session_model<'a>(
+    connection: &'a config::Connection,
+    model: &'a str,
+) -> Option<&'a str> {
+    let fallback = match connection.adapter.as_str() {
+        "codex" => "gpt-6.1-terra",
+        "router" => "Smart",
+        "openrouter" | "chat" => "z-ai/glm-5.3-flash",
+        "claude" => return (!model.is_empty()).then_some(model),
+        _ => return None,
+    };
+    Some(if model.is_empty() {
+        connection.models.first().map_or(fallback, String::as_str)
+    } else {
+        model
+    })
 }
 
 fn default_output_tokens(adapter: &str, model: &str) -> Option<u32> {

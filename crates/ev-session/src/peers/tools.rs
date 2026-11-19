@@ -3,13 +3,14 @@
 //! independent of permission mode. Remote machines are reached only through trusted discovery.
 use super::{Tree, machine_name, policy::Sessions, same_address};
 use crate::{Arc, AtomicBool, ErrorCode, Result, Session, SessionError, Value, json, lock, text};
+use ev_protocol::authority::Conversation;
 use ev_protocol::model::{ToolCall, ToolSpec};
 use ev_protocol::peer::{
     self, Evidence, MAX_EVIDENCE_BYTES, Mail, MailSent, PeerAddress, PeerList, PeerPage,
 };
 use ev_tools::ToolResult;
 use ev_tools::sessions::{self as args, Scope, Section};
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 /// Bytes of an instructions page.
 const INSTRUCTION_PAGE: usize = 16 << 10;
@@ -712,7 +713,25 @@ impl Session {
     }
 
     fn context(&self, request: &args::ContextRequest) -> Result<Value> {
-        let owner = lock(&self.inner);
+        let mut owner = lock(&self.inner);
+        let resolved = if self.config.runtime.is_none()
+            && matches!(request.section, Section::Overview | Section::Messages)
+        {
+            let (provider, model) = settings(&owner.state.session);
+            let (provider, model) = (provider.to_owned(), model.to_owned());
+            // provider configuration can touch disk. check that the
+            // settings still match before using that selection.
+            drop(owner);
+            let selected = self
+                .config
+                .provider
+                .configured_session_model(&provider, &model);
+            owner = lock(&self.inner);
+            selected
+                .filter(|_| settings(&owner.state.session) == (provider.as_str(), model.as_str()))
+        } else {
+            None
+        };
         let capture = owner
             .journal
             .mentioning("\"prompt\"")
@@ -721,34 +740,35 @@ impl Session {
             .and_then(|event| event["seq"].as_u64())
             .unwrap_or_default();
         let prompt =
-            owner.state.view.prompt.as_deref().ok_or_else(|| {
+            owner.state.view.prompt.clone().ok_or_else(|| {
                 SessionError::conflict("this session has no captured request yet")
             })?;
         let after = usize::try_from(request.after).unwrap_or(usize::MAX);
         Ok(match request.section {
-            Section::Overview => {
-                let (provider, model) = settings(&owner.state.session);
-                let conversation = owner.state.conversation(provider, model);
-                let tools: Vec<_> = prompt
-                    .tools
-                    .iter()
-                    .map(|tool| tool.value()["name"].take())
-                    .collect();
-                json!({
-                    "capture":capture,"turn":prompt.turn,"scope":prompt.scope,
-                    "instruction_bytes":prompt.instructions.len(),"tools":tools,
-                    "messages":conversation.len(),
-                    "opaque_checkpoint":conversation.iter().any(|m| m.replay.is_some()),
-                    "note":"instructions and tools are the latest recorded capture; messages are the conversation ev would send now",
-                })
+            Section::Overview | Section::Messages => {
+                let (provider, model, source) = resolved.as_ref().map_or_else(
+                    || {
+                        let (provider, model) = settings(&owner.state.session);
+                        (provider, model, "saved_settings")
+                    },
+                    |(provider, model)| {
+                        (provider.as_str(), model.as_str(), "provider_configuration")
+                    },
+                );
+                let conversation = owner.state.conversation_records(provider, model);
+                let projection = json!({"source":source,"provider":provider,"model":model});
+                drop(owner);
+                projected_context(request, after, capture, &prompt, projection, conversation)
             }
             Section::Instructions => {
+                drop(owner);
                 let text = &prompt.instructions;
                 let start = text.floor_char_boundary(after);
                 let end = text.floor_char_boundary(start + INSTRUCTION_PAGE);
                 json!({"capture":capture,"offset":start,"text":&text[start..end],"next_after":end,"has_more":end < text.len(),"total_bytes":text.len()})
             }
             Section::Tools => {
+                drop(owner);
                 let start = after.min(prompt.tools.len());
                 let end = (start + request.limit).min(prompt.tools.len());
                 let tools: Vec<Value> = prompt.tools[start..end]
@@ -765,45 +785,69 @@ impl Session {
                     .collect();
                 json!({"capture":capture,"tools":tools,"next_after":end,"has_more":end < prompt.tools.len()})
             }
-            Section::Messages => {
-                let (provider, model) = settings(&owner.state.session);
-                let conversation = owner.state.conversation(provider, model);
-                // a checkpoint or summary precedes the retained messages.
-                let retained = owner.state.conversation_start(provider, model);
-                let records = &owner.state.message_records[retained..];
-                let prefix = conversation.len() - records.len();
-                let start = after.min(conversation.len());
-                let end = (start + request.limit).min(conversation.len());
-                let messages: Vec<Value> = (start..end)
-                    .map(|index| {
-                        let message = &conversation[index];
-                        let origin = if index < prefix {
-                            if message.replay.is_some() {
-                                "opaque_checkpoint"
-                            } else {
-                                "summary"
-                            }
-                        } else {
-                            super::origin(&records[index - prefix].value())
-                        };
-                        let calls: Vec<_> = message
-                            .tool_calls
-                            .iter()
-                            .map(|call| call.name.as_str())
-                            .collect();
-                        json!({
-                            "index":index,"role":message.role,"origin":origin,
-                            "text":ev_tools::cap_at(&message.text,CONTEXT_ITEM),
-                            "truncated":message.text.len() > CONTEXT_ITEM,
-                            "tool_calls":calls,"tool_call_id":message.tool_call_id,
-                            "attachments":message.attachments.len(),
-                        })
-                    })
-                    .collect();
-                json!({"capture":capture,"messages":messages,"next_after":end,"has_more":end < conversation.len(),"total":conversation.len()})
-            }
         })
     }
+}
+
+fn projected_context(
+    request: &args::ContextRequest,
+    after: usize,
+    capture: u64,
+    prompt: &ev_protocol::Prompt,
+    projection: Value,
+    conversation: Conversation,
+) -> Value {
+    let (prefix, records) = conversation.into_parts();
+    let total = prefix.len() + records.len();
+    if request.section == Section::Overview {
+        let tools: Vec<_> = prompt
+            .tools
+            .iter()
+            .map(|tool| tool.value()["name"].take())
+            .collect();
+        return json!({
+            "capture":capture,"turn":prompt.turn,"scope":prompt.scope,
+            "instruction_bytes":prompt.instructions.len(),"tools":tools,
+            "messages":total,"projection":projection,
+            "opaque_checkpoint":prefix.iter().any(|message| message.replay.is_some()),
+            "note":"instructions and tools come from the latest recorded capture; messages are a separate projection",
+        });
+    }
+    let start = after.min(total);
+    let end = (start + request.limit).min(total);
+    let messages: Vec<Value> = (start..end)
+        .map(|index| {
+            let (message, origin) = if let Some(message) = prefix.get(index) {
+                let origin = if message.replay.is_some() {
+                    "opaque_checkpoint"
+                } else {
+                    "summary"
+                };
+                (Cow::Borrowed(message), origin)
+            } else {
+                let record = &records[index - prefix.len()];
+                (Cow::Owned(record.message()), super::origin(&record.value()))
+            };
+            let body = if origin == "opaque_checkpoint" {
+                ""
+            } else {
+                &message.text
+            };
+            let calls: Vec<_> = message
+                .tool_calls
+                .iter()
+                .map(|call| call.name.as_str())
+                .collect();
+            json!({
+                "index":index,"role":message.role,"origin":origin,
+                "text":ev_tools::cap_at(body,CONTEXT_ITEM),"truncated":body.len() > CONTEXT_ITEM,
+                "tool_calls":calls,"tool_call_id":message.tool_call_id,
+                "attachments":message.attachments.len(),
+            })
+        })
+        .collect();
+    json!({"capture":capture,"projection":projection,"messages":messages,
+        "next_after":end,"has_more":end < total,"total":total})
 }
 
 fn settings(session: &Value) -> (&str, &str) {
