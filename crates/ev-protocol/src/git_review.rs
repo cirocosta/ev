@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
+    /// Route that answered discovery. Filled in by the live client.
+    #[serde(default)]
+    pub machine: String,
     pub root: String,
     pub head: Option<String>,
     pub branch: Option<String>,

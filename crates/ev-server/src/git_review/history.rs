@@ -74,6 +74,7 @@ fn log_args() -> Vec<&'static str> {
         "log",
         "-z",
         "--no-show-signature",
+        "--encoding=UTF-8",
         "--no-notes",
         "--no-decorate",
         "--no-color",
