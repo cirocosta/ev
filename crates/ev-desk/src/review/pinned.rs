@@ -43,7 +43,7 @@ enum Navigation {
 
 pub(super) struct Reader {
     root: Option<Id>,
-    keys: Id,
+    pub(super) keys: Id,
     flow: LogicalFlow,
     message: body::Body,
     show_message: bool,
@@ -100,10 +100,6 @@ impl Reader {
         self.root == Some(id)
     }
 
-    pub(super) fn focus_keys(&self, ui: &mut Ui) {
-        ui.focus_node(self.keys);
-    }
-
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -124,8 +120,9 @@ impl Reader {
         ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
             ui.flow_block(INTRO, &block, |ui| {
                 if walking {
-                    can_read =
-                        page::repository_intro(ui, styles, marks, review, width, false, clipboard);
+                    can_read = page::repository_intro(
+                        ui, self.keys, styles, marks, review, width, false, clipboard,
+                    );
                     if !can_read {
                         return;
                     }
@@ -242,6 +239,7 @@ impl Reader {
             ui.flow_block(INTRO, &block, |ui| {
                 self.show_patch = page::repository_intro(
                     ui,
+                    self.keys,
                     styles,
                     marks,
                     review,
