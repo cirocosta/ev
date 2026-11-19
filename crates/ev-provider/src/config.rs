@@ -213,7 +213,7 @@ impl Store {
                         models.push(id);
                     }
                 }
-                json!({"name":c.id,"models":models,"efforts":if c.adapter == "claude" { vec!["low","medium","high"] } else { vec!["minimal","low","medium","high"] }})
+                json!({"name":c.id,"models":models,"efforts":if c.adapter == "claude" { vec!["low","medium","high"] } else { vec!["minimal","low","medium","high"] },"model_efforts":crate::catalog::model_efforts(&c.adapter)})
             })
             .collect();
         let models = providers
@@ -235,7 +235,7 @@ impl Store {
         validate(&effective)?;
         let providers:Vec<_>=config.connections.iter().map(|c|{
             let result=self.credentials(c);let(source,problem,configured)=match result{Ok((source,_))=>(source,String::new(),true),Err(e)=>(if c.adapter=="claude"{"cli"}else{"unavailable"}.into(),e.to_string(),false)};
-            json!({"id":c.id,"name":c.name,"adapter":c.adapter,"models":c.models,"capabilities":capabilities(&c.adapter),"auth_configured":configured,"auth_source":source,"problem":problem})
+            json!({"id":c.id,"name":c.name,"adapter":c.adapter,"models":c.models,"model_efforts":crate::catalog::model_efforts(&c.adapter),"capabilities":capabilities(&c.adapter),"auth_configured":configured,"auth_source":source,"problem":problem})
         }).collect();
         Ok(
             json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides,"codex_realtime_model":CODEX_REALTIME_MODEL}),
@@ -617,6 +617,18 @@ fn validate_connection(c: &Connection) -> Result<(), Error> {
 fn claude_alias() -> Error {
     Error::Protocol("select an exact Claude model ID, such as claude-sonnet-5-5".into())
 }
+
+pub(crate) fn codex_model<'a>(connection: &'a Connection, model: &'a str) -> &'a str {
+    if model.is_empty() {
+        connection
+            .models
+            .first()
+            .map_or("gpt-6.1-terra", String::as_str)
+    } else {
+        model
+    }
+}
+
 pub fn validate(config: &Config) -> Result<(), Error> {
     let mut seen = HashSet::new();
     for c in &config.connections {
@@ -638,10 +650,16 @@ pub fn validate(config: &Config) -> Result<(), Error> {
         {
             return Err(Error::Protocol("invalid assignment value".into()));
         }
-        if !["", "minimal", "low", "medium", "high"].contains(&a.effort.as_str()) {
-            return Err(Error::Protocol(
-                "select minimal, low, medium, or high effort".into(),
-            ));
+        let connection = config.connections.iter().find(|c| c.id == a.connection);
+        let effort = a.effort.as_str();
+        let legacy = matches!(effort, "" | "minimal" | "low" | "medium" | "high");
+        let known_codex = connection
+            .filter(|c| c.adapter == "codex")
+            .and_then(|c| crate::catalog::codex_efforts(codex_model(c, &a.model)));
+        if !legacy && !known_codex.is_some_and(|efforts| efforts.contains(&effort)) {
+            return Err(Error::Protocol(format!(
+                "{role}: effort is unsupported for the selected model"
+            )));
         }
         if a.budget < 0 || a.enabled && ["background", "decisions"].contains(&role) && a.budget <= 0
         {
@@ -652,10 +670,7 @@ pub fn validate(config: &Config) -> Result<(), Error> {
         if !a.enabled && a.connection.is_empty() {
             continue;
         }
-        let c = config
-            .connections
-            .iter()
-            .find(|c| c.id == a.connection)
+        let c = connection
             .ok_or_else(|| Error::Protocol(format!("{role}: select an existing connection")))?;
         let capability = match role {
             "work" => "session",

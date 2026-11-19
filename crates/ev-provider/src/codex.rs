@@ -71,9 +71,22 @@ pub struct Codex {
     sent: std::sync::Mutex<Vec<Option<Encoded>>>,
 }
 impl Codex {
-    pub fn new(config: Config) -> Result<Self, Error> {
+    pub fn new(mut config: Config) -> Result<Self, Error> {
         if config.model.is_empty() {
             return Err(Error::Protocol("missing Codex model".into()));
+        }
+        if let Some(efforts) = crate::catalog::codex_efforts(&config.model)
+            && !matches!(config.effort.as_str(), "" | "auto")
+        {
+            // Old saved settings used minimal before the model exposed its levels.
+            if config.effort == "minimal" {
+                "low".clone_into(&mut config.effort);
+            }
+            if !efforts.contains(&config.effort.as_str()) {
+                return Err(Error::Protocol(
+                    "reasoning effort is unsupported for the Codex model".into(),
+                ));
+            }
         }
         let shared = crate::shared()?;
         Ok(Self {

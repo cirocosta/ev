@@ -434,7 +434,7 @@ fn selected_session_model<'a>(
     model: &'a str,
 ) -> Option<&'a str> {
     let fallback = match connection.adapter.as_str() {
-        "codex" => "gpt-6.1-terra",
+        "codex" => return Some(config::codex_model(connection, model)),
         "router" => "Smart",
         "openrouter" | "chat" => "z-ai/glm-5.3-flash",
         "claude" => return (!model.is_empty()).then_some(model),
