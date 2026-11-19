@@ -618,7 +618,7 @@ impl Desk {
                     view.serial != serial
                         && matches!(
                             &view.body,
-                            Body::Review(review) if review.repo.is_some() && review.commit.is_none()
+                            Body::Review(review) if review.commit.is_none()
                                 && review.machine == machine && review.root == root
                         )
                 })
