@@ -35,6 +35,7 @@ use crate::app::Desk;
 use crate::showcase;
 
 mod preview_expand;
+mod sidebar_catalog;
 
 /// The window's cases, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[
@@ -42,6 +43,30 @@ pub const CASES: &[Case] = &[
     Case::new("desk.scroll", 150, scroll).zero_alloc(),
     Case::new("desk.stream", 600, stream),
     Case::new("desk.directory_50k", 20_000, directory_50k),
+    Case::new(
+        "desk.sidebar_catalog_one_10k",
+        0,
+        sidebar_catalog::run::<10_000, false>,
+    )
+    .report_only(),
+    Case::new(
+        "desk.sidebar_catalog_dense_10k",
+        0,
+        sidebar_catalog::run::<10_000, true>,
+    )
+    .report_only(),
+    Case::new(
+        "desk.sidebar_catalog_one_50k",
+        0,
+        sidebar_catalog::run::<50_000, false>,
+    )
+    .report_only(),
+    Case::new(
+        "desk.sidebar_catalog_dense_50k",
+        0,
+        sidebar_catalog::run::<50_000, true>,
+    )
+    .report_only(),
     Case::new("desk.open_300k", 8000, open_300k),
     Case::new("desk.tab_switch", 400, tab_switch),
     Case::new("desk.tab_catch_up", 4000, tab_catch_up),
