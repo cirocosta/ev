@@ -7,7 +7,7 @@ use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSRect, NSSize};
-use objc2_metal::MTLTexture;
+use objc2_metal::{MTLDrawable, MTLTexture};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 
 use super::app::{Queued, post};
@@ -15,13 +15,26 @@ use super::guard::try_appkit;
 use super::window::WindowShared;
 use crate::WindowId;
 
-pub type Drawable = Retained<ProtocolObject<dyn CAMetalDrawable>>;
+type Drawable = Retained<ProtocolObject<dyn CAMetalDrawable>>;
 
 /// The target a native window can offer for the current frame.
 pub enum MetalTarget {
     Layer(Retained<CAMetalLayer>),
-    Drawable(Drawable),
+    Drawable {
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        drawable: Retained<ProtocolObject<dyn MTLDrawable>>,
+    },
     Pending,
+}
+
+impl MetalTarget {
+    fn acquired(drawable: Drawable) -> Self {
+        Self::Drawable {
+            texture: drawable.texture(),
+            // The renderer needs MTLDrawable, which cannot expose the layer.
+            drawable: ProtocolObject::from_retained(drawable),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,19 +243,22 @@ impl WindowShared {
     }
 
     pub(super) fn draw_target(&self, resize: bool) -> MetalTarget {
-        let mut acquisition = self.acquisition.borrow_mut();
-        let Some(acquisition) = acquisition.as_mut() else {
+        let mut acquisition_borrow = self.acquisition.borrow_mut();
+        let Some(acquisition) = acquisition_borrow.as_mut() else {
             return MetalTarget::Layer(self.layer.clone());
         };
         if resize {
-            if !acquisition.busy() {
+            if self.transaction.get() && !acquisition.busy() {
                 self.drawable_needed.set(false);
-                return MetalTarget::Layer(self.layer.clone());
+                drop(acquisition_borrow);
+                return try_appkit("acquire resize drawable", || self.layer.nextDrawable())
+                    .flatten()
+                    .map_or(MetalTarget::Pending, MetalTarget::acquired);
             }
         } else if !self.transaction.get() {
             if let Some(drawable) = acquisition.take() {
                 self.drawable_needed.set(false);
-                return MetalTarget::Drawable(drawable);
+                return MetalTarget::acquired(drawable);
             }
             acquisition.request(&self.layer);
         } else {

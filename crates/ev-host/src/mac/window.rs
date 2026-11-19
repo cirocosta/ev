@@ -22,7 +22,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
 };
-use objc2_metal::MTLPixelFormat;
+use objc2_metal::{MTLDevice, MTLPixelFormat};
 use objc2_quartz_core::CAMetalLayer;
 
 use super::app::{Queued, post};
@@ -310,21 +310,32 @@ pub struct MacWindow {
     view: Retained<EvView>,
     // the window holds its delegate weakly.
     _delegate: Retained<WindowDelegate>,
+    prefetch: Cell<bool>,
 }
 
 impl MacWindow {
-    /// Starts acquisition after the renderer has configured the Metal layer.
-    /// After opting in, acquire targets through [`Self::draw_target`].
-    pub fn prefetch_drawables(&self) -> std::io::Result<()> {
-        let mut acquisition = self.shared.acquisition.borrow_mut();
-        if acquisition.is_none() {
-            *acquisition = Some(Acquisition::start(self.shared.id)?);
+    /// Configures the device for a window that requested drawable prefetch.
+    /// If the worker cannot start, the caller can use the direct layer path.
+    pub fn start_drawables(&self, device: &ProtocolObject<dyn MTLDevice>) -> std::io::Result<()> {
+        if self.prefetch.get() && self.shared.acquisition.borrow().is_none() {
+            let acquisition = match Acquisition::start(self.shared.id) {
+                Ok(acquisition) => acquisition,
+                Err(error) => {
+                    self.prefetch.set(false);
+                    return Err(error);
+                }
+            };
+            self.shared.layer.setDevice(Some(device));
+            *self.shared.acquisition.borrow_mut() = Some(acquisition);
         }
         Ok(())
     }
 
     /// Takes an ordinary drawable or reserves this callback's resize target.
     pub fn draw_target(&self, resize: bool) -> MetalTarget {
+        if self.prefetch.get() && self.shared.acquisition.borrow().is_none() {
+            return MetalTarget::Pending;
+        }
         self.shared.draw_target(resize)
     }
     pub(super) fn open(mtm: MainThreadMarker, id: WindowId, options: &WindowOptions) -> Self {
@@ -390,6 +401,7 @@ impl MacWindow {
             window,
             view,
             _delegate: delegate,
+            prefetch: Cell::new(options.prefetch_drawables),
         }
     }
 
@@ -414,8 +426,8 @@ impl MacWindow {
 
     /// The window's Metal layer. The renderer sets its device before it
     /// asks the layer for a drawable.
-    pub fn metal_layer(&self) -> Retained<CAMetalLayer> {
-        self.shared.layer.clone()
+    pub fn metal_layer(&self) -> Option<Retained<CAMetalLayer>> {
+        (!self.prefetch.get()).then(|| self.shared.layer.clone())
     }
 
     /// AppKit live-resize state and the layer's transaction flag.
@@ -438,7 +450,7 @@ pub fn metal_layer(window: &mut dyn Window) -> Option<Retained<CAMetalLayer>> {
     window
         .as_any()
         .downcast_mut::<MacWindow>()
-        .map(|w| w.metal_layer())
+        .and_then(|w| w.metal_layer())
 }
 
 impl Window for MacWindow {

@@ -163,6 +163,11 @@ pub enum Target<'a> {
     Layer(&'a CAMetalLayer),
     /// A drawable the caller already holds.
     Drawable(&'a ProtocolObject<dyn CAMetalDrawable>),
+    /// A drawable and its texture, without access to the owning layer.
+    Acquired {
+        drawable: &'a ProtocolObject<dyn MTLDrawable>,
+        texture: &'a Retained<ProtocolObject<dyn MTLTexture>>,
+    },
     /// An offscreen target made by [`MetalRenderer::create_offscreen`];
     /// nothing is presented. The renderer records the frame's command
     /// buffer in the target, which `OffscreenTarget::read` waits for. The
@@ -703,15 +708,19 @@ impl MetalRenderer {
         } else {
             None
         };
-        let drawable = match &*target {
-            Target::Drawable(drawable) => Some(*drawable),
-            Target::Layer(_) => acquired.as_deref(),
-            Target::Offscreen(_) => None,
-        };
-        let texture = match (drawable, &*target) {
-            (Some(drawable), _) => drawable.texture(),
-            (None, Target::Offscreen(offscreen)) => offscreen.texture.clone(),
-            (None, _) => return Err(MetalError::new("a target without a texture")),
+        let (drawable, texture) = match &*target {
+            Target::Drawable(drawable) => (
+                Some(ProtocolObject::<dyn MTLDrawable>::from_ref(*drawable)),
+                drawable.texture(),
+            ),
+            Target::Layer(_) => {
+                let drawable = acquired
+                    .as_deref()
+                    .ok_or_else(|| MetalError::new("missing layer drawable"))?;
+                (Some(ProtocolObject::from_ref(drawable)), drawable.texture())
+            }
+            Target::Acquired { drawable, texture } => (Some(*drawable), (*texture).clone()),
+            Target::Offscreen(offscreen) => (None, offscreen.texture.clone()),
         };
         let slots = (self.pages.slot_base(), self.pages.slot_count());
         write_uniforms(buffer, &texture, frame, (self.text_contrast, slots));
@@ -880,7 +889,7 @@ impl MetalRenderer {
     fn finish(
         &self,
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
-        drawable: Option<&ProtocolObject<dyn CAMetalDrawable>>,
+        drawable: Option<&ProtocolObject<dyn MTLDrawable>>,
         present: Present,
         #[cfg(feature = "native-measure")] mut timing: Option<&mut RenderTiming>,
     ) {
@@ -920,7 +929,7 @@ impl MetalRenderer {
         }
         match (drawable, present) {
             (Some(drawable), Present::Now) => {
-                command_buffer.presentDrawable(ProtocolObject::from_ref(drawable));
+                command_buffer.presentDrawable(drawable);
                 commit(
                     command_buffer,
                     #[cfg(feature = "native-measure")]

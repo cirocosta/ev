@@ -21,7 +21,7 @@ use ev_draw::metal::{
 };
 use ev_draw::render::RenderStats;
 #[cfg(feature = "native-measure")]
-use ev_draw::render::RenderTiming;
+use ev_draw::render::{RenderInterval, RenderTiming};
 use ev_draw::text::{CoreTextShaper, DEFAULT_CACHE_BYTES, ShapeCache, Shaper};
 use ev_host::mac::{MacWindow, MetalTarget};
 use ev_host::{
@@ -119,6 +119,8 @@ impl MetalPresenter {
             Present::Now
         };
         let target;
+        #[cfg(feature = "native-measure")]
+        let mut resize_acquire = None;
         let (target, present) = if let Some(target) = &mut self.offscreen {
             (Target::Offscreen(target), Present::Now)
         } else {
@@ -132,9 +134,21 @@ impl MetalPresenter {
             let Some(native) = window.as_any().downcast_ref::<MacWindow>() else {
                 return RenderStats::default();
             };
-            target = native.draw_target(time.kind == FrameKind::Resize);
+            let resize = time.kind == FrameKind::Resize;
+            #[cfg(feature = "native-measure")]
+            let begin = (resize && timing.is_some()).then(ev_host::mac::measurement_now);
+            target = native.draw_target(resize);
             match &target {
-                MetalTarget::Drawable(drawable) => (Target::Drawable(drawable), present),
+                MetalTarget::Drawable { drawable, texture } => {
+                    #[cfg(feature = "native-measure")]
+                    if let Some(begin) = begin {
+                        resize_acquire = Some(RenderInterval {
+                            begin: Duration::from_nanos(begin.as_nanos()),
+                            end: Duration::from_nanos(ev_host::mac::measurement_now().as_nanos()),
+                        });
+                    }
+                    (Target::Acquired { drawable, texture }, present)
+                }
                 MetalTarget::Layer(layer) => {
                     let key = std::ptr::from_ref(&**layer).addr();
                     if self.layer != Some(key) {
@@ -154,9 +168,10 @@ impl MetalPresenter {
         };
         #[cfg(feature = "native-measure")]
         let stats = if let Some(timing) = timing {
-            let (stats, report) = self
+            let (stats, mut report) = self
                 .renderer
                 .render_measured(frame, palette, target, present);
+            report.drawable = resize_acquire.or(report.drawable);
             *timing = report;
             stats
         } else {
@@ -332,19 +347,15 @@ where
         };
         let app = (setup.app)(&cx);
         let theme = (setup.theme)(&cx);
-        let mut presenter = MetalPresenter::new(device, renderer);
         if setup.options.prefetch_drawables
             && let Some(native) = host
                 .window(window)
                 .and_then(|window| window.as_any().downcast_ref::<MacWindow>())
+            && let Err(error) = native.start_drawables(&device)
         {
-            let layer = native.metal_layer();
-            presenter.renderer.configure_layer(&layer);
-            presenter.layer = Some(std::ptr::from_ref(&*layer).addr());
-            native
-                .prefetch_drawables()
-                .map_err(|e| format!("start drawable acquisition: {e}"))?;
+            eprintln!("ev-ui: cannot start drawable acquisition: {error}");
         }
+        let presenter = MetalPresenter::new(device, renderer);
         let mut driver = Driver::new(app, presenter, shaper, atlas, arena, setup.options, theme);
         driver.adopt_window(window);
         self.driver = Some(driver);
