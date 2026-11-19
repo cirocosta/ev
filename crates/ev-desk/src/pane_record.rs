@@ -34,6 +34,7 @@ impl Desk {
                         view: ViewReference::Review {
                             machine: review.machine.to_string(),
                             root: review.root.clone(),
+                            workspace: review.workspace().map(str::to_owned),
                             commit: review.commit.clone(),
                             extra: extra.clone(),
                         },
@@ -189,6 +190,7 @@ impl Desk {
                     ViewReference::Review {
                         machine,
                         root,
+                        workspace,
                         commit,
                         ..
                     },
@@ -196,13 +198,16 @@ impl Desk {
             } = record
             {
                 let owner = SessionKey::new(machine, "");
-                let body = Body::Review(Box::new(crate::review::Review::new(
+                let mut review = crate::review::Review::new(
                     &self.cx,
                     machine.as_str().into(),
                     root.clone(),
                     commit.clone(),
-                )));
-                self.add_view(&owner, body);
+                );
+                if let Some(workspace) = workspace {
+                    review.restore_workspace(workspace);
+                }
+                self.add_view(&owner, Body::Review(Box::new(review)));
                 continue;
             }
             let (owner, kind) = match record {

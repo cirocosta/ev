@@ -20,6 +20,9 @@ mod diff;
 pub(crate) mod gallery;
 mod graph;
 mod page;
+mod repository_picker;
+
+use repository_picker::RepositoryPicker;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
@@ -91,6 +94,7 @@ pub struct Review {
     pub(crate) root: String,
     pub(crate) commit: Option<String>,
     opened_as: (Arc<str>, String),
+    picker: RepositoryPicker,
     initial_file: Option<String>,
     repo: Option<Repository>,
     initialized: bool,
@@ -131,6 +135,7 @@ impl Review {
                 .as_deref()
                 .map_or_else(|| "Changes".to_owned(), short_id),
             opened_as: (Arc::clone(&machine), root.clone()),
+            picker: RepositoryPicker::new(root.clone()),
             machine,
             root,
             commit,
@@ -160,6 +165,21 @@ impl Review {
             pending: None,
             error: None,
             more: false,
+        }
+    }
+
+    pub(crate) fn workspace(&self) -> Option<&str> {
+        (self.commit.is_none() && self.picker.workspace != self.root)
+            .then_some(self.picker.workspace.as_str())
+    }
+
+    pub(crate) fn restore_workspace(&mut self, workspace: &str) {
+        if self.picker.workspace != workspace {
+            if self.picker.requested.is_some() || matches!(self.pending, Some(Operation::Checkouts))
+            {
+                self.pending = None;
+            }
+            self.picker = RepositoryPicker::new(workspace.to_owned());
         }
     }
 
@@ -219,6 +239,30 @@ impl Review {
     }
 
     fn next(&mut self, ui: &mut Ui) -> Option<Query> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let (root, operation) = if let Some(directory) = &self.picker.requested {
+            (directory.clone(), Operation::Discover)
+        } else if self.picker.open && self.picker.checkouts.is_none() {
+            (self.picker.workspace.clone(), Operation::Checkouts)
+        } else {
+            let operation = self.review_operation(ui)?;
+            (self.root.clone(), operation)
+        };
+        self.sync_patch();
+        self.ticket += 1;
+        if operation != Operation::Checkouts {
+            self.more = false;
+        }
+        self.pending = Some(operation.clone());
+        Some(Query { root, operation })
+    }
+
+    fn review_operation(&mut self, ui: &mut Ui) -> Option<Operation> {
+        if self.error.is_some() {
+            return None;
+        }
         if self.mode == Mode::History
             && let Some(after) = self.search_after
         {
@@ -228,12 +272,9 @@ impl Review {
             }
             self.search_after = None;
         }
-        if self.pending.is_some() || self.error.is_some() {
-            return None;
-        }
-        let operation = if let Some(commit) = self.commit.clone() {
+        if let Some(commit) = &self.commit {
             if self.pinned.is_none() {
-                Some(Operation::Commit { id: commit })
+                Some(Operation::Commit { id: commit.clone() })
             } else {
                 self.patch_request()
             }
@@ -279,15 +320,7 @@ impl Review {
             }
         } else {
             Some(Operation::Discover)
-        }?;
-        self.sync_patch();
-        self.ticket += 1;
-        self.more = false;
-        self.pending = Some(operation.clone());
-        Some(Query {
-            root: self.root.clone(),
-            operation,
-        })
+        }
     }
 
     fn patch_request(&self) -> Option<Operation> {
@@ -329,9 +362,24 @@ impl Review {
         let Some(operation) = self.pending.take() else {
             return false;
         };
+        if operation == Operation::Checkouts {
+            self.picker.checkouts = Some(match answer {
+                Ok(Received::Answer(Answer::Checkouts(checkouts))) => Ok(checkouts),
+                _ => Err(()),
+            });
+            return true;
+        }
+        let choosing = operation == Operation::Discover && self.picker.requested.take().is_some();
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
+                if choosing {
+                    self.picker.error = Some(error.to_string());
+                    return true;
+                }
+                if operation == Operation::Discover && !self.initialized {
+                    self.picker.open = true;
+                }
                 if matches!(operation, Operation::History { offset, .. } if offset > 0) {
                     self.more = true;
                 }
@@ -341,6 +389,13 @@ impl Review {
         };
         match (answer, operation) {
             (Received::Answer(Answer::Repository(repo)), Operation::Discover) => {
+                if choosing {
+                    self.picker.open = false;
+                    self.error = None;
+                    if repo.root != self.root {
+                        self.reset_repository();
+                    }
+                }
                 self.root.clone_from(&repo.root);
                 if !repo.machine.is_empty() {
                     self.machine = Arc::from(repo.machine.as_str());
@@ -402,6 +457,10 @@ impl Review {
                     self.patch.answer = Some(patch);
                 }
                 self.diff_dirty = true;
+            }
+            _ if choosing => {
+                self.picker.error =
+                    Some("The server returned a different review result.".to_owned());
             }
             _ => self.error = Some("The server returned a different review result.".to_owned()),
         }
@@ -465,6 +524,15 @@ impl Review {
         self.walk = History::default();
         self.sync_patch();
     }
+
+    fn reset_repository(&mut self) {
+        self.initialized = false;
+        self.head.clear();
+        self.search.set_text("");
+        self.search_after = None;
+        self.ref_picker = None;
+        self.refresh();
+    }
 }
 
 fn previewable(file: &File) -> bool {
@@ -485,6 +553,19 @@ impl Desk {
 
     pub(crate) fn open_repository_review(&mut self, origin: PaneId, owner: &SessionKey) {
         if let Some(root) = self.repository_review_root(owner) {
+            let existing = self
+                .views
+                .iter()
+                .find(|view| {
+                    matches!(&view.body, Body::Review(review)
+                    if review.commit.is_none() && review.machine == owner.machine
+                        && review.picker.workspace == root)
+                })
+                .map(|view| view.serial);
+            if let Some(serial) = existing {
+                self.show_view(serial);
+                return;
+            }
             self.open_review(origin, Arc::clone(&owner.machine), root, None);
         }
     }
@@ -605,12 +686,19 @@ impl Desk {
         let Body::Review(review) = &mut view.body else {
             return;
         };
-        let discovering = matches!(review.pending, Some(Operation::Discover));
+        let discovering = matches!(
+            (&review.pending, &answer),
+            (
+                Some(Operation::Discover),
+                Ok(Received::Answer(Answer::Repository(_)))
+            )
+        );
         if !review.answer(ticket, answer) {
             return;
         }
         if discovering && review.repo.is_some() {
             let (machine, root) = (Arc::clone(&review.machine), review.root.clone());
+            let workspace = review.picker.workspace.clone();
             let existing = self
                 .views
                 .iter()
@@ -627,6 +715,16 @@ impl Desk {
                 let focus = self.command_resource() == Some(Resource::View(serial));
                 self.close_view(serial);
                 if focus {
+                    if let Some(view) = self
+                        .views
+                        .list
+                        .iter_mut()
+                        .find(|view| view.serial == existing)
+                        && let Body::Review(review) = &mut view.body
+                    {
+                        review.restore_workspace(&workspace);
+                    }
+                    self.tabs_changed();
                     self.show_view(existing);
                 }
             } else {
