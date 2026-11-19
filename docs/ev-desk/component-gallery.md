@@ -18,7 +18,9 @@ starts no upload. Reset restores the original plain draft.
 Slash commands' Staged control shows a provider, model and effort pick
 through the production confirmation. Its synthetic `example` and `codex`
 providers share `gpt-6.1-sol`; type `/model gpt-6.1-sol` to compare their
-qualified choices. Choices restores the initial model list and settings.
+qualified choices. Type `/effort ` after picking Codex to see
+its model's extended effort list. The example provider uses the
+connection fallback. Choices restores the initial model list and settings.
 
 Composers and Controls switch sections; Light/Dark changes the whole
 window's actual palette. Reset restores every composer specimen. Inputs,
