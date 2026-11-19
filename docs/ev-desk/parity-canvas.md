@@ -19,6 +19,10 @@ external-app typing checks remain outstanding.
 
 ## Canvas
 
+Choose Select (`v`) and click the ink of a mark. Delete or Backspace removes
+it, and Undo restores its position among the other marks. Escape clears an
+idle selection before closing the sheet.
+
 The native arrow drag comparison used an M2 MacBook Air (`Mac14,2`, 8 GB,
 macOS 15.6.1) with its 60 Hz display and a 1100x760 window. An optimized
 probe delivered 2,000 synthetic pointer moves over eight seconds per run
@@ -87,7 +91,7 @@ complete presentation timestamps.
 | While composing a new session's first message the image stays in the viewer and uploads on send | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
 | Apply needs at least one mark; with none it closes like Cancel | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented as a disabled Attach drawing button | `undo_and_escape_keep_an_unapplied_drawing_out_of_the_composer` | Native blank and post-undo states | |
 | If the upload fails the canvas stays open with `Could not save the annotation: ...` and Apply can be clicked again | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Implemented | `a_drawing_retries_upload_and_preserves_the_next_composer_draft` | Native server refusal followed by Retry | The arrow stays visible and Retry uses the same PNG |
-| The Select tool (`v`) selects, moves and resizes a mark by its corner handles | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| The Select tool (`v`) selects, moves and resizes a mark by its corner handles | [Canvas: Tools](../ev-view/canvas.md#tools) | Select and Delete implemented | `selecting_ink_deletes_a_mark_and_undo_restores_its_order` | Native light and dark at 640x420 | Select hits the topmost stroke under the pointer and outlines the selected mark |
 | Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Implemented in the shared toolbar | `canvas_shapes_use_the_same_geometry_in_preview_and_png`, `cached_marks_follow_backing_scale_undo_and_close` | Native light at 640x420 and dark Ellipse replacement at 640x420 | Click and the next drag keep their order within one input frame. The sheet keeps up to 256 marks |
 | Freehand (`p`) draws a stroke by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
 | Text (`t`) places a label where you click, then you type | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
@@ -95,8 +99,8 @@ complete presentation timestamps.
 | Stroke weights Thin (`1`), Medium (`2`), Thick (`3`) are 2, 4, 8 image pixels wide and give labels of 16, 32, 64 | [Canvas: Tools](../ev-view/canvas.md#tools) | Thin 2.5, Medium 5, Thick 9 source pixels | `canvas_shapes_use_the_same_geometry_in_preview_and_png`, `cached_marks_follow_backing_scale_undo_and_close` | Native light at 640x420, keyboard focus and activation | Red Medium is the default. Tab and Enter reach and activate the style controls |
 | Enter or Esc finishes a label; Backspace removes a character; an empty label leaves no mark; letter keys are text while typing | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
 | A label is one line of at most 512 bytes; the Select tool moves and resizes it | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
-| Cmd-Z or Ctrl-Z undoes; Cmd-Shift-Z or Ctrl-Shift-Z redoes; 512 undo steps are kept | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Undo and Redo buttons and Mac shortcuts | `annotating_can_redo_until_a_new_arrow_is_drawn`, `footer_history_clicks_precede_a_stroke_in_the_same_frame` | Native light at 640x420 | A history click applies before a later stroke in the same frame. A new committed mark clears redo. Up to 256 marks are retained |
-| Delete or Backspace removes the selected mark | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| Cmd-Z or Ctrl-Z undoes; Cmd-Shift-Z or Ctrl-Shift-Z redoes; 512 undo steps are kept | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Undo and Redo buttons and Mac shortcuts | `annotating_can_redo_until_a_new_arrow_is_drawn`, `footer_history_clicks_precede_a_stroke_in_the_same_frame` | Native light and dark at 640x420 | A history click applies before a later stroke in the same frame. A new edit clears Redo. Up to 256 marks and 256 undo steps are retained |
+| Delete or Backspace removes the selected mark | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Implemented | `selecting_ink_deletes_a_mark_and_undo_restores_its_order`, `apply_keeps_a_selected_mark_when_a_later_delete_is_batched` | Native Backspace in light and Delete in dark | Undo restores the original stacking order and remains available after deleting the last mark |
 | The wheel or trackpad zooms around the pointer from 0.25x to 8x; Space and drag pans; `0` or `f` fits | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
 | Esc backs out one level: finishes a label, else abandons a stroke, else clears the selection, else closes the canvas | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | In progress | `a_batched_draw_and_escape_do_not_interrupt_the_turn`, `cancellation_wins_over_a_queued_upload_acknowledgment` | None | Escape cancels a live stroke first, then closes the sheet on a separate press |
 | The canvas takes every key while open, so viewer shortcuts do not fire behind it | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Desk key and text events stay in the modal (`canvas_ops.rs`, `app.rs`) | `a_batched_draw_and_escape_do_not_interrupt_the_turn` | Native light brush keyboard focus and activation | The controls keep toolkit focus inside the sheet |
