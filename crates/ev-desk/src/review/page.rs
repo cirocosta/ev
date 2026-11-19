@@ -2,7 +2,7 @@
 
 use ev_draw::color::Paint;
 use ev_protocol::git_review::{Commit, File, FileStatus};
-use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
+use ev_ui::{Align, Anchor, Context, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 use std::{ops::Range, time::Duration};
 
 use super::{Mode, OpenCommit, Review, short_id};
@@ -75,6 +75,7 @@ impl ShaCopy {
 
 pub(super) fn show(
     ui: &mut Ui,
+    cx: &Context,
     styles: &Styles,
     marks: &mut Vec<Mark>,
     review: &mut Review,
@@ -84,10 +85,22 @@ pub(super) fn show(
     review.sha_copy.expire(ui);
     review.graph.marks.clear();
     review.graph.clip = None;
-    if let Some(mut reader) = review.pinned_reader.take() {
-        reader.show(ui, styles, marks, review, width, clipboard);
-        review.pinned_reader = Some(reader);
-        return None;
+    let keys = ui.scoped(super::pinned::KEYS);
+    let show_reader =
+        |ui: &mut Ui, marks: &mut Vec<Mark>, review: &mut Review, clipboard: &mut FeedClipboard| {
+            let mut reader = review
+                .reader
+                .take()
+                .unwrap_or_else(|| Box::new(super::pinned::Reader::new(cx, keys)));
+            let open = reader.show(ui, styles, marks, review, width, clipboard);
+            review.reader = Some(reader);
+            open
+        };
+    if let Some(reader) = &mut review.reader {
+        reader.begin_frame();
+    }
+    if review.commit.is_some() {
+        return show_reader(ui, marks, review, clipboard);
     }
     let mut open = None;
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
@@ -113,12 +126,9 @@ pub(super) fn show(
                 if review.trees().is_none() {
                     state(ui, styles, "Choose two refs with commits to compare.");
                 } else if review.mode == Mode::Walk {
-                    open = walk(ui, styles, marks, review, clipboard);
-                    if review.context().is_some() {
-                        patch(ui, styles, review, width, false, clipboard);
-                    }
+                    open = show_reader(ui, marks, review, clipboard);
                 } else {
-                    patch(ui, styles, review, width, true, clipboard);
+                    patch(ui, styles, review, width, clipboard);
                 }
             }
         }
@@ -462,46 +472,6 @@ fn ref_picker(ui: &mut Ui, styles: &Styles, rv: &mut Review, base: bool) {
     }
 }
 
-fn metadata(
-    ui: &mut Ui,
-    styles: &Styles,
-    marks: &mut Vec<Mark>,
-    commit: &Commit,
-    message_open: &mut bool,
-    sha_copy: &mut ShaCopy,
-    clipboard: &mut FeedClipboard,
-) {
-    ui.container(Id::new("commit-info"), &column(), |ui| {
-        commit_heading(ui, styles, commit, sha_copy, clipboard);
-        let message = commit.message.trim();
-        if !message.is_empty() {
-            if message.len() <= 140 && !message.contains('\n') {
-                text(ui, styles, "message", message, Type::UI, role::TEXT_2, true);
-            } else {
-                if button(
-                    ui,
-                    styles,
-                    Some(marks),
-                    Id::new("message-open"),
-                    Button::new(Kind::Ghost, "Commit message")
-                        .on(*message_open)
-                        .menu(),
-                ) {
-                    *message_open = !*message_open;
-                }
-                if *message_open {
-                    ui.scroll(
-                        Id::new("message"),
-                        &Style::column().size(Sizing::GROW, Sizing::Fixed(84.0)),
-                        |ui| text(ui, styles, "body", message, Type::UI, role::TEXT_2, true),
-                    );
-                }
-            }
-        }
-    });
-    rule(ui, "metadata-edge", false);
-}
-
 pub(super) fn commit_heading(
     ui: &mut Ui,
     styles: &Styles,
@@ -580,13 +550,7 @@ fn date(commit: &Commit) -> String {
     )
 }
 
-fn walk(
-    ui: &mut Ui,
-    styles: &Styles,
-    marks: &mut Vec<Mark>,
-    rv: &mut Review,
-    clipboard: &mut FeedClipboard,
-) -> Option<OpenCommit> {
+pub(super) fn walk_controls(ui: &mut Ui, styles: &Styles, rv: &mut Review) -> Option<OpenCommit> {
     if !rv.walk.loaded {
         state(ui, styles, "Loading commits in this range…");
         return None;
@@ -652,30 +616,22 @@ fn walk(
             Button::new(Kind::Primary, "Open as tab"),
         ) {
             open = Some(OpenCommit {
-                id: rv.walk.commits[rv.walk.selected].id.clone(),
+                id: rv.walk.commits[rv.walk.selected].meta.id.clone(),
                 file: rv
                     .patch
                     .files
                     .as_ref()
+                    .filter(|_| selected == rv.walk.selected)
                     .and_then(|files| files.get(rv.patch.selected))
                     .map(|file| file.path.clone()),
                 split: rv.patch.split,
             });
         }
     });
-    rule(ui, "walk-edge", false);
-    rv.sync_patch();
-    if let Some(commit) = rv.walk.commits.get(rv.walk.selected) {
-        metadata(
-            ui,
-            styles,
-            marks,
-            commit,
-            &mut rv.message_open,
-            &mut rv.sha_copy,
-            clipboard,
-        );
+    if rv.walk.selected != selected {
+        ui.request_frame();
     }
+    rule(ui, "walk-edge", false);
     open
 }
 
@@ -939,14 +895,7 @@ fn commit_line(commit: &Commit, suffix: &str) -> String {
 }
 
 #[allow(clippy::too_many_lines)] // one responsive declaration for the file rail and patch
-fn patch(
-    ui: &mut Ui,
-    styles: &Styles,
-    rv: &mut Review,
-    width: f32,
-    rail: bool,
-    clipboard: &mut FeedClipboard,
-) {
+fn patch(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &mut FeedClipboard) {
     let Some(files) = &rv.patch.files else {
         if rv.error.is_none() {
             state(ui, styles, "Loading changed files…");
@@ -955,10 +904,6 @@ fn patch(
     };
     if files.is_empty() {
         state(ui, styles, "No files changed.");
-        return;
-    }
-    if !rail {
-        stack(ui, styles, rv, width, clipboard);
         return;
     }
     let wide = width >= WIDE;
@@ -1085,44 +1030,12 @@ fn patch(
     }
 }
 
-fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &mut FeedClipboard) {
-    let can_split = width >= SPLIT;
-    let picked = stack_controls(ui, styles, rv, can_split, None);
-    let Some(files) = &rv.patch.files else { return };
-    let split = can_split && rv.patch.split;
-    if rv.diff_dirty || rv.drawn_split != split {
-        let reset = std::mem::take(&mut rv.reset_diff);
-        let changed_format = rv.drawn_split != split;
-        if changed_format && !reset && rv.patch.jump.is_none() {
-            rv.patch.jump = rv.diff.leading_file();
-        }
-        rv.diff
-            .show_stack(files, &rv.patch.patches, split, reset || changed_format);
-        if reset || changed_format {
-            ui.request_frame();
-        }
-        rv.diff_dirty = false;
-        rv.drawn_split = split;
-    }
-    if let Some((index, _)) = picked {
-        rv.patch.file_picker = false;
-        rv.pick_file(index);
-        ui.request_frame();
-    }
-    if let Some(index) = rv.patch.jump
-        && rv.diff.reveal(ui, index)
-    {
-        rv.patch.jump = None;
-    }
-    diff_body(ui, styles, &mut rv.diff, split, clipboard);
-}
-
 pub(super) fn stack_controls(
     ui: &mut Ui,
     styles: &Styles,
     rv: &mut Review,
     can_split: bool,
-    picker_width: Option<f32>,
+    picker_width: f32,
 ) -> Option<(usize, usize)> {
     let files = rv.patch.files.as_ref()?;
     let mut picked = None;
@@ -1142,10 +1055,10 @@ pub(super) fn stack_controls(
         }
         spacer(ui);
         diff_format(ui, styles, &mut rv.patch.split, can_split);
-        if let Some(width) = picker_width
-            && rv.patch.file_picker
-        {
-            let panel = Popup::MENU.panel().width(Sizing::Fixed(width.min(360.0)));
+        if rv.patch.file_picker {
+            let panel = Popup::MENU
+                .panel()
+                .width(Sizing::Fixed(picker_width.min(360.0)));
             let height = height::LIST * f32::from(u8::try_from(files.len().min(5)).unwrap_or(5));
             ui.floating(Id::new("jump-menu"), Anchor::below(trigger), &panel, |ui| {
                 picked = file_list(
@@ -1160,17 +1073,6 @@ pub(super) fn stack_controls(
         }
     });
     rule(ui, "stack-edge", false);
-    if picker_width.is_none() && rv.patch.file_picker {
-        picked = file_list(
-            ui,
-            styles,
-            "jump-files",
-            files,
-            Some(rv.patch.selected),
-            Sizing::Fixed(132.0),
-        );
-        rule(ui, "jump-edge", false);
-    }
     picked
 }
 

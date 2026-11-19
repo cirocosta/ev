@@ -240,8 +240,8 @@ fn copy(
 }
 
 pub(super) struct Body {
-    shaper: Arc<dyn Shaper>,
-    shapes: Arc<ShapeCache>,
+    context: Context,
+    commit: Option<String>,
     cut: Option<Cut>,
     expanded: bool,
     indexed: usize,
@@ -250,6 +250,17 @@ pub(super) struct Body {
 
 impl Body {
     pub(super) fn new(cx: &Context) -> Self {
+        Self {
+            context: cx.clone(),
+            commit: None,
+            cut: None,
+            expanded: false,
+            indexed: 0,
+            view: Self::surface(cx),
+        }
+    }
+
+    fn surface(cx: &Context) -> SurfaceView<BodyRows, Draw> {
         let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
         surface.set_rows(BodyRows::default(), &[]);
         let mut view = SurfaceView::new(VIEW, surface);
@@ -258,14 +269,24 @@ impl Body {
         view.set_describe(|row| row.source[row.span.bytes.clone()].to_owned());
         // The expanded body can always wait for worker preparation.
         view.set_budget(Duration::ZERO, Duration::ZERO);
-        Self {
-            shaper: Arc::clone(&cx.shaper),
-            shapes: Arc::clone(&cx.shapes),
-            cut: None,
-            expanded: false,
-            indexed: 0,
-            view,
+        view
+    }
+
+    pub(super) fn retarget(&mut self, commit: Option<&PreparedCommit>) -> bool {
+        let id = commit.map(|commit| commit.meta.id.as_str());
+        if self.commit.as_deref() == id {
+            return false;
         }
+        if self.commit.is_some() {
+            // row IDs start at one for each body. Retire prepared text and
+            // its selection together before another body uses those IDs.
+            self.view = Self::surface(&self.context);
+        }
+        self.commit = id.map(str::to_owned);
+        self.cut = None;
+        self.expanded = false;
+        self.indexed = 0;
+        true
     }
 
     /// Native preview and toggle inside the measured introduction.
@@ -286,7 +307,12 @@ impl Body {
             .as_ref()
             .is_none_or(|cut| cut.width.to_bits() != width.to_bits())
         {
-            self.cut = Some(commit.body.cut(&*self.shaper, &self.shapes, style, width));
+            self.cut = Some(commit.body.cut(
+                &*self.context.shaper,
+                &self.context.shapes,
+                style,
+                width,
+            ));
         }
         let cut = self.cut.as_ref().expect("preview prepared");
         self.expanded &= cut.more;

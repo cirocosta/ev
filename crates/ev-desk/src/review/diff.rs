@@ -609,24 +609,6 @@ impl Diff {
         let top = self.view.layout()?.rows_in_view.start;
         self.rows.get(top)?.group
     }
-
-    pub fn reveal(&mut self, ui: &mut Ui, index: usize) -> bool {
-        if let Some(group) = self.groups.get(index)
-            && group.ready
-            && let Some(first) = group.items.first()
-        {
-            self.view.scroll_to(
-                ui,
-                ev_ui::surface::Anchor::Row {
-                    id: first.id,
-                    offset: 0.0,
-                },
-            );
-            true
-        } else {
-            false
-        }
-    }
 }
 
 pub(super) fn empty_message(file: &File) -> &'static str {

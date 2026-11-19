@@ -30,6 +30,69 @@ fn shortcut_and_slash_open_the_same_git_review() {
 }
 
 #[test]
+fn returning_to_commit_walk_gives_its_reader_the_scroll_keys() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1000.0, 480.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+
+    let head = "b".repeat(40);
+    let parent = "a".repeat(40);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some(head.clone()),
+            refs: vec![Reference {
+                name: "refs/heads/main".to_owned(),
+                commit: parent.clone(),
+            }],
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    answer(&bus, 1, Answer::Files(Vec::new()));
+    rig.click_label("Commit walk");
+    wait_for(&mut rig, &bus, 3);
+    answer(
+        &bus,
+        2,
+        Answer::History(History {
+            commits: vec![Commit {
+                id: head,
+                parents: vec![parent],
+                author: "Alex".to_owned(),
+                date: "2026-11-19T09:00:00Z".to_owned(),
+                subject: "Read a long commit".to_owned(),
+                message: "Read this line in the commit body.\n".repeat(48),
+            }],
+            ..History::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 4);
+    answer(&bus, 3, Answer::Files(Vec::new()));
+    rig.nudge();
+    rig.click_label("View more");
+
+    let review = rig.desk().views().shown.expect("Changes tab");
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    rig.desk().show_view(review);
+    rig.nudge();
+
+    let heading = |rig: &Rig| rig.rect_of("Read a long commit").unwrap().1;
+    let start = heading(&rig);
+    rig.key(Key::PageDown, Modifiers::NONE, code::PAGE_DOWN);
+    assert!(
+        heading(&rig) < start,
+        "Page Down reaches the focused reader"
+    );
+    rig.key(Key::Home, Modifiers::NONE, code::HOME);
+    assert_eq!(heading(&rig), start, "Home returns to the introduction");
+}
+
+#[test]
 fn picker_suggestions_and_diff_requests_can_pass_one_another() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
