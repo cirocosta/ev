@@ -217,7 +217,11 @@ impl Desk {
             }
             Event::Key(key) if key.state == KeyState::Down => {
                 if key.key == Key::Escape {
-                    if !key.repeat && !canvas.cancel_stroke() && !canvas.clear_selection() {
+                    if !key.repeat
+                        && !canvas.close_brush_menu()
+                        && !canvas.cancel_stroke()
+                        && !canvas.clear_selection()
+                    {
                         canvas.cancel = true;
                     }
                     cx.handled();
@@ -270,11 +274,7 @@ impl Desk {
             return;
         };
         canvas.sync_photo(&self.pictures);
-        match canvas.declare(ui, &self.styles) {
-            Some(Action::Undo) => self.again |= canvas.undo(),
-            Some(Action::Redo) => self.again |= canvas.redo(),
-            Some(Action::Tool(tool)) => self.again |= canvas.choose_tool(tool),
-            Some(Action::Brush(choice)) => self.again |= canvas.choose_brush(choice),
+        match canvas.declare(ui, &self.styles, &mut self.float_marks) {
             Some(Action::Apply) => self.apply_canvas(),
             Some(Action::RetryImage) => {
                 canvas.retry_photo(&self.pictures);

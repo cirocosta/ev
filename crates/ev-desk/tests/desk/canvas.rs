@@ -55,6 +55,10 @@ fn segments(rig: &Rig) -> usize {
 }
 
 fn stage_ready_chip(rig: &mut Rig, bus: &Bus, bytes: Vec<u8>) -> u64 {
+    stage_chip(rig, bus, bytes, (320, 160))
+}
+
+fn stage_chip(rig: &mut Rig, bus: &Bus, bytes: Vec<u8>, (width, height): (u32, u32)) -> u64 {
     let owner = rig.desk().active_key().unwrap().clone();
     let size = bytes.len() as u64;
     bus.set_blob_for(owner, ORIGINAL, bytes);
@@ -65,8 +69,8 @@ fn stage_ready_chip(rig: &mut Rig, bus: &Bus, bytes: Vec<u8>) -> u64 {
             name: CHIP_NAME.into(),
             mime: "image/png".into(),
             size,
-            width: 320,
-            height: 160,
+            width,
+            height,
         }),
         true,
     )]);
@@ -93,6 +97,105 @@ fn annotate_ready_chip(rig: &mut Rig, bus: &Bus) -> u64 {
     draw_arrow(rig);
     assert_eq!(segments(rig), 3);
     id
+}
+
+#[test]
+fn portrait_uses_the_room_left_by_the_compact_controls() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.resize(640.0, 420.0);
+    stage_chip(&mut rig, &bus, png(800, 1200), (800, 1200));
+    rig.click_label("Edit image Screenshot 1");
+    let started = std::time::Instant::now();
+    let (_, _, width, height) = loop {
+        if let Some(sheet) = rig.rect_of("Drawing surface")
+            && rig.center_of("Loading image…").is_none()
+            && (sheet.2 * 1.5 - sheet.3).abs() <= 1.0
+        {
+            break sheet;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "portrait loaded"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!((width - 184.0).abs() <= 1.0 && (height - 276.0).abs() <= 1.0);
+    for label in [
+        "Annotate",
+        "Select",
+        "Arrow",
+        "Line",
+        "Rectangle",
+        "Ellipse",
+        "Ink color",
+        "Stroke width",
+        "Cancel",
+        "Apply",
+    ] {
+        let (x, y, w, h) = rig.rect_of(label).expect(label);
+        assert!(
+            x >= 0.0 && x + w <= 640.0 && y >= 0.0 && y + h <= 420.0,
+            "{label} fits"
+        );
+    }
+}
+
+#[test]
+fn ink_palette_supports_keyboard_selection_and_dismissal_without_drawing() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.resize(640.0, 420.0);
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+
+    rig.click_label("Ink color");
+    for color in [
+        "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink", "Black", "White",
+    ] {
+        assert!(rig.center_of(&format!("{color} ink")).is_some());
+    }
+    let (x, y, width, height) = rig.rect_of("Red ink").unwrap();
+    rig.click(x + width + 2.0, y + height / 2.0);
+    assert!(
+        rig.center_of("White ink").is_some(),
+        "the swatch gap is inside the palette"
+    );
+    rig.click_label("Red ink");
+    rig.click_label("Ink color");
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    rig.enter(false);
+    assert!(rig.center_of("White ink").is_none());
+    draw_arrow(&mut rig);
+    let orange = Paint::Literal(Rgba::new(249, 115, 22, 255));
+    assert!(
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .any(|(instance, _)| {
+                instance.flags() & SEGMENT != 0 && instance.fill_paint() == orange
+            }),
+        "Tab from the selected red swatch picked orange",
+    );
+
+    rig.click_label("Ink color");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("White ink").is_none());
+    assert!(rig.center_of("Drawing surface").is_some());
+    rig.enter(false);
+    assert!(
+        rig.center_of("White ink").is_some(),
+        "Escape restored trigger focus"
+    );
+    draw_between(&mut rig, (0.125, 0.875), (0.875, 0.875));
+    assert_eq!(
+        segments(&rig),
+        3,
+        "the first outside drag dismisses the palette"
+    );
+    assert!(rig.center_of("White ink").is_none());
 }
 
 #[test]
@@ -149,7 +252,7 @@ fn annotating_a_ready_chip_preserves_it_on_refusal_and_replaces_it_on_retry() {
     let before = attach.saved_revision();
     let ticket = attach.chips()[0].ticket();
     bus.refuse_upload("temporary refusal");
-    rig.click_label("Replace attachment");
+    rig.click_label("Apply");
     let started = std::time::Instant::now();
     while rig.center_of("Retry").is_none() {
         assert!(
@@ -220,7 +323,7 @@ fn a_late_annotation_does_not_replace_the_attachment_a_send_locked() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     let chip = annotate_ready_chip(&mut rig, &bus);
     bus.hold_uploads(true);
-    rig.click_label("Replace attachment");
+    rig.click_label("Apply");
     rig.settle("the replacement upload waits for acknowledgment", |_| {
         bus.uploads_entered() == 1
     });
@@ -533,11 +636,6 @@ fn annotating_can_redo_until_a_new_arrow_is_drawn() {
     };
     let redo_keys = Modifiers::META | Modifiers::SHIFT;
 
-    rig.click_label("Undo");
-    assert_eq!(segments(&rig), 0);
-    rig.click_label("Redo");
-    assert_eq!(segments(&rig), 3);
-
     rig.cmd('z', code::Z);
     assert_eq!(segments(&rig), 0);
     rig.key(shifted_z, redo_keys, code::Z);
@@ -569,9 +667,21 @@ fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
 
     rig.key(Key::char('l'), Modifiers::NONE, code::L);
     draw_between(&mut rig, (0.125, 0.5), (0.875, 0.5));
+    rig.click_label("Ink color");
+    let blue_at = rig.center_of("Blue ink").unwrap();
+    assert_eq!(
+        rig.script
+            .handler()
+            .geometry()
+            .hit(blue_at)
+            .map(|node| node.label()),
+        Some("Blue ink"),
+    );
     rig.click_label("Blue ink");
+    assert!(rig.center_of("Blue ink").is_none());
     rig.key(Key::char('r'), Modifiers::NONE, code::R);
     draw_between(&mut rig, (0.25, 0.25), (0.75, 0.75));
+    rig.click_label("Ink color");
     rig.click_label("Green ink");
     rig.key(Key::char('l'), Modifiers::NONE, code::L);
     draw_between(&mut rig, (0.125, 0.875), (0.875, 0.875));
@@ -600,13 +710,13 @@ fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
         remaining,
         "the hollow rectangle misses the click"
     );
-    rig.click_label("Undo");
+    rig.cmd('z', code::Z);
     assert_eq!(
         ink(&rig),
         original,
         "Undo restores the original stacking order"
     );
-    rig.click_label("Redo");
+    rig.key(Key::char('Z'), Modifiers::META | Modifiers::SHIFT, code::Z);
     assert_eq!(ink(&rig), remaining);
 
     pick_mark(&mut rig, 0.25, 0.25);
@@ -619,31 +729,35 @@ fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
     pick_mark(&mut rig, 0.5, 0.875);
     rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
     assert_eq!(segments(&rig), 0);
-    rig.click_label("Undo");
+    rig.cmd('z', code::Z);
     assert_eq!(ink(&rig), [green], "Undo is available with no marks");
 }
 
 #[test]
-fn footer_history_clicks_precede_a_stroke_in_the_same_frame() {
-    for (label, expected) in [("Undo", 1), ("Redo", 4)] {
+fn keyboard_history_precedes_a_stroke_in_the_same_frame() {
+    for (shift, expected) in [(false, 1), (true, 4)] {
         let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
         rig.cmd('l', code::L);
         rig.type_text("/draw");
         rig.enter(false);
         draw_arrow(&mut rig);
-        if label == "Redo" {
+        if shift {
             rig.cmd('z', code::Z);
         }
         rig.key(Key::char('l'), Modifiers::NONE, code::L);
 
-        let footer = rig.center_of(label).expect("history button");
-        for kind in [PointerKind::Down, PointerKind::Up] {
-            rig.send(Event::Pointer(
-                Pointer::new(kind, (footer.x, footer.y)).with_button(Button::Left),
-            ));
-        }
+        let mods = if shift {
+            Modifiers::META | Modifiers::SHIFT
+        } else {
+            Modifiers::META
+        };
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('z'))
+                .with_code(code::Z)
+                .with_modifiers(mods),
+        ));
         draw_between(&mut rig, (0.125, 0.25), (0.875, 0.25));
-        assert_eq!(segments(&rig), expected, "{label} applies before the line");
+        assert_eq!(segments(&rig), expected, "history applies before the line");
     }
 }
 
@@ -669,7 +783,9 @@ fn cached_marks_follow_backing_scale_undo_and_close() {
         );
     }
     rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    rig.click_label("Ink color");
     rig.click_label("Blue ink");
+    rig.click_label("Stroke width");
     rig.click_label("Thick");
     draw_between(&mut rig, (0.125, 0.5), (0.875, 0.5));
 
@@ -758,18 +874,21 @@ fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
     assert!((21..=97).contains(&segments(&rig)));
 
     rig.key(Key::char('l'), Modifiers::NONE, code::L);
-    // the brush clicks and the drag are dispatched before the frame builds.
-    for label in ["Blue ink", "Thick"] {
-        let at = rig.center_of(label).expect("brush control");
-        for kind in [PointerKind::Down, PointerKind::Up] {
-            rig.send(Event::Pointer(
-                Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
-            ));
-        }
+    rig.click_label("Ink color");
+    rig.click_label("Blue ink");
+    rig.click_label("Stroke width");
+    // the brush release and the next stroke can arrive before one build.
+    let at = rig.center_of("Thick").expect("stroke width option");
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+        ));
     }
     draw_between(&mut rig, (0.125, 0.9375), (0.875, 0.9375));
     rig.cmd('z', code::Z);
+    rig.click_label("Ink color");
     rig.click_label("Green ink");
+    rig.click_label("Stroke width");
     rig.click_label("Thin");
     rig.key(Key::char('Z'), Modifiers::META | Modifiers::SHIFT, code::Z);
     let blue = Paint::Literal(Rgba::new(59, 130, 246, 255));

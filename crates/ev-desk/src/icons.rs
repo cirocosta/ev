@@ -100,9 +100,17 @@ pub enum Icon {
     ArrowLeft,
     /// Forward in the tab history.
     ArrowRight,
+    /// The drawing tool that selects a mark.
+    MousePointer2,
+    /// The drawing tool that marks an arrow.
+    ArrowUpRight,
+    /// The drawing tool that marks a line.
+    Minus,
+    /// The drawing tool that marks an ellipse.
+    Ellipse,
 }
 
-const SOURCES: [(Icon, &str); 39] = [
+const SOURCES: [(Icon, &str); 43] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -190,6 +198,16 @@ const SOURCES: [(Icon, &str); 39] = [
         Icon::ArrowRight,
         include_str!("../assets/icons/arrow-right.svg"),
     ),
+    (
+        Icon::MousePointer2,
+        include_str!("../assets/icons/mouse-pointer-2.svg"),
+    ),
+    (
+        Icon::ArrowUpRight,
+        include_str!("../assets/icons/arrow-up-right.svg"),
+    ),
+    (Icon::Minus, include_str!("../assets/icons/minus.svg")),
+    (Icon::Ellipse, include_str!("../assets/icons/ellipse.svg")),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.

@@ -202,7 +202,7 @@ fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     rig.click_label("Cancel");
     assert_eq!(rig.desk().home_chips()[0].ticket(), ticket);
     draw_on_home_image(&mut rig);
-    rig.click_label("Replace attachment");
+    rig.click_label("Apply");
     rig.settle("annotation replaced locally", |d| {
         d.home_chips()[0].ticket() != ticket
     });
@@ -231,7 +231,7 @@ fn cancel_wins_over_a_queued_home_annotation_export() {
     paste(&mut rig);
     let ticket = rig.desk().home_chips()[0].ticket();
     draw_on_home_image(&mut rig);
-    let at = rig.center_of("Replace attachment").expect("Apply");
+    let at = rig.center_of("Apply").expect("Apply");
     for kind in [PointerKind::Down, PointerKind::Up] {
         rig.send(Event::Pointer(
             Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
