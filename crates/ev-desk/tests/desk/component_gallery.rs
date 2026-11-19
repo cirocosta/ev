@@ -28,6 +28,51 @@ fn gallery() -> (Rig, Bus) {
     (rig, bus)
 }
 
+#[test]
+fn holding_at_the_diff_edge_scrolls_past_the_commit_intro() {
+    use ev_desk::theme::{Type, space};
+    use ev_host::{Button, Event, Pointer, PointerKind};
+
+    let (mut rig, _) = gallery();
+    rig.resize(1000.0, 575.0);
+    rig.click_label("Changes");
+    rig.click_label("Open sample commit");
+    let intro = "Keep a commit's file and reading position while switching tabs.";
+    let y_before = rig.rect_of(intro).expect("commit intro").1;
+    let geometry = rig.script.handler().geometry();
+    let patch = geometry
+        .iter()
+        .filter(|node| node.role() == Role::List)
+        .map(|node| node.clip())
+        .find(|clip| clip.y > y_before && clip.h > 80.0)
+        .expect("part of the diff is below the introduction");
+    let line = Type::MONO.line + space::S4;
+    let x = patch.x + 126.0;
+    let pointer = |kind, y| Event::Pointer(Pointer::new(kind, (x, y)).with_button(Button::Left));
+
+    rig.send(pointer(PointerKind::Down, patch.y + 2.5 * line + space::S8));
+    rig.pump();
+    let edge = patch.y + patch.h + 24.0;
+    rig.send(pointer(PointerKind::Moved, edge));
+    rig.pump();
+
+    let y_after = rig.rect_of(intro).expect("commit intro").1;
+    assert!(
+        y_after < y_before,
+        "holding at the lower edge must move the reader while the intro still leads"
+    );
+    rig.send(pointer(PointerKind::Up, edge));
+    rig.pump();
+    rig.cmd('c', code::C);
+    assert!(
+        rig.script.host().clipboard.as_deref().is_some_and(|text| {
+            text.lines()
+                .any(|line| line == "    let files = repository.changed_files();")
+        }),
+        "the selection reaches rows beyond its initial viewport"
+    );
+}
+
 fn card(rig: &Rig, title: &str) -> usize {
     let geometry = rig.script.handler().geometry();
     let heading = geometry
@@ -507,4 +552,40 @@ fn controls_fit_wide_and_stack_without_horizontal_overflow() {
         y >= 0.0 && y + h <= 900.0,
         "narrow reference unreachable: {y}, {h}"
     );
+}
+
+#[test]
+fn keyboard_file_jump_keeps_the_commit_reader_navigable() {
+    use ev_host::{Key, Modifiers};
+
+    let (mut rig, _) = gallery();
+    rig.resize(1000.0, 500.0);
+    rig.click_label("Changes");
+    rig.click_label("Open sample commit");
+
+    let intro = |rig: &Rig| {
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .find(|node| {
+                node.label() == "Keep a commit's file and reading position while switching tabs."
+            })
+            .expect("commit intro")
+            .clip()
+    };
+    let initial = intro(&rig);
+    assert!(!initial.is_empty());
+
+    rig.click_label("Jump to file");
+    // Traverse Unified, Split, the first file, then the second file.
+    for _ in 0..4 {
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    }
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(rig.rect_of("docs/ev-desk/changes.md").is_none());
+    assert_ne!(intro(&rig), initial, "the keyboard jump moved the reader");
+
+    rig.key(Key::Home, Modifiers::NONE, code::HOME);
+    assert_eq!(intro(&rig), initial, "Home still reaches the commit reader");
 }
