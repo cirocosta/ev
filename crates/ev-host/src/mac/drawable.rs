@@ -1,8 +1,9 @@
 //! A single outstanding ordinary Metal drawable request per window.
 
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::Duration;
 
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSRect, NSSize};
@@ -15,6 +16,9 @@ use super::window::WindowShared;
 use crate::WindowId;
 
 type Drawable = Retained<ProtocolObject<dyn CAMetalDrawable>>;
+
+const INITIAL_RETRY: Duration = Duration::from_millis(16);
+const MAX_RETRY: Duration = Duration::from_millis(250);
 
 /// The target a native window can offer for the current frame.
 pub enum MetalTarget {
@@ -77,10 +81,17 @@ enum Slot {
     Ready(Drawable),
 }
 
+enum Resume {
+    Frame,
+    Acquire,
+}
+
 pub(super) struct Acquisition {
     send: SyncSender<Layer>,
     receive: Receiver<Option<Acquired>>,
     slot: Slot,
+    retry_delay: Duration,
+    retry_scheduled: bool,
 }
 
 impl Acquisition {
@@ -107,6 +118,8 @@ impl Acquisition {
             send,
             receive,
             slot: Slot::Idle,
+            retry_delay: INITIAL_RETRY,
+            retry_scheduled: false,
         })
     }
 
@@ -133,6 +146,7 @@ impl Acquisition {
     }
 
     pub(super) fn invalidate(&mut self) {
+        self.retry_delay = INITIAL_RETRY;
         self.slot = if self.busy() {
             Slot::Acquiring { current: false }
         } else {
@@ -140,23 +154,39 @@ impl Acquisition {
         };
     }
 
-    /// Retires the acquisition and reports whether a nil reply needs pacing.
-    fn receive(&mut self, geometry: Option<Geometry>) -> Option<bool> {
+    /// Retires the acquisition and decides whether it can answer a missed frame.
+    fn receive(&mut self, geometry: Option<Geometry>) -> Option<Resume> {
         let Slot::Acquiring { current } = self.slot else {
             return None;
         };
         let reply = self.receive.try_recv().ok()?;
-        let (slot, pace_retry) = match reply {
+        let slot = match reply {
             Some(Acquired(drawable))
                 if current && geometry.is_some_and(|target| target.matches(&drawable)) =>
             {
-                (Slot::Ready(drawable), false)
+                Slot::Ready(drawable)
             }
-            Some(_) => (Slot::Idle, current),
-            None => (Slot::Idle, true),
+            _ => Slot::Idle,
+        };
+        let resume = if matches!(slot, Slot::Ready(_)) || !current {
+            self.retry_delay = INITIAL_RETRY;
+            Resume::Frame
+        } else {
+            Resume::Acquire
         };
         self.slot = slot;
-        Some(pace_retry)
+        Some(resume)
+    }
+
+    fn schedule_retry(&mut self, window: WindowId) {
+        if self.retry_scheduled {
+            return;
+        }
+        let when = DispatchTime::try_from(self.retry_delay).expect("bounded drawable retry");
+        self.retry_scheduled = DispatchQueue::main()
+            .after(when, move || post(Queued::RetryDrawable(window)))
+            .is_ok();
+        self.retry_delay = (self.retry_delay * 2).min(MAX_RETRY);
     }
 }
 
@@ -266,15 +296,37 @@ impl WindowShared {
     }
 
     pub(super) fn drawable_ready(&self) {
-        let paced = self
+        let resume = self
             .acquisition
             .borrow_mut()
             .as_mut()
             .and_then(|acquisition| acquisition.receive(self.geometry.get()));
-        let Some(paced) = paced else { return };
+        let Some(resume) = resume else { return };
         self.apply_layer_changes();
-        if self.drawable_needed.replace(false) && self.is_visible() {
-            self.resume_drawable_frame(paced);
+        if !self.drawable_needed.get() || !self.is_visible() {
+            return;
+        }
+        match resume {
+            Resume::Frame => {
+                self.drawable_needed.set(false);
+                self.resume_drawable_frame();
+            }
+            Resume::Acquire => {
+                // The surface can be temporarily unavailable despite the
+                // visible bit. Retry acquisition without rebuilding the UI.
+                if let Some(acquisition) = self.acquisition.borrow_mut().as_mut() {
+                    acquisition.schedule_retry(self.id);
+                }
+            }
+        }
+    }
+
+    pub(super) fn retry_drawable(&self) {
+        if let Some(acquisition) = self.acquisition.borrow_mut().as_mut() {
+            acquisition.retry_scheduled = false;
+            if self.drawable_needed.get() && self.is_visible() && !self.transaction.get() {
+                acquisition.request(&self.layer);
+            }
         }
     }
 }

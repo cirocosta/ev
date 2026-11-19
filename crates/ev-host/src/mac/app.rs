@@ -39,6 +39,7 @@ use crate::{Command, Event, Handler, WindowId};
 pub(super) enum Queued {
     Start,
     DrawableReady(WindowId),
+    RetryDrawable(WindowId),
     Event(WindowId, Event),
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
@@ -139,6 +140,11 @@ impl Core {
                     Queued::DrawableReady(window) => {
                         if let Some(w) = host.windows.get(&window) {
                             w.shared().drawable_ready();
+                        }
+                    }
+                    Queued::RetryDrawable(window) => {
+                        if let Some(w) = host.windows.get(&window) {
+                            w.shared().retry_drawable();
                         }
                     }
                     Queued::Event(window, Event::Frame(frame)) => {
