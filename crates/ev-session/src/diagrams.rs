@@ -1,7 +1,7 @@
 //! Bounded visual repair uses the viewer validator and tool-free provider calls.
 use crate::journal::AppendClass;
 use crate::{Result, Session, Settings, clip, json, lock, text};
-use ev_protocol::model::Usage;
+use ev_protocol::model::{ReasoningEffort, Usage};
 use sha2::{Digest as _, Sha256};
 use std::sync::{
     Arc,
@@ -18,6 +18,7 @@ impl Session {
         self: &Arc<Self>,
         provider: &dyn ev_provider::Provider,
         settings: &Settings,
+        reasoning_base: Option<ReasoningEffort>,
         message_seq: u64,
         markdown: &str,
         cancel: &AtomicBool,
@@ -89,6 +90,7 @@ impl Session {
                     // a repair offers no tool, and its prompt instructs about none.
                     let (mut request, record_end) =
                         self.request_without_tools(&settings.provider, provider.model());
+                    request.reasoning_base = reasoning_base;
                     request.single_attempt = true;
                     request.max_output_tokens = Some(4096);
                     self.capture_prompt(&request, "diagram")?;

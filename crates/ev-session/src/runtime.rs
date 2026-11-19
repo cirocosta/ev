@@ -604,11 +604,12 @@ impl Session {
     /// can add an update to the delivered input's durable history.
     fn pin_reasoning(
         &self,
-        settings: &Settings,
+        connection: &str,
         provider: &dyn Provider,
         cancel: &AtomicBool,
     ) -> Result<Option<ReasoningEffort>> {
         let selected = provider.history_effort();
+        let model = provider.model();
         let mut owner = lock(&self.inner);
         if cancel.load(Ordering::Acquire) {
             return Ok(None);
@@ -620,16 +621,7 @@ impl Session {
         if owner.state.reasoning_boundary().is_none() {
             return Ok(None);
         }
-        let connection = if settings.provider.is_empty() {
-            "codex"
-        } else {
-            &settings.provider
-        };
-        let model = provider.model();
-        let previous = owner
-            .reasoning_pin
-            .as_ref()
-            .filter(|pin| pin.connection == connection && pin.model == model);
+        let previous = owner.reasoning_pin_for(connection, model);
         let base = previous.map_or(effort, |pin| pin.base);
         if previous.is_some_and(|pin| pin.last == effort) {
             return Ok(Some(base));
@@ -662,13 +654,15 @@ impl Session {
         if let Err(error) = self.verify_workspace() {
             return (Usage::default(), Some(error.to_string()));
         }
+        let connection = if settings.provider.is_empty() {
+            "codex"
+        } else {
+            &settings.provider
+        };
         if self.config.runtime.is_none() {
             let store = self.config.provider.store();
-            if let Ok(connection) = store.connection(if settings.provider.is_empty() {
-                "codex"
-            } else {
-                &settings.provider
-            }) && connection.adapter == "claude"
+            if let Ok(connection) = store.connection(connection)
+                && connection.adapter == "claude"
             {
                 if compact {
                     // the provider may have changed since the request.
@@ -714,20 +708,16 @@ impl Session {
         tools.begin_turn();
         let _resources = ToolTurn(tools.clone());
         if compact {
-            return self.compact_on_request(provider.as_ref(), settings, &tools, cancel);
+            return self.compact_on_request(provider.as_ref(), connection, &tools, cancel);
         }
-        let mut reasoning_base = match self.pin_reasoning(settings, provider.as_ref(), cancel) {
+        let mut reasoning_base = match self.pin_reasoning(connection, provider.as_ref(), cancel) {
             Ok(base) => base,
             Err(error) => return (Usage::default(), Some(error.to_string())),
         };
         let factory = &self.config.provider;
         let adapter = factory
             .store()
-            .connection(if settings.provider.is_empty() {
-                "codex"
-            } else {
-                &settings.provider
-            })
+            .connection(connection)
             .map_or_else(|_| settings.provider.clone(), |c| c.adapter);
         let (window, requested_threshold) = provider.context_budget().unwrap_or_else(|| {
             ev_provider::catalog::budget(
@@ -901,6 +891,7 @@ impl Session {
             match self.repair_diagrams(
                 provider.as_ref(),
                 settings,
+                request.reasoning_base,
                 message_seq,
                 &message.text,
                 cancel,
@@ -919,25 +910,29 @@ impl Session {
     fn compact_on_request(
         self: &Arc<Self>,
         provider: &dyn Provider,
-        settings: &Settings,
+        connection: &str,
         tools: &Arc<ev_tools::ToolSet>,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let mut usage = Usage::default();
         // no request follows, so skill, plan, and memory context is added
         // only after the compaction, which would otherwise fold it away.
-        let (request, record_end) = self.request_snapshot(
-            &settings.provider,
-            provider.model(),
-            Offer::Tools(tools),
-            None,
-        );
+        let model = provider.model();
+        let (mut request, record_end) =
+            self.request_snapshot(connection, model, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
             return (
                 usage,
                 Some("the conversation is too short to compact".into()),
             );
         }
+        // compaction uses the current generation without changing its pin
+        // or adding a reasoning update to the truncated prefix.
+        request.reasoning_base = provider.history_effort().map(|selected| {
+            lock(&self.inner)
+                .reasoning_pin_for(connection, model)
+                .map_or(selected, |pin| pin.base)
+        });
         let result = self.compact(provider, &request, record_end, &mut usage, cancel);
         // the reader asked for this one; a failure is the turn's error, not
         // a pause that waits for new input.

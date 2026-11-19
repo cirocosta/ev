@@ -1361,6 +1361,12 @@ struct ReasoningPin {
     last: ev_provider::ReasoningEffort,
 }
 impl Inner {
+    fn reasoning_pin_for(&self, connection: &str, model: &str) -> Option<&ReasoningPin> {
+        self.reasoning_pin
+            .as_ref()
+            .filter(|pin| pin.connection == connection && pin.model == model)
+    }
+
     /// Whether the session is closing, stopping or closed, and so refuses new work.
     fn ending(&self) -> bool {
         self.closing || self.stopping || self.state.closed
