@@ -521,6 +521,23 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_cold_drop_after_a_newer_presentation_needs_no_retry() {
+        let reveal = Cell::new(Reveal::Initial);
+        let first = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+        let dropped = first.token.unwrap();
+        first.finish(&reveal, true);
+
+        // Deliver the positive result before the first drop's cold-start timer.
+        let last = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+        assert!(last.before.is_cold());
+        let presented = last.token.unwrap();
+        last.finish(&reveal, true);
+        assert!(!Reveal::needs_retry(&reveal, presented, true));
+        assert!(!Reveal::needs_retry(&reveal, dropped, false));
+        assert!(RevealDraw::start(WindowId(1), &reveal, false).is_none());
+    }
+
+    #[test]
     fn failed_follower_keeps_the_last_submission_armed() {
         for state in [Reveal::Initial, Reveal::AwaitingDrawable] {
             let reveal = Cell::new(state);
