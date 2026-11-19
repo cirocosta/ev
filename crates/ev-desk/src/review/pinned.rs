@@ -45,6 +45,7 @@ pub(super) struct Reader {
     split: bool,
     sticky: diff::StickyHeader,
     reading: Option<Reading>,
+    file_jump: Option<usize>,
     focus: Option<Id>,
     reveal_focus: Option<Id>,
     cancelled: bool,
@@ -62,6 +63,7 @@ impl Reader {
             split: false,
             sticky: diff::StickyHeader::new(cx),
             reading: None,
+            file_jump: None,
             focus: None,
             reveal_focus: None,
             cancelled: false,
@@ -161,31 +163,33 @@ impl Reader {
             && focus_order >= self.navigation.last().and_then(|(order, _)| *order))
         .then_some(self.focus)
         .flatten();
-        let unplaced_file = self.navigate(review, height);
-        self.prepare_patch(review, can_split, unplaced_file);
+        self.navigate(review, height);
+        self.prepare_patch(review, can_split);
     }
 
     // Navigation is replayed against the frame on which the events arrived.
     // Delayed rows are installed only after selecting that frame's anchor.
-    fn navigate(&mut self, review: &mut Review, height: f32) -> Option<usize> {
+    fn navigate(&mut self, review: &mut Review, height: f32) {
         let mut offset = self.flow.offset();
         let limit = (self.flow.extent() - f64::from(height)).max(0.0);
-        let mut unplaced = None;
         for (_, input) in &self.navigation {
             match *input {
                 Navigation::Step(delta) => {
                     offset += delta;
-                    unplaced = None;
+                    if delta != 0.0 {
+                        self.file_jump = None;
+                    }
                 }
                 Navigation::Start => {
                     offset = 0.0;
-                    unplaced = None;
+                    self.file_jump = None;
                 }
                 Navigation::End => {
                     offset = limit;
-                    unplaced = None;
+                    self.file_jump = None;
                 }
                 Navigation::File(index) => {
+                    self.file_jump = Some(index);
                     let surface = review.diff.view.surface();
                     let top = self.flow.block_top(diff::VIEW).and_then(|prefix| {
                         let id = review.diff.heading_id(index)?;
@@ -193,9 +197,6 @@ impl Reader {
                     });
                     if let Some(top) = top {
                         offset = top;
-                        unplaced = None;
-                    } else {
-                        unplaced = Some(index);
                     }
                 }
             }
@@ -222,17 +223,16 @@ impl Reader {
                 }
                 _ => Reading::Block(anchor),
             });
-        unplaced
     }
 
-    fn prepare_patch(&mut self, review: &mut Review, can_split: bool, unplaced: Option<usize>) {
+    fn prepare_patch(&mut self, review: &mut Review, can_split: bool) {
         if !self.show_patch {
             return;
         }
         let split = can_split && review.patch.split;
         self.split = split;
         let changed_format = review.drawn_split != split;
-        let mut jump = unplaced;
+        let mut jump = self.file_jump;
         if review.diff_dirty || changed_format {
             let reset = std::mem::take(&mut review.reset_diff);
             if changed_format
@@ -256,6 +256,9 @@ impl Reader {
             && let Some(id) = review.diff.heading_id(index)
         {
             self.reading = Some(Reading::Patch(Anchor::Row { id, offset: 0.0 }));
+            if review.diff.patch_ready(index) {
+                self.file_jump = None;
+            }
         }
     }
 
@@ -327,6 +330,7 @@ impl Reader {
             let offset = before.map_or(self.flow.offset(), |anchor| flow_offset(cx, anchor));
             let y = block_top(cx, block) + f64::from(top) - offset.clamp(0.0, limit);
             if y < 0.0 || y >= f64::from(cx.viewport_height()) {
+                self.file_jump = None;
                 let anchor = FlowAnchor {
                     block,
                     within: f64::from(top),
@@ -351,6 +355,7 @@ impl Reader {
                 .max(offset);
             let next = (offset + f64::from(delta)).clamp(start, end);
             if (next - offset).abs() > 0.01 {
+                self.file_jump = None;
                 self.reading = if next >= patch_top {
                     surface.set_external_offset(next - patch_top);
                     Some(Reading::Patch(surface.anchor()))
