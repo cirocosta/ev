@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use ev_host::{Event, Key, KeyState};
 use ev_protocol::git_review::{Checkouts, Operation, Query};
 use ev_ui::{Id, Sizing, Style, TextFieldState, Ui};
 
@@ -19,9 +20,17 @@ pub(super) struct RepositoryPicker {
     pub requested: Option<String>,
     pub error: Option<String>,
     pub open: bool,
-    pub return_focus: bool,
-    grab: bool,
+    pub auto_prompt: bool,
+    pub focus: Focus,
     path: TextFieldState,
+}
+
+#[derive(Default, PartialEq)]
+pub(super) enum Focus {
+    #[default]
+    Keep,
+    Path,
+    Trigger,
 }
 
 impl RepositoryPicker {
@@ -33,10 +42,19 @@ impl RepositoryPicker {
             requested: None,
             error: None,
             open: false,
-            return_focus: false,
-            grab: false,
+            auto_prompt: true,
+            focus: Focus::Keep,
             path: TextFieldState::new(),
         }
+    }
+
+    pub fn open(&mut self) {
+        self.open = true;
+        self.auto_prompt = false;
+        self.focus = Focus::Path;
+        self.path.set_text("");
+        self.checkouts = None;
+        self.error = None;
     }
 
     pub fn next(&self) -> Option<Query> {
@@ -65,15 +83,25 @@ impl Review {
             self.picker.pending = None;
             self.picker.open = false;
         } else {
-            self.picker.open = true;
-            self.picker.grab = true;
-            self.picker.path.set_text("");
-            self.picker.checkouts = None;
-            self.picker.error = None;
+            self.picker.open();
             self.ref_picker = None;
         }
         ui.request_frame();
     }
+}
+
+pub(super) fn escaped(ui: &Ui, id: Id) -> bool {
+    let target = Some(ui.scoped(id));
+    ui.events().any(|event| {
+        let escape = !event.consumed()
+            && event.target == target
+            && matches!(&event.event, Event::Key(key)
+                if key.state == KeyState::Down && key.key == Key::Escape);
+        if escape {
+            event.consume();
+        }
+        escape
+    })
 }
 
 pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
@@ -110,7 +138,8 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
     ui.container(Id::new("repository-directory"), &bar(), |ui| {
         let field = field(ui, styles);
         let id = Id::new("directory");
-        if std::mem::take(&mut picker.grab) {
+        if picker.focus == Focus::Path {
+            picker.focus = Focus::Keep;
             ui.focus(id);
         }
         let input = ui.text_field(
@@ -121,11 +150,13 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
         );
         close = input.escaped;
         let path = picker.path.text();
+        let open = Id::new("use-directory");
+        close |= escaped(ui, open);
         let clicked = button(
             ui,
             styles,
             None,
-            Id::new("use-directory"),
+            open,
             Button::new(Kind::Secondary, "Open").enabled(ready && !path.is_empty()),
         );
         if ready && !path.is_empty() && (input.submitted || clicked) {
@@ -185,11 +216,13 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
                         } else {
                             name
                         };
+                        let checkout = Id::new("checkout").with(index as u64);
+                        close |= escaped(ui, checkout);
                         if button(
                             ui,
                             styles,
                             None,
-                            Id::new("checkout").with(index as u64),
+                            checkout,
                             Button::new(Kind::Ghost, label)
                                 .truncate()
                                 .enabled(ready)
@@ -204,7 +237,7 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, review: &mut Review) {
     });
     if close {
         review.toggle_repository_picker(ui);
-        review.picker.return_focus = true;
+        review.picker.focus = Focus::Trigger;
     } else if let Some(directory) = chosen {
         picker.requested = Some(directory);
         picker.error = None;

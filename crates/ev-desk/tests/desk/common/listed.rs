@@ -59,6 +59,7 @@ impl Listed {
             facts: Arc::clone(&f.facts),
             dirs: Arc::clone(&f.dirs),
             files: Arc::clone(&f.files),
+            git: Arc::clone(&f.git),
             uploaded: Arc::clone(&f.uploaded),
             upload_entered: Arc::clone(&f.upload_entered),
             upload_hold: Arc::clone(&f.upload_hold),

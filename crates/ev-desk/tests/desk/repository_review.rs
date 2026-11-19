@@ -98,6 +98,49 @@ fn picker_suggestions_and_diff_requests_can_pass_one_another() {
     );
 }
 
+#[test]
+fn the_automatic_picker_accepts_a_path_without_an_extra_click() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    decline_discovery(&bus);
+    wait_for(&mut rig, &bus, 2);
+
+    rig.type_text("app");
+    rig.enter(false);
+    wait_for(&mut rig, &bus, 3);
+    let calls = bus.git.lock().unwrap();
+    assert_eq!(calls[2].query.root, "/w/app");
+    assert_eq!(calls[2].query.operation, Operation::Discover);
+}
+
+#[test]
+fn a_delayed_discovery_failure_does_not_reopen_the_dismissed_picker() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    rig.click_label("w");
+    wait_for(&mut rig, &bus, 2);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    decline_discovery(&bus);
+    let started = std::time::Instant::now();
+    while rig.center_of("Choose repository").is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rig.pump();
+    }
+    assert!(rig.center_of("Relative or absolute directory").is_none());
+}
+
+fn decline_discovery(bus: &Bus) {
+    bus.git.lock().unwrap()[0]
+        .reply
+        .take()
+        .unwrap()
+        .send(Err(ev_live::RequestError::new("Not a Git worktree.")))
+        .unwrap();
+}
+
 fn wait_for(rig: &mut Rig, bus: &Bus, count: usize) {
     rig.settle("the Git request arrived", |_| {
         bus.git.lock().unwrap().len() >= count

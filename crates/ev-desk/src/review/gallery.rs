@@ -126,7 +126,7 @@ impl Gallery {
             .unwrap_or(&mut self.repo);
         view.graph.paint(cx);
         view.diff.view.paint(cx);
-        if view.stacked() && view.diff.waiting().is_some() {
+        if view.needs_visible_patch() {
             cx.request_frame();
         }
     }
