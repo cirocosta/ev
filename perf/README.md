@@ -25,6 +25,16 @@ exit status before accepting a baseline update: `--write-baseline` can write
 results from a failing run. Do not raise budgets to accept a regression.
 Benchmark setup now fails if its readiness predicate times out.
 
+### Git review stack adoption
+
+Run `target/release/ev-view perf desk.review_stack --rounds=5` with the
+same release build and `perf` feature. The cases add one prepared patch
+at the end of a Pinned or Walk stack or above its reading anchor. They
+sweep roughly 1k, 10k and 50k resident rows and report the exact row counts.
+Timing and allocation traffic cover the foreground adoption call. Patch
+preparation and stack setup run outside each sample. Layout, presentation,
+network time and total resident memory need separate measurements.
+
 ## Reference: the viewer that ev-desk replaces
 
 The old viewer was removed from the tree. These numbers are a historical

@@ -23,6 +23,8 @@ mod graph;
 mod page;
 mod pinned;
 mod repository_picker;
+#[cfg(feature = "perf")]
+pub(crate) mod stack_perf;
 
 use repository_picker::{Focus as PickerFocus, RepositoryPicker};
 
