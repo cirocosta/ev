@@ -172,7 +172,7 @@ fn sections_and_narrow_layout_remain_reachable() {
     let (mut rig, bus) = gallery();
     for width in [640.0, 400.0] {
         rig.resize(width, 900.0);
-        for label in ["Composers", "Controls", "Light", "Reset"] {
+        for label in ["Composers", "Controls", "Changes", "Light", "Reset"] {
             let (x, _, w, _) = rig.rect_of(label).expect("gallery navigation control");
             assert!(
                 x >= 0.0 && x + w <= width,
@@ -191,6 +191,8 @@ fn sections_and_narrow_layout_remain_reachable() {
                 );
             }
         }
+        rig.click_label("Changes");
+        assert!(rig.rect_of("History").is_some());
         rig.click_label("Composers");
         assert!(rig.rect_of("Idle").is_some());
     }
