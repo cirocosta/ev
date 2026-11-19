@@ -90,7 +90,6 @@ impl Desk {
             .open_term(self.wiring.hub(), &self.cx, owner, None, self.dark);
         self.place_new_companion(origin, serial);
         self.show_terminal(serial);
-        self.terminals_changed();
     }
 
     /// Shows the terminal tab `serial` over its session and gives it the
@@ -146,7 +145,6 @@ impl Desk {
             .open_term(self.wiring.hub(), &self.cx, &owner, Some(id), self.dark);
         self.place_new_companion(self.panes.command(), serial);
         self.show_terminal(serial);
-        self.terminals_changed();
     }
 
     /// Types `text` into the terminal on screen, as the grid does.
@@ -176,8 +174,7 @@ impl Desk {
         // terminal that had the focus: it comes back in the background
         if let Some(&serial) = shown.filter(|_| !self.covered()) {
             self.show_terminal(serial);
-        }
-        if !kept.is_empty() {
+        } else if !kept.is_empty() {
             self.terminals_changed();
         }
     }
