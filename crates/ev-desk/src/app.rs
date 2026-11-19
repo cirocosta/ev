@@ -760,6 +760,7 @@ impl Desk {
             Launch::Settings => self.set_settings_open(true),
             Launch::Cluster(id) => self.want(&id, false),
             Launch::Local(id) => self.want(&id, true),
+            Launch::Review(root) => self.open_local_review(root),
         }
     }
 

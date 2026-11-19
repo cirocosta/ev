@@ -155,6 +155,20 @@ impl Tab {
                             ..
                         },
                     ) => a == b && ar == br,
+                    (
+                        ViewReference::Review {
+                            machine: a,
+                            root: ar,
+                            commit: ac,
+                            ..
+                        },
+                        ViewReference::Review {
+                            machine: b,
+                            root: br,
+                            commit: bc,
+                            ..
+                        },
+                    ) => a == b && ar == br && ac == bc,
                     _ => false,
                 }
             }
@@ -248,6 +262,14 @@ pub enum ViewReference {
     },
     Timeline {
         session: SessionKey,
+        #[serde(flatten)]
+        extra: BTreeMap<String, Value>,
+    },
+    Review {
+        machine: String,
+        root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
     },

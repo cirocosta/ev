@@ -1,0 +1,314 @@
+//! One scroll surface keeps the two sides of a split diff aligned.
+
+use std::{ops::Range, sync::Arc};
+
+use ev_draw::{
+    color::Paint,
+    geom::{Point, Rect, Size},
+    instance::Instance,
+    text::{Lines, ShapeCache},
+};
+use ev_protocol::DiffFacts;
+use ev_ui::{
+    Context, Id, SurfaceView, Ui,
+    surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
+};
+
+use crate::text::run;
+use crate::theme::{Type, role, space};
+
+const GUTTER: f32 = 46.0;
+
+#[derive(Clone)]
+struct Line {
+    number: u64,
+    sign: u8,
+    text: Arc<str>,
+}
+
+#[derive(Clone)]
+enum Content {
+    Header(Arc<str>),
+    Unified(Option<u64>, Option<u64>, Line),
+    Split(Option<Line>, Option<Line>),
+}
+
+#[derive(Clone)]
+pub(super) struct Item {
+    id: u64,
+    content: Content,
+}
+
+impl Row for Item {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn rev(&self) -> u32 {
+        1
+    }
+
+    fn depth(&self) -> u8 {
+        0
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Rows(Arc<[Item]>);
+
+impl RowList for Rows {
+    type Row = Item;
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn get(&self, at: usize) -> Option<Item> {
+        self.0.get(at).cloned()
+    }
+}
+
+pub(super) struct Draw(Arc<ShapeCache>);
+
+impl Draw {
+    fn ink(
+        &self,
+        cx: &mut PrepareCx<'_>,
+        text: &str,
+        color: u8,
+        width: Option<f32>,
+        x: f32,
+        select: bool,
+    ) -> f32 {
+        let style = Type::MONO.style(cx.shaper, color);
+        let shaped = self.0.shape(cx.shaper, text, &[run(text, style)]);
+        let mut lines = Lines::default();
+        shaped.wrap(width, &mut lines);
+        let height = lines.size.h + space::S4;
+        cx.builder.text(
+            Point::new(x, space::S2),
+            &shaped,
+            &Arc::new(lines),
+            cx.shaper,
+            cx.atlas,
+            cx.scale,
+        );
+        if select {
+            cx.builder.select_last_text(0);
+        }
+        height
+    }
+
+    fn number(&self, cx: &mut PrepareCx<'_>, value: Option<u64>, x: f32) {
+        if let Some(value) = value {
+            self.ink(cx, &format!("{value:>5}"), role::TEXT_2, None, x, false);
+        }
+    }
+
+    fn line(&self, cx: &mut PrepareCx<'_>, line: &Line, x: f32, width: f32, select: bool) -> f32 {
+        let (sign, color) = match line.sign {
+            b'+' => ("+", role::SUCCESS),
+            b'-' => ("−", role::DANGER),
+            _ => (" ", role::TEXT_2),
+        };
+        self.ink(cx, sign, color, None, x, false);
+        self.ink(
+            cx,
+            &line.text,
+            role::TEXT,
+            Some((width - space::S24).max(space::S8)),
+            x + space::S12,
+            select,
+        )
+    }
+}
+
+fn tint(cx: &mut PrepareCx<'_>, line: Option<&Line>, x: f32, w: f32, h: f32) {
+    let color = match line.map(|line| line.sign) {
+        Some(b'+') => role::ADDED_BG,
+        Some(b'-') => role::REMOVED_BG,
+        None => role::FILL_1,
+        _ => return,
+    };
+    cx.builder.back(Instance::quad(
+        Rect::new(x, 0.0, w, h),
+        Paint::indexed(color),
+    ));
+}
+
+impl Prepare for Draw {
+    type Row = Item;
+
+    fn estimate(&self, _: &Item, _: f32) -> f32 {
+        Type::MONO.line + space::S4
+    }
+
+    fn prepare(&self, row: &Item, cx: &mut PrepareCx<'_>) -> Prepared {
+        let width = cx.width;
+        let height = match &row.content {
+            Content::Header(title) => {
+                let h = self.ink(
+                    cx,
+                    title,
+                    role::TEXT_2,
+                    Some((width - space::S24).max(space::S8)),
+                    space::S12,
+                    false,
+                );
+                tint(cx, None, 0.0, width, h);
+                h
+            }
+            Content::Unified(old, new, line) => {
+                self.number(cx, *old, space::S4);
+                self.number(cx, *new, GUTTER);
+                let start = GUTTER * 2.0;
+                let h = self.line(cx, line, start, width - start, true);
+                tint(cx, Some(line), 0.0, width, h);
+                h
+            }
+            Content::Split(old, new) => {
+                let half = width * 0.5;
+                let mut h = self.estimate(row, width);
+                for (side, x) in [(old.as_ref(), 0.0), (new.as_ref(), half)] {
+                    if let Some(line) = side {
+                        self.number(cx, Some(line.number), x + space::S4);
+                        h = h.max(self.line(cx, line, x + GUTTER, half - GUTTER, false));
+                    }
+                }
+                tint(cx, old.as_ref(), 0.0, half, h);
+                tint(cx, new.as_ref(), half, half, h);
+                cx.builder.back(Instance::quad(
+                    Rect::new(half, 0.0, 1.0, h),
+                    Paint::indexed(role::LINE),
+                ));
+                h
+            }
+        };
+        Prepared {
+            height,
+            chunk: cx.builder.finish(Size::new(width, height), cx.arena),
+        }
+    }
+}
+
+fn copy(row: &Item, _: Option<&Item>, range: Range<u32>, _: bool, out: &mut String) -> bool {
+    let Content::Unified(_, _, line) = &row.content else {
+        return false;
+    };
+    let start = (range.start as usize).min(line.text.len());
+    let end = (range.end as usize).min(line.text.len());
+    let Some(selected) = line.text.get(start..end) else {
+        return false;
+    };
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(selected);
+    true
+}
+
+pub(super) struct Diff {
+    pub view: SurfaceView<Rows, Draw>,
+    rows: usize,
+    serial: u64,
+}
+
+impl Diff {
+    pub fn new(cx: &Context) -> Self {
+        let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
+        surface.set_rows(Rows::default(), &[]);
+        let mut view = SurfaceView::new(Id::new("review-diff"), surface);
+        view.set_line_height(Type::MONO.line + space::S4);
+        view.enable_selection(Paint::indexed(role::FIND), copy);
+        Self {
+            view,
+            rows: 0,
+            serial: 0,
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, patch: &DiffFacts, split: bool) {
+        let mut items = Vec::new();
+        for hunk in &patch.hunks {
+            items.push(Content::Header(
+                format!(
+                    "@@ −{},{} +{},{} @@ {}",
+                    hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.section,
+                )
+                .trim_end()
+                .into(),
+            ));
+            let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+            let (mut removed, mut added) = (Vec::new(), Vec::new());
+            for source in &hunk.lines {
+                let Some((sign, text)) = source.split_at_checked(1) else {
+                    continue;
+                };
+                let (before, after) = match sign {
+                    "-" => (Some(old), None),
+                    "+" => (None, Some(new)),
+                    " " => (Some(old), Some(new)),
+                    _ => continue,
+                };
+                old += u64::from(before.is_some());
+                new += u64::from(after.is_some());
+                let line = Line {
+                    sign: sign.as_bytes()[0],
+                    number: before.or(after).unwrap_or_default(),
+                    text: text.into(),
+                };
+                if !split {
+                    items.push(Content::Unified(before, after, line));
+                } else {
+                    match (before, after) {
+                        (Some(_), None) => removed.push(line),
+                        (None, Some(_)) => added.push(line),
+                        (Some(_), Some(number)) => {
+                            flush(&mut items, &mut removed, &mut added);
+                            let after = Line {
+                                number,
+                                ..line.clone()
+                            };
+                            items.push(Content::Split(Some(line), Some(after)));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            flush(&mut items, &mut removed, &mut added);
+        }
+        if patch.more != 0 {
+            items.push(Content::Header(
+                format!("{} more lines omitted", patch.more).into(),
+            ));
+        }
+        let rows: Arc<[_]> = items
+            .into_iter()
+            .map(|content| {
+                self.serial += 1;
+                Item {
+                    id: self.serial,
+                    content,
+                }
+            })
+            .collect();
+        let new = rows.len();
+        self.view.surface_mut().set_rows(
+            Rows(rows),
+            &[Change {
+                old: 0..self.rows,
+                new: 0..new,
+            }],
+        );
+        self.rows = new;
+        self.view.scroll_to_top(ui);
+    }
+}
+
+fn flush(items: &mut Vec<Content>, old: &mut Vec<Line>, new: &mut Vec<Line>) {
+    let len = old.len().max(new.len());
+    let (mut old, mut new) = (old.drain(..), new.drain(..));
+    for _ in 0..len {
+        items.push(Content::Split(old.next(), new.next()));
+    }
+}

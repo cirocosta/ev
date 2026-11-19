@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|buttons] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|buttons] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -27,6 +27,7 @@ pub enum Launch {
     Local(String),
     /// Open the Settings page.
     Settings,
+    Review(String),
 }
 
 /// Which session or file `dump` reads.
@@ -141,6 +142,10 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, Error> {
         }
         ["open", "--local", session] if is_full_id(session) => {
             Ok(Command::Window(Launch::Local((*session).to_owned())))
+        }
+        ["review"] => Ok(Command::Window(Launch::Review(".".to_owned()))),
+        ["review", directory] if !directory.is_empty() => {
+            Ok(Command::Window(Launch::Review((*directory).to_owned())))
         }
         ["settings"] => Ok(Command::Window(Launch::Settings)),
         ["sessions"] => Ok(Command::Sessions),

@@ -52,6 +52,9 @@ pub enum Request {
     },
     /// Open Settings.
     Settings,
+    Review {
+        root: String,
+    },
 }
 
 impl From<Launch> for Request {
@@ -61,6 +64,7 @@ impl From<Launch> for Request {
             Launch::Cluster(session) => Self::Open { session },
             Launch::Local(session) => Self::OpenLocal { session },
             Launch::Settings => Self::Settings,
+            Launch::Review(root) => Self::Review { root },
         }
     }
 }
@@ -72,6 +76,7 @@ impl From<Request> for Launch {
             Request::Open { session } => Self::Cluster(session),
             Request::OpenLocal { session } => Self::Local(session),
             Request::Settings => Self::Settings,
+            Request::Review { root } => Self::Review(root),
         }
     }
 }
@@ -216,6 +221,7 @@ mod tests {
         for launch in [
             Launch::Activate,
             Launch::Settings,
+            Launch::Review("/repo".to_owned()),
             Launch::Cluster("a".into()),
             Launch::Local("b".into()),
         ] {

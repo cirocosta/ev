@@ -94,6 +94,17 @@ fn write_out(text: &str) {
 }
 
 fn window(env: &Env, paths: &Paths, launch: Launch) -> u8 {
+    let launch = if let Launch::Review(root) = launch {
+        match std::path::absolute(&root) {
+            Ok(path) => match path.into_os_string().into_string() {
+                Ok(path) => Launch::Review(path),
+                Err(_) => return fail(&"the repository path must be UTF-8"),
+            },
+            Err(error) => return fail(&format!("cannot resolve {root}: {error}")),
+        }
+    } else {
+        launch
+    };
     let identity = match Identity::from_env(env) {
         Ok(identity) => identity,
         Err(error) => return fail(&format!("{}: {error}", paths.state.display())),

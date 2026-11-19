@@ -225,13 +225,14 @@ fn one_of<'a>(
                 | Body::Details
                 | Body::Prompt(_)
                 | Body::Changes(_)
+                | Body::Review(_)
                 | Body::Timeline(_) => One {
                     id: Id::new("view-tab").with(serial),
                     label: view.label(),
                     lead: Lead::Icon(match &view.body {
                         Body::Files(_) => Icon::Folder,
                         Body::Details => Icon::Info,
-                        Body::Changes(_) => Icon::FilePen,
+                        Body::Changes(_) | Body::Review(_) => Icon::FilePen,
                         Body::Timeline(_) => Icon::ChartGantt,
                         _ => Icon::MessageSquareText,
                     }),

@@ -71,6 +71,7 @@ pub mod record;
 pub mod ref_card;
 #[cfg(all(target_os = "macos", feature = "native-measure"))]
 mod resize_run;
+mod review;
 mod row_ops;
 #[cfg(all(target_os = "macos", feature = "native-measure"))]
 mod selection_run;
