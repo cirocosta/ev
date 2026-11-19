@@ -416,6 +416,10 @@ const FEED_MCP: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::McpApprovals),
     ..MESSAGES
 };
+const FEED_RECALLS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Recalls),
+    ..MESSAGES
+};
 const RECOVERY: World = World {
     sessions: 3,
     follows: 1,
@@ -670,6 +674,8 @@ enum Pose {
     FeedQuestions,
     /// synthetic MCP labels, a long pending header and relayed fallback.
     FeedMcp,
+    /// The first historical recall opened.
+    RecallExpanded,
     /// The sidebar hidden.
     NoSidebar,
     /// The notification panel open.
@@ -1885,6 +1891,34 @@ static SHOTS: &[Shot] = &[
     sized("383-feed-mcp-light", FEED_MCP, false, Pose::FeedMcp, NARROW),
     sized("384-feed-mcp-dark", FEED_MCP, true, Pose::FeedMcp, NARROW),
     sized(
+        "396-recall-preview-light",
+        FEED_RECALLS,
+        false,
+        Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "397-recall-preview-dark",
+        FEED_RECALLS,
+        true,
+        Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "398-recall-expanded-light",
+        FEED_RECALLS,
+        false,
+        Pose::RecallExpanded,
+        NARROW,
+    ),
+    sized(
+        "399-recall-expanded-dark",
+        FEED_RECALLS,
+        true,
+        Pose::RecallExpanded,
+        NARROW,
+    ),
+    sized(
         "353-preview-expanded-light",
         DETAILED,
         false,
@@ -2787,6 +2821,19 @@ impl Auto {
             }
             Pose::Top => {
                 if let Some(feed) = desk.feed() {
+                    feed.view().surface_mut().scroll_to_top();
+                }
+            }
+            Pose::RecallExpanded => {
+                if let Some(feed) = desk.feed() {
+                    let first = feed
+                        .snapshot()
+                        .rows
+                        .iter()
+                        .position(|r| matches!(&*r.body, RowBody::MemoryMore(_)));
+                    if let Some(at) = first {
+                        feed.toggle(at);
+                    }
                     feed.view().surface_mut().scroll_to_top();
                 }
             }
