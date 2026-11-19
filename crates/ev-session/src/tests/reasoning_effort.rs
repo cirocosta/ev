@@ -223,7 +223,7 @@ fn reasoning_effort_resume_and_model_switch_keep_durable_milestones() {
     assert_eq!(requests[2]["reasoning"]["effort"], "high");
     assert_eq!(updates(&requests[2]), ["medium", "high", "high"]);
     assert_eq!(requests[3]["reasoning"]["effort"], "high");
-    assert!(updates(&requests[3]).is_empty());
+    assert_eq!(updates(&requests[3]), [] as [&str; 0]);
     assert_eq!(requests[4]["reasoning"]["effort"], "low");
     assert_eq!(updates(&requests[4]), ["medium", "high", "high", "low"]);
     assert!(
