@@ -1630,7 +1630,7 @@ pub fn show(
             out.chips = crate::chrome::chips::show(
                 ui,
                 &composer.attach,
-                locked,
+                |id| !locked.contains(&id),
                 &mut composer.thumbs,
                 marks,
             );

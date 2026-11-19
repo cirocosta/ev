@@ -1068,7 +1068,7 @@ impl Desk {
             line: &start.line,
             picker,
             notice: if start.kind == Kind::Home {
-                self.home_image_notice.as_deref().or(start.notice)
+                start.notice.or(self.home_image_notice.as_deref())
             } else {
                 start.notice
             },
@@ -1092,7 +1092,7 @@ impl Desk {
             &mut self.marks,
             &mut self.home_thumbs,
         );
-        self.home_images_out(start.kind, &out);
+        self.home_images_out(start, &out);
         if !locked {
             if self.apply_home(start, &out) {
                 // the picker and the line follow in the next frame
@@ -1137,21 +1137,31 @@ impl Desk {
         HomeDid::Nothing
     }
 
-    fn home_images_out(&mut self, kind: Kind, out: &empty::HomeOut) {
-        if kind != Kind::Home {
+    fn home_images_out(&mut self, start: &Start, out: &empty::HomeOut) {
+        if start.kind != Kind::Home {
+            return;
+        }
+        if out.changed {
+            self.home_image_notice = None;
+        }
+        if start.locked() {
             return;
         }
         if let Some(image) = out.pasted.clone() {
+            self.home_image_notice = None;
             let work = self.home_images.paste(image);
             self.home_work(work);
         }
         if let Some(id) = out.images.remove {
+            self.home_image_notice = None;
             self.home_images.remove(id);
+            self.forget_icons();
             self.again = true;
         }
         if let Some(id) = out.images.retry
             && let Some(work) = self.home_images.retry(id)
         {
+            self.home_image_notice = None;
             self.home_work(work);
         }
         if let Some(id) = out.images.annotate {

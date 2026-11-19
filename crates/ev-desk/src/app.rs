@@ -1980,7 +1980,8 @@ impl App for Desk {
             Event::FilesDropped { paths, .. } => {
                 if self.home_visible() {
                     self.home_files(paths);
-                } else if let Some(resource) = self.presented_resource(cx, target)
+                } else if !self.covered()
+                    && let Some(resource) = self.presented_resource(cx, target)
                     && let Some(index) = self
                         .resource_owner(resource)
                         .and_then(|key| self.tabs.find(key))
