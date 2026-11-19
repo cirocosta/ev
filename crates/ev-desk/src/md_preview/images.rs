@@ -59,12 +59,13 @@ impl Source {
     }
 
     fn path(&self, destination: &str) -> Option<String> {
-        if destination.len() > MAX_PATH * 3
-            || destination.starts_with('/')
-            || destination.contains(['?', '#'])
-        {
+        if destination.len() > MAX_PATH * 3 || destination.starts_with('/') {
             return None;
         }
+        // strip URL suffixes before decoding a filename's escaped delimiters
+        let destination = destination
+            .split_once(['?', '#'])
+            .map_or(destination, |(path, _)| path);
         let mut parts: Vec<_> = self.document.split('/').map(Cow::Borrowed).collect();
         parts.pop();
         for raw in destination.split('/') {
