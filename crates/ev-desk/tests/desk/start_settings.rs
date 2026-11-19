@@ -253,10 +253,53 @@ fn defaults_show_the_inherited_models_efforts_and_saved_selection() {
     assert!(rig.center_of("Use default").is_some());
     assert!(rig.center_of("xhigh").is_some());
     assert!(rig.center_of("minimal").is_none());
+    let wide = rig.rect_of("max").expect("the saved effort");
+    let default = rig.rect_of("Default").expect("the first effort");
+    assert!((wide.1 - default.1).abs() < 0.5, "one row when it fits");
+
+    rig.desk().set_sidebar_open(true);
+    rig.resize(867.0, Rig::window_size().1);
+    let default = rig.rect_of("Default").expect("the first effort");
+    let high = rig.rect_of("high").expect("the second row");
+    let max = rig.rect_of("max").expect("the saved effort");
+    let field = rig.rect_of("Use default").expect("the model field");
+    assert!(
+        high.1 >= default.1 + default.3,
+        "the second row starts below the first"
+    );
+    assert!((high.0 - default.0).abs() < 0.5, "both rows align");
+    assert!(
+        (max.1 - high.1).abs() < 0.5,
+        "max is with the higher efforts"
+    );
+    assert!((max.2 - wide.2).abs() < 0.5 && max.0 + max.2 <= field.0 + field.2);
     rig.click_label("max");
     assert!(!rig.desk().providers_dirty(), "the saved selection is max");
     rig.click_label("xhigh");
     assert!(rig.desk().providers_dirty());
+    rig.click_label("max");
+    assert!(
+        !rig.desk().providers_dirty(),
+        "max stays clickable when wrapped"
+    );
+
+    rig.desk().set_sidebar_width(480.0);
+    rig.resize(640.0, 1000.0);
+    let field = rig.rect_of("Use default").expect("the model field");
+    let choices = ["Default", "low", "medium", "high", "xhigh", "max"].map(|name| {
+        rig.rect_of(name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    });
+    for pair in choices.windows(2) {
+        assert!(pair[1].1 >= pair[0].1 + pair[0].3, "each chip has a row");
+        assert!((pair[1].0 - pair[0].0).abs() < 0.5, "the chips align");
+    }
+    let max = choices[5];
+    assert!((max.2 - wide.2).abs() < 0.5 && max.0 + max.2 <= field.0 + field.2);
+    rig.click_label("low");
+    assert!(rig.desk().providers_dirty());
+    rig.click_label("max");
+    assert!(!rig.desk().providers_dirty());
 }
 
 #[test]

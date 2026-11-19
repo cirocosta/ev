@@ -290,7 +290,7 @@ impl Desk {
             settings::Parts {
                 scroll_to,
                 width,
-                body: |ui: &mut Ui, page: &mut Page| {
+                body: |ui: &mut Ui, page: &mut Page, content_width: f32| {
                     if let Some(notice) = page.state.providers.recovery_notice() {
                         settings::note(ui, styles, "recovery-notice", notice);
                     }
@@ -337,6 +337,7 @@ impl Desk {
                                 styles,
                                 machines,
                                 tab == Tab::Defaults,
+                                content_width,
                                 &mut page.state.providers,
                             ));
                         }

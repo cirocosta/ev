@@ -124,7 +124,7 @@ pub fn column(ui: &mut Ui, id: &'static str, gap: f32, body: impl FnOnce(&mut Ui
 /// The parts of a tab besides its title: the content that scrolls, and
 /// a footer that stays.
 pub struct Parts<B, F> {
-    /// The content, its blocks 24 apart.
+    /// The content, its blocks 24 apart, with its available width.
     pub body: B,
     /// The footer, above the window's bottom edge.
     pub footer: F,
@@ -151,7 +151,7 @@ pub fn roomy(width: f32) -> bool {
 /// read in one and write in another.
 pub fn frame<C, B, F>(ui: &mut Ui, styles: &Styles, tab: Tab, cx: &mut C, parts: Parts<B, F>) -> Out
 where
-    B: FnOnce(&mut Ui, &mut C),
+    B: FnOnce(&mut Ui, &mut C, f32),
     F: FnOnce(&mut Ui, &mut C),
 {
     let side = roomy(parts.width);
@@ -168,6 +168,7 @@ where
         action: None,
         notice: None,
     };
+    let width = shell.content_width();
     let (mut listed, mut segmented) = (None, None);
     let (body, footer) = (parts.body, parts.footer);
     let shown = page_shell::page(
@@ -181,7 +182,7 @@ where
                 if !side {
                     segmented = segments(ui, styles, tab);
                 }
-                body(ui, cx);
+                body(ui, cx, width);
             },
             footer,
         ),

@@ -22,6 +22,10 @@ const READ_ONLY: &str = "Connections and login are read-only remotely. Manage th
 const KEY_NOTE: &str = "The key goes to this machine's server and is not shown again. Copy and cut do nothing in the field, shown or not; Reveal draws it on screen until you leave.";
 /// The key field's label and what it shows while empty.
 const KEY_LABEL: &str = "API key (write only)";
+/// Room for a full row of Codex effort chips at the reading control size.
+const EFFORT_ROW_WIDTH: f32 = 376.0;
+/// Room for either half of the row before its chips need to stack.
+const EFFORT_GROUP_WIDTH: f32 = 210.0;
 
 /// What the reader did in a frame of either tab.
 #[derive(Default)]
@@ -42,11 +46,14 @@ fn chip(ui: &mut Ui, styles: &Styles, id: Id, label: &str, on: bool, enabled: bo
 /// A row of choices, [`space::S4`] apart, the first one's words on the
 /// text edge.
 fn chips(ui: &mut Ui, id: &'static str, body: impl FnOnce(&mut Ui)) {
-    let style = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
+    ui.container(Id::new(id), &chip_row(Sizing::GROW), body);
+}
+
+fn chip_row(width: Sizing) -> Style {
+    Style::row()
+        .size(width, Sizing::FIT)
         .gap(space::S4)
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new(id), &style, body);
+        .align(Align::Start, Align::Center)
 }
 
 /// A labeled field, [`space::S4`] under its label; one that cannot be
@@ -371,17 +378,17 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
     }
 }
 
-/// A row of options for a role's field: the chosen one filled.
+/// Options for a role's field: the chosen one filled.
 fn options<'a>(
     ui: &mut Ui,
     styles: &Styles,
-    id: &'static str,
+    (id, style): (&'static str, &Style),
     (role, field): (usize, usize),
     values: impl Iterator<Item = &'a str>,
     (current, editable): (&str, bool),
     out: &mut Out,
 ) {
-    chips(ui, id, |ui| {
+    ui.container(Id::new(id), style, |ui| {
         for (at, value) in values.enumerate() {
             let label = if value.is_empty() { "Default" } else { value };
             let on = current == value;
@@ -395,6 +402,47 @@ fn options<'a>(
             ) {
                 out.act = Some(Act::Set(role, field, value.to_owned()));
             }
+        }
+    });
+}
+
+/// Both groups keep their IDs when the second moves below the first.
+fn effort_options<'a>(
+    ui: &mut Ui,
+    styles: &Styles,
+    width: f32,
+    role: usize,
+    values: impl Iterator<Item = &'a str> + Clone,
+    selection: (&str, bool),
+    out: &mut Out,
+) {
+    let count = values.clone().count();
+    let single_column = width < EFFORT_GROUP_WIDTH;
+    let stacked = single_column || count > 3 && width < EFFORT_ROW_WIDTH;
+    let groups = if stacked {
+        Style::column()
+    } else {
+        Style::row()
+    }
+    .size(Sizing::GROW, Sizing::FIT)
+    .gap(space::S4);
+    let chip_group = if single_column {
+        Style::column().gap(space::S4)
+    } else {
+        chip_row(Sizing::FIT)
+    };
+    let split = count.div_ceil(2);
+    ui.container(Id::new("effort-options"), &groups, |ui| {
+        for (group, start) in [("lower", 0), ("higher", split)] {
+            options(
+                ui,
+                styles,
+                (group, &chip_group),
+                (role, 1),
+                values.clone().skip(start).take(split),
+                selection,
+                out,
+            );
         }
     });
 }
@@ -419,7 +467,7 @@ fn labeled(
 // one role: a heading, its connections, and the fields it has, as a
 // section on the page with no box
 #[allow(clippy::too_many_lines)]
-fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out) {
+fn role(ui: &mut Ui, styles: &Styles, i: usize, width: f32, s: &mut Providers, out: &mut Out) {
     let (name, capability) = ROLES[i];
     let editable = s.can_set_defaults() && !s.busy;
     // borrowed, not copied: a steady frame allocates nothing
@@ -560,11 +608,11 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                         .copied()
                         .chain(choices.into_iter().flatten().map(String::as_str));
                     labeled(ui, styles, "effort", "Effort", |ui| {
-                        options(
+                        effort_options(
                             ui,
                             styles,
-                            "effort-options",
-                            (i, 1),
+                            width,
+                            i,
                             values,
                             (roles[i][1].text(), editable),
                             out,
@@ -591,7 +639,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                     options(
                         ui,
                         styles,
-                        "voice-options",
+                        ("voice-options", &chip_row(Sizing::GROW)),
                         (i, 3),
                         VOICES.iter().copied(),
                         (roles[i][3].text(), editable),
@@ -609,6 +657,7 @@ pub fn body(
     styles: &Styles,
     list: &[Choice],
     defaults: bool,
+    width: f32,
     s: &mut Providers,
 ) -> Out {
     let mut out = Out::default();
@@ -618,7 +667,7 @@ pub fn body(
     }
     if defaults {
         for i in 0..ROLES.len() {
-            role(ui, styles, i, s, &mut out);
+            role(ui, styles, i, width, s, &mut out);
         }
     } else {
         connections(ui, styles, s, &mut out);
