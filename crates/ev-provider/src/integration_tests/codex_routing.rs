@@ -174,14 +174,10 @@ fn route_follows_the_owning_turn_and_account() {
         let body: Value = serde_json::from_str(body).unwrap();
         assert_eq!(body["prompt_cache_key"], request.cache_key);
     }
-    assert_eq!(
-        header(sent[0], "authorization"),
-        Some(format!("Bearer {original}").as_str())
-    );
-    assert_eq!(
-        header(sent[2], "authorization"),
-        Some(format!("Bearer {rotated}").as_str())
-    );
+    for (raw, token) in [(sent[0], original), (sent[2], rotated)] {
+        let bearer = format!("Bearer {token}");
+        assert_eq!(header(raw, "authorization"), Some(bearer.as_str()));
+    }
     assert!(sent[2].contains("compaction_trigger"));
     assert!(sent[4].contains("function_call_output"));
 }

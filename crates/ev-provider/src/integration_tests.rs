@@ -1194,19 +1194,16 @@ fn check_codex_streamed_final_text_after_reopen(content_index: Option<u64>) {
     let mut recorded = serde_json::to_value(&response.message).unwrap();
     recorded["call"] = json!({"start":"2026-10-23T12:00:00Z","model":"m","record_end":0});
     let journal = temp.path().join("journal.jsonl");
-    fs::write(
-        &journal,
-        [
-            json!({"seq":1,"time":"2026-10-23T12:00:00Z","type":"session","session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}}),
-            json!({"seq":2,"time":"2026-10-23T12:00:00Z","type":"turn.start","turn_start":{"id":"turn"}}),
-            json!({"seq":3,"time":"2026-10-23T12:00:00Z","type":"message","message":recorded}),
-            json!({"seq":4,"time":"2026-10-23T12:00:00Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
-        ]
-        .into_iter()
-        .map(|record| format!("{record}\n"))
-        .collect::<String>(),
-    )
-    .unwrap();
+    let mut file = fs::File::create(&journal).unwrap();
+    for record in [
+        json!({"seq":1,"time":"2026-10-23T12:00:00Z","type":"session","session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}}),
+        json!({"seq":2,"time":"2026-10-23T12:00:00Z","type":"turn.start","turn_start":{"id":"turn"}}),
+        json!({"seq":3,"time":"2026-10-23T12:00:00Z","type":"message","message":recorded}),
+        json!({"seq":4,"time":"2026-10-23T12:00:00Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+    ] {
+        writeln!(file, "{record}").unwrap();
+    }
+    drop(file);
     let mut reopened = ev_protocol::authority::AuthoritativeState::default();
     for line in fs::read_to_string(journal).unwrap().lines() {
         let line = bytes::Bytes::copy_from_slice(line.as_bytes());
