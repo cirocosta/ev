@@ -589,13 +589,14 @@ impl GridView {
         }
         self.press_epoch = ui.press_epoch();
         let _ = pointer_events;
+        let mut local_copy = None;
         if let Some(order) = copy
             && let Some(text) = self.selection_text(lines)
+            && !ui.clipboard_set_at(&text, order)
         {
-            ui.clipboard_set_at(&text, order);
+            local_copy = Some(text);
         }
-        if paste && let Some(text) = ui.clipboard_get() {
-            let text = text.to_owned();
+        if paste && let Some(text) = local_copy.or_else(|| ui.clipboard_get().map(str::to_owned)) {
             self.push(GridEvent::Paste(text), now);
         }
         for (key, modifiers, repeat) in self.unpress.drain(..) {
