@@ -30,8 +30,8 @@ impl FeedClipboard {
         }
     }
 
-    pub(crate) fn latest(self) -> Option<FeedCopy> {
-        self.0.map(|(_, copy)| copy)
+    pub(crate) fn latest(self) -> Option<(usize, FeedCopy)> {
+        self.0
     }
 }
 

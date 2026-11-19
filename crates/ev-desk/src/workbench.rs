@@ -356,9 +356,13 @@ impl Desk {
             });
         });
         match clipboard.latest() {
-            Some(FeedCopy::Text(text)) => ui.clipboard_set(&text),
-            Some(FeedCopy::Shell { key, row }) => {
-                self.request_shell_copy(&key, row, ui.clipboard_request());
+            Some((order, FeedCopy::Text(text))) => {
+                ui.clipboard_set_at(&text, order);
+            }
+            Some((order, FeedCopy::Shell { key, row })) => {
+                if let Some(request) = ui.clipboard_request_at(order) {
+                    self.request_shell_copy(&key, row, request);
+                }
             }
             None => {}
         }

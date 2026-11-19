@@ -127,8 +127,8 @@ impl Desk {
         key: &SessionKey,
         out: &mut Out,
     ) {
-        if let Some(text) = out.copy.take() {
-            ui.clipboard_set(&text);
+        if let Some((order, text)) = out.copy.take() {
+            ui.clipboard_set_at(&text, order);
         }
         if std::mem::take(&mut out.journal) {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());

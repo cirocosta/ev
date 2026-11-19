@@ -94,15 +94,44 @@ fn a_single_line_field_pastes_newlines_as_spaces() {
 }
 
 #[test]
-fn copy_then_paste_in_one_frame_sees_the_copy() {
-    let mut f = field("abcdef", 0, 3);
-    // the host's clipboard is empty when the keys arrive
-    f.rig.send(common::events::key_char('c', META));
-    f.rig.send(common::events::key_down(Key::Right));
-    f.rig.send(common::events::key_char('v', META));
-    f.rig.settle();
-    assert_eq!(f.text(), "abcabcdef");
-    assert_eq!(clipboard(&f).as_deref(), Some("abc"));
+fn copy_or_cut_then_paste_in_one_frame_sees_the_copy() {
+    for (key, expected) in [('c', "abcabcdef"), ('x', "dabcef")] {
+        let mut f = field("abcdef", 0, 3);
+        // the host's clipboard is empty when the keys arrive
+        f.rig.send(common::events::key_char(key, META));
+        f.rig.send(common::events::key_down(Key::Right));
+        f.rig.send(common::events::key_char('v', META));
+        f.rig.settle();
+        assert_eq!(f.text(), expected);
+        assert_eq!(clipboard(&f).as_deref(), Some("abc"));
+    }
+}
+
+#[test]
+fn a_deferred_copy_retires_the_staged_clipboard_text() {
+    let mut frame = 0;
+    let rig = common::Rig::new(320.0, 180.0, 1.0, move |ui| {
+        match frame {
+            0 => {
+                ui.clipboard_set("on the pasteboard");
+                ui.request_frame();
+            }
+            1 => {
+                assert!(ui.clipboard_set_at("unpublished text", 0));
+                assert_eq!(ui.clipboard_get(), Some("unpublished text"));
+                assert!(ui.clipboard_request_at(1).is_some());
+                assert!(!ui.clipboard_set_at("older input", 0));
+                assert_eq!(ui.clipboard_get(), Some("on the pasteboard"));
+                ui.request_frame();
+            }
+            _ => assert_eq!(ui.clipboard_get(), Some("on the pasteboard")),
+        }
+        frame += 1;
+    });
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("on the pasteboard")
+    );
 }
 
 #[test]

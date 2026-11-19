@@ -112,8 +112,8 @@ impl Gallery {
                 }
             },
         );
-        if let Some(FeedCopy::Text(text)) = clipboard.latest() {
-            ui.clipboard_set(&text);
+        if let Some((order, FeedCopy::Text(text))) = clipboard.latest() {
+            ui.clipboard_set_at(&text, order);
         }
         if open_sample {
             open = Some(super::OpenCommit {

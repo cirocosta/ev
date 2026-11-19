@@ -770,7 +770,9 @@ impl Editor {
         let rect = self.node_rect.or(self.laid);
 
         self.sync();
-        let find_inputs = self.input(ui, focused);
+        let pending_copy = self.doc.take_copy();
+        let mut copy = None;
+        let find_inputs = self.input(ui, focused, &mut copy);
         self.sync();
         self.view.top_inset = self.find_inset(ui);
         if self.presentation_visible {
@@ -778,8 +780,11 @@ impl Editor {
             self.workers();
             self.footer_text_update();
         }
-        let copy = self.doc.take_copy();
-        if let Some(text) = copy {
+        if let Some(text) = self.doc.take_copy() {
+            ui.clipboard_set(&text);
+        } else if let Some((order, text)) = copy {
+            ui.clipboard_set_at(&text, order);
+        } else if let Some(text) = pending_copy {
             ui.clipboard_set(&text);
         }
         for e in self.doc.take_events() {
@@ -820,7 +825,12 @@ impl Editor {
         self.laid = None;
     }
 
-    fn input(&mut self, ui: &Ui, focused: bool) -> Vec<FindInput> {
+    fn input(
+        &mut self,
+        ui: &Ui,
+        focused: bool,
+        copy: &mut Option<(usize, String)>,
+    ) -> Vec<FindInput> {
         let cx = Cx {
             clipboard: ui.clipboard_get(),
             now: self.clock,
@@ -847,6 +857,9 @@ impl Editor {
             }
             let wants_find_focus = self.want_find_focus;
             if self.handle(&e.event, mine, focused, &cx, ui, Some(e.press_epoch())) {
+                if let Some(text) = self.doc.take_copy() {
+                    *copy = Some((e.order, text));
+                }
                 e.consume();
                 if !wants_find_focus
                     && self.want_find_focus
@@ -1569,14 +1582,21 @@ impl Editor {
             });
             if !busy {
                 for (i, (label, control)) in buttons.iter().enumerate() {
-                    if notice_button(ui, Id::new("b").with(i as u64), label, false) {
-                        pressed = Some(*control);
+                    let id = Id::new("b").with(i as u64);
+                    if notice_button(ui, id, label, false) {
+                        pressed = Some((*control, ui.last_click_order(ui.scoped(id))));
                     }
                 }
             }
         });
-        if let Some(c) = pressed {
+        if let Some((c, order)) = pressed {
             self.apply(c);
+            if c == Control::CopyDraft
+                && let Some(order) = order
+                && let Some(text) = self.doc.take_copy()
+            {
+                ui.clipboard_set_at(&text, order);
+            }
             // the question or the notice this button changed is drawn by
             // the next frame, which nothing else would ask for
             ui.request_frame();

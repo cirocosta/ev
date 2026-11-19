@@ -1242,6 +1242,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let secret_focus = core.secret_focus;
         if let Some(text) = core.clipboard.pending.take() {
             host.set_clipboard_text(&text);
+            core.clipboard.text = Some(text);
         }
         // the paste that read an image was handled in this frame or by
         // no one
