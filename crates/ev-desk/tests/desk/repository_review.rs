@@ -268,6 +268,83 @@ neighbor
 }
 
 #[test]
+fn a_ref_change_retires_a_file_click_from_the_old_rail() {
+    use ev_host::{Event, Pointer, PointerKind};
+
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 660.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    let base = "a".repeat(40);
+    let other = "b".repeat(40);
+    let head = "c".repeat(40);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some(head.clone()),
+            refs: [("main", base), ("other", other.clone())]
+                .into_iter()
+                .map(|(name, commit)| Reference {
+                    name: format!("refs/heads/{name}"),
+                    commit,
+                })
+                .collect(),
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    let file = |path: &str| File {
+        path: path.to_owned(),
+        status: FileStatus::Added,
+        added: 1,
+        removed: 0,
+        binary: false,
+        unreadable_path: false,
+        mode: None,
+    };
+    answer(
+        &bus,
+        1,
+        Answer::Files(vec![file("initial.rs"), file("old-rail.rs")]),
+    );
+    wait_for(&mut rig, &bus, 3);
+
+    rig.click_label("main");
+    rig.type_text("other");
+    for label in ["other", "old-rail.rs"] {
+        let point = rig
+            .center_of(label)
+            .expect("a control in the presented frame");
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+        }
+    }
+    rig.pump();
+    wait_for(&mut rig, &bus, 4);
+    let trees = ev_protocol::git_review::Trees {
+        base: Some(other),
+        head,
+    };
+    assert_eq!(
+        bus.git.lock().unwrap()[3].query.operation,
+        Operation::Files {
+            trees: trees.clone(),
+        },
+    );
+    answer(&bus, 3, Answer::Files(vec![file("current.rs")]));
+    wait_for(&mut rig, &bus, 5);
+    assert_eq!(
+        bus.git.lock().unwrap()[4].query.operation,
+        Operation::Patch {
+            trees,
+            path: "current.rs".to_owned(),
+        },
+    );
+}
+
+#[test]
 fn comparison_resize_preserves_the_visible_source_line() {
     use ev_desk::{app::Desk, theme::Type};
     use ev_draw::geom::Rect;
