@@ -187,7 +187,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
     }
 
-    fn clear_external(&mut self) {
+    pub(crate) fn clear_external(&mut self) {
         self.external.placed = None;
         self.collapse();
         self.pool.apply(&mut self.batch);

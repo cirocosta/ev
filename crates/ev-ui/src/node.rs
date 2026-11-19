@@ -54,6 +54,8 @@ pub(crate) mod flag {
     pub const DRAG_HANDLE: u16 = 1 << 11;
     /// A floating control whose background passes wheel events through.
     pub const PASS_WHEEL: u16 = 1 << 12;
+    /// Tracks pointer moves within the same hit node.
+    pub const TRACK_POINTER: u16 = 1 << 13;
 }
 
 /// What layout walks: a subtree's end, its flags and its style.

@@ -52,12 +52,13 @@ use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_host::{Cursor, Event, Key, KeyState, PointerKind, ScrollPhase, ScrollUnit};
 
+use crate::LogicalLayoutCx;
 use crate::id::Id;
 use crate::input::Response;
 use crate::paint::PaintCx;
 use crate::style::{Role, Sizing};
 use crate::surface::selection::{CopyRow, TextSelection};
-use crate::surface::{Anchor, Prepare, RowList, Surface, SurfaceHit, SurfaceLayout};
+use crate::surface::{Anchor, Prepare, RowList, Surface, SurfaceHit, SurfaceLayout, SurfaceWork};
 use crate::ui::Ui;
 
 /// The bit of a hit id that flags a link or a button: the cursor over it
@@ -141,6 +142,10 @@ pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
     describe: Option<fn(&L::Row) -> String>,
     selection: Option<TextSelection<L>>,
     selection_pointer: Option<Point>,
+    // The last frame's effective clip, including application chrome.
+    presented_clip: Rect,
+    flow_edge: Option<Point>,
+    flow_placed: bool,
 }
 
 /// The inline budget for a frame: at most `max`, and at most what is left
@@ -167,6 +172,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             describe: None,
             selection: None,
             selection_pointer: None,
+            presented_clip: Rect::default(),
+            flow_edge: None,
+            flow_placed: false,
         }
     }
 
@@ -240,6 +248,25 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     pub fn declare_sized(&mut self, ui: &mut Ui, width: Sizing, height: Sizing) -> ViewResponse {
         self.full = ui.scoped(self.id);
         let response = ui.reserve_with(self.id, Role::List, width, height, crate::NO_RING);
+        self.read_input(ui, response, true)
+    }
+
+    /// Declares a virtual span in a logical flow. Pointer input and selection
+    /// use the last presented rows. The page owns wheel and navigation keys.
+    pub fn declare_in_flow(&mut self, ui: &mut Ui) -> ViewResponse {
+        self.full = ui.scoped(self.id);
+        self.flow_placed = false;
+        self.flow_edge = None;
+        let response = ui.virtual_span_with(
+            self.id,
+            self.surface.content_extent(),
+            Role::List,
+            crate::NO_RING | crate::node::flag::TRACK_POINTER,
+        );
+        self.read_input(ui, response, false)
+    }
+
+    fn read_input(&mut self, ui: &mut Ui, response: Response, scroll_here: bool) -> ViewResponse {
         let view_height = response.rect().map_or(0.0, |r| r.h);
         let mut click_at = None;
         let click_order = ui.last_click_order(self.full);
@@ -290,11 +317,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                 continue;
             }
             match &e.event {
-                Event::Scroll(s) => {
+                Event::Scroll(s) if scroll_here => {
                     self.scroll(s);
                     e.consume();
                 }
-                Event::Key(k) if k.state == KeyState::Down => {
+                Event::Key(k) if scroll_here && k.state == KeyState::Down => {
                     if self.key(k.key, view_height) {
                         e.consume();
                     }
@@ -311,7 +338,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         } else {
             None
         };
-        self.hover = self.pointer.and_then(|p| self.surface.hit(p));
+        self.hover = self.pointer.and_then(|point| self.presented_hit(point));
         if self
             .hover
             .as_ref()
@@ -327,7 +354,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
         let click = click_at
             .filter(|_| response.clicked())
-            .and_then(|at| self.surface.hit(at))
+            .and_then(|at| self.presented_hit(at))
             .map(|hit| Click {
                 hit,
                 double: response.double_clicked(),
@@ -338,6 +365,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             click,
             selection_copy,
             selection_dragging: self.selection_pointer.is_some(),
+        }
+    }
+
+    fn presented_hit(&self, point: Point) -> Option<SurfaceHit> {
+        if self.presented_clip.contains(point) {
+            self.surface.hit(point)
+        } else {
+            None
         }
     }
 
@@ -437,6 +472,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             return;
         };
         let clip = rect.intersect(cx.clip(self.full).unwrap_or_default());
+        self.presented_clip = clip;
         let mut edge = None;
         if let Some(selection) = &mut self.selection {
             selection.clip = clip;
@@ -452,6 +488,76 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         if layout.needs_frame {
             cx.request_frame();
         }
+        self.draw_rows(cx, clip, edge, true);
+        self.last = Some(layout);
+    }
+
+    /// Reports held-selection edge motion to the logical page, without
+    /// moving the surface. Take it once before work or final placement.
+    /// The caller owns clamping, updating the page anchor and requesting
+    /// another frame while motion can continue.
+    pub fn flow_edge_delta(&mut self, cx: &LogicalLayoutCx<'_>) -> Option<f32> {
+        let motion =
+            self.selection
+                .as_mut()?
+                .edge_motion(&self.surface, self.selection_pointer, cx.now);
+        self.flow_edge = motion.map(|(point, _)| point);
+        motion.map(|(_, delta)| delta)
+    }
+
+    /// Publishes a resolved span. Work comes from [`Surface::work_external`].
+    /// Read [`Self::layout`] on success to find the presented range.
+    ///
+    /// # Panics
+    /// Panics if this span has not been declared in the resolved page.
+    pub fn place_in_flow(&mut self, cx: &mut LogicalLayoutCx<'_>, work: SurfaceWork) -> bool {
+        let span = cx.span(self.id).expect("surface span in resolved page");
+        let scale = ev_draw::geom::Scale(cx.env.scale);
+        let layout = self.surface.place_external(work, span, scale);
+        if let Ok(layout) = layout {
+            self.flow_placed = true;
+            if layout.needs_frame {
+                cx.request_frame();
+            }
+            self.last = Some(layout);
+        } else {
+            self.flow_placed = false;
+            self.last = None;
+            cx.request_frame();
+        }
+        self.flow_placed
+    }
+
+    /// Draws only a fresh placement. The additional window-space clip
+    /// applies to rows, selection, links and next-frame pointer input.
+    /// It can remove the area covered by a sticky header. This never
+    /// lays out, prepares or changes the page offset.
+    pub fn paint_in_flow(&mut self, cx: &mut PaintCx, content_clip: Rect) {
+        let placed = std::mem::take(&mut self.flow_placed);
+        let clip = if placed && self.surface.external_current() {
+            self.surface.shown_viewport().intersect(content_clip)
+        } else {
+            if placed {
+                cx.request_frame(); // atlas or live rows changed after placement
+            } else {
+                self.surface.clear_external();
+            }
+            self.last = None;
+            Rect::default()
+        };
+        self.presented_clip = clip;
+        if let Some(selection) = &mut self.selection {
+            selection.clip = clip;
+        }
+        let edge = self.flow_edge.take();
+        if clip.is_empty() {
+            self.hover = None;
+        } else {
+            self.draw_rows(cx, clip, edge, false);
+        }
+    }
+
+    fn draw_rows(&mut self, cx: &mut PaintCx, clip: Rect, edge: Option<Point>, owns_edge: bool) {
         self.surface.paint_clipped(cx.frame(), clip);
         if let Some(selection) = &mut self.selection {
             #[cfg(feature = "native-measure")]
@@ -459,7 +565,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             if let Some(point) = edge {
                 #[cfg(feature = "native-measure")]
                 let before = measure.then(|| selection.extent()).flatten();
-                if selection.update_edge(&mut self.surface, point) {
+                if selection.update_edge(&mut self.surface, point) && owns_edge {
                     cx.request_frame();
                 }
                 #[cfg(feature = "native-measure")]
@@ -510,7 +616,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                 cx.frame().mid(Instance::quad(row, paint), slot);
             }
         }
-        self.last = Some(layout);
     }
 
     /// The rectangle the view was last laid out in.
