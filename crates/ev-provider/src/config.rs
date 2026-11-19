@@ -809,7 +809,7 @@ mod tests {
         assert_eq!(store.defaults().unwrap().model, "gpt-6.1-sol");
     }
     #[test]
-    fn saved_realtime_model_is_upgraded_on_read_and_save() {
+    fn legacy_realtime_upgrade_preserves_the_revision_fence() {
         for enabled in [true, false] {
             let temp = tempfile::tempdir().unwrap();
             let path = temp.path().join("providers.json");
@@ -822,19 +822,28 @@ mod tests {
             let bytes = serde_json::to_vec(&saved).unwrap();
             replace(&path, &bytes).unwrap();
 
-            let (loaded, revision) = store.config().unwrap();
+            let (mut loaded, revision) = store.config().unwrap();
             saved.defaults.realtime.model = "gpt-live-1.1-codex".into();
             assert_eq!(loaded, saved);
             assert_eq!(revision, format!("{:x}", Sha256::digest(&bytes)));
             assert_eq!(fs::read(&path).unwrap(), bytes);
+            loaded.defaults.realtime.voice = "ember".into();
+            saved.defaults.realtime.voice = "ember".into();
             store.save_defaults(&revision, loaded.defaults).unwrap();
-            let reread: Config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let newer_bytes = fs::read(&path).unwrap();
+            let reread: Config = serde_json::from_slice(&newer_bytes).unwrap();
             assert_eq!(reread, saved);
+            assert!(matches!(
+                store.save_defaults(&revision, older_editor_defaults.clone()),
+                Err(Error::Conflict)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), newer_bytes);
             let (reloaded, saved_revision) = store.config().unwrap();
             assert_eq!(reloaded, saved);
             store
                 .save_defaults(&saved_revision, older_editor_defaults)
                 .unwrap();
+            saved.defaults.realtime.voice = "cove".into();
             assert_eq!(store.config().unwrap().0, saved);
             assert_eq!(
                 serde_json::from_slice::<Config>(&fs::read(&path).unwrap()).unwrap(),
