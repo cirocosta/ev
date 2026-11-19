@@ -5,11 +5,15 @@ use crate::{
     images::{self, Budget},
     sse,
 };
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -30,13 +34,20 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// request carries the whole conversation, often hundreds of kilobytes
 /// of text that compresses about fourfold.
 const COMPRESS_FROM: usize = 32 << 10;
-/// Cleared for the rest of the process once the endpoint refuses a
-/// compressed body and accepts it sent again as it is.
-static COMPRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Cleared for the rest of the process once the endpoint refuses zstd.
+static COMPRESS: AtomicBool = AtomicBool::new(true);
 /// Forget a refusal of the encoding, which outlives the call that saw it.
 #[cfg(test)]
 pub(crate) fn allow_compression() {
-    COMPRESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    COMPRESS.store(true, Ordering::Relaxed);
+}
+#[cfg(test)]
+std::thread_local! {
+    static COMPRESSION_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(crate) fn compression_attempts() -> usize {
+    COMPRESSION_ATTEMPTS.get()
 }
 /// How many attempts a provider may answer in one compaction.
 const COMPACTION_MAX_ATTEMPTS: usize = 3;
@@ -141,7 +152,11 @@ impl Codex {
         };
         let mut retries = crate::Retries::of(request, limit).with_delay(retry_delay);
         let client = &self.client;
-        let compressed = compress(&json)?.map(bytes::Bytes::from);
+        let compressed = if COMPRESS.load(Ordering::Relaxed) {
+            compress(&json)?.map(bytes::Bytes::from)
+        } else {
+            None
+        };
         loop {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
             let request = |zstd: bool| {
@@ -171,29 +186,58 @@ impl Codex {
                 }
             };
             let mut request_id = None;
-            let result=async {
-                let zstd = compressed.is_some() && COMPRESS.load(std::sync::atomic::Ordering::Relaxed);
-                let mut response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(zstd).send()=>r?};
-                if zstd && matches!(response.status().as_u16(), 400 | 415) {
-                    // an endpoint that cannot read the encoding reads the body as it is.
-                    let refused=response.status().as_u16();
-                    response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(false).send()=>r?};
-                    // a plain body that fails too says nothing about the encoding.
-                    if refused==415 || response.status().is_success() {
-                        COMPRESS.store(false, std::sync::atomic::Ordering::Relaxed);
+            let result = async {
+                let mut zstd = compressed.is_some() && COMPRESS.load(Ordering::Relaxed);
+                let mut confirm_encoding_refusal = false;
+                loop {
+                    request_id = None;
+                    let response = tokio::select! {
+                        () = crate::cancelled(cancel) => return Err(Error::Cancelled),
+                        response = request(zstd).send() => response?,
+                    };
+                    let status = response.status();
+                    if confirm_encoding_refusal && status.is_success() {
+                        COMPRESS.store(false, Ordering::Relaxed);
                     }
-                }
-                let status=response.status().as_u16();
-                request_id=crate::request_id(response.headers());
-                if status!=200 {
-                    let delay=crate::retry_after(response.headers());
-                    let value=crate::refusal_body(response,cancel).await?;
+                    request_id = crate::request_id(response.headers());
+                    if status == StatusCode::OK {
+                        if response
+                            .headers()
+                            .get("Content-Type")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| !v.starts_with("text/event-stream"))
+                        {
+                            return Err(Error::Protocol(
+                                "Codex did not return an event stream".into(),
+                            ));
+                        }
+                        return sse::read(response, cancel, |data| state.consume(data)).await;
+                    }
+                    // a 415 conclusively rejects the encoding, even if the plain body also fails.
+                    if zstd && status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+                        COMPRESS.store(false, Ordering::Relaxed);
+                        zstd = false;
+                        continue;
+                    }
+                    let delay = crate::retry_after(response.headers());
+                    let body = crate::refusal_bytes(response, cancel).await?;
+                    let value = serde_json::from_slice(&body).unwrap_or_default();
+                    if zstd && status == StatusCode::BAD_REQUEST && encoding_refused(&value, &body)
+                    {
+                        confirm_encoding_refusal = true;
+                        zstd = false;
+                        continue;
+                    }
                     // only a bad request can refuse context; a 5xx may still carry that code.
-                    return Err(crate::fault_with_context(status,&value,delay,status==400));
+                    return Err(crate::fault_with_context(
+                        status.as_u16(),
+                        &value,
+                        delay,
+                        status == StatusCode::BAD_REQUEST,
+                    ));
                 }
-                if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("Codex did not return an event stream".into()));}
-                sse::read(response,cancel,|data|state.consume(data)).await
-            }.await;
+            }
+            .await;
             let attempt_usage = state.usage;
             let reported = state.reported;
             let observed = state.observed;
@@ -292,6 +336,52 @@ impl Provider for Codex {
             })
     }
 }
+fn encoding_refused(value: &Value, body: &[u8]) -> bool {
+    let error = value.get("error").unwrap_or(value);
+    match error["code"].as_str() {
+        Some(
+            "unsupported_content_encoding" | "invalid_content_encoding" | "decompression_failed",
+        ) => {
+            return true;
+        }
+        Some("invalid_model" | "model_not_found") => return false,
+        _ => {}
+    }
+    if let Some(param) = error["param"].as_str() {
+        if param.eq_ignore_ascii_case("model") {
+            return false;
+        }
+        if param.eq_ignore_ascii_case("content-encoding") {
+            return true;
+        }
+    }
+    let message = error["message"].as_str().or_else(|| value.as_str());
+    let message = if value.is_null() {
+        std::str::from_utf8(body).ok()
+    } else {
+        message
+    };
+    message.is_some_and(|message| {
+        let message = message.trim().to_ascii_lowercase();
+        [
+            "unsupported content-encoding",
+            "unsupported content encoding",
+            "invalid content-encoding",
+            "invalid content encoding",
+        ]
+        .iter()
+        .any(|prefix| message.starts_with(prefix))
+            || [
+                "could not decompress",
+                "failed to decompress",
+                "cannot decompress",
+            ]
+            .iter()
+            .any(|prefix| message.starts_with(prefix))
+                && (message.contains("body") || message.contains("zstd"))
+    })
+}
+
 fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
     match error {
         // these capacity denials require server advice; a blind retry can keep hitting the same limit.
@@ -343,6 +433,8 @@ pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     if json.len() < COMPRESS_FROM {
         return Ok(None);
     }
+    #[cfg(test)]
+    COMPRESSION_ATTEMPTS.set(COMPRESSION_ATTEMPTS.get() + 1);
     // level 1 compresses a 15 MiB body in 9 ms instead of 11-14 ms at
     // level 3, for 1.5% more bytes; a reused context saved nothing.
     zstd::bulk::compress(json, 1).map(Some).map_err(Error::Io)

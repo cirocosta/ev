@@ -1030,10 +1030,17 @@ pub(crate) async fn refusal_body(
     response: reqwest::Response,
     cancel: &AtomicBool,
 ) -> Result<serde_json::Value, Error> {
+    let bytes = refusal_bytes(response, cancel).await?;
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+pub(crate) async fn refusal_bytes(
+    response: reqwest::Response,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
     match read_response(response, 64 << 10, cancel).await {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(_) => Ok(serde_json::Value::Null),
+        result => Ok(result.unwrap_or_default()),
     }
 }
 
