@@ -19,6 +19,7 @@ impl Tool {
             Self::Draw(Shape::Rectangle) => Icon::Square,
             Self::Draw(Shape::Ellipse) => Icon::Ellipse,
             Self::Freehand => Icon::Pencil,
+            Self::Text => Icon::MessageSquareText,
         }
     }
 
@@ -30,6 +31,7 @@ impl Tool {
             Self::Draw(Shape::Rectangle) => "Rectangle · R",
             Self::Draw(Shape::Ellipse) => "Ellipse · E",
             Self::Freehand => "Freehand · P",
+            Self::Text => "Text · T",
         }
     }
 }
@@ -96,6 +98,14 @@ pub(super) struct Toolbar {
 }
 
 impl Toolbar {
+    fn width_label(&self) -> &'static str {
+        if self.tool == Tool::Text {
+            "Text size"
+        } else {
+            "Stroke width"
+        }
+    }
+
     pub(super) fn choose_tool(&mut self, tool: Tool, enabled: bool) -> bool {
         if !enabled {
             return false;
@@ -184,7 +194,7 @@ impl Toolbar {
                 return self.brush.ink.name();
             }
             if self.triggers[Menu::Width as usize] == Some(current) {
-                return "Stroke width";
+                return self.width_label();
             }
         }
         "Undo ⌘Z · Redo ⇧⌘Z"
@@ -261,7 +271,7 @@ impl Toolbar {
                 .menu()
                 .on(self.menu == Some(width))
                 .enabled(enabled)
-                .named("Stroke width"),
+                .named(self.width_label()),
         ) && self.toggle(width)
         {
             ui.request_frame();

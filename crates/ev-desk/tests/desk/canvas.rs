@@ -970,6 +970,127 @@ fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
     assert_eq!(pixel(512, 606), &[255; 4]);
 }
 
+#[test]
+fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.resize(900.0, 640.0);
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+
+    let ink = Paint::Literal(Rgba::new(239, 68, 68, 255));
+    let glyphs = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .filter(|(instance, _)| instance.glyph != 0 && instance.fill_paint() == ink)
+            .map(|(instance, slot)| {
+                let rect = instance.rect();
+                (rect.x + slot.offset[0], rect.y + slot.offset[1])
+            })
+            .collect::<Vec<_>>()
+    };
+
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    draw_between(&mut rig, (0.2, 0.8), (0.8, 0.8));
+    rig.key(Key::char('t'), Modifiers::NONE, code::T);
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    let at = (x + w * 0.25, y + h * 0.25);
+    queue_stroke(&mut rig, at, at);
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('e')).with_text("e\u{301}"),
+    ));
+    rig.send(Event::Text(TextEvent::Commit("\n".into()), Time::default()));
+    rig.script.host_mut().clipboard = Some("界".into());
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('v'))
+            .with_code(code::V)
+            .with_modifiers(Modifiers::META),
+    ));
+    rig.pump();
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("e\u{301}\n界"),
+        "placement, typing and paste can arrive in one batch"
+    );
+    rig.type_text(&"界".repeat(200));
+    assert!(rig.center_of("Label text exceeds 512 bytes").is_some());
+    rig.click_label("Done");
+    let original = glyphs(&rig);
+    assert_eq!(original.len(), 2);
+    assert!(original[0].1 < original[1].1, "explicit line break");
+
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    draw_between(&mut rig, (0.256, 0.26), (0.54, 0.55));
+    let moved = glyphs(&rig);
+    assert_eq!(moved.len(), 2);
+    assert!(moved[0].0 > original[0].0 && moved[0].1 > original[0].1);
+    assert_eq!(segments(&rig), 1, "the neighboring stroke remains");
+
+    rig.key(Key::char('t'), Modifiers::NONE, code::T);
+    pick_mark(&mut rig, 0.54, 0.55);
+    rig.click_label("Done");
+    assert_eq!(
+        glyphs(&rig),
+        moved,
+        "an unchanged reopen preserves geometry"
+    );
+
+    pick_mark(&mut rig, 0.54, 0.55);
+    rig.cmd('a', code::A);
+    rig.type_text("X");
+    rig.click_label("Done");
+    let edited = glyphs(&rig);
+    assert_eq!(edited.len(), 1, "editing replaces the moved label");
+
+    rig.cmd('z', code::Z);
+    assert_eq!(glyphs(&rig), moved, "undo edit");
+    rig.cmd('z', code::Z);
+    assert_eq!(glyphs(&rig), original, "undo move");
+    for _ in 0..2 {
+        rig.key(Key::char('Z'), Modifiers::META | Modifiers::SHIFT, code::Z);
+    }
+    assert_eq!(glyphs(&rig), edited, "redo move and edit");
+
+    rig.click_label("Attach drawing");
+    rig.settle("the source accepted the drawing", |desk| {
+        desk.feed()
+            .is_some_and(|feed| !feed.composer.attach.is_empty())
+    });
+    let pixels = drawing_pixels(&bus);
+    let pixel = |x: usize, y: usize| &pixels[(y * 1024 + x) * 4..][..4];
+    assert_eq!(pixel(257, 169), &[255; 4], "old label position stays blank");
+    assert_eq!(pixel(555, 356), &[239, 68, 68, 255], "moved label");
+    assert_eq!(pixel(512, 512), &[239, 68, 68, 255], "original stroke");
+}
+
+#[test]
+fn a_label_stays_reachable_at_the_bottom_corner() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.resize(640.0, 420.0);
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    rig.click_label("Text");
+    assert!(rig.center_of("Text size").is_some());
+    pick_mark(&mut rig, 0.998, 0.998);
+    rig.type_text("Edge");
+    rig.click_label("Done");
+    pick_mark(&mut rig, 0.994, 0.987);
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("Edge"));
+
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("Discard label").is_none());
+    assert!(rig.center_of("Drawing surface").is_some());
+}
+
 fn drawing_pixels(bus: &Bus) -> Vec<u8> {
     let (_, image) = bus.last_upload().expect("the drawing PNG");
     let mut png = png::Decoder::new(std::io::Cursor::new(&*image.bytes))

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ev_draw::geom::Size;
 use ev_draw::image::{ImageKey, ImageState, ImageStore, Pixels};
+use ev_draw::text::Shaper;
 use tiny_skia::Pixmap;
 
 use super::{Mark, export::stroke_marks};
@@ -27,6 +28,7 @@ impl Raster {
         paper: Size,
         fit: Size,
         backing: f32,
+        shaper: &Arc<dyn Shaper>,
     ) -> Option<Self> {
         let (w, h) = ((paper.w * backing).round(), (paper.h * backing).round());
         if !(w >= 1.0 && h >= 1.0 && w * h <= MAX_PIXELS) {
@@ -58,6 +60,7 @@ impl Raster {
         };
         let cancel = Arc::clone(&layer.cancel);
         let marks = marks.to_vec();
+        let shaper = Arc::clone(shaper);
         store
             .request_isolated(key, move |_| {
                 if cancel.load(Ordering::Relaxed) {
@@ -65,7 +68,7 @@ impl Raster {
                 }
                 let mut pixmap = Pixmap::new(w, h).ok_or("canvas raster allocation failed")?;
                 let marks = marks.iter().take_while(|_| !cancel.load(Ordering::Relaxed));
-                stroke_marks(&mut pixmap, marks, scale, width);
+                stroke_marks(&mut pixmap, marks, scale, width, &*shaper);
                 if cancel.load(Ordering::Relaxed) {
                     return Err("canvas raster retired".into());
                 }

@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 
 use ev_draw::geom::Size;
+use ev_draw::text::Shaper;
 use ev_live::Image;
 use ev_raster::Raster;
 use tiny_skia::{Color, LineCap, PathBuilder, Pixmap, Stroke, Transform};
@@ -12,6 +13,7 @@ pub(super) fn png(
     source: Option<&Raster>,
     marks: &[Mark],
     thumbnail: bool,
+    shaper: &dyn Shaper,
 ) -> Result<Exported, String> {
     let (width, height) = source.map_or((WIDTH, HEIGHT), |raster| (raster.width, raster.height));
     let mut layer =
@@ -19,7 +21,7 @@ pub(super) fn png(
     if source.is_none() {
         layer.fill(Color::WHITE);
     }
-    stroke_marks(&mut layer, marks, Size::new(1.0, 1.0), Mark::width);
+    stroke_marks(&mut layer, marks, Size::new(1.0, 1.0), Mark::width, shaper);
     let merged = source.map(|raster| {
         debug_assert!(!raster.premultiplied);
         let mut rgba = raster.rgba.clone();
@@ -56,6 +58,7 @@ pub(super) fn stroke_marks<'a>(
     marks: impl IntoIterator<Item = &'a Mark>,
     scale: Size,
     width: impl Fn(&Mark) -> f32,
+    shaper: &dyn Shaper,
 ) {
     let mut paint = tiny_skia::Paint::default();
     let mut stroke = Stroke {
@@ -63,11 +66,15 @@ pub(super) fn stroke_marks<'a>(
         ..Stroke::default()
     };
     for mark in marks {
+        let ink = mark.brush.ink.color();
+        if let Some(label) = mark.label() {
+            label.raster(layer, shaper, ink, scale);
+            continue;
+        }
         stroke.width = width(mark);
         if stroke.width <= 0.0 {
             continue;
         }
-        let ink = mark.brush.ink.color();
         paint.set_color_rgba8(ink.r, ink.g, ink.b, ink.a);
         let mut path = PathBuilder::new();
         for (from, to) in mark.segments() {
@@ -131,6 +138,74 @@ mod tests {
     use crate::canvas::{Brush, Shape};
 
     #[test]
+    fn a_clipped_label_and_stroke_keep_their_mark_order() {
+        use ev_draw::color::{Paint, Rgba};
+        use ev_draw::text::{FixedShaper, FontId, TextStyle};
+        use std::sync::Arc;
+
+        let shaper = FixedShaper;
+        let style = TextStyle {
+            font: FontId(0),
+            size: 20.0,
+            line_height: 24.0,
+            paint: Paint::Literal(Rgba::new(0, 0, 0, 255)),
+            underline: false,
+            strike: false,
+            background: None,
+        };
+        let labels = super::super::text::Layout::new(&shaper, style, "é\n界", 64.0)
+            .expect("two-line Unicode label");
+        let label = Mark {
+            geometry: super::super::Geometry::Text(super::super::text::Label {
+                origin: Point::new(-2.0, 2.0),
+                layout: Arc::new(labels),
+            }),
+            brush: Brush::default(),
+        };
+        let blue = super::super::Ink::Blue;
+        let line = Mark::shape(
+            Shape::Line,
+            Brush {
+                ink: blue,
+                ..Brush::default()
+            },
+            Point::new(0.0, 12.0),
+            Point::new(40.0, 12.0),
+        );
+        let draw = |marks: &[Mark]| {
+            let mut layer = Pixmap::new(64, 64).unwrap();
+            stroke_marks(&mut layer, marks, Size::new(1.0, 1.0), Mark::width, &shaper);
+            layer
+        };
+        let labeled = draw(std::slice::from_ref(&label));
+        let lined = draw(std::slice::from_ref(&line));
+        let at = labeled
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(lined.data().as_chunks::<4>().0)
+            .position(|(label, line)| label[3] == 255 && line[3] == 255)
+            .expect("the source-clipped glyph meets the stroke");
+        assert!(
+            labeled.data()[64 * 24 * 4..]
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] > 0)
+        );
+        assert_eq!(
+            draw(&[label.clone(), line.clone()])
+                .data()
+                .as_chunks::<4>()
+                .0[at],
+            lined.data().as_chunks::<4>().0[at],
+        );
+        assert_eq!(
+            draw(&[line, label]).data().as_chunks::<4>().0[at],
+            labeled.data().as_chunks::<4>().0[at],
+        );
+    }
+
+    #[test]
     fn png_keeps_straight_source_pixels_and_paints_over_transparency() {
         let source = Raster {
             width: 64,
@@ -144,7 +219,14 @@ mod tests {
             Point::new(12.0, 12.0),
             Point::new(50.0, 12.0),
         )];
-        let export = png("Test-annotated.png".into(), Some(&source), &marks, false).unwrap();
+        let export = png(
+            "Test-annotated.png".into(),
+            Some(&source),
+            &marks,
+            false,
+            &ev_draw::text::FixedShaper,
+        )
+        .unwrap();
         let decoded = decode(
             &export.image.bytes,
             &Limits::default(),
