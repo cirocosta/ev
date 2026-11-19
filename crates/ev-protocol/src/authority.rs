@@ -675,38 +675,7 @@ impl AuthoritativeState {
         e: &Event,
         message: Option<MessageFields<'a>>,
     ) -> Result<Option<MessageFields<'a>>> {
-        if e.seq != self.last_seq + 1 {
-            return Err(format!("event {} after {}", e.seq, self.last_seq));
-        }
-        if (e.kind == "session") != (self.last_seq == 0) {
-            return Err(format!(
-                "a log starts with exactly one session event, got {}",
-                e.kind
-            ));
-        }
-        if self.delete.is_some() {
-            return Err("session deletion is in progress".into());
-        }
-        if self.workspace.as_ref().is_some_and(|w| !flag(w, "ready"))
-            && matches!(e.kind.as_str(), "input" | "turn.start")
-        {
-            return Err(
-                "workspace provisioning incomplete; retry creation before submitting input".into(),
-            );
-        }
-        if present(&self.session, "companion")
-            && !matches!(
-                e.kind.as_str(),
-                "session"
-                    | "companion.exchange"
-                    | "companion.boundary"
-                    | "archive"
-                    | "delete"
-                    | "close"
-            )
-        {
-            return Err("companion sessions cannot execute ordinary work".into());
-        }
+        self.check_event_admission(e)?;
         let key = match e.kind.as_str() {
             "archive.review" => "review",
             "compact.attempt" => "compact_attempt",
@@ -789,6 +758,42 @@ impl AuthoritativeState {
             _ => Ok(()),
         }?;
         Ok(None)
+    }
+
+    fn check_event_admission(&self, e: &Event) -> Result<()> {
+        if e.seq != self.last_seq + 1 {
+            return Err(format!("event {} after {}", e.seq, self.last_seq));
+        }
+        if (e.kind == "session") != (self.last_seq == 0) {
+            return Err(format!(
+                "a log starts with exactly one session event, got {}",
+                e.kind
+            ));
+        }
+        if self.delete.is_some() {
+            return Err("session deletion is in progress".into());
+        }
+        if self.workspace.as_ref().is_some_and(|w| !flag(w, "ready"))
+            && matches!(e.kind.as_str(), "input" | "turn.start")
+        {
+            return Err(
+                "workspace provisioning incomplete; retry creation before submitting input".into(),
+            );
+        }
+        if present(&self.session, "companion")
+            && !matches!(
+                e.kind.as_str(),
+                "session"
+                    | "companion.exchange"
+                    | "companion.boundary"
+                    | "archive"
+                    | "delete"
+                    | "close"
+            )
+        {
+            return Err("companion sessions cannot execute ordinary work".into());
+        }
+        Ok(())
     }
 
     /// A server starts a new pod only for an open session whose pod was
@@ -1201,25 +1206,7 @@ impl AuthoritativeState {
                 self.retain_turn_notice(e.turn_start.as_ref().expect("validated turn start"));
             }
             "message" => {
-                // null for a message folded from its line, which holds no
-                // mail or memory facts: only those are read from it.
-                let record = &raw["message"];
-                let message = message.expect("validated message fields");
-                if message.role == "assistant" {
-                    self.assistant_sequences
-                        .insert(e.seq, self.message_records.len());
-                }
-                if message.voice {
-                    self.voice_pending.clear();
-                }
-                self.remember_message(record, &message);
-                self.index_message(record, &message);
-                self.track_calls(&message);
-                self.retain_message_record(record, line, &message);
-                self.model_delegation_result(e);
-                if self.turn_open.is_empty() {
-                    self.flush_file_notices();
-                }
+                self.retain_message(raw, line, e, message.expect("validated message fields"));
             }
             "file.edit" => self.retain_file_edit(raw),
             "codemode.call" | "codemode.result" => self.retain_codemode(raw, line, e),
@@ -1250,6 +1237,33 @@ impl AuthoritativeState {
             }
             "bug.report" => self.retain_bug(&raw["bug_report"], e.time),
             _ => {}
+        }
+    }
+
+    fn retain_message(
+        &mut self,
+        raw: &Value,
+        line: Option<&Bytes>,
+        e: &Event,
+        message: MessageFields<'_>,
+    ) {
+        // null for a message folded from its line, which holds no
+        // mail or memory facts: only those are read from it.
+        let record = &raw["message"];
+        if message.role == "assistant" {
+            self.assistant_sequences
+                .insert(e.seq, self.message_records.len());
+        }
+        if message.voice {
+            self.voice_pending.clear();
+        }
+        self.remember_message(record, &message);
+        self.index_message(record, &message);
+        self.track_calls(&message);
+        self.retain_message_record(record, line, &message);
+        self.model_delegation_result(e);
+        if self.turn_open.is_empty() {
+            self.flush_file_notices();
         }
     }
 
