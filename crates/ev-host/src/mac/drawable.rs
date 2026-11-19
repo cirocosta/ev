@@ -285,6 +285,13 @@ impl WindowShared {
     }
 
     pub(super) fn draw_target(&self, resize: bool) -> MetalTarget {
+        // A reply can arrive during the build, before its wake runs on main.
+        if !resize
+            && !self.transaction.get()
+            && matches!(self.receive_drawable(), Some(Resume::Acquire))
+        {
+            self.schedule_drawable_retry();
+        }
         let mut acquisition_borrow = self.acquisition.borrow_mut();
         let Some(acquisition) = acquisition_borrow.as_mut() else {
             return MetalTarget::Layer(self.layer.clone());
@@ -316,14 +323,20 @@ impl WindowShared {
         MetalTarget::Pending
     }
 
-    pub(super) fn drawable_ready(&self) {
+    fn receive_drawable(&self) -> Option<Resume> {
         let resume = self
             .acquisition
             .borrow_mut()
             .as_mut()
-            .and_then(|acquisition| acquisition.receive(self.geometry.get()));
-        let Some(resume) = resume else { return };
+            .and_then(|acquisition| acquisition.receive(self.geometry.get()))?;
         self.apply_layer_changes();
+        Some(resume)
+    }
+
+    pub(super) fn drawable_ready(&self) {
+        let Some(resume) = self.receive_drawable() else {
+            return;
+        };
         if !self.is_visible() {
             return;
         }
