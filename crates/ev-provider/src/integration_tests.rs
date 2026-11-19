@@ -1136,51 +1136,68 @@ fn codex_fixture(temp: &tempfile::TempDir, address: &str) -> codex::Codex {
 }
 #[test]
 fn codex_retries_a_503_context_code_without_compacting() {
-    let temp = tempfile::tempdir().unwrap();
     let failed =
         json!({"error":{"code":"context_length_exceeded","message":"temporarily unavailable"}});
     let done = event(
         json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
     );
-    let (address, handle, _) = server(vec![(503, failed.to_string()), (200, done)]);
-    let response = codex_fixture(&temp, &address).complete(
-        &Request {
-            messages: vec![Arc::new(Message {
-                role: "user".into(),
-                text: "keep the original history".into(),
-                ..Message::default()
-            })],
-            ..Request::default()
-        },
-        &AtomicBool::new(false),
-        &mut |_| {},
-    );
-    let requests = handle.join().unwrap();
-    assert_eq!(response.unwrap().message.text, "done");
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0], requests[1]);
-    let request = String::from_utf8_lossy(&requests[0]);
-    assert!(request.contains("keep the original history"));
-    assert!(!request.contains("remote_compaction_v2"));
-    assert!(!request.contains("compaction_trigger"));
+    let request = Request {
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            text: "keep the original history".into(),
+            ..Message::default()
+        })],
+        ..Request::default()
+    };
+    for failures in [1, MAX_ATTEMPTS] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut replies = vec![(503, failed.to_string()); failures];
+        // an attempt past the cap receives a reply rather than waiting to reconnect.
+        replies.push((200, done.clone()));
+        let (address, handle, _) = server(replies);
+        let response =
+            codex_fixture(&temp, &address).complete(&request, &AtomicBool::new(false), &mut |_| {});
+        let sent = handle.join().unwrap();
+        if failures == MAX_ATTEMPTS {
+            let error = response.unwrap_err();
+            assert!(
+                matches!(error.cause(), Error::Provider { status: 503, code, .. } if code == "context_length_exceeded")
+            );
+            assert_eq!(sent.len(), MAX_ATTEMPTS);
+        } else {
+            assert_eq!(response.unwrap().message.text, "done");
+            assert_eq!(sent.len(), 2);
+        }
+        assert!(sent.iter().all(|request| request == &sent[0]));
+        let wire = String::from_utf8_lossy(&sent[0]);
+        assert!(wire.contains("keep the original history"));
+        assert!(!wire.contains("remote_compaction_v2"));
+        assert!(!wire.contains("compaction_trigger"));
+    }
 }
 
 #[test]
 fn codex_context_refusals_before_output_can_trigger_compaction() {
     let fault = json!({"code":"context_length_exceeded","message":"prompt too long"});
+    let failed = event(json!({"type":"response.failed","response":{"error":fault}}));
     for (status, body) in [
         (400, json!({"error":fault}).to_string()),
+        (200, failed.clone()),
         (
             200,
-            event(json!({"type":"response.failed","response":{"error":fault}})),
+            event(json!({"type":"response.metadata","metadata":{}})) + &failed,
         ),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let (address, handle, _) = server(vec![(status, body)]);
+        let mut progress = Vec::new();
         let error = codex_fixture(&temp, &address)
-            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |event| {
+                progress.push(event);
+            })
             .unwrap_err();
         assert!(matches!(error.cause(), Error::ContextLimit(_)), "{error}");
+        assert!(progress.is_empty(), "{progress:?}");
         assert_eq!(handle.join().unwrap().len(), 1);
     }
 }
@@ -1212,6 +1229,8 @@ fn codex_compresses_large_bodies_and_falls_back_when_refused() {
         denied(),
         (200, done.clone()),
         (400, "could not decompress the zstd request body".to_owned()),
+        // transient failure of the plain request keeps later attempts plain.
+        (503, json!({"error":{"message":"busy"}}).to_string()),
         (200, done.clone()),
         (200, done.clone()),
         // a 415 conclusively refuses the encoding before the plain retry.
@@ -1269,7 +1288,8 @@ fn codex_compresses_large_bodies_and_falls_back_when_refused() {
     assert_eq!(
         sent.iter().map(|(zstd, _)| *zstd).collect::<Vec<_>>(),
         [
-            true, true, true, true, true, true, false, true, true, false, false, true, false, false
+            true, true, true, true, true, true, false, true, true, false, false, false, true,
+            false, false
         ]
     );
     assert!(sent.iter().all(|(_, body)| body == &sent[0].1));
@@ -1380,12 +1400,16 @@ fn codex_streamed_context_error_redacts_credentials_and_keeps_request_id() {
             json!({"type":"response.failed","request_id":"req-stream","response":{"error":{"code":"context_length_exceeded","message":format!("failed {token}"),"headers":{"Retry-After":"0"}}}}),
         );
     let (address, handle, _) = server(vec![(200, body)]);
+    let mut progress = Vec::new();
     let error = provider
         .with_test_endpoint(&address)
         .unwrap()
-        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |event| {
+            progress.push(event);
+        })
         .unwrap_err();
     assert!(matches!(error.cause(), Error::Protocol(_)));
+    assert_eq!(progress, [Progress::Text("partial".into())]);
     let text = error.to_string();
     assert!(!text.contains(token));
     assert!(text.contains("[redacted]"));
@@ -1485,9 +1509,10 @@ fn codex_stream_capacity_retries_only_on_server_advice() {
             let temp = tempfile::tempdir().unwrap();
             let failed = event(json!({"type":"response.output_text.delta","delta":"discard"}))
                 + &codex_capacity_failure(code, hint);
-            let done = event(
-                json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
-            );
+            let done = event(json!({"type":"response.output_text.delta","delta":"replacement"}))
+                + &event(
+                    json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"replacement"}]}]}}),
+                );
             let (address, handle, _) = server(vec![(200, failed), (200, done)]);
             let mut progress = Vec::new();
             let result = codex_fixture(&temp, &address).complete(
@@ -1498,12 +1523,16 @@ fn codex_stream_capacity_retries_only_on_server_advice() {
             if hint.is_some() {
                 let response = result.unwrap();
                 let second = Duration::from_secs(1);
-                assert_eq!(response.message.text, "done");
+                assert_eq!(response.message.text, "replacement");
                 assert!(response.stats.retry_wait >= second);
-                assert!(matches!(
-                    progress[1],
-                    Progress::Retry { attempt: 2, delay, .. } if delay == second
-                ));
+                assert!(
+                    matches!(
+                        progress.as_slice(),
+                        [Progress::Text(discarded), Progress::Retry { attempt: 2, delay, .. }, Progress::Text(replacement)]
+                            if discarded == "discard" && *delay == second && replacement == "replacement"
+                    ),
+                    "{progress:?}"
+                );
                 let requests = handle.join().unwrap();
                 assert_eq!(requests.len(), 2);
                 assert_eq!(requests[0], requests[1]);
@@ -1512,7 +1541,7 @@ fn codex_stream_capacity_retries_only_on_server_advice() {
                 assert!(
                     matches!(error.cause(), Error::Provider { status: 0, code: got, .. } if got == code)
                 );
-                assert_eq!(progress.len(), 1);
+                assert_eq!(progress, [Progress::Text("discard".into())]);
                 assert_eq!(handle.join().unwrap().len(), 1);
             }
         }
