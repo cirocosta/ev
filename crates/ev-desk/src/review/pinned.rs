@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use ev_draw::geom::Rect;
 use ev_host::{Event, Key, KeyState, Scroll, ScrollPhase, ScrollUnit};
 use ev_ui::surface::Anchor;
 use ev_ui::{
@@ -40,6 +41,8 @@ pub(super) struct Reader {
     message: body::Body,
     show_message: bool,
     show_patch: bool,
+    split: bool,
+    sticky: diff::StickyHeader,
     reading: Option<Reading>,
     focus: Option<Id>,
     reveal_focus: Option<Id>,
@@ -55,6 +58,8 @@ impl Reader {
             message: body::Body::new(cx),
             show_message: false,
             show_patch: false,
+            split: false,
+            sticky: diff::StickyHeader::new(cx),
             reading: None,
             focus: None,
             reveal_focus: None,
@@ -221,6 +226,7 @@ impl Reader {
             return;
         }
         let split = can_split && review.patch.split;
+        self.split = split;
         let changed_format = review.drawn_split != split;
         let mut jump = unplaced;
         if review.diff_dirty || changed_format {
@@ -397,8 +403,26 @@ impl Reader {
 
     pub(super) fn paint(&mut self, cx: &mut PaintCx, diff: &mut diff::Diff) {
         let clip = self.root.and_then(|id| cx.clip(id)).unwrap_or_default();
+        let sticky = self
+            .show_patch
+            .then(|| self.sticky.place(diff, cx.scale(), self.split))
+            .flatten();
+        let code_clip = if let Some((rect, viewport)) = sticky {
+            let top = rect.y + rect.h;
+            clip.intersect(Rect::new(
+                viewport.x,
+                top,
+                viewport.w,
+                (viewport.y + viewport.h - top).max(0.0),
+            ))
+        } else {
+            clip
+        };
         self.message.view.paint_in_flow(cx, clip);
-        diff.view.paint_in_flow(cx, clip);
+        diff.view.paint_in_flow(cx, code_clip);
+        if let Some((rect, viewport)) = sticky {
+            self.sticky.paint(cx, rect, viewport);
+        }
     }
 }
 

@@ -3,15 +3,17 @@
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use ev_draw::{
+    chunk::{Chunk, ChunkBuilder},
     color::Paint,
-    geom::{Point, Rect, Size},
+    frame::Slot,
+    geom::{Point, Rect, Scale, Size},
     instance::Instance,
     text::{ShapeCache, TextStyle},
 };
 use ev_edit::highlight::{Language, highlight_language};
 use ev_protocol::git_review::{File, FileStatus, Patch};
 use ev_ui::{
-    Context, Id, SurfaceView, Ui,
+    Context, Id, PaintCx, SurfaceView, Ui,
     surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
@@ -21,6 +23,8 @@ use crate::theme::{Type, role, space};
 const GUTTER: f32 = 46.0;
 pub(super) const VIEW: Id = Id::new("review-diff");
 pub(super) const LINE_HEIGHT: f32 = Type::MONO.line + space::S4;
+const FILE_HEIGHT: f32 = LINE_HEIGHT + space::S8;
+const SPLIT_LABELS: &str = "Before  →  After";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Line {
@@ -31,8 +35,14 @@ struct Line {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct FileTitle {
+    path: Arc<str>,
+    counts: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Content {
-    File(Arc<str>),
+    File(FileTitle),
     Header(Arc<str>),
     Unified(Option<u64>, Option<u64>, Line),
     Split(Option<Line>, Option<Line>),
@@ -93,6 +103,57 @@ impl Draw {
             Point::new(x, space::S2),
             width,
         ) + space::S4
+    }
+
+    fn file_heading(&self, cx: &mut PrepareCx<'_>, title: &FileTitle, split: bool) {
+        let width = cx.width;
+        let center = (FILE_HEIGHT - Type::MONO.line) * 0.5;
+        let text = Type::MONO.style(cx.shaper, role::TEXT);
+        let secondary = Type::CAPTION.style(cx.shaper, role::TEXT_2);
+        let mut right = width - space::S12;
+        if split {
+            let runs = [run(SPLIT_LABELS, secondary)];
+            right -= self.0.shape(cx.shaper, SPLIT_LABELS, &runs).width();
+            crate::text::put(
+                cx,
+                &self.0,
+                (SPLIT_LABELS, &runs),
+                Point::new(right, (FILE_HEIGHT - Type::CAPTION.line) * 0.5),
+                None,
+            );
+            right -= space::S12;
+        }
+        if !title.counts.is_empty() {
+            let runs = [run(&title.counts, text)];
+            right -= self.0.shape(cx.shaper, &title.counts, &runs).width();
+            crate::text::put(
+                cx,
+                &self.0,
+                (&title.counts, &runs),
+                Point::new(right, center),
+                None,
+            );
+            right -= space::S12;
+        }
+        let room = (right - space::S12).max(0.0);
+        let bounded = title.path.floor_char_boundary(title.path.len().min(768));
+        let path = crate::text::ellipsize(&self.0, cx.shaper, &title.path[..bounded], text, room);
+        crate::text::put(
+            cx,
+            &self.0,
+            (&path, &[run(&path, text)]),
+            Point::new(space::S12, center),
+            None,
+        );
+        cx.builder.back(Instance::quad(
+            Rect::new(0.0, 0.0, width, FILE_HEIGHT),
+            Paint::indexed(role::BG),
+        ));
+        tint(cx, None, 0.0, width, FILE_HEIGHT);
+        cx.builder.back(Instance::quad(
+            Rect::new(0.0, FILE_HEIGHT - 1.0, width, 1.0),
+            Paint::indexed(role::LINE),
+        ));
     }
 
     fn number(&self, cx: &mut PrepareCx<'_>, value: Option<u64>, x: f32) {
@@ -164,28 +225,20 @@ fn tint(cx: &mut PrepareCx<'_>, line: Option<&Line>, x: f32, w: f32, h: f32) {
 impl Prepare for Draw {
     type Row = Item;
 
-    fn estimate(&self, _: &Item, _: f32) -> f32 {
-        Type::MONO.line + space::S4
+    fn estimate(&self, row: &Item, _: f32) -> f32 {
+        if matches!(row.content, Content::File(_)) {
+            FILE_HEIGHT
+        } else {
+            LINE_HEIGHT
+        }
     }
 
     fn prepare(&self, row: &Item, cx: &mut PrepareCx<'_>) -> Prepared {
         let width = cx.width;
         let height = match &row.content {
             Content::File(title) => {
-                let h = self.ink(
-                    cx,
-                    title,
-                    role::TEXT,
-                    Some((width - space::S24).max(space::S8)),
-                    space::S12,
-                );
-                let height = h + space::S8;
-                tint(cx, None, 0.0, width, height);
-                cx.builder.back(Instance::quad(
-                    Rect::new(0.0, height - 1.0, width, 1.0),
-                    Paint::indexed(role::LINE),
-                ));
-                height
+                self.file_heading(cx, title, false);
+                FILE_HEIGHT
             }
             Content::Header(title) => {
                 let h = self.ink(
@@ -229,6 +282,90 @@ impl Prepare for Draw {
             chunk: cx.builder.finish(Size::new(width, height), cx.arena),
         }
     }
+}
+
+pub(super) struct StickyHeader {
+    context: Context,
+    draw: Draw,
+    prepared: Option<(Stamp, Chunk)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    row: u64,
+    split: bool,
+    width: u32,
+    scale: u32,
+    atlas: u64,
+}
+
+impl StickyHeader {
+    pub(super) fn new(context: &Context) -> Self {
+        Self {
+            context: context.clone(),
+            draw: Draw(Arc::clone(&context.shapes)),
+            prepared: None,
+        }
+    }
+
+    pub(super) fn place(&mut self, diff: &Diff, scale: Scale, split: bool) -> Option<(Rect, Rect)> {
+        let (item, rect, view) = diff.sticky_row()?;
+        let Content::File(title) = &item.content else {
+            return None;
+        };
+        let context = &self.context;
+        let stamp = Stamp {
+            row: item.id,
+            split,
+            width: rect.w.to_bits(),
+            scale: scale.0.to_bits(),
+            atlas: context.atlas.epoch(),
+        };
+        if self.prepared.as_ref().is_none_or(|(old, _)| *old != stamp) {
+            let mut build = ChunkBuilder::new();
+            self.draw.file_heading(
+                &mut PrepareCx {
+                    builder: &mut build,
+                    shaper: &*context.shaper,
+                    atlas: &context.atlas,
+                    arena: &context.arena,
+                    scale,
+                    width: rect.w,
+                },
+                title,
+                split,
+            );
+            self.prepared = Some((
+                stamp,
+                build.finish(Size::new(rect.w, rect.h), &context.arena),
+            ));
+        }
+        (context.atlas.epoch() == stamp.atlas).then_some((rect, view))
+    }
+
+    pub(super) fn paint(&self, cx: &mut PaintCx, rect: Rect, view: Rect) {
+        let clip = rect.intersect(view);
+        if clip.is_empty() {
+            return;
+        }
+        let Some((stamp, chunk)) = &self.prepared else {
+            return;
+        };
+        let frame = cx.frame();
+        let slot = frame.slot(Slot::new(Point::new(rect.x, rect.y), clip, 1.0));
+        if self.context.atlas.epoch() == stamp.atlas {
+            frame.draw(chunk, slot);
+        }
+    }
+}
+
+fn sticky_rect(view: Rect, natural: f32, next: Option<f32>) -> Option<Rect> {
+    if view.is_empty() || natural >= view.y || view.h <= FILE_HEIGHT + LINE_HEIGHT {
+        return None;
+    }
+    let y = next.map_or(view.y, |next| view.y.min(next - FILE_HEIGHT));
+    let rect = Rect::new(view.x, y, view.w, FILE_HEIGHT);
+    (!rect.intersect(view).is_empty()).then_some(rect)
 }
 
 fn copy(
@@ -373,14 +510,17 @@ impl Diff {
         }
         for (index, file) in files.iter().enumerate() {
             if index == self.groups.len() {
-                let symbol = if file.added + file.removed == 0 {
+                let counts = if file.added == 0 && file.removed == 0 {
                     String::new()
                 } else {
-                    format!("   +{} −{}", file.added, file.removed)
+                    format!("+{} −{}", file.added, file.removed)
                 };
                 let item = self.item(
                     Some(index),
-                    Content::File(format!("{}{symbol}", file.path).into()),
+                    Content::File(FileTitle {
+                        path: file.path.as_str().into(),
+                        counts,
+                    }),
                 );
                 self.groups.push(Group {
                     items: vec![item],
@@ -446,6 +586,19 @@ impl Diff {
             .iter()
             .filter_map(|item| item.group)
             .find(|&group| self.groups.get(group).is_some_and(|group| !group.ready))
+    }
+
+    fn sticky_row(&self) -> Option<(&Item, Rect, Rect)> {
+        let group = self.leading_file()?;
+        let item = self.groups.get(group)?.items.first()?;
+        let surface = self.view.surface();
+        let view = surface.shown_viewport();
+        let natural = surface.row_top(item.id)?;
+        let next = self
+            .heading_id(group + 1)
+            .and_then(|id| surface.row_top(id));
+        let rect = sticky_rect(view, natural, next)?;
+        Some((item, rect, view))
     }
 
     pub fn leading_file(&self) -> Option<usize> {
@@ -586,5 +739,21 @@ mod tests {
         assert!(copy(&first, None, 0..u32::MAX, 1, false, &mut right));
         assert!(copy(&next, Some(&first), 0..3, 1, false, &mut right));
         assert_eq!(right, "right\naft");
+    }
+}
+
+#[cfg(test)]
+mod sticky_tests {
+    use super::*;
+
+    #[test]
+    fn next_file_displaces_the_current_sticky_header() {
+        let viewport = Rect::new(30.0, 20.0, 750.0, 260.0);
+        assert!(sticky_rect(viewport, viewport.y, None).is_none());
+        let top = sticky_rect(viewport, 4.0, Some(140.0)).unwrap();
+        assert_eq!(top.y, viewport.y);
+        let leaving = sticky_rect(viewport, 4.0, Some(viewport.y + FILE_HEIGHT * 0.5)).unwrap();
+        assert_eq!(leaving.y + leaving.h, viewport.y + FILE_HEIGHT * 0.5);
+        assert!(sticky_rect(viewport, 4.0, Some(viewport.y)).is_none());
     }
 }
