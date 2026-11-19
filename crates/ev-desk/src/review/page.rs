@@ -122,7 +122,7 @@ pub(super) fn show(
                 open = history(ui, styles, review, width, clipboard);
             }
             Mode::Compare | Mode::Walk => {
-                refs(ui, styles, marks, review, width);
+                refs(ui, styles, marks, review, width, clipboard);
                 if review.trees().is_none() {
                     state(ui, styles, "Choose two refs with commits to compare.");
                 } else if review.mode == Mode::Walk {
@@ -339,7 +339,14 @@ fn ref_label(name: &str) -> &str {
     }
 }
 
-fn refs(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, width: f32) {
+fn refs(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    rv: &mut Review,
+    width: f32,
+    clipboard: &mut FeedClipboard,
+) {
     ui.container(Id::new("refs"), &bar(), |ui| {
         for (base, label, name) in [
             (true, "Base", rv.base.as_deref().unwrap_or("Select ref")),
@@ -379,18 +386,23 @@ fn refs(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, wi
                 role::TEXT_2,
                 false,
             );
+            let copy = Id::new("copy-command");
             if ghost_icon(
                 ui,
                 marks,
-                Id::new("copy-command"),
+                copy,
                 "Copy Git comparison command",
                 Icon::Copy,
                 false,
-            ) {
-                ui.clipboard_set(&format!(
-                    "git diff --no-renames --no-ext-diff --no-textconv {base}..{}",
-                    trees.head
-                ));
+            ) && let Some(order) = ui.last_click_order(ui.scoped(copy))
+            {
+                clipboard.offer(
+                    order,
+                    FeedCopy::Text(format!(
+                        "git diff --no-renames --no-ext-diff --no-textconv {base}..{}",
+                        trees.head
+                    )),
+                );
             }
         }
     });
