@@ -739,7 +739,7 @@ impl Desk {
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
                 Mail::Review(serial, ticket, answer) => {
-                    self.review_answer(ui, serial, ticket, answer)
+                    self.review_answer(ui, serial, ticket, answer);
                 }
                 Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),

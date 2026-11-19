@@ -160,7 +160,7 @@ pub enum Mail {
     Review(
         u64,
         u64,
-        Result<Arc<ev_protocol::git_review::Answer>, ev_live::RequestError>,
+        Result<crate::review::Received, ev_live::RequestError>,
     ),
     /// The steps a Changes view asked for.
     ChangesSteps(u64, ev_live::StepsAnswer),

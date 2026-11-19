@@ -550,7 +550,7 @@ impl Desk {
                         }
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
                         Some(crate::views::Body::Review(_)) => {
-                            self.review_page(ui, serial, width, clipboard)
+                            self.review_page(ui, serial, width, clipboard);
                         }
                         Some(_) => self.view_page(ui, serial),
                         None => {}

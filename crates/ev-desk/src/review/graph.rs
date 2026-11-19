@@ -94,18 +94,17 @@ impl Graph {
         }
     }
 
-    pub(super) fn width(&self, limit: usize) -> f32 {
-        lane_x(self.width.min(limit))
+    pub(super) fn width(&self, limit: usize) -> Option<f32> {
+        (self.width <= limit).then(|| lane_x(self.width))
     }
 
     pub(super) fn paint(&self, cx: &mut PaintCx) {
-        let Some(clip) = self
-            .clip
-            .and_then(|id| cx.geometry().get(id))
-            .map(|node| node.rect())
-        else {
+        let Some(id) = self.clip else { return };
+        let Some(rect) = cx.rect(id) else { return };
+        let clip = rect.intersect(cx.clip(id).unwrap_or_default());
+        if clip.is_empty() {
             return;
-        };
+        }
         let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
         for &(id, index) in &self.marks {
             let Some(rect) = cx.geometry().get(id).map(|node| node.rect()) else {
@@ -119,12 +118,7 @@ impl Graph {
                 continue;
             }
             let middle = rect.y + rect.h * 0.5;
-            let lanes = self.width.min(8);
-            let visible = (0..lanes)
-                .take_while(|index| lane_x(*index + 1) <= rect.w + 0.25)
-                .count()
-                .max(1);
-            let at = |index: usize| rect.x + lane_x(index.min(visible - 1)) + LANE * 0.5;
+            let at = |index: usize| rect.x + lane_x(index) + LANE * 0.5;
             let point = |index| Point::new(at(index), middle);
             let mut draw = |from, to, color| {
                 cx.frame().mid(

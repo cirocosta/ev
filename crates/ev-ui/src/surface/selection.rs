@@ -21,6 +21,7 @@ struct TextPoint {
     row: u64,
     rev: u32,
     byte: u32,
+    group: u8,
 }
 
 impl TextPoint {
@@ -64,6 +65,7 @@ impl TextHit<'_> {
             row: self.row,
             rev: self.rev,
             byte: self.base + local,
+            group: self.text.selection_group,
         }
     }
 
@@ -100,7 +102,7 @@ impl TextHit<'_> {
     }
 }
 
-pub(crate) type CopyRow<R> = fn(&R, Option<&R>, Range<u32>, bool, &mut String) -> bool;
+pub(crate) type CopyRow<R> = fn(&R, Option<&R>, Range<u32>, u8, bool, &mut String) -> bool;
 type IndexedPoint = (usize, u32);
 
 pub(crate) struct TextSelection<L: RowList> {
@@ -237,7 +239,7 @@ impl<L: RowList> TextSelection<L> {
         point: Point,
         pointer: &Pointer,
     ) {
-        let hit = surface.text_hit(point, self.clip, false);
+        let hit = surface.text_hit(point, self.clip, false, None);
         let shift = pointer.modifiers.shift();
         let unit = match (shift, pointer.clicks) {
             (false, 2) => Some(Unit::Word),
@@ -259,7 +261,11 @@ impl<L: RowList> TextSelection<L> {
             self.suppress_click = true;
         } else {
             self.focus = hit.map(TextHit::caret);
-            self.suppress_click = shift && self.anchor.is_some() && self.focus.is_some();
+            self.suppress_click = shift
+                && self
+                    .anchor
+                    .zip(self.focus)
+                    .is_some_and(|(a, b)| a.group == b.group);
             if !self.suppress_click || !self.can_extend(surface) {
                 self.reset_anchor(self.focus);
             }
@@ -268,7 +274,8 @@ impl<L: RowList> TextSelection<L> {
     }
 
     fn drag_to<P: Prepare<Row = L::Row>>(&mut self, surface: &Surface<L, P>, point: Point) {
-        let Some(hit) = surface.text_hit(point, self.clip, true) else {
+        let group = self.anchor.map(|anchor| anchor.group);
+        let Some(hit) = surface.text_hit(point, self.clip, true, group) else {
             return;
         };
         let Some(origin) = &mut self.unit_drag else {
@@ -364,8 +371,12 @@ impl<L: RowList> TextSelection<L> {
         &self,
         surface: &Surface<L, P>,
     ) -> Option<(IndexedPoint, IndexedPoint)> {
-        let a = self.anchor?.indexed(surface)?;
-        let b = self.focus?.indexed(surface)?;
+        let (a, b) = self.anchor.zip(self.focus)?;
+        if a.group != b.group {
+            return None;
+        }
+        let a = a.indexed(surface)?;
+        let b = b.indexed(surface)?;
         (a != b).then(|| (a.min(b), a.max(b)))
     }
 
@@ -417,6 +428,7 @@ impl<L: RowList> TextSelection<L> {
         &mut self,
         surface: &Surface<L, P>,
     ) -> Option<String> {
+        let group = self.anchor?.group;
         let ((first, start), (last, end)) = self.range(surface)?;
         self.note_presented(surface, first..=last);
         if self.presentation_invalid {
@@ -442,7 +454,14 @@ impl<L: RowList> TextSelection<L> {
             let to = if at == last { end } else { u32::MAX };
             let before = text.len();
             let displayed = self.presented.get(&row.id()) == Some(&row.rev());
-            if (self.copy_row)(&row, previous.as_ref(), from..to, displayed, &mut text) {
+            if (self.copy_row)(
+                &row,
+                previous.as_ref(),
+                from..to,
+                group,
+                displayed,
+                &mut text,
+            ) {
                 previous = Some(row);
             } else {
                 text.truncate(before);
@@ -460,6 +479,9 @@ impl<L: RowList> TextSelection<L> {
         if !self.can_extend(surface) {
             return;
         }
+        let Some(group) = self.anchor.map(|anchor| anchor.group) else {
+            return;
+        };
         let Some(((first, start), (last, end))) = self.range(surface) else {
             return;
         };
@@ -487,7 +509,10 @@ impl<L: RowList> TextSelection<L> {
             let to = if row.index == last { end } else { u32::MAX };
             let mut slot = None;
             for text in chunk.texts() {
-                let Some(base) = text.selection_start else {
+                let Some(base) = text
+                    .selection_start
+                    .filter(|_| text.selection_group == group)
+                else {
                     continue;
                 };
                 text.lines.selection(
@@ -547,12 +572,18 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     }
 
     pub(crate) fn contains_selectable_text(&self, point: Point, clip: Rect) -> bool {
-        self.text_hit(point, clip, false).is_some()
+        self.text_hit(point, clip, false, None).is_some()
     }
 
     /// Walks only the presented rows. A press must touch a text line. A
     /// captured drag may extend through whitespace to its nearest text.
-    fn text_hit(&self, point: Point, clip: Rect, nearest: bool) -> Option<TextHit<'_>> {
+    fn text_hit(
+        &self,
+        point: Point,
+        clip: Rect,
+        nearest: bool,
+        group: Option<u8>,
+    ) -> Option<TextHit<'_>> {
         if clip.is_empty() || !nearest && !clip.contains(point) {
             return None;
         }
@@ -571,7 +602,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 continue;
             }
             for text in held.chunk.texts() {
-                let Some(base) = text.selection_start else {
+                let Some(base) = text
+                    .selection_start
+                    .filter(|_| group.is_none_or(|value| text.selection_group == value))
+                else {
                     continue;
                 };
                 let x = row.rect.x + text.origin.x;
