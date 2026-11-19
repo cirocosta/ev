@@ -53,6 +53,7 @@ pub(super) fn show(
                     Button::new(Kind::Secondary, "Retry"),
                 ) {
                     review.error = None;
+                    review.picker.auto_prompt = !review.initialized;
                     ui.request_frame();
                 }
             });
@@ -174,7 +175,8 @@ fn state(ui: &mut Ui, styles: &Styles, message: &str) {
 fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, width: f32) {
     ui.container(Id::new("heading"), &bar(), |ui| {
         let picker = Id::new("repository");
-        if std::mem::take(&mut rv.picker.return_focus) {
+        if rv.picker.focus == super::PickerFocus::Trigger {
+            rv.picker.focus = super::PickerFocus::Keep;
             ui.focus(picker);
         }
         let title = rv
@@ -202,6 +204,9 @@ fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review,
             .menu()
             .on(rv.picker.open),
         ) {
+            rv.toggle_repository_picker(ui);
+        }
+        if rv.picker.open && super::repository_picker::escaped(ui, picker) {
             rv.toggle_repository_picker(ui);
         }
         if width > WIDE {

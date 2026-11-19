@@ -22,7 +22,7 @@ mod graph;
 mod page;
 mod repository_picker;
 
-use repository_picker::RepositoryPicker;
+use repository_picker::{Focus as PickerFocus, RepositoryPicker};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
@@ -379,8 +379,9 @@ impl Review {
                     self.picker.error = Some(error.to_string());
                     return true;
                 }
-                if operation == Operation::Discover && !self.initialized {
-                    self.picker.open = true;
+                if operation == Operation::Discover && !self.initialized && self.picker.auto_prompt
+                {
+                    self.picker.open();
                 }
                 if matches!(operation, Operation::History { offset, .. } if offset > 0) {
                     self.more = true;
@@ -393,14 +394,11 @@ impl Review {
             (Received::Answer(Answer::Repository(repo)), Operation::Discover) => {
                 if choosing {
                     self.picker.open = false;
-                    self.picker.return_focus = true;
+                    self.picker.focus = PickerFocus::Trigger;
                     if repo.root == self.root && self.repo.is_some() {
                         return true;
                     }
-                    self.error = None;
-                    if repo.root != self.root {
-                        self.reset_repository();
-                    }
+                    self.reset_repository();
                 }
                 self.root.clone_from(&repo.root);
                 if !repo.machine.is_empty() {
@@ -524,6 +522,7 @@ impl Review {
 
     fn refresh(&mut self) {
         self.invalidate();
+        self.picker.auto_prompt = !self.initialized && !self.picker.open;
         self.repo = None;
         self.history = History::default();
         self.history_reset_scroll = true;
@@ -538,6 +537,17 @@ impl Review {
         self.search_after = None;
         self.ref_picker = None;
         self.refresh();
+    }
+
+    fn needs_visible_patch(&self) -> bool {
+        self.stacked()
+            && !self.reset_diff
+            && self.pending.is_none()
+            && self.error.is_none()
+            && self
+                .diff
+                .waiting()
+                .is_some_and(|index| !self.patch.patches.contains_key(&index))
     }
 }
 
@@ -623,7 +633,9 @@ impl Desk {
         let Body::Review(review) = &mut view.body else {
             return;
         };
-        review.picker.return_focus &= focused;
+        if !focused {
+            review.picker.focus = PickerFocus::Keep;
+        }
         review.sync_patch();
         let mut open = None;
         ui.scope(Id::new("review").with(serial), |ui| {
@@ -731,14 +743,7 @@ impl Desk {
         };
         review.graph.paint(cx);
         review.diff.view.paint(cx);
-        if review.stacked()
-            && review.pending.is_none()
-            && review.error.is_none()
-            && review
-                .diff
-                .waiting()
-                .is_some_and(|index| !review.patch.patches.contains_key(&index))
-        {
+        if review.needs_visible_patch() {
             cx.request_frame();
         }
         true
