@@ -692,7 +692,7 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
         if wide && let Some(commit) = rv.context() {
             rule(ui, "inspector-edge", true);
             let side = Style::column().size(Sizing::Fixed(304.0), Sizing::GROW);
-            ui.scroll(Id::new("inspector"), &side, |ui| {
+            ui.container(Id::new("inspector"), &side, |ui| {
                 let group = column();
                 ui.container(Id::new("selection"), &group, |ui| {
                     text(
@@ -713,16 +713,27 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                         role::TEXT_2,
                         true,
                     );
-                    if !commit.message.trim().is_empty() {
-                        text(
-                            ui,
-                            styles,
-                            "message",
-                            commit.message.trim(),
-                            Type::UI,
-                            role::TEXT_2,
-                            true,
-                        );
+                    let message = commit.message.trim();
+                    if !message.is_empty() {
+                        if message.len() > 160 || message.contains('\n') {
+                            ui.scroll(
+                                Id::new("message-scroll"),
+                                &Style::column().size(Sizing::GROW, Sizing::Fixed(96.0)),
+                                |ui| {
+                                    text(
+                                        ui,
+                                        styles,
+                                        "message",
+                                        message,
+                                        Type::UI,
+                                        role::TEXT_2,
+                                        true,
+                                    )
+                                },
+                            );
+                        } else {
+                            text(ui, styles, "message", message, Type::UI, role::TEXT_2, true);
+                        }
                     }
                     if button(
                         ui,
@@ -741,16 +752,16 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                 rule(ui, "inspector-files-edge", false);
                 if let Some(files) = &rv.patch.files {
                     ui.container(Id::new("changed"), &bar(), |ui| {
-                        file_total(ui, styles, files);
+                        file_total(ui, styles, files.len(), rv.patch.totals);
                     });
-                    for (index, file) in files.iter().enumerate() {
-                        if file_row(ui, styles, file, index, false) {
-                            open = Some(OpenCommit {
-                                id: commit.id.clone(),
-                                file: Some(file.path.clone()),
-                                split: false,
-                            });
-                        }
+                    if let Some(index) =
+                        file_list(ui, styles, "inspector-files", files, None, Sizing::GROW)
+                    {
+                        open = Some(OpenCommit {
+                            id: commit.id.clone(),
+                            file: Some(files[index].path.clone()),
+                            split: false,
+                        });
                     }
                 }
             });
@@ -811,7 +822,7 @@ fn patch(
                 &Style::column().size(w, Sizing::GROW),
                 |ui| {
                     ui.container(Id::new("files-title"), &bar(), |ui| {
-                        file_total(ui, styles, files);
+                        file_total(ui, styles, files.len(), rv.patch.totals);
                     });
                     rule(ui, "list-edge", false);
                     if let Some(index) = file_list(
@@ -923,7 +934,7 @@ fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &
     let Some(files) = &rv.patch.files else { return };
     let can_split = width >= SPLIT;
     ui.container(Id::new("stack-actions"), &bar(), |ui| {
-        file_total(ui, styles, files);
+        file_total(ui, styles, files.len(), rv.patch.totals);
         if button(
             ui,
             styles,
@@ -1097,17 +1108,13 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
     .clicked()
 }
 
-fn file_total(ui: &mut Ui, styles: &Styles, files: &[File]) {
-    let n = files.len();
+fn file_total(ui: &mut Ui, styles: &Styles, n: usize, (added, removed): (u64, u64)) {
     let label = if n == 1 {
         "1 changed file".to_owned()
     } else {
         format!("{n} changed files")
     };
     text(ui, styles, "total", &label, Type::UI, role::TEXT, false);
-    let (added, removed) = files.iter().fold((0_u64, 0_u64), |(a, r), f| {
-        (a.saturating_add(f.added), r.saturating_add(f.removed))
-    });
     counts(ui, styles, added, removed);
 }
 

@@ -42,6 +42,7 @@ struct History {
 struct Patch {
     trees: Option<Trees>,
     files: Option<Vec<File>>,
+    totals: (u64, u64),
     selected: usize,
     detail: bool,
     answer: Option<diff::PreparedPatch>,
@@ -383,6 +384,9 @@ impl Review {
                     self.patch.selected = index;
                     self.patch.jump = Some(index);
                 }
+                self.patch.totals = files.iter().fold((0_u64, 0_u64), |(a, r), file| {
+                    (a.saturating_add(file.added), r.saturating_add(file.removed))
+                });
                 self.patch.files = Some(files);
             }
             (Received::Patch(patch), Operation::Patch { path, .. }) => {
