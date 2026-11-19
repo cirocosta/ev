@@ -4,23 +4,28 @@
 mod export;
 mod freehand;
 mod settled;
+mod text;
 mod toolbar;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
-use ev_draw::arena::Arena;
 use ev_draw::chunk::{Chunk, ChunkBuilder};
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState, ImageStore};
 use ev_draw::instance::Instance;
-use ev_draw::text::TextStyle;
-use ev_host::{Button as MouseButton, Cursor, Pointer, PointerKind};
+use ev_draw::text::{Shaper, TextStyle};
+use ev_host::{
+    Button as MouseButton, Cursor, Event, Key, KeyState, Pointer, PointerKind, TextEvent, code,
+};
 use ev_live::{Image, SessionKey};
 use ev_raster::Raster;
-use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
+use ev_ui::{
+    Align, Anchor, Edges, EventCx, Id, PaintCx, Role, Sizing, Style, Submit, TextFieldState,
+    TextFieldStyle, Ui,
+};
 
 use crate::chrome::attach::ReadyImage;
 use crate::chrome::controls::{Button, Kind, button};
@@ -58,6 +63,7 @@ pub(crate) enum Tool {
     Select,
     Draw(Shape),
     Freehand,
+    Text,
 }
 
 impl Default for Tool {
@@ -67,13 +73,14 @@ impl Default for Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Select,
         Self::Draw(Shape::Arrow),
         Self::Draw(Shape::Line),
         Self::Draw(Shape::Rectangle),
         Self::Draw(Shape::Ellipse),
         Self::Freehand,
+        Self::Text,
     ];
 
     pub(crate) fn from_key(key: char) -> Option<Self> {
@@ -84,6 +91,7 @@ impl Tool {
             'r' => Some(Self::Draw(Shape::Rectangle)),
             'e' => Some(Self::Draw(Shape::Ellipse)),
             'p' => Some(Self::Freehand),
+            't' => Some(Self::Text),
             _ => None,
         }
     }
@@ -96,6 +104,7 @@ impl Tool {
             Self::Draw(Shape::Rectangle) => "Rectangle",
             Self::Draw(Shape::Ellipse) => "Ellipse",
             Self::Freehand => "Freehand",
+            Self::Text => "Text",
         }
     }
 
@@ -106,6 +115,7 @@ impl Tool {
             Self::Draw(Shape::Line) => "Drag to draw a line",
             Self::Draw(Shape::Rectangle | Shape::Ellipse) => "Drag between opposite corners",
             Self::Freehand => "Drag to draw freehand",
+            Self::Text => "Click to add or edit a label",
         }
     }
 }
@@ -120,11 +130,13 @@ struct Mark {
 enum Geometry {
     Shape { tool: Shape, from: Point, to: Point },
     Freehand(Arc<Stroke>),
+    Text(text::Label),
 }
 
 enum Edit {
     Insert(usize, Mark),
     Remove(usize),
+    ReplaceLabel(usize, Mark),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -191,6 +203,14 @@ impl Weight {
         }
     }
 
+    fn label_size(self) -> f32 {
+        match self {
+            Self::Thin => 16.0,
+            Self::Medium => 32.0,
+            Self::Thick => 64.0,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Thin => "Thin",
@@ -229,17 +249,25 @@ impl Mark {
         }
     }
 
+    fn label(&self) -> Option<&text::Label> {
+        match &self.geometry {
+            Geometry::Text(label) => Some(label),
+            Geometry::Shape { .. } | Geometry::Freehand(_) => None,
+        }
+    }
+
     fn advance(&mut self, point: Point, finishing: bool) -> bool {
         match &mut self.geometry {
             Geometry::Shape { to, .. } => std::mem::replace(to, point) != point,
             Geometry::Freehand(stroke) => Arc::make_mut(stroke).advance(point, finishing),
+            Geometry::Text(_) => false,
         }
     }
 
     fn stroke(&self) -> Option<&Stroke> {
         match &self.geometry {
             Geometry::Freehand(stroke) => Some(stroke),
-            Geometry::Shape { .. } => None,
+            Geometry::Shape { .. } | Geometry::Text(_) => None,
         }
     }
 
@@ -360,6 +388,9 @@ impl Mark {
     }
 
     fn hit(&self, point: Point, scale: Size) -> bool {
+        if let Some(label) = self.label() {
+            return label.bounds(scale).contains(point);
+        }
         let reach = self.width_at(scale) / 2.0 + 4.0;
         self.scaled_segments(scale).any(|(a, b)| {
             let dx = b.x - a.x;
@@ -374,6 +405,9 @@ impl Mark {
     }
 
     fn selection_bounds(&self, scale: Size) -> Option<Rect> {
+        if let Some(label) = self.label() {
+            return Some(label.bounds(scale));
+        }
         let mut points = self.scaled_segments(scale).flat_map(|(a, b)| [a, b]);
         let first = points.next()?;
         let (lo, hi) = points.fold((first, first), |(lo, hi), p| {
@@ -474,12 +508,48 @@ struct Settled {
     raster: Option<settled::Raster>,
 }
 
+/// While dragging, three ordered chunks retain the paint before, at, and
+/// after the label. The document still owns its original mark.
+struct MovingInk {
+    scale: [u32; 3],
+    chunks: [Chunk; 3],
+}
+
+struct LabelMove {
+    index: usize,
+    from: Point,
+    origin: Point,
+    limit: Point,
+    delta: Point,
+    ink: Option<MovingInk>,
+}
+
+impl LabelMove {
+    fn move_to(&mut self, at: Point) -> bool {
+        let delta = Point::new(
+            (self.origin.x + at.x - self.from.x).clamp(0.0, self.limit.x) - self.origin.x,
+            (self.origin.y + at.y - self.from.y).clamp(0.0, self.limit.y) - self.origin.y,
+        );
+        std::mem::replace(&mut self.delta, delta) != delta
+    }
+}
+
 pub(crate) enum Destination {
     Session(SessionKey),
     Home {
         owner: u64,
         original: crate::chrome::attach::LocalImage,
     },
+}
+
+struct LabelDraft {
+    field: TextFieldState,
+    editing: Option<usize>,
+    origin: Point,
+    brush: Brush,
+    widget: Option<Id>,
+    focus: bool,
+    issue: Option<&'static str>,
 }
 
 pub(crate) struct Canvas {
@@ -499,6 +569,8 @@ pub(crate) struct Canvas {
     cancel_button: Option<Id>,
     apply_button: Option<Id>,
     live: Option<Mark>,
+    label_draft: Option<LabelDraft>,
+    label_move: Option<LabelMove>,
     motion_pending: bool,
     sheet: Option<Id>,
     float: Option<Id>,
@@ -529,6 +601,8 @@ impl Canvas {
             cancel_button: None,
             apply_button: None,
             live: None,
+            label_draft: None,
+            label_move: None,
             motion_pending: false,
             sheet: None,
             float: None,
@@ -628,7 +702,10 @@ impl Canvas {
         }
     }
 
-    pub(crate) fn export_job(&self) -> impl FnOnce() -> Result<Exported, String> + use<> {
+    pub(crate) fn export_job(
+        &self,
+        shaper: Arc<dyn Shaper>,
+    ) -> impl FnOnce() -> Result<Exported, String> + use<> {
         let marks = self.marks.clone();
         let thumbnail =
             self.replacing().is_some() || matches!(self.destination, Destination::Home { .. });
@@ -637,10 +714,10 @@ impl Canvas {
             .as_ref()
             .map(|photo| (photo.name.clone(), Arc::clone(&photo.raster)));
         move || match source {
-            None => export::png("Drawing.png".into(), None, &marks, false),
+            None => export::png("Drawing.png".into(), None, &marks, false, &*shaper),
             Some((name, raster)) => {
                 let pixels = raster.get().ok_or("The image is still loading")?;
-                export::png(name, Some(pixels), &marks, thumbnail)
+                export::png(name, Some(pixels), &marks, thumbnail, &*shaper)
             }
         }
     }
@@ -661,9 +738,11 @@ impl Canvas {
         Size::new(width as f32, height as f32)
     }
 
-    pub(crate) fn cancel_stroke(&mut self) -> bool {
+    pub(crate) fn cancel_gesture(&mut self) -> bool {
         self.motion_pending = false;
-        self.live.take().is_some()
+        let drawing = self.live.take().is_some();
+        let moving = self.label_move.take().is_some();
+        drawing || moving
     }
 
     pub(crate) fn cancelled(&self, ui: &Ui) -> bool {
@@ -768,6 +847,10 @@ impl Canvas {
                 self.freehand_segments -= mark.freehand_segments();
                 Edit::Insert(at, mark)
             }
+            Edit::ReplaceLabel(at, mark) => {
+                debug_assert!(self.marks[at].label().is_some() && mark.label().is_some());
+                Edit::ReplaceLabel(at, std::mem::replace(&mut self.marks[at], mark))
+            }
         };
         self.clear_selection();
         self.changed();
@@ -788,6 +871,7 @@ impl Canvas {
                 Tool::Draw(Shape::Rectangle) => remaining >= 4,
                 Tool::Draw(Shape::Ellipse) => remaining >= usize::from(MAX_ELLIPSE_STEPS),
                 Tool::Freehand => self.freehand_budget() >= freehand::MIN_STROKE_SEGMENTS,
+                Tool::Text => true,
             }
     }
 
@@ -796,7 +880,12 @@ impl Canvas {
     }
 
     fn can_change_marks(&self) -> bool {
-        !self.cancel && self.editable() && !self.save.busy() && self.live.is_none()
+        !self.cancel
+            && self.editable()
+            && !self.save.busy()
+            && self.live.is_none()
+            && self.label_draft.is_none()
+            && self.label_move.is_none()
     }
 
     fn changed(&mut self) {
@@ -820,12 +909,13 @@ impl Canvas {
         let lost_capture = p.kind == PointerKind::Left
             || (p.kind == PointerKind::Moved && p.button != Some(MouseButton::Left));
         if lost_capture
-            && self
-                .live
-                .as_ref()
-                .is_some_and(|mark| mark.stroke().is_some())
+            && (self.label_move.is_some()
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(|mark| mark.stroke().is_some()))
         {
-            return self.cancel_stroke();
+            return self.cancel_gesture();
         }
         let Some(rect) = self.shown else { return false };
         let local = Point::new(p.position.0, p.position.1);
@@ -842,7 +932,7 @@ impl Canvas {
         }
         match p.kind {
             PointerKind::Down => {
-                self.cancel_stroke();
+                self.cancel_gesture();
                 if target.is_none() || target != self.sheet || !rect.contains(local) {
                     return false;
                 }
@@ -852,6 +942,18 @@ impl Canvas {
                             let at = Point::new(local.x - rect.x, local.y - rect.y);
                             let scale = Size::new(rect.w / pixels.w, rect.h / pixels.h);
                             self.selected = self.marks.iter().rposition(|mark| mark.hit(at, scale));
+                            if let Some(index) = self.selected
+                                && let Some(label) = self.marks[index].label()
+                            {
+                                self.label_move = Some(LabelMove {
+                                    index,
+                                    from: to,
+                                    origin: label.origin,
+                                    limit: label.layout.max_origin(pixels),
+                                    delta: Point::default(),
+                                    ink: None,
+                                });
+                            }
                         }
                         Tool::Draw(shape) if self.can_draw() => {
                             self.live = Some(Mark::shape(shape, self.toolbar.brush, to, to));
@@ -863,11 +965,20 @@ impl Canvas {
                                 self.freehand_budget(),
                             ));
                         }
+                        Tool::Text => {
+                            let at = Point::new(local.x - rect.x, local.y - rect.y);
+                            let scale = Size::new(rect.w / pixels.w, rect.h / pixels.h);
+                            self.start_label(to, at, scale);
+                        }
                         Tool::Draw(_) | Tool::Freehand => {}
                     }
                 }
             }
             PointerKind::Moved => {
+                if let Some(moving) = &mut self.label_move {
+                    self.motion_pending |= moving.move_to(to);
+                    return true;
+                }
                 let Some(mark) = &mut self.live else {
                     return false;
                 };
@@ -875,6 +986,19 @@ impl Canvas {
             }
             PointerKind::Up => {
                 self.motion_pending = false;
+                if let Some(mut moving) = self.label_move.take() {
+                    moving.move_to(to);
+                    if moving.delta != Point::default() {
+                        let mut mark = self.marks[moving.index].clone();
+                        if let Geometry::Text(label) = &mut mark.geometry {
+                            label.origin.x += moving.delta.x;
+                            label.origin.y += moving.delta.y;
+                            self.edit(Edit::ReplaceLabel(moving.index, mark));
+                            self.selected = Some(moving.index);
+                        }
+                    }
+                    return true;
+                }
                 let Some(mut mark) = self.live.take() else {
                     return false;
                 };
@@ -888,11 +1012,210 @@ impl Canvas {
         true
     }
 
+    fn start_label(&mut self, origin: Point, at: Point, scale: Size) {
+        let editing = self
+            .marks
+            .iter()
+            .rposition(|mark| mark.hit(at, scale))
+            .filter(|&index| self.marks[index].label().is_some());
+        if editing.is_none() && !self.can_draw() {
+            return;
+        }
+        let mut field = TextFieldState::bounded(text::MAX_BYTES);
+        let (origin, brush) = editing.map_or((origin, self.toolbar.brush), |index| {
+            let mark = &self.marks[index];
+            let label = mark.label().expect("selected label");
+            field.set_text(&label.layout.source);
+            (label.origin, mark.brush)
+        });
+        self.label_draft = Some(LabelDraft {
+            field,
+            editing,
+            origin,
+            brush,
+            widget: None,
+            focus: true,
+            issue: None,
+        });
+    }
+
+    pub(crate) fn editing_label(&self) -> bool {
+        self.label_draft.is_some()
+    }
+
+    pub(crate) fn label_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        let Some(draft) = &mut self.label_draft else {
+            return;
+        };
+        if matches!(event, Event::Key(key) if key.state == KeyState::Down && !key.repeat && key.key == Key::Escape)
+            && (draft.widget.is_none() || target != draft.widget)
+        {
+            self.label_draft = None;
+            cx.handled();
+            cx.request_frame();
+            return;
+        }
+        if !draft.focus {
+            return;
+        }
+        // a press can create the draft before the field is presented.
+        // route ordinary text away from whichever modal control had focus.
+        let text = match event {
+            Event::Focus(false)
+            | Event::Pointer(Pointer {
+                kind: PointerKind::Down,
+                button: Some(MouseButton::Left) | None,
+                ..
+            }) => {
+                draft.focus = false;
+                return;
+            }
+            Event::Key(key) if key.state == KeyState::Down => {
+                if key.key == Key::Tab {
+                    draft.focus = false;
+                    return;
+                }
+                if key.modifiers.meta()
+                    && !key.modifiers.shift()
+                    && !key.modifiers.ctrl()
+                    && !key.modifiers.alt()
+                    && (key.code == code::V || key.key.base_char() == Some('v'))
+                {
+                    cx.host().clipboard_text()
+                } else if key.modifiers.is_empty() && key.key == Key::Enter {
+                    Some("\n".to_owned())
+                } else if !key.modifiers.meta() && !key.modifiers.ctrl() {
+                    key.text.clone()
+                } else {
+                    None
+                }
+            }
+            Event::Text(TextEvent::Commit(text), _) => Some(text.clone()),
+            Event::Text(..) => None,
+            _ => return,
+        };
+        if let Some(text) = text {
+            draft.field.insert(&text);
+        }
+        cx.handled();
+        cx.request_frame();
+    }
+
+    fn finish_label(&mut self, shaper: &dyn Shaper, style: TextStyle) {
+        let pixels = self.pixels();
+        let Some(draft) = self.label_draft.take() else {
+            return;
+        };
+        if draft.field.text().trim().is_empty() {
+            if let Some(index) = draft.editing {
+                self.edit(Edit::Remove(index));
+            }
+            return;
+        }
+        if draft.editing.is_some_and(|index| {
+            self.marks[index]
+                .label()
+                .is_some_and(|label| &*label.layout.source == draft.field.text())
+        }) {
+            return;
+        }
+        let size = draft.brush.weight.label_size();
+        let style = TextStyle {
+            size,
+            line_height: size * 1.25,
+            ..style
+        };
+        let glyphs: usize = self
+            .marks
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| Some(index) != draft.editing)
+            .filter_map(|(_, mark)| mark.label())
+            .map(|label| label.layout.glyph_count())
+            .sum();
+        let layout =
+            text::Layout::new(shaper, style, draft.field.text(), pixels.w).filter(|layout| {
+                layout.fits(pixels) && glyphs + layout.glyph_count() <= text::MAX_GLYPHS
+            });
+        let Some(layout) = layout else {
+            self.label_draft = Some(LabelDraft {
+                issue: Some("Shorten the label to fit the canvas"),
+                ..draft
+            });
+            return;
+        };
+        let limit = layout.max_origin(pixels);
+        let mark = Mark {
+            geometry: Geometry::Text(text::Label {
+                origin: Point::new(draft.origin.x.min(limit.x), draft.origin.y.min(limit.y)),
+                layout: Arc::new(layout),
+            }),
+            brush: draft.brush,
+        };
+        if let Some(index) = draft.editing {
+            self.edit(Edit::ReplaceLabel(index, mark));
+        } else {
+            self.edit(Edit::Insert(self.marks.len(), mark));
+        }
+    }
+
+    fn declare_label(&mut self, ui: &mut Ui, styles: &Styles, shaper: &dyn Shaper) {
+        let Some(draft) = &mut self.label_draft else {
+            return;
+        };
+        let id = Id::new("annotation-text");
+        draft.widget = Some(ui.scoped(id));
+        let mut style = TextFieldStyle::from_theme(ui.theme());
+        style.max_lines = 3;
+        style.submit = Submit::CmdEnter;
+        crate::chrome::controls::field_edge(&mut style);
+        if std::mem::take(&mut draft.focus) {
+            ui.focus(id);
+        }
+        let response = ui.text_field(id, &mut draft.field, "Label", &style);
+        if response.changed {
+            draft.issue = None;
+        }
+        if draft.field.take_limit_hit() {
+            draft.issue = Some("Label text exceeds 512 bytes");
+        }
+        let mut discard = response.escaped;
+        let mut done = response.submitted && draft.field.composition().is_none();
+        let actions = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S8);
+        ui.container(Id::new("label-actions"), &actions, |ui| {
+            if let Some(issue) = draft.issue {
+                ui.label_truncated(Id::new("label-limit"), issue, &styles.label);
+            }
+            discard |= button(
+                ui,
+                styles,
+                None,
+                Id::new("discard-label"),
+                Button::new(Kind::Ghost, "Discard label"),
+            );
+            done |= button(
+                ui,
+                styles,
+                None,
+                Id::new("done-label"),
+                Button::new(Kind::Primary, "Done").enabled(draft.field.composition().is_none()),
+            );
+        });
+        if discard {
+            self.label_draft = None;
+            ui.request_frame();
+        } else if done {
+            self.finish_label(shaper, styles.label);
+            ui.request_frame();
+        }
+    }
+
     pub(crate) fn declare(
         &mut self,
         ui: &mut Ui,
         styles: &Styles,
         icons: &mut FloatMarks,
+        shaper: &dyn Shaper,
     ) -> Option<Action> {
         let size = ui.input().size;
         let padding = space::S16;
@@ -912,7 +1235,15 @@ impl Canvas {
         } else {
             0.0
         };
-        let room_h = (size.h - chrome - extra).max(1.0);
+        let label_room = if self.editing_label() {
+            3.0 * ui.theme().body.line_height
+                + 2.0 * ui.theme().padding
+                + height::CONTROL
+                + 2.0 * gap
+        } else {
+            0.0
+        };
+        let room_h = (size.h - chrome - extra - label_room).max(1.0);
         let pixels = self.pixels();
         let fit = (room_w / pixels.w).min(room_h / pixels.h).min(1.0);
         let paper = Size::new(pixels.w * fit, pixels.h * fit);
@@ -979,6 +1310,7 @@ impl Canvas {
                         })
                         .id(),
                     );
+                    self.declare_label(ui, styles, shaper);
                     if let Some((text, ink)) = self.status() {
                         let style = ev_draw::text::TextStyle {
                             paint: Paint::indexed(ink),
@@ -1084,7 +1416,7 @@ impl Canvas {
         &mut self,
         cx: &mut PaintCx,
         float: Id,
-        arena: &Arena,
+        context: &ev_ui::Context,
         images: &ImageStore,
     ) {
         if self.float != Some(float) {
@@ -1092,7 +1424,7 @@ impl Canvas {
         }
         let rect = self.sheet.and_then(|sheet| cx.rect(sheet));
         let shown = rect.filter(|rect| !rect.is_empty() && self.editable());
-        if self.shown != shown && self.cancel_stroke() {
+        if self.shown != shown && self.cancel_gesture() {
             cx.request_frame();
         }
         self.shown = shown;
@@ -1125,29 +1457,57 @@ impl Canvas {
         let slot = cx
             .frame()
             .slot(Slot::new(Point::new(rect.x, rect.y), clip, 1.0));
-        if !self.marks.is_empty() {
-            if self
-                .settled
-                .as_ref()
-                .is_none_or(|settled| settled.scale != scale_key)
-            {
+        let paper = Size::new(rect.w, rect.h);
+        let moving = self
+            .label_move
+            .as_mut()
+            .filter(|moving| moving.delta != Point::default());
+        let mut offset = Point::default();
+        if let Some(moving) = moving {
+            if moving.ink.as_ref().is_none_or(|ink| {
+                ink.scale != scale_key
+                    || ink
+                        .chunks
+                        .iter()
+                        .any(|chunk| chunk.is_stale(&context.atlas))
+            }) {
+                let index = moving.index;
+                let marks = [
+                    &self.marks[..index],
+                    &self.marks[index..=index],
+                    &self.marks[index + 1..],
+                ];
+                moving.ink = Some(MovingInk {
+                    scale: scale_key,
+                    chunks: marks.map(|marks| mark_chunk(marks, context, paper, scale, backing)),
+                });
+            }
+            offset = Point::new(moving.delta.x * scale.w, moving.delta.y * scale.h);
+            let [before, label, after] = &moving.ink.as_ref().expect("drag ink").chunks;
+            let shifted = cx.frame().slot(Slot::new(
+                Point::new(rect.x + offset.x, rect.y + offset.y),
+                clip,
+                1.0,
+            ));
+            cx.frame().draw(before, slot);
+            cx.frame().draw(label, shifted);
+            cx.frame().draw(after, slot);
+        } else if !self.marks.is_empty() {
+            if self.settled.as_ref().is_none_or(|settled| {
+                settled.scale != scale_key || settled.vectors.is_stale(&context.atlas)
+            }) {
                 self.settled = None;
                 let raster = settled::Raster::request(
                     images,
                     &self.marks,
-                    Size::new(rect.w, rect.h),
+                    paper,
                     scale,
                     backing,
+                    &context.shaper,
                 );
-                let mut builder = ChunkBuilder::new();
-                for mark in &self.marks {
-                    for instance in mark.instances(scale) {
-                        builder.fore(instance);
-                    }
-                }
                 self.settled = Some(Settled {
                     scale: scale_key,
-                    vectors: builder.finish(Size::new(rect.w, rect.h), arena),
+                    vectors: mark_chunk(&self.marks, context, paper, scale, backing),
                     raster,
                 });
             }
@@ -1167,7 +1527,10 @@ impl Canvas {
         if let Some(outline) = self
             .selected
             .and_then(|index| self.marks[index].selection_bounds(scale))
-            .map(|bounds| bounds.intersect(Rect::new(0.0, 0.0, rect.w, rect.h)))
+            .map(|bounds| {
+                Rect::new(bounds.x + offset.x, bounds.y + offset.y, bounds.w, bounds.h)
+                    .intersect(Rect::new(0.0, 0.0, rect.w, rect.h))
+            })
             .filter(|bounds| !bounds.is_empty())
         {
             cx.frame().over(
@@ -1180,13 +1543,40 @@ impl Canvas {
             for instance in mark.instances(scale) {
                 cx.frame().over(instance, slot);
             }
-            if motion {
-                // keep the display clock running while new points arrive.
-                // a frame with no movement lets it pause again.
-                cx.request_frame();
+        }
+        if motion {
+            // keep the display clock running while new points arrive.
+            // a frame with no movement lets it pause again.
+            cx.request_frame();
+        }
+    }
+}
+
+fn mark_chunk(
+    marks: &[Mark],
+    context: &ev_ui::Context,
+    paper: Size,
+    scale: Size,
+    backing: f32,
+) -> Chunk {
+    let mut builder = ChunkBuilder::new();
+    for mark in marks {
+        if let Some(label) = mark.label() {
+            label.preview(
+                &mut builder,
+                &context.atlas,
+                &*context.shaper,
+                mark.brush.ink.color(),
+                scale,
+                backing,
+            );
+        } else {
+            for instance in mark.instances(scale) {
+                builder.fore(instance);
             }
         }
     }
+    builder.finish(paper, &context.arena)
 }
 
 #[cfg(test)]

@@ -1740,7 +1740,7 @@ impl App for Desk {
         self.paint_preview(cx, float);
         self.paint_expansion(cx, float);
         if let Some(canvas) = &mut self.canvas {
-            canvas.paint(cx, float, &self.cx.arena, self.pictures.store());
+            canvas.paint(cx, float, &self.cx, self.pictures.store());
         }
         for marks in self.float_marks.of(float) {
             self.icons.paint(cx, marks);

@@ -178,8 +178,14 @@ impl Desk {
         let Some(canvas) = &mut self.canvas else {
             return false;
         };
-        if matches!(event, Event::Focus(false)) && canvas.cancel_stroke() {
+        if matches!(event, Event::Focus(false)) && canvas.cancel_gesture() {
             cx.request_frame();
+        }
+        if canvas.editing_label() {
+            canvas.label_input(cx, target, event);
+            if matches!(event, Event::Key(_) | Event::Text(..)) {
+                return true;
+            }
         }
         // a stroke or editing key can follow the activation before a build.
         let activation = cx.primary_click().or_else(|| match event {
@@ -219,7 +225,7 @@ impl Desk {
                 if key.key == Key::Escape {
                     if !key.repeat
                         && !canvas.close_brush_menu()
-                        && !canvas.cancel_stroke()
+                        && !canvas.cancel_gesture()
                         && !canvas.clear_selection()
                     {
                         canvas.cancel = true;
@@ -274,7 +280,7 @@ impl Desk {
             return;
         };
         canvas.sync_photo(&self.pictures);
-        match canvas.declare(ui, &self.styles, &mut self.float_marks) {
+        match canvas.declare(ui, &self.styles, &mut self.float_marks, &*self.cx.shaper) {
             Some(Action::Apply) => self.apply_canvas(),
             Some(Action::RetryImage) => {
                 canvas.retry_photo(&self.pictures);
@@ -310,7 +316,7 @@ impl Desk {
         }
         canvas.save = Save::Exporting;
         let ticket = canvas.ticket;
-        let work = canvas.export_job();
+        let work = canvas.export_job(Arc::clone(&self.cx.shaper));
         let inbox = Arc::clone(&self.inbox);
         let waker = self.cx.waker.clone();
         self.wiring.hub().compute(work, move |result| {
