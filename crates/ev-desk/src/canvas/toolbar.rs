@@ -203,7 +203,8 @@ impl Toolbar {
             .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
             .gap(space::S4)
             .align(Align::Start, Align::Center);
-        ui.container(Id::new("tools"), &row, |ui| {
+        let tools = Id::new("tools");
+        ui.container(tools, &row, |ui| {
             let title_box = Style::row().size(Sizing::GROW, Sizing::FIT);
             ui.container(Id::new("title"), &title_box, |ui| {
                 ui.label_truncated(Id::new("label"), title, &styles.row_title_new);
@@ -221,6 +222,7 @@ impl Toolbar {
             }
             self.brush_controls(ui, styles, icons, enabled && self.tool != Tool::Select);
         });
+        self.declare_menu(ui, styles, tools);
     }
 
     fn brush_controls(
@@ -262,6 +264,9 @@ impl Toolbar {
         {
             ui.request_frame();
         }
+    }
+
+    fn declare_menu(&mut self, ui: &mut Ui, styles: &Styles, tools: Id) {
         self.choices.clear();
         let Some(menu) = self.menu else { return };
         let popup = Id::new("brush-popup");
@@ -269,7 +274,7 @@ impl Toolbar {
         let body = Id::new("body");
         let panel = Popup::MENU.panel().gap(space::S4);
         let anchor = Anchor::Node {
-            id: menu.id(),
+            id: tools,
             side: Side::Below,
             align: Align::End,
             offset: Point::new(0.0, space::S4),

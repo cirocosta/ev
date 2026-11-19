@@ -155,6 +155,11 @@ fn ink_palette_supports_keyboard_selection_and_dismissal_without_drawing() {
     ] {
         assert!(rig.center_of(&format!("{color} ink")).is_some());
     }
+    let right = |label| {
+        let (x, _, width, _) = rig.rect_of(label).unwrap();
+        x + width
+    };
+    assert!(right("White ink") <= right("Stroke width"));
     let (x, y, width, height) = rig.rect_of("Red ink").unwrap();
     rig.click(x + width + 2.0, y + height / 2.0);
     assert!(
