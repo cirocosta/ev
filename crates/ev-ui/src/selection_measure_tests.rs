@@ -86,8 +86,7 @@ impl Presenter for Tracking {
     }
 }
 
-#[test]
-fn drain_matches_late_reports_without_drawing() {
+fn tracking_script() -> Script<Driver<AppWithSelection, Tracking>> {
     let shaper = Arc::new(FixedShaper);
     let theme = Theme::dark(&*shaper);
     let mut script = Script::new(Driver::new(
@@ -101,6 +100,13 @@ fn drain_matches_late_reports_without_drawing() {
     ));
     let window = script.windows()[0];
     while script.frame(window) {}
+    script
+}
+
+#[test]
+fn drain_matches_late_reports_without_drawing() {
+    let mut script = tracking_script();
+    let window = script.windows()[0];
     let previous = script.handler().presenter().serial();
     assert!(previous > 0);
     start(window, SURFACE);
@@ -152,6 +158,39 @@ fn drain_matches_late_reports_without_drawing() {
     assert!(script.frame(window));
     assert_eq!(script.handler().presenter().calls, calls + 1);
     assert_eq!(script.handler().presenter().measured_calls, 4);
+}
+
+#[test]
+fn a_draw_only_trace_joins_a_serial_without_selection_or_idle_work() {
+    let mut script = tracking_script();
+    let window = script.windows()[0];
+    start_draws(window);
+    let pointer = Pointer::new(PointerKind::Moved, (10.0, 10.0));
+    script.send(window, Event::Pointer(pointer));
+    script.host_mut().window(window).unwrap().request_frame();
+    assert!(script.frame(window));
+    let serial = script.handler().presenter().serial();
+    let at = script.host().now() + Duration::from_millis(1);
+    script
+        .handler_mut()
+        .presenter_mut()
+        .available
+        .push((serial, at));
+
+    let frames = script.frames_delivered(window);
+    script.command(ev_host::Command::Timer(DRAIN_TIMER));
+    assert!(!script.frame(window));
+    assert_eq!(script.frames_delivered(window), frames);
+    let report = stop().unwrap();
+    assert_eq!(report.received.len(), 0);
+    assert_eq!(report.applied.len(), 0);
+    assert_eq!(report.edge_changes, 0);
+    let [draw] = report.draws.as_slice() else {
+        panic!("expected one measured draw");
+    };
+    assert!(draw.highlight.is_none());
+    assert_eq!(draw.serial, Some(serial));
+    assert_eq!(draw.presented, Some(at));
 }
 
 #[derive(Clone)]

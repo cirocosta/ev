@@ -105,8 +105,8 @@ impl Script for ResizeRun {
             .view()
             .surface()
             .shown_rows()
-            .last()
-            .and_then(|row| Some((row.id, row.prepared_revision?)));
+            .filter_map(|row| Some((row.id, row.prepared_revision?)))
+            .last();
         let size = ui.input().size;
         self.next = Some(Frame {
             time: *ui.frame_time(),
@@ -204,6 +204,17 @@ fn fail(message: &str) -> ! {
     std::process::exit(1);
 }
 
+fn tail_progress(resize: &[&Frame]) -> (usize, usize) {
+    let tail_pairs = resize.windows(2).filter(|pair| {
+        pair[0].tail.is_some() && pair[1].tail.is_some() && pair[0].tail != pair[1].tail
+    });
+    let changed = tail_pairs.clone().count();
+    let within_gesture = tail_pairs
+        .filter(|pair| pair[0].gesture == pair[1].gesture && pair[0].seq < pair[1].seq)
+        .count();
+    (changed, within_gesture)
+}
+
 fn report(frames: &[Frame], trace: Option<&Report>) {
     let resize: Vec<_> = frames.iter().filter(|frame| frame.gesture != 0).collect();
     let [first, .., last] = resize.as_slice() else {
@@ -216,17 +227,15 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
                 || (pair[0].size.1 - pair[1].size.1).abs() > 0.01
         })
         .count();
-    let tail_changes = resize
-        .windows(2)
-        .filter(|pair| {
-            pair[0].tail.is_some() && pair[1].tail.is_some() && pair[0].tail != pair[1].tail
-        })
-        .count();
+    let (tail_changes, within_gesture) = tail_progress(&resize);
     if size_changes == 0 {
         fail("native resize did not change the content size");
     }
     if first.seq >= last.seq || tail_changes == 0 || resize.iter().any(|frame| !frame.following) {
-        fail("the visible feed did not follow new output during live resize");
+        fail(&format!(
+            "the visible feed did not advance across the trial (seq {}..{}, tail changes={tail_changes})",
+            first.seq, last.seq
+        ));
     }
     let normal: Vec<_> = frames
         .iter()
@@ -236,7 +245,7 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
         fail("no normal frame followed the live resize");
     };
     println!(
-        "capture={} live transactional frames={} gestures={} size changes={size_changes} initial={:?} final={:?} resumed={:?} stream seq {}..{} visible tail changes={tail_changes}",
+        "capture={} live transactional frames={} gestures={} size changes={size_changes} first resize={:?} last resize={:?} first normal={:?} stream seq {}..{} visible tail changes={tail_changes} within gesture={within_gesture}",
         trace.is_some(),
         resize.len(),
         last.gesture,
@@ -274,6 +283,35 @@ fn report(frames: &[Frame], trace: Option<&Report>) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use ev_host::Time;
+
+    use super::*;
+
+    #[test]
+    fn progress_between_single_frame_gestures_is_not_continuous() {
+        let mut frames = [1, 2, 3].map(|gesture| {
+            let seq = gesture as u64;
+            let time = FrameTime::new(Time::from_nanos(seq), Time::from_nanos(seq + 1), 1);
+            Frame {
+                time: time.with_kind(FrameKind::Resize),
+                size: (900.0, 650.0),
+                seq,
+                tail: Some((seq, 0)),
+                following: true,
+                live: true,
+                transaction: true,
+                gesture,
+                sample: None,
+            }
+        });
+        assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 0));
+        frames[2].gesture = frames[1].gesture;
+        assert_eq!(tail_progress(&[&frames[0], &frames[1], &frames[2]]), (2, 1));
+    }
+}
+
 fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
     if trace.overflow != 0 || !trace.received.is_empty() || !trace.applied.is_empty() {
         fail("draw-only trace overflowed or retained pointer packets");
@@ -288,29 +326,46 @@ fn report_draws(trace: &Report, resize: &[&Frame], normal: &[&Frame]) {
     let draws: Vec<_> = resize.iter().map(find_draw).collect();
     let wait =
         |draw: &selection_measure::Draw| draw.render_timing.and_then(|timing| timing.resize_wait);
-    if draws
-        .iter()
-        .any(|draw| draw.serial.is_some() != wait(draw).is_some())
-    {
-        fail("the resize scheduling stage does not match transactional submissions");
+    for draw in &draws {
+        if draw.serial.is_some() != wait(draw).is_some() {
+            fail("the resize scheduling stage does not match transactional submissions");
+        }
+        if let Some(scheduled) = wait(draw) {
+            let commit = draw
+                .render_timing
+                .and_then(|timing| timing.commit)
+                .unwrap_or_else(|| fail("transaction skipped its measured commit"));
+            let begin = Duration::from_nanos(draw.begin.as_nanos());
+            let end = Duration::from_nanos(draw.end.as_nanos());
+            if !(begin <= commit.begin
+                && commit.begin <= commit.end
+                && commit.end <= scheduled.begin
+                && scheduled.begin <= scheduled.end
+                && scheduled.end <= end)
+            {
+                fail("resize scheduling wait falls outside its render call");
+            }
+        }
     }
     let submitted = draws.iter().filter(|draw| draw.serial.is_some()).count();
     let reported = draws.iter().filter(|draw| draw.presented.is_some()).count();
-    let resumed = normal
+    let (frame, resumed) = normal
         .iter()
-        .map(find_draw)
-        .find(|draw| draw.presented.is_some());
-    if submitted == 0 || resumed.is_none_or(|draw| wait(draw).is_some()) {
-        fail("missing a transactional submission or subsequent normal presentation");
-    }
+        .map(|frame| (*frame, find_draw(frame)))
+        .find(|(_, draw)| draw.presented.is_some() && wait(draw).is_none())
+        .unwrap_or_else(|| fail("missing a subsequent normal presentation"));
     println!(
-        "resize attempts={} submitted={submitted} reported={reported} missing={} skipped={} trace evictions={} ordinary resume serial={:?}",
+        "resize attempts={} submitted={submitted} reported={reported} missing={} skipped={} trace evictions={} ordinary resume serial={:?} size={:?}",
         draws.len(),
         submitted - reported,
         draws.iter().filter(|draw| draw.skipped).count(),
         trace.evicted,
-        resumed.expect("normal presentation").serial,
+        resumed.serial,
+        frame.size,
     );
+    if reported == 0 {
+        fail("missing all Metal resize presentation reports");
+    }
     metrics(
         "Metal resize scheduling wait (ns)",
         draws.iter().filter_map(|draw| {
