@@ -57,10 +57,11 @@ impl WarmJob {
 }
 
 impl Warm {
-    pub(super) fn changed(&mut self) {
+    pub(super) fn keys_changed(&mut self) {
         self.cancel();
         self.scanned = None;
         self.reset_seen = false;
+        self.synchronous = false;
     }
 
     pub(super) fn synchronous(&self) -> bool {
@@ -86,15 +87,15 @@ impl Warm {
             return None;
         }
         let mut keys = FxHashSet::default();
-        for placed in labels.flat_map(|label| &label.glyphs) {
-            match atlas.glyph_if_ready(placed.key) {
+        for key in labels.flat_map(Layout::glyph_keys) {
+            match atlas.glyph_if_ready(key) {
                 Some(ReadyGlyph::Slot(..)) => {}
                 Some(ReadyGlyph::Unplaceable) => {
                     self.synchronous = true;
                     return None;
                 }
                 None => {
-                    keys.insert(placed.key);
+                    keys.insert(key);
                     if keys.len() == WARM_BATCH {
                         break;
                     }
@@ -126,7 +127,7 @@ impl Warm {
         }
         let reset = reply.epoch != current_epoch;
         // Try once after an ordinary eviction. Further churn uses the
-        // original synchronous preview until this canvas closes.
+        // original synchronous preview until the document's glyph keys change.
         self.synchronous |= reply.unplaceable || (reset && self.reset_seen);
         self.reset_seen |= reset;
         true
@@ -246,6 +247,10 @@ impl Layout {
 
     pub(super) fn glyph_count(&self) -> usize {
         self.glyphs.len()
+    }
+
+    pub(super) fn glyph_keys(&self) -> impl Iterator<Item = GlyphKey> + '_ {
+        self.glyphs.iter().map(|glyph| glyph.key)
     }
 
     pub(super) fn fits(&self, pixels: Size) -> bool {
@@ -443,7 +448,7 @@ mod tests {
         assert_eq!(draw(), 0);
         assert_eq!(atlas.stats().misses, 0, "paint cannot rasterize");
         let old = warm.request(&atlas, &shaper, labels()).unwrap();
-        warm.changed();
+        warm.keys_changed();
         assert!(
             warm.request(&atlas, &shaper, labels()).is_none(),
             "one reserved job"
