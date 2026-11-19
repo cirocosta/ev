@@ -691,3 +691,204 @@ fn inherited_clip_surface_slots_preserve_full_rows_and_reject_hidden_hits() {
         retained
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // full driver fixture and presented-input assertions
+fn a_logical_span_keeps_single_scroll_owner_and_masks_selection_and_hits() {
+    use std::ops::Range;
+
+    use ev_draw::{
+        geom::Point,
+        render::NullRenderer,
+        text::{FontId, Lines as TextLines, ShapeCache, StyleRun, TextStyle},
+    };
+    use ev_host::{Modifiers, Script, WindowOptions};
+    use ev_ui::{App, Driver, LogicalFlow, LogicalLayoutCx, NullPresenter, PaintCx, Theme};
+
+    const PAGE: Id = Id::new("review-page");
+    const INTRO: Id = Id::new("review-intro");
+    const INTRO_HEIGHT: f32 = 24.0;
+    const MASK: f32 = 16.0;
+    const TEXT: &str = "alpha beta";
+
+    struct Text(ShapeCache);
+    impl Prepare for Text {
+        type Row = R;
+
+        fn estimate(&self, _: &R, _: f32) -> f32 {
+            ROW
+        }
+
+        fn prepare(&self, row: &R, cx: &mut PrepareCx<'_>) -> Prepared {
+            let style = TextStyle {
+                font: FontId(0),
+                size: 10.0,
+                line_height: 12.0,
+                paint: Paint::indexed(2),
+                underline: false,
+                strike: false,
+                background: None,
+            };
+            let shaped = self.0.shape(
+                cx.shaper,
+                TEXT,
+                &[StyleRun {
+                    len: TEXT.len() as u32,
+                    style,
+                }],
+            );
+            let mut lines = TextLines::default();
+            shaped.wrap(None, &mut lines);
+            cx.builder.text(
+                Point::new(8.0, 8.0),
+                &shaped,
+                &Arc::new(lines),
+                cx.shaper,
+                cx.atlas,
+                cx.scale,
+            );
+            cx.builder.select_last_text(0);
+            cx.builder.hit(Rect::new(0.0, 0.0, cx.width, ROW), row.0);
+            Prepared {
+                height: ROW,
+                chunk: cx.builder.finish(Size::new(cx.width, ROW), cx.arena),
+            }
+        }
+    }
+
+    fn copy(_: &R, _: Option<&R>, bytes: Range<u32>, _: u8, _: bool, out: &mut String) -> bool {
+        let end = (bytes.end as usize).min(TEXT.len());
+        out.push_str(&TEXT[bytes.start as usize..end]);
+        true
+    }
+
+    struct Embed {
+        flow: LogicalFlow,
+        view: SurfaceView<List, Text>,
+        clicked: bool,
+        skip_placement: bool,
+    }
+    impl App for Embed {
+        fn build(&mut self, ui: &mut Ui) {
+            ui.logical_flow(PAGE, &mut self.flow, &Style::column().grow(), |ui| {
+                ui.flow_block(
+                    INTRO,
+                    &Style::column().size(Sizing::GROW, Sizing::Fixed(INTRO_HEIGHT)),
+                    |_| {},
+                );
+                let response = self.view.declare_in_flow(ui);
+                self.clicked = response.click.is_some();
+                if let Some((_, text)) = response.selection_copy {
+                    ui.clipboard_set(&text);
+                }
+            });
+        }
+
+        fn logical_layout(&mut self, cx: &mut LogicalLayoutCx) {
+            let anchor = self.flow.take_navigation();
+            let area = cx.work_area(&self.flow, VIEW, anchor).unwrap();
+            let work = (!self.skip_placement).then(|| {
+                self.view
+                    .surface_mut()
+                    .work_external(&area, Duration::from_secs(1))
+            });
+            cx.set_span_extent(VIEW, self.view.surface().content_extent());
+            cx.resolve(&mut self.flow, anchor);
+            if let Some(work) = work {
+                assert!(self.view.place_in_flow(cx, work));
+            }
+        }
+
+        fn paint(&mut self, cx: &mut PaintCx) {
+            let rect = self.view.surface().shown_viewport();
+            let clip = Rect::new(rect.x, rect.y + MASK, rect.w, (rect.h - MASK).max(0.0));
+            self.view.paint_in_flow(cx, clip);
+        }
+    }
+
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 14);
+    let atlas = Atlas::default();
+    let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+    let shaper = Arc::new(FixedShaper);
+    let pool = Pool::inline(shaper.clone(), atlas.clone(), arena.clone());
+    let mut surface = Surface::new(Arc::new(Text(ShapeCache::default())), &pool);
+    surface.set_rows(
+        List(Arc::new((1..=20).map(|id| R(id, 0)).collect())),
+        &[Change {
+            old: 0..0,
+            new: 0..20,
+        }],
+    );
+    let mut view = SurfaceView::new(VIEW, surface);
+    view.enable_selection(Paint::indexed(4), copy);
+    let app = Embed {
+        flow: LogicalFlow::new(&[INTRO, VIEW]),
+        view,
+        clicked: false,
+        skip_placement: false,
+    };
+    let mut script = Script::new(Driver::new(
+        app,
+        NullPresenter(renderer),
+        shaper.clone(),
+        atlas,
+        arena,
+        WindowOptions {
+            size: (320.0, 200.0),
+            ..WindowOptions::default()
+        },
+        Theme::dark(&*shaper),
+    ));
+    let window = script.windows()[0];
+    script.send(window, common::events::resized(320.0, 200.0, 2.0));
+    assert!(script.frame(window));
+
+    // Both points hit the same virtual node. Its row-level hover still updates.
+    let y = INTRO_HEIGHT + ROW + 10.0;
+    for (y, id) in [(y, 2), (y + ROW, 3)] {
+        script.send(window, pointer_move(18.0, y));
+        assert!(script.frame(window));
+        assert_eq!(
+            script.handler().app().view.hover().map(|hit| hit.id),
+            Some(id)
+        );
+    }
+
+    let click = |script: &mut Script<Driver<Embed, NullPresenter>>, y, count| {
+        script.send(window, common::events::pointer_down_n(18.0, y, count));
+        script.send(window, common::events::pointer_up_n(18.0, y, count));
+        assert!(script.frame(window));
+    };
+    let copy_key = |script: &mut Script<Driver<Embed, NullPresenter>>| {
+        script.send(
+            window,
+            common::events::key_down_with(Key::char('c'), Modifiers::META),
+        );
+        assert!(script.frame(window));
+    };
+
+    click(&mut script, INTRO_HEIGHT + 10.0, 2);
+    assert!(!script.handler().app().clicked);
+    copy_key(&mut script);
+    assert_eq!(script.host().clipboard, None);
+
+    click(&mut script, INTRO_HEIGHT + ROW + 10.0, 2);
+    copy_key(&mut script);
+    assert_eq!(script.host().clipboard.as_deref(), Some("alpha"));
+
+    script.send(window, scroll(18.0, 80.0, 0.0, -60.0));
+    assert!(script.frame(window));
+    let app = script.handler().app();
+    assert_eq!(app.flow.offset(), 60.0);
+    assert_eq!(app.view.layout().unwrap().scroll, 60.0 - INTRO_HEIGHT);
+
+    script.handler_mut().app_mut().skip_placement = true;
+    script.send(window, Event::Visibility(true));
+    assert!(script.frame(window));
+    click(&mut script, 82.0, 1);
+    let app = script.handler().app();
+    assert!(!app.clicked);
+    assert!(app.view.layout().is_none());
+    assert_eq!(app.view.surface().shown_rows().count(), 0);
+}

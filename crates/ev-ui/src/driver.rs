@@ -744,9 +744,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 // a press may close a menu: with floats about, someone
                 // may want to know even when nothing under it changed
                 let outside = p.kind == ev_host::PointerKind::Down && !core.prev.floats.is_empty();
-                // a reserved node (a surface) tracks the pointer: the
-                // application shows hover and cursor from it
-                let tracked = hit.is_some_and(|i| core.prev.has(i, flag::WHEEL));
+                // reserved surfaces track motion so hover and cursor stay
+                // current even when a move hits the same node
+                let tracked =
+                    hit.is_some_and(|i| core.prev.has(i, flag::WHEEL | flag::TRACK_POINTER));
                 // every button down and up is listed, whoever uses it: a
                 // middle click or a press on nothing is the application's
                 let edge = matches!(

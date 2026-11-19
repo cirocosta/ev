@@ -610,6 +610,16 @@ impl Ui<'_> {
     /// # Panics
     /// Panics outside the flow or for negative/nonfinite extents.
     pub fn virtual_span(&mut self, id: Id, extent: f64, role: Role) -> Response {
+        self.virtual_span_with(id, extent, role, 0)
+    }
+
+    pub(crate) fn virtual_span_with(
+        &mut self,
+        id: Id,
+        extent: f64,
+        role: Role,
+        extra_flags: u16,
+    ) -> Response {
         assert_eq!(
             self.core.parent(),
             self.core
@@ -624,7 +634,7 @@ impl Ui<'_> {
             extent.is_finite() && extent >= 0.0,
             "invalid virtual extent"
         );
-        let mut flags = flag::HIT | flag::CLIP;
+        let mut flags = flag::HIT | flag::CLIP | extra_flags;
         if role.focusable() {
             flags |= flag::FOCUS;
         }

@@ -309,13 +309,13 @@ impl<L: RowList> TextSelection<L> {
         self.focus = Some(focus);
     }
 
-    /// Scrolls once before layout. The caller extends against the new rows.
-    pub(crate) fn scroll_edge<P: Prepare<Row = L::Row>>(
+    /// The drag's motion before layout, in logical pixels.
+    pub(crate) fn edge_motion<P: Prepare<Row = L::Row>>(
         &mut self,
-        surface: &mut Surface<L, P>,
+        surface: &Surface<L, P>,
         pointer: Option<Point>,
         now: Time,
-    ) -> Option<Point> {
+    ) -> Option<(Point, f32)> {
         // a caller may publish rows between declaration and paint
         if !self.tracking || !self.can_extend(surface) {
             self.stop_drag();
@@ -329,9 +329,19 @@ impl<L: RowList> TextSelection<L> {
         let distance = point.y - point.y.clamp(clip.y, clip.y + clip.h);
         // match text fields: accelerate with distance, cap fast drags
         let rate = (200.0 + 20.0 * distance.abs()).min(3000.0);
+        Some((point, distance.signum() * rate * elapsed))
+    }
+
+    /// Scrolls once before layout. The caller extends against the new rows.
+    pub(crate) fn scroll_edge<P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &mut Surface<L, P>,
+        pointer: Option<Point>,
+        now: Time,
+    ) -> Option<Point> {
+        let (point, delta) = self.edge_motion(surface, pointer, now)?;
         let before = surface.resolve_scroll();
-        let limit = surface.max_scroll();
-        let after = (before + f64::from(distance.signum() * rate * elapsed)).clamp(0.0, limit);
+        let after = (before + f64::from(delta)).clamp(0.0, surface.max_scroll());
         if (after - before).abs() > f64::EPSILON {
             // the bottom edge is a reading position, so appends don't pull it
             surface.set_external_offset(after);
