@@ -884,7 +884,7 @@ fn metal_report(
     );
 }
 
-fn metrics(label: &str, samples: impl Iterator<Item = u128>) {
+pub(super) fn metrics(label: &str, samples: impl Iterator<Item = u128>) {
     let mut samples: Vec<_> = samples.collect();
     if samples.is_empty() {
         println!("{label}: n=0");
