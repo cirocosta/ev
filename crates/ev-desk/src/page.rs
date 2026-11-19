@@ -874,7 +874,6 @@ impl Desk {
                     Resource::View(serial) => {
                         if !self.paint_file(cx, serial)
                             && !self.views.paint_term(cx, serial)
-                            && !self.paint_changes(cx, serial)
                             && !self.paint_review(cx, serial)
                         {
                             self.paint_timeline(cx, serial);
@@ -999,7 +998,7 @@ impl Desk {
             (false, false) if archives => Some("archives-rows"),
             (false, false) if self.expansion_waiting() => Some("expanded-rows"),
             (false, false) if self.preview_rows_wait() => Some("preview-rows"),
-            (false, false) => self.changes_rows_wait().then_some("changes-rows"),
+            (false, false) => None,
         }
     }
 }

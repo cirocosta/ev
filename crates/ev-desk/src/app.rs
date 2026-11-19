@@ -383,8 +383,6 @@ pub struct Desk {
     /// A call of the Details view that was clicked: the row to show once
     /// the conversation's feed is declared.
     pub(crate) pending_jump: Option<(SessionKey, u64)>,
-    /// How many answers of Changes views were taken (a test's barrier).
-    pub(crate) changes_consumed: u64,
     /// How many answers of file previews were taken (a test's barrier).
     pub(crate) md_previews_consumed: u64,
     /// The active modal and release fence; neither owns a document.
@@ -694,7 +692,6 @@ impl Desk {
             restore_focus: false,
             restore_to: None,
             pending_jump: None,
-            changes_consumed: 0,
             md_previews_consumed: 0,
             expansion: crate::expand_ops::Input::default(),
             canvas: None,
@@ -984,19 +981,14 @@ impl Desk {
         );
         self.views.detach_terms();
         self.panes = crate::panes::Arrangement::default();
-        // a Changes view watches through the hub that goes: it goes too
-        let changes: Vec<u64> = self
+        // timeline watches belong to the hub being replaced
+        let timelines: Vec<u64> = self
             .views
             .iter()
-            .filter(|v| {
-                matches!(
-                    v.body,
-                    crate::views::Body::Changes(_) | crate::views::Body::Timeline(_)
-                )
-            })
+            .filter(|v| matches!(v.body, crate::views::Body::Timeline(_)))
             .map(|v| v.serial)
             .collect();
-        for serial in changes {
+        for serial in timelines {
             self.views.remove(serial);
         }
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
@@ -1834,7 +1826,6 @@ impl App for Desk {
         note(self.details.values().any(|d| d.memory.stale()), "memory");
         note(self.file_wants_frame(), "file");
         note(self.views.terms_want_frame(), "terminal");
-        note(self.changes_want_frame(), "changes");
         note(self.preview_search_ready(), "preview-search");
         note(self.timeline_wants_frame(), "timeline");
         note(self.draft_wants_frame(), "draft");

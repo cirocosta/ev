@@ -359,42 +359,6 @@ fn a_machine_page_between_polls_rests_and_a_poll_draws_one_frame() {
     assert_eq!(drawn, 1, "the poll's arrival drew {drawn} frames");
 }
 
-/// A Changes tab rests: its list and a diff shown, nothing arriving.
-#[test]
-fn a_changes_tab_rests() {
-    let (mut rig, bus) = window_of(&common::changes::journal(
-        "Tidy the parser",
-        &[("src/parse.rs", 3), ("README.md", 2)],
-    ));
-    // wide: the list and the diff side by side
-    rig.desk().run(ev_desk::keys::Action::ToggleSidebar);
-    rig.desk().show_changes();
-    rig.settle("the server is asked", |_| !bus.changes_calls().is_empty());
-    bus.answer_changes(
-        0,
-        Ok(vec![
-            common::changes::net("/w/README.md", "a", "b"),
-            common::changes::net("/w/src/parse.rs", "c", "d"),
-        ]),
-    );
-    rig.settle("the diff shows", |desk| {
-        desk.views()
-            .shown_changes()
-            .is_some_and(|v| !v.diff_rows().is_empty())
-    });
-    pointer_away(&mut rig);
-    assert_rests(&mut rig, "a Changes tab with the list focused and a diff");
-    // the steps of the next file
-    rig.key(Key::char('j'), Modifiers::NONE, code::J);
-    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
-    rig.settle("the steps show", |desk| {
-        desk.views()
-            .shown_changes()
-            .is_some_and(|v| v.mode == ev_desk::changes::Mode::Steps && !v.diff_rows().is_empty())
-    });
-    assert_rests(&mut rig, "a Changes tab on its steps");
-}
-
 #[test]
 fn a_markdown_preview_rests_shown_and_hidden() {
     let (mut rig, bus) = window();

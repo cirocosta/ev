@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use ev_live::SessionKey;
 
-use crate::changes::ChangesView;
 use crate::chrome::prompt;
 use crate::file_tabs::FileTab;
 use crate::term_tabs::TermTab;
@@ -30,8 +29,7 @@ pub enum Body {
     Details,
     /// What the model was given for one turn of the owner's session.
     Prompt(Box<prompt::Page>),
-    /// The files the owner's session and its subagents changed.
-    Changes(Box<ChangesView>),
+    /// Git review of a worktree or pinned commit.
     Review(Box<crate::review::Review>),
     /// Where the owner's session's time went.
     Timeline(Box<TimelineView>),
@@ -83,7 +81,6 @@ impl View {
             Body::Files(view) => &view.label,
             Body::Details => "Details",
             Body::Prompt(_) => "Prompt",
-            Body::Changes(_) => "Changes",
             Body::Review(review) => &review.label,
             Body::Timeline(_) => "Timeline",
         }
@@ -227,34 +224,6 @@ impl Views {
             .map(|view| view.serial)
     }
 
-    /// The serial of the Changes view of `owner`.
-    pub fn find_changes(&self, owner: &SessionKey) -> Option<u64> {
-        self.of(owner)
-            .find(|view| matches!(view.body, Body::Changes(_)))
-            .map(|view| view.serial)
-    }
-
-    /// The Changes view with `serial`.
-    pub fn changes(&self, serial: u64) -> Option<&ChangesView> {
-        match &self.get(serial)?.body {
-            Body::Changes(view) => Some(view),
-            _ => None,
-        }
-    }
-
-    /// The Changes view with `serial`, to change.
-    pub fn changes_mut(&mut self, serial: u64) -> Option<&mut ChangesView> {
-        match &mut self
-            .list
-            .iter_mut()
-            .find(|view| view.serial == serial)?
-            .body
-        {
-            Body::Changes(view) => Some(view),
-            _ => None,
-        }
-    }
-
     /// The serial of the Timeline view of `owner`.
     pub fn find_timeline(&self, owner: &SessionKey) -> Option<u64> {
         self.of(owner)
@@ -281,11 +250,6 @@ impl Views {
             Body::Timeline(view) => Some(view),
             _ => None,
         }
-    }
-
-    /// The Changes view on screen.
-    pub fn shown_changes(&self) -> Option<&ChangesView> {
-        self.changes(self.shown?)
     }
 
     /// The serial of the Prompt view of `owner`.

@@ -64,7 +64,6 @@ impl Listed {
             upload_hold: Arc::clone(&f.upload_hold),
             upload_refusals: Arc::clone(&f.upload_refusals),
             upload_refusals_named: Arc::clone(&f.upload_refusals_named),
-            changes: Arc::clone(&f.changes),
             host: Arc::clone(&f.host),
         }
     }
@@ -118,13 +117,6 @@ impl Source for Listed {
         file: ev_live::FileContent,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::FileContent, ev_live::SaveError>> {
         self.fixture.save_file(session, file)
-    }
-
-    fn changes(
-        &self,
-        session: SessionKey,
-    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_live::FileChange>, ev_live::RequestError>> {
-        self.fixture.changes(session)
     }
 
     fn watch(

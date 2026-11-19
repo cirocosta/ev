@@ -65,23 +65,16 @@ pub const CASES: &[Case] = &[
     // nothing to promise away
     Case::new("desk.draft_type_10k", 100, draft_type_10k),
     Case::new("desk.draft_scroll_10k", 60, draft_scroll_10k).zero_alloc(),
-    // first measured report-only (load 8, M4 Pro): scrolling the diff at
-    // 17 us p95 with no allocation, opening at 4.2 ms p95; the budgets
-    // are those of the neighbours, `desk.scroll` and `desk.open_300k`
-    Case::new("desk.changes_scroll_10k", 150, changes_scroll_10k).zero_alloc(),
-    Case::new("desk.changes_open_2000", 8000, changes_open_2000),
     // first measured report-only (load 6.9, M4 Pro): scrolling a preview
     // of 3405 lines at 46 us p95 with no allocation, an edit of a 205 KB
-    // document shown at 2.7 ms p95; the budgets are those of the
-    // neighbours, `desk.changes_scroll_10k` and `desk.changes_open_2000`.
+    // document shown at 2.7 ms p95.
     // A preview accepts 4000 lines, so the scroll case is at that limit
     Case::new("desk.preview_scroll_4k", 150, preview_scroll_4k).zero_alloc(),
     Case::new("desk.preview_edit_200k", 8000, preview_edit_200k),
     // existing open/resize budgets; no measured speed claim yet.
     Case::new("desk.preview_expand_open", 8000, preview_expand::open),
     Case::new("desk.preview_expand_resize", 500, preview_expand::resize),
-    // the neighbours' budget, `desk.changes_scroll_10k`: a frame that
-    // moves the chart lays out the spans in view, a few per point
+    // moving the chart lays out the spans in view, a few per point
     Case::new("desk.timeline_pan_50k", 150, timeline_pan_50k).zero_alloc(),
     Case::new("desk.timeline_zoom_50k", 150, timeline_zoom_50k).zero_alloc(),
     Case::new("desk.timeline_overview_100", 150, timeline_overview_100).zero_alloc(),
@@ -117,10 +110,6 @@ struct Spec {
     /// Archived sessions the source lists instead of the firehose's
     /// (zero: the firehose's own).
     archived: usize,
-    /// A session that changed this many files, the first with a net diff
-    /// of the second number of lines, instead of the firehose's (zero
-    /// files: the firehose's own).
-    changed: (usize, usize),
     /// A session of this many timed turns, about ten spans each, instead
     /// of the firehose's (zero: the firehose's own).
     timed: usize,
@@ -134,7 +123,6 @@ const CALM: Spec = Spec {
     replay: 20_000,
     paused: true,
     archived: 0,
-    changed: (0, 0),
     timed: 0,
 };
 
@@ -215,10 +203,6 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
     setup.persist = None;
     if spec.archived > 0 {
         setup.source = Arc::new(Archived(spec.archived));
-    }
-    if spec.changed.0 > 0 {
-        setup.source = Arc::new(Changed::new(spec.changed.0, spec.changed.1));
-        setup.open = vec![ev_live::SessionKey::new("local", CHANGED)];
     }
     if spec.timed > 0 {
         setup.source = Arc::new(Timed::new(spec.timed));
@@ -1490,216 +1474,6 @@ fn machine_page(run: &mut Run) {
         #[allow(clippy::cast_precision_loss)] // a few hundred quads
         run.note("chart_quads", quads as f64);
         finish(bench, run, &sums);
-    });
-}
-
-/// The session of the Changes cases.
-const CHANGED: &str = "c4a9e5000000000000000000000000c4";
-
-/// A source of one session in `/work` that edited `files` files with
-/// `edit_file`, each in one of 40 folders, and whose server reports the
-/// first with a net diff of `lines` added lines and the others with one.
-struct Changed {
-    events: Vec<ev_protocol::Event>,
-    changes: Vec<ev_live::FileChange>,
-}
-
-impl Changed {
-    fn new(files: usize, lines: usize) -> Self {
-        use serde_json::json;
-        let path = |n: usize| format!("/work/src/dir{}/file{n}.rs", n % 40);
-        let mut lines_out = vec![
-            json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
-            "session": {"id": CHANGED, "cwd": "/work", "title": "Change many files"}}),
-        ];
-        let mut seq = 1;
-        let mut push = |kind: &str, body: serde_json::Value| {
-            seq += 1;
-            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
-            line[kind.replace('.', "_")] = body;
-            lines_out.push(line);
-        };
-        push("turn.start", json!({"id": "t0"}));
-        push("message", json!({"role": "user", "text": "change them"}));
-        for n in 0..files {
-            let id = format!("e{n}");
-            push(
-                "message",
-                json!({"role": "assistant", "tool_calls": [{"id": id, "name": "edit_file",
-                    "arguments": {"path": path(n)}}]}),
-            );
-            push(
-                "message",
-                json!({"role": "tool", "tool_call_id": id, "text": "edited",
-                    "facts": {"edit": {"path": path(n), "added": 1 + n % 7, "removed": n % 3}}}),
-            );
-        }
-        push("turn.end", json!({"id": "t0", "status": "done"}));
-        let events = lines_out
-            .into_iter()
-            .map(|line| serde_json::from_value(line).expect("an event"))
-            .collect();
-        let net = |n: usize, added: usize| ev_live::FileChange {
-            path: path(n),
-            edits: 1,
-            added: added as u64,
-            net: Some(ev_protocol::DiffFacts {
-                path: path(n),
-                hunks: vec![ev_protocol::Hunk {
-                    old_start: 0,
-                    old_lines: 0,
-                    new_start: 1,
-                    new_lines: added as u64,
-                    section: String::new(),
-                    lines: (0..added)
-                        .map(|i| format!("+    let value_{i} = compute({i}, &table); // {i}"))
-                        .collect(),
-                }],
-                more: 0,
-            }),
-            ..ev_live::FileChange::default()
-        };
-        let changes = (0..files)
-            .map(|n| net(n, if n == 0 { lines } else { 1 }))
-            .collect();
-        Self { events, changes }
-    }
-}
-
-impl ev_live::Source for Changed {
-    fn follow(
-        &self,
-        _: ev_live::SessionKey,
-        _: u64,
-        cancel: tokio_util::sync::CancellationToken,
-        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        let mut signals = vec![ev_live::Signal::Connected];
-        signals.extend(
-            self.events
-                .iter()
-                .map(|e| ev_live::Signal::Event(Box::new(e.clone()))),
-        );
-        let live: ev_protocol::Event = serde_json::from_value(serde_json::json!({
-            "seq": 0, "time": "2026-10-18T10:00:00Z", "type": "live",
-            "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
-        .expect("a live frame");
-        signals.push(ev_live::Signal::Event(Box::new(live)));
-        Box::pin(async move {
-            let _ = out.send(ev_live::Batch::now(signals)).await;
-            cancel.cancelled().await;
-        })
-    }
-
-    fn changes(
-        &self,
-        _: ev_live::SessionKey,
-    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_live::FileChange>, ev_live::RequestError>> {
-        let changes = self.changes.clone();
-        Box::pin(async move { Ok(changes) })
-    }
-
-    fn watch(
-        &self,
-        cancel: tokio_util::sync::CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-}
-
-/// The Changes view on screen has its list, and its diff when `diff`,
-/// with the rows in view prepared.
-fn changes_drawn(desk: &mut Desk, diff: bool) -> bool {
-    desk.shown_changes_mut().is_some_and(|view| {
-        view.snapshot().ready
-            && !view.snapshot().files.is_empty()
-            && view.list_drawn()
-            && (!diff || (!view.diff_is_empty() && view.diff_drawn()))
-    })
-}
-
-/// `desk.changes_scroll_10k`: scrolling the net diff of 10,000 lines in
-/// the Changes view, the list beside it, its preview opened.
-fn changes_scroll_10k(run: &mut Run) {
-    let spec = Spec {
-        sessions: 0,
-        follows: 0,
-        replay: 0,
-        changed: (3, 10_000),
-        ..CALM
-    };
-    with_world(spec, run, |bench, run| {
-        let mut sums = Sums::default();
-        bench.desk().run(crate::keys::Action::ToggleSidebar);
-        bench.desk().show_changes();
-        bench.nudge();
-        bench.settle(&mut |d| changes_drawn(d, true));
-        if let Some(view) = bench.desk().shown_changes_mut() {
-            view.open_preview();
-        }
-        bench.nudge();
-        bench.settle(&mut |d| changes_drawn(d, true));
-        let step = |bench: &mut dyn Bench, dy: f32| {
-            if let Some(view) = bench.desk().shown_changes_mut() {
-                view.scroll_diff(dy);
-            }
-            bench.nudge();
-        };
-        for _ in 0..STEPS {
-            step(bench, 40.0);
-            bench.settle(&mut |d| changes_drawn(d, true));
-        }
-        for _ in 0..STEPS {
-            step(bench, -40.0);
-            bench.settle(&mut |d| changes_drawn(d, true));
-        }
-        for _ in 0..24 {
-            step(bench, 40.0);
-            bench.frame();
-        }
-        for _ in 0..STEPS - 24 {
-            step(bench, 40.0);
-            bench.sample(run, &mut sums);
-        }
-        run.note("diff_lines", 10_000.0);
-        finish(bench, run, &sums);
-    });
-}
-
-/// `desk.changes_open_2000`: from Toggle Changes to its list of 2,000
-/// files drawn, the first file's net diff shown: the watch's follow and
-/// walk of the edits, the list built on the runtime, the server's answer,
-/// and the frames that draw them.
-fn changes_open_2000(run: &mut Run) {
-    let spec = Spec {
-        sessions: 0,
-        follows: 0,
-        replay: 0,
-        changed: (2000, 10),
-        ..CALM
-    };
-    with_world(spec, run, |bench, run| {
-        bench.settle(&mut |d| {
-            d.feed()
-                .is_some_and(|f| matches!(f.snapshot().status, Status::Live))
-        });
-        // wide: the list beside the diff
-        bench.desk().run(crate::keys::Action::ToggleSidebar);
-        for _ in 0..10 {
-            run.sample(|| {
-                bench.desk().show_changes();
-                bench.nudge();
-                bench.settle(&mut |d| changes_drawn(d, true));
-            });
-            let serial = bench.desk().views().shown;
-            if let Some(serial) = serial {
-                bench.desk().close_view(serial);
-            }
-            bench.nudge();
-            bench.settle(&mut |_| true);
-        }
-        run.note("files", 2000.0);
     });
 }
 
