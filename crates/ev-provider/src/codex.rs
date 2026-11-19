@@ -1616,7 +1616,13 @@ mod tests {
     fn text_deltas_do_not_override_incompatible_or_completed_items() {
         let mut progress = Vec::new();
         let mut callback = |p| progress.push(p);
-        let mut stream = Stream::new("test-model", &mut callback, Instant::now(), false);
+        let mut stream = Stream::new(
+            "test-model",
+            &mut callback,
+            Instant::now(),
+            false,
+            SystemTime::now,
+        );
         for event in [
             json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"untyped"}),
             json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning"}}),
