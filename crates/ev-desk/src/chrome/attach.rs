@@ -83,6 +83,8 @@ pub struct Chip {
     /// Names the chip for the window's controls; fixed for its life.
     pub id: u64,
     pub name: String,
+    /// The edit button's accessible name, prepared with the visible name.
+    pub(super) edit_label: String,
     pub state: State,
     /// What the chip says besides the name: `Preparing`, `37%`, the size,
     /// or `Failed`. Made when the state changes, not every frame.
@@ -216,6 +218,7 @@ impl Attachments {
             .with_extension("png")
             .to_string_lossy()
             .into_owned();
+        chip.edit_label = format!("Edit image {}", chip.name);
         // after a restart the original file cannot restore the annotated pixels
         chip.source = Source::Lost;
         chip.ticket = ticket();
@@ -308,6 +311,7 @@ impl Attachments {
         self.chips.push(Chip {
             id,
             name: name.to_owned(),
+            edit_label: format!("Edit image {name}"),
             state,
             detail,
             icon,
@@ -447,6 +451,7 @@ impl Attachments {
         let cancel = Arc::new(AtomicBool::new(false));
         self.chips.push(Chip {
             id,
+            edit_label: format!("Edit image {name}"),
             name,
             state: State::Preparing,
             detail: "Preparing".to_owned(),

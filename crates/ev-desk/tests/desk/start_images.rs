@@ -179,7 +179,8 @@ fn take_answer(rig: &mut Rig, wanted: impl Fn(&Mail) -> bool) -> Mail {
 }
 
 fn draw_on_home_image(rig: &mut Rig) {
-    rig.click_label("Annotate");
+    let name = rig.desk().home_chips()[0].name.clone();
+    rig.click_label(&format!("Edit image {name}"));
     let started = Instant::now();
     while rig.center_of("Loading image…").is_some() {
         assert!(started.elapsed() < Duration::from_secs(20), "image loaded");
@@ -196,7 +197,8 @@ fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     local_only(&ledger);
     let id = rig.desk().home_chips()[0].id;
     let ticket = rig.desk().home_chips()[0].ticket();
-    rig.click_label("Annotate");
+    rig.click_label("Screenshot 1");
+    assert!(rig.center_of("Drawing surface").is_some());
     rig.click_label("Cancel");
     assert_eq!(rig.desk().home_chips()[0].ticket(), ticket);
     draw_on_home_image(&mut rig);
@@ -293,7 +295,7 @@ fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
     rig.settle("creation entered", |_| {
         ledger.creates.lock().unwrap().len() == 1
     });
-    assert!(rig.center_of("Annotate").is_none());
+    assert!(rig.center_of("Edit image Screenshot 1").is_none());
     assert!(rig.center_of("Remove").is_none());
     rig.script.host_mut().clipboard_image = Some(png(160, 80));
     rig.cmd('v', code::V);
