@@ -27,7 +27,8 @@ pub fn builtin(adapter: &str) -> Vec<Model> {
     match adapter {
         "codex" => vec![
             model("gpt-6.1-terra", 500_000, None),
-            model("gpt-6.1-sol", 500_000, None),
+            model("gpt-6.2-sol", 500_000, None),
+            model("gpt-6.2-astra", 272_000, None),
             model("gpt-6-luna", 272_000, None),
         ],
         "claude" => ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
@@ -61,6 +62,9 @@ fn known_model(adapter: &str, id: &str) -> Option<Model> {
         .into_iter()
         .find(|m| m.id == id)
         .or_else(|| {
+            if adapter == "codex" && id == "gpt-6.1-sol" {
+                return Some(model(id, 500_000, None));
+            }
             if adapter != "router" {
                 return None;
             }
@@ -294,10 +298,40 @@ mod tests {
 
     #[test]
     fn known_codex_models_use_their_own_window_and_compact_natively() {
+        let home = Path::new("/nonexistent");
+        for (id, window) in [("gpt-6.2-sol", 500_000), ("gpt-6.2-astra", 272_000)] {
+            assert_eq!(
+                budget(home, "codex", "codex", id),
+                (window, window * 90 / 100)
+            );
+        }
         assert_eq!(
-            budget(Path::new("/nonexistent"), "codex", "codex", "gpt-6.1-sol"),
+            budget(home, "codex", "codex", "gpt-6.1-sol"),
             (500_000, 450_000)
         );
+        assert_eq!(
+            builtin("codex")
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "gpt-6.1-terra",
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6-luna"
+            ]
+        );
+        let legacy = describe_remote(
+            home,
+            "codex",
+            "codex",
+            "gpt-6.1-sol",
+            "",
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(legacy.id, "gpt-6.1-sol");
+        assert_eq!(legacy.context_tokens, 500_000);
     }
     #[test]
     fn native_compaction_limits_are_capped_by_model_window() {
