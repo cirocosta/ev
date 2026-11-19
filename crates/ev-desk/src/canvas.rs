@@ -4,6 +4,7 @@
 mod export;
 mod settled;
 
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
 use ev_draw::arena::Arena;
@@ -36,52 +37,77 @@ const PAPER: Paint = Paint::Literal(Rgba::new(255, 255, 255, 255));
 const SHEET: Id = Id::new("drawing-sheet");
 const MODAL: Id = Id::new("drawing");
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Tool {
-    #[default]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
     Arrow,
     Line,
     Rectangle,
     Ellipse,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tool {
+    Select,
+    Draw(Shape),
+}
+
+impl Default for Tool {
+    fn default() -> Self {
+        Self::Draw(Shape::Arrow)
+    }
+}
+
 impl Tool {
-    const ALL: [Self; 4] = [Self::Arrow, Self::Line, Self::Rectangle, Self::Ellipse];
+    const ALL: [Self; 5] = [
+        Self::Select,
+        Self::Draw(Shape::Arrow),
+        Self::Draw(Shape::Line),
+        Self::Draw(Shape::Rectangle),
+        Self::Draw(Shape::Ellipse),
+    ];
 
     pub(crate) fn from_key(key: char) -> Option<Self> {
         match key.to_ascii_lowercase() {
-            'a' => Some(Self::Arrow),
-            'l' => Some(Self::Line),
-            'r' => Some(Self::Rectangle),
-            'e' => Some(Self::Ellipse),
+            'v' => Some(Self::Select),
+            'a' => Some(Self::Draw(Shape::Arrow)),
+            'l' => Some(Self::Draw(Shape::Line)),
+            'r' => Some(Self::Draw(Shape::Rectangle)),
+            'e' => Some(Self::Draw(Shape::Ellipse)),
             _ => None,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Arrow => "Arrow",
-            Self::Line => "Line",
-            Self::Rectangle => "Rectangle",
-            Self::Ellipse => "Ellipse",
+            Self::Select => "Select",
+            Self::Draw(Shape::Arrow) => "Arrow",
+            Self::Draw(Shape::Line) => "Line",
+            Self::Draw(Shape::Rectangle) => "Rectangle",
+            Self::Draw(Shape::Ellipse) => "Ellipse",
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Arrow => "Drag to draw an arrow",
-            Self::Line => "Drag to draw a line",
-            Self::Rectangle | Self::Ellipse => "Drag between opposite corners",
+            Self::Select => "Choose a drawing tool",
+            Self::Draw(Shape::Arrow) => "Drag to draw an arrow",
+            Self::Draw(Shape::Line) => "Drag to draw a line",
+            Self::Draw(Shape::Rectangle | Shape::Ellipse) => "Drag between opposite corners",
         }
     }
 }
 
 #[derive(Clone, Copy)]
 struct Mark {
-    tool: Tool,
+    tool: Shape,
     brush: Brush,
     from: Point,
     to: Point,
+}
+
+enum Edit {
+    Insert(usize, Mark),
+    Remove(usize),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -213,7 +239,7 @@ impl Mark {
         let dy = self.to.y - self.from.y;
         let mut edges = [(self.from, self.to); 4];
         let count = match self.tool {
-            Tool::Rectangle => {
+            Shape::Rectangle => {
                 if dx.is_finite() && dy.is_finite() && dx.abs() >= 1.0 && dy.abs() >= 1.0 {
                     let a = Point::new(self.to.x, self.from.y);
                     let b = Point::new(self.from.x, self.to.y);
@@ -223,11 +249,11 @@ impl Mark {
                     0
                 }
             }
-            Tool::Arrow | Tool::Line => {
+            Shape::Arrow | Shape::Line => {
                 let length = dx.hypot(dy);
                 if length < MIN_DRAG || !length.is_finite() {
                     0
-                } else if self.tool == Tool::Arrow {
+                } else if self.tool == Shape::Arrow {
                     let (ux, uy) = (dx / length, dy / length);
                     let head = (length * 0.35).min(self.width() * 4.0);
                     let (back, side) = (head * 0.866_025_4, head * 0.5);
@@ -244,13 +270,13 @@ impl Mark {
                     1
                 }
             }
-            Tool::Ellipse => 0,
+            Shape::Ellipse => 0,
         };
         edges.into_iter().take(count)
     }
 
     fn ellipse_radii(self) -> Option<Size> {
-        if self.tool != Tool::Ellipse {
+        if self.tool != Shape::Ellipse {
             return None;
         }
         let w = (self.to.x - self.from.x).abs();
@@ -298,12 +324,48 @@ impl Mark {
         )
     }
 
-    fn instances(self, scale: Size) -> impl Iterator<Item = Instance> {
+    fn scaled_segments(self, scale: Size) -> impl Iterator<Item = (Point, Point)> {
         let scaled = move |p: Point| Point::new(p.x * scale.w, p.y * scale.h);
+        self.segments().map(move |(a, b)| (scaled(a), scaled(b)))
+    }
+
+    fn hit(self, point: Point, scale: Size) -> bool {
+        let reach = self.width_at(scale) / 2.0 + 4.0;
+        self.scaled_segments(scale).any(|(a, b)| {
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let len_sq = dx * dx + dy * dy;
+            let x = point.x - a.x;
+            let y = point.y - a.y;
+            let t = ((x * dx + y * dy) / len_sq).clamp(0.0, 1.0);
+            let (x, y) = (x - t * dx, y - t * dy);
+            x * x + y * y <= reach * reach
+        })
+    }
+
+    fn selection_bounds(self, scale: Size) -> Option<Rect> {
+        let mut points = self.scaled_segments(scale).flat_map(|(a, b)| [a, b]);
+        let first = points.next()?;
+        let (lo, hi) = points.fold((first, first), |(lo, hi), p| {
+            (
+                Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+                Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+            )
+        });
+        let pad = self.width_at(scale) / 2.0 + 4.0;
+        Some(Rect::new(
+            lo.x - pad,
+            lo.y - pad,
+            hi.x - lo.x + 2.0 * pad,
+            hi.y - lo.y + 2.0 * pad,
+        ))
+    }
+
+    fn instances(self, scale: Size) -> impl Iterator<Item = Instance> {
         let stroke = self.width_at(scale);
         let color = Paint::Literal(self.brush.ink.color());
-        self.segments()
-            .map(move |(from, to)| Instance::segment(scaled(from), scaled(to), stroke, color))
+        self.scaled_segments(scale)
+            .map(move |(from, to)| Instance::segment(from, to, stroke, color))
     }
 }
 
@@ -388,7 +450,9 @@ pub(crate) struct Canvas {
     brush: Brush,
     brush_buttons: [Option<Id>; BrushChoice::ALL.len()],
     marks: Vec<Mark>,
-    redo: Vec<Mark>,
+    selected: Option<usize>,
+    undo: VecDeque<Edit>,
+    redo: Vec<Edit>,
     photo: Option<Photo>,
     undo_button: Option<Id>,
     redo_button: Option<Id>,
@@ -413,6 +477,8 @@ impl Canvas {
             brush: Brush::default(),
             brush_buttons: [None; BrushChoice::ALL.len()],
             marks: Vec::new(),
+            selected: None,
+            undo: VecDeque::new(),
             redo: Vec::new(),
             cancel: false,
             photo: None,
@@ -548,9 +614,10 @@ impl Canvas {
         if self.redo_button == Some(id) {
             return Some(self.redo());
         }
-        if let Some(tool) = Tool::ALL
+        if let Some((_, tool)) = Tool::ALL
             .into_iter()
-            .find(|tool| self.tool_buttons[*tool as usize] == Some(id))
+            .enumerate()
+            .find(|(index, _)| self.tool_buttons[*index] == Some(id))
         {
             return Some(self.choose_tool(tool));
         }
@@ -566,11 +633,12 @@ impl Canvas {
             return false;
         }
         self.tool = tool;
+        self.clear_selection();
         true
     }
 
     pub(crate) fn choose_brush(&mut self, choice: BrushChoice) -> bool {
-        if !self.can_change_marks() {
+        if !self.can_change_marks() || self.tool == Tool::Select {
             return false;
         }
         match choice {
@@ -585,11 +653,11 @@ impl Canvas {
         if !self.can_change_marks() {
             return false;
         }
-        let Some(mark) = self.marks.pop() else {
+        let Some(edit) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(mark);
-        self.changed();
+        let redo = self.apply_edit(edit);
+        self.redo.push(redo);
         true
     }
 
@@ -597,12 +665,49 @@ impl Canvas {
         if !self.can_change_marks() {
             return false;
         }
-        let Some(mark) = self.redo.pop() else {
+        let Some(edit) = self.redo.pop() else {
             return false;
         };
-        self.marks.push(mark);
-        self.changed();
+        let undo = self.apply_edit(edit);
+        self.undo.push_back(undo);
         true
+    }
+
+    pub(crate) fn clear_selection(&mut self) -> bool {
+        self.selected.take().is_some()
+    }
+
+    pub(crate) fn delete_selected(&mut self) -> bool {
+        if !self.can_change_marks() {
+            return false;
+        }
+        let Some(index) = self.selected else {
+            return false;
+        };
+        self.edit(Edit::Remove(index));
+        true
+    }
+
+    fn edit(&mut self, edit: Edit) {
+        let undo = self.apply_edit(edit);
+        if self.undo.len() == MAX_MARKS {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(undo);
+        self.redo.clear();
+    }
+
+    fn apply_edit(&mut self, edit: Edit) -> Edit {
+        let inverse = match edit {
+            Edit::Insert(at, mark) => {
+                self.marks.insert(at, mark);
+                Edit::Remove(at)
+            }
+            Edit::Remove(at) => Edit::Insert(at, self.marks.remove(at)),
+        };
+        self.clear_selection();
+        self.changed();
+        inverse
     }
 
     pub(crate) fn can_apply(&self) -> bool {
@@ -640,13 +745,23 @@ impl Canvas {
                 if target.is_none() || target != self.sheet || !rect.contains(local) {
                     return false;
                 }
-                if !self.save.busy() && self.marks.len() < MAX_MARKS {
-                    self.live = Some(Mark {
-                        tool: self.tool,
-                        brush: self.brush,
-                        from: to,
-                        to,
-                    });
+                if self.can_change_marks() {
+                    match self.tool {
+                        Tool::Select => {
+                            let at = Point::new(local.x - rect.x, local.y - rect.y);
+                            let scale = Size::new(rect.w / pixels.w, rect.h / pixels.h);
+                            self.selected = self.marks.iter().rposition(|mark| mark.hit(at, scale));
+                        }
+                        Tool::Draw(shape) if self.marks.len() < MAX_MARKS => {
+                            self.live = Some(Mark {
+                                tool: shape,
+                                brush: self.brush,
+                                from: to,
+                                to,
+                            });
+                        }
+                        Tool::Draw(_) => {}
+                    }
                 }
             }
             PointerKind::Moved => {
@@ -663,9 +778,7 @@ impl Canvas {
                 };
                 mark.to = to;
                 if mark.has_segments() {
-                    self.redo.clear();
-                    self.marks.push(mark);
-                    self.changed();
+                    self.edit(Edit::Insert(self.marks.len(), mark));
                 }
             }
             PointerKind::Entered | PointerKind::Left => return false,
@@ -712,7 +825,11 @@ impl Canvas {
                         .align(Align::Center, Align::Center)
                         .fill(PAPER)
                         .border(1.0, Paint::indexed(role::LINE));
-                    if self.editable() && !self.save.busy() && self.marks.len() < MAX_MARKS {
+                    if self.editable()
+                        && !self.save.busy()
+                        && self.marks.len() < MAX_MARKS
+                        && self.tool != Tool::Select
+                    {
                         sheet = sheet.cursor(Cursor::Crosshair);
                     }
                     self.sheet = Some(
@@ -756,16 +873,17 @@ impl Canvas {
         ui.container(Id::new("tools"), &row, |ui| {
             ui.label(Id::new("title"), title, &styles.row_title_new, false);
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            for tool in Tool::ALL {
+            for (index, tool) in Tool::ALL.into_iter().enumerate() {
                 let label = tool.label();
                 let id = Id::new(label);
-                self.tool_buttons[tool as usize] = Some(ui.scoped(id));
+                self.tool_buttons[index] = Some(ui.scoped(id));
                 if button(
                     ui,
                     styles,
                     None,
                     id,
                     Button::new(Kind::Secondary, label)
+                        .chrome()
                         .on(self.tool == tool)
                         .enabled(self.can_change_marks()),
                 ) {
@@ -781,7 +899,7 @@ impl Canvas {
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S4)
             .align(Align::End, Align::Center);
-        let enabled = self.can_change_marks();
+        let enabled = self.can_change_marks() && self.tool != Tool::Select;
         let mut action = None;
         ui.group(Id::new("brush"), Role::Group, "Drawing style", &row, |ui| {
             for (index, choice) in BrushChoice::ALL.into_iter().enumerate() {
@@ -824,7 +942,7 @@ impl Canvas {
             Save::Uploading(_) => Some(("Uploading drawing…", role::TEXT_2)),
             Save::Failed { why, .. } => Some((why, role::DANGER)),
             Save::Idle if self.marks.len() == MAX_MARKS => {
-                Some(("Undo a mark to draw another", role::TEXT_2))
+                Some(("Delete or undo a mark to draw another", role::TEXT_2))
             }
             Save::Idle => None,
         }
@@ -845,7 +963,8 @@ impl Canvas {
                 styles,
                 None,
                 undo,
-                Button::new(Kind::Secondary, "Undo").enabled(can_edit),
+                Button::new(Kind::Secondary, "Undo")
+                    .enabled(self.can_change_marks() && !self.undo.is_empty()),
             ) {
                 action = Some(Action::Undo);
             }
@@ -983,6 +1102,16 @@ impl Canvas {
                     cx.frame().draw(&settled.vectors, slot);
                 }
             }
+        }
+        if let Some(outline) = self
+            .selected
+            .and_then(|index| self.marks[index].selection_bounds(scale))
+        {
+            cx.frame().over(
+                Instance::quad(outline, Rgba::TRANSPARENT.into())
+                    .border(1.5, Paint::indexed(ev_ui::slot::FOCUS)),
+                slot,
+            );
         }
         if let Some(mark) = self.live {
             for instance in mark.instances(scale) {

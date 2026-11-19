@@ -456,6 +456,74 @@ fn annotating_can_redo_until_a_new_arrow_is_drawn() {
 }
 
 #[test]
+fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.resize(640.0, 420.0);
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    draw_between(&mut rig, (0.125, 0.5), (0.875, 0.5));
+    rig.click_label("Blue ink");
+    rig.key(Key::char('r'), Modifiers::NONE, code::R);
+    draw_between(&mut rig, (0.25, 0.25), (0.75, 0.75));
+    rig.click_label("Green ink");
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    draw_between(&mut rig, (0.125, 0.875), (0.875, 0.875));
+    let pick = |rig: &mut Rig, u: f32, v: f32| {
+        let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+        rig.click(x + w * u, y + h * v);
+    };
+    let ink = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .filter(|(instance, _)| instance.flags() & SEGMENT != 0)
+            .map(|(instance, _)| instance.fill_paint())
+            .collect::<Vec<_>>()
+    };
+    let red = Paint::Literal(Rgba::new(239, 68, 68, 255));
+    let blue = Paint::Literal(Rgba::new(59, 130, 246, 255));
+    let green = Paint::Literal(Rgba::new(34, 197, 94, 255));
+    let original = [red, blue, blue, blue, blue, green];
+    assert_eq!(ink(&rig), original);
+
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick(&mut rig, 0.5, 0.5);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    let remaining = [blue, blue, blue, blue, green];
+    assert_eq!(
+        ink(&rig),
+        remaining,
+        "the hollow rectangle misses the click"
+    );
+    rig.click_label("Undo");
+    assert_eq!(
+        ink(&rig),
+        original,
+        "Undo restores the original stacking order"
+    );
+    rig.click_label("Redo");
+    assert_eq!(ink(&rig), remaining);
+
+    pick(&mut rig, 0.25, 0.25);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.rect_of("Drawing surface").is_some());
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(ink(&rig), remaining, "Escape cleared the selected mark");
+    pick(&mut rig, 0.25, 0.25);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    pick(&mut rig, 0.5, 0.875);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(segments(&rig), 0);
+    rig.click_label("Undo");
+    assert_eq!(ink(&rig), [green], "Undo is available with no marks");
+}
+
+#[test]
 fn footer_history_clicks_precede_a_stroke_in_the_same_frame() {
     for (label, expected) in [("Undo", 1), ("Redo", 4)] {
         let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));

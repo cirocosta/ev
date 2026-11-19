@@ -162,7 +162,7 @@ impl Desk {
             }
             Event::Key(key) if key.state == KeyState::Down => {
                 if key.key == Key::Escape {
-                    if !key.repeat && !canvas.cancel_stroke() {
+                    if !key.repeat && !canvas.cancel_stroke() && !canvas.clear_selection() {
                         canvas.cancel = true;
                     }
                     cx.handled();
@@ -174,6 +174,13 @@ impl Desk {
                         _ => return true,
                     };
                     if changed {
+                        cx.request_frame();
+                    }
+                    cx.handled();
+                } else if key.modifiers.is_empty()
+                    && matches!(key.key, Key::Backspace | Key::Delete)
+                {
+                    if !key.repeat && canvas.delete_selected() {
                         cx.request_frame();
                     }
                     cx.handled();
