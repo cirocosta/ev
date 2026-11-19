@@ -457,6 +457,7 @@ pub(super) struct Diff {
     pub view: SurfaceView<Rows, Draw>,
     rows: Rows,
     groups: Vec<Group>,
+    comparison_source: Option<(u64, Content)>,
     serial: u64,
 }
 
@@ -471,6 +472,7 @@ impl Diff {
             view,
             rows: Rows::default(),
             groups: Vec::new(),
+            comparison_source: None,
             serial: 0,
         }
     }
@@ -531,13 +533,19 @@ impl Diff {
         split: bool,
         anchor: Option<Anchor>,
     ) -> Option<Anchor> {
+        let source = self.comparison_source.take();
         let previous = match anchor {
             Some(Anchor::Row { id, offset }) => self
                 .rows
                 .0
                 .binary_search_by_key(&id, |row| row.id)
                 .ok()
-                .map(|at| (self.rows.0[at].content.clone(), offset)),
+                .map(|at| {
+                    let content = source
+                        .filter(|(row, _)| *row == id)
+                        .map_or_else(|| self.rows.0[at].content.clone(), |(_, source)| source);
+                    (content, offset)
+                }),
             _ => None,
         };
         let heading = self.file_item(file, 0);
@@ -557,6 +565,11 @@ impl Diff {
         );
         let anchor = previous.and_then(|(content, offset)| {
             let row = rows.iter().find(|row| content.same_source(&row.content))?;
+            // a replacement's Split row names two source lines. Keep the
+            // Unified side while the reader still anchors that same row.
+            if split && matches!(content, Content::Unified(..)) {
+                self.comparison_source = Some((row.id, content));
+            }
             Some(Anchor::Row {
                 id: row.id,
                 // a formerly wrapped row can be shorter after conversion.
@@ -574,6 +587,7 @@ impl Diff {
         split: bool,
         reset: bool,
     ) {
+        self.comparison_source = None;
         if reset {
             self.groups.clear();
         }
