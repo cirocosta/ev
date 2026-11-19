@@ -106,12 +106,8 @@ impl Gallery {
                 if matches!(self.state, 0 | 2)
                     && let Some((ticket, query)) = view.next(ui)
                 {
-                    let walk = super::Received::prepares_walk(&query.operation);
                     let reply = answer(query, self.state == 2);
-                    view.answer(
-                        ticket,
-                        Ok(super::Received::from_shared(Arc::new(reply), walk)),
-                    );
+                    view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
                     ui.request_frame();
                 }
             },
