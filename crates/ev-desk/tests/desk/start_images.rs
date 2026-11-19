@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use crate::common::{Rig, calm, png};
 use ev_desk::app::Setup;
 use ev_desk::chrome::attach::State;
-use ev_host::code;
+use ev_desk::wiring::{Asked, Mail};
+use ev_host::{Host, code};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Image, Params, RequestError, SessionKey, Source,
     UploadError,
@@ -211,8 +212,107 @@ fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
     rig.settle("accepted input clears chips", |d| {
         d.feed().unwrap().composer.attach.is_empty()
     });
+    assert_eq!(submissions(&ledger), sent);
     rig.cmd('n', code::N);
     assert!(rig.desk().home_chips().is_empty());
+}
+
+fn starting_with_held_upload() -> (Rig, Arc<Ledger>) {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    rig.type_text("look here");
+    ledger.upload_hold.store(true, Ordering::SeqCst);
+    ledger.send_hold.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("upload entered in the live composer", |d| {
+        d.feed().is_some() && ledger.uploads.lock().unwrap().len() == 1
+    });
+    assert_eq!(submissions(&ledger), []);
+    (rig, ledger)
+}
+
+#[test]
+fn text_edited_during_initial_upload_waits_for_send() {
+    let (mut rig, ledger) = starting_with_held_upload();
+    rig.cmd('l', code::L);
+    rig.type_text(" again");
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("image uploaded", |d| {
+        d.feed().unwrap().composer.attach.ready().is_ok()
+    });
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+    assert_eq!(submissions(&ledger), []);
+    rig.enter(false);
+    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].1, "look here again");
+    assert_eq!(sent[0].3.len(), 1);
+    assert_eq!(sent[0].0, ledger.uploads.lock().unwrap()[0].0);
+    ledger.send_hold.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn removing_initial_image_keeps_text_until_send() {
+    let (mut rig, ledger) = starting_with_held_upload();
+    let before = rig.desk().attachments_consumed();
+    rig.click_label("Remove");
+    assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("removed image's late reply consumed", |d| {
+        d.attachments_consumed() > before
+    });
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+    assert_eq!(submissions(&ledger), []);
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].1, "look here");
+    assert!(sent[0].3.is_empty());
+    assert_eq!(sent[0].0, ledger.uploads.lock().unwrap()[0].0);
+    ledger.send_hold.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn a_paste_in_the_upload_completion_frame_waits_for_send() {
+    let (mut rig, ledger) = starting_with_held_upload();
+    rig.cmd('l', code::L);
+    let chip = &rig.desk().feed().unwrap().composer.attach.chips()[0];
+    let asked = Asked {
+        key: ledger.uploads.lock().unwrap()[0].0.clone(),
+        ticket: chip.ticket(),
+    };
+    let reply = ev_protocol::Attachment {
+        reference: "owned-reference".into(),
+        name: chip.name.clone(),
+        mime: "image/png".into(),
+        size: 1024,
+        width: 320,
+        height: 160,
+    };
+    let waker = rig.script.host().waker();
+    // queue both inputs before drawing: mail drains before the composer sees paste
+    rig.desk().inbox().push(
+        Mail::Attach(asked, ev_desk::Step::Uploaded(Ok(reply))),
+        &waker,
+    );
+    rig.script.host_mut().clipboard_image = Some(png(160, 80));
+    rig.cmd('v', code::V);
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 2);
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("both chips ready", |d| {
+        d.feed().unwrap().composer.attach.ready().is_ok()
+    });
+    assert_eq!(submissions(&ledger), []);
+    rig.enter(false);
+    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].1, "look here");
+    assert_eq!(sent[0].3.len(), 2);
+    assert_eq!(sent[0].3[0].name, "Screenshot 1");
+    assert_eq!(sent[0].3[1].name, "Screenshot 2");
+    ledger.send_hold.store(false, Ordering::SeqCst);
 }
 #[test]
 fn initial_refusal_keeps_text_images_and_input_identity_for_manual_retry() {

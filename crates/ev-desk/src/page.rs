@@ -796,16 +796,7 @@ impl Desk {
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
-        if composer.initial_auto && composer.attach.ready().is_ok() {
-            composer.submit(
-                self.wiring.hub(),
-                &tab.key,
-                (composer::Send::Queue, snap.closed),
-            );
-            // a control confirmation or refusal must wait for the reader;
-            // the initial input identity remains until an actual dispatch
-            composer.initial_auto = false;
-        }
+        let serial = tab.serial;
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
             out = show(ui, styles, composer, &view, marks);
@@ -814,6 +805,16 @@ impl Desk {
         self.fetch_models_at(index, ui);
         if out != Outcome::default() {
             self.composer_outcome_at(index, &out);
+        }
+        if self.canvas.is_none()
+            && !self.expansion.blocked()
+            && let Some(tab) = self.tabs.get_mut(index).filter(|tab| tab.serial == serial)
+            && tab
+                .data
+                .composer
+                .submit_initial(self.wiring.hub(), &tab.key, snap.closed)
+        {
+            self.again = true;
         }
     }
 

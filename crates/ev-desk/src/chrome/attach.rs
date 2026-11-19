@@ -163,6 +163,8 @@ pub struct Attachments {
     /// added, removed or ready): not with progress or a failure, which
     /// the record does not hold.
     saved_revision: u64,
+    /// Changes when a reader changes the draft's images, excluding work progress.
+    content_revision: u64,
     local: bool,
 }
 
@@ -215,6 +217,7 @@ impl Attachments {
         let ticket = chip.ticket;
         let reply = self.prepared(ticket, Ok(prepared));
         self.saved_revision += 1;
+        self.content_revision += 1;
         reply
     }
 
@@ -240,6 +243,10 @@ impl Attachments {
     /// See `saved_revision`.
     pub fn saved_revision(&self) -> u64 {
         self.saved_revision
+    }
+
+    pub(crate) fn content_revision(&self) -> u64 {
+        self.content_revision
     }
 
     pub(crate) fn ready_drawing(&mut self, attachment: Attachment) {
@@ -276,6 +283,7 @@ impl Attachments {
         chip.icon = false;
         chip.source = Source::Lost;
         self.saved_revision += 1;
+        self.content_revision += 1;
         Some(chip)
     }
 
@@ -303,6 +311,7 @@ impl Attachments {
             cancel: Arc::default(),
         });
         self.saved_revision += 1;
+        self.content_revision += 1;
         id
     }
 
@@ -442,6 +451,7 @@ impl Attachments {
             cancel: Arc::clone(&cancel),
         });
         self.saved_revision += 1;
+        self.content_revision += 1;
         Work::Prepare {
             ticket,
             source,
@@ -581,6 +591,8 @@ impl Attachments {
                 cancel: Arc::clone(&chip.cancel),
             }
         };
+        // a retry may read a file whose contents have changed
+        self.content_revision += 1;
         Some(work)
     }
 
@@ -591,6 +603,7 @@ impl Attachments {
             chip.cancel.store(true, Ordering::Relaxed);
             self.gone.push(chip.id);
             self.saved_revision += 1;
+            self.content_revision += 1;
         }
     }
 
@@ -603,6 +616,7 @@ impl Attachments {
             self.gone.push(chip.id);
         }
         self.saved_revision += 1;
+        self.content_revision += 1;
     }
 
     /// Removes the chips of a message the server accepted. Chips added
