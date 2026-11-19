@@ -562,6 +562,43 @@ fn controls_fit_wide_and_stack_without_horizontal_overflow() {
 }
 
 #[test]
+fn commit_walk_reads_the_selected_body_and_opens_that_commit() {
+    let (mut rig, bus) = gallery();
+    rig.click_label("Changes");
+    rig.click_label("Commit walk");
+    assert!(rig.rect_of("1 of 2").is_some());
+    assert!(
+        rig.rect_of("Resolve both endpoints before reading changes.")
+            .is_some()
+    );
+    assert!(rig.rect_of("  Preserve their object IDs.").is_some());
+    assert!(rig.rect_of("View more").is_none());
+
+    rig.click_label("Next commit");
+    assert!(rig.rect_of("2 of 2").is_some());
+    rig.click_label("View more");
+    assert!(rig.rect_of("View less").is_some());
+
+    rig.click_label("Previous commit");
+    assert!(rig.rect_of("  Preserve their object IDs.").is_some());
+    assert!(rig.rect_of("View less").is_none());
+    rig.click_label("Next commit");
+    assert!(rig.rect_of("View more").is_some());
+    assert!(rig.rect_of("View less").is_none());
+
+    rig.click_label("Open as tab");
+    assert!(rig.rect_of("Back to Changes").is_some());
+    assert!(rig.rect_of("Copy full commit SHA c4a2b75").is_some());
+    rig.click_label("Back to Changes");
+    assert!(rig.rect_of("2 of 2").is_some());
+
+    rig.click_label("Compare");
+    assert!(rig.rect_of("2 of 2").is_none());
+    assert!(rig.rect_of("Open as tab").is_none());
+    assert!(bus.git.lock().unwrap().is_empty());
+}
+
+#[test]
 fn keyboard_file_jump_keeps_the_commit_reader_navigable() {
     use ev_host::{Key, Modifiers};
 

@@ -1,4 +1,4 @@
-//! The pinned commit tab has one reading position for its chrome and surfaces.
+//! A commit reader has one reading position for its chrome and surfaces.
 
 use std::time::Duration;
 
@@ -9,13 +9,14 @@ use ev_ui::{
     Context, FlowAnchor, FrameRequest, Id, LogicalFlow, LogicalLayoutCx, PaintCx, Sizing, Style, Ui,
 };
 
-use super::{Review, body, diff, page};
+use super::{OpenCommit, Review, body, diff, page};
 use crate::{
     feed::copy::{FeedClipboard, FeedCopy},
     icons::Mark,
     theme::Styles,
 };
 
+pub(super) const KEYS: Id = Id::new("review-keys");
 const ROOT: Id = Id::new("commit-reader");
 const INTRO: Id = Id::new("commit-intro");
 const ACTIONS: Id = Id::new("commit-actions");
@@ -38,6 +39,7 @@ enum Navigation {
 
 pub(super) struct Reader {
     root: Option<Id>,
+    keys: Id,
     flow: LogicalFlow,
     message: body::Body,
     show_message: bool,
@@ -53,9 +55,10 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub(super) fn new(cx: &Context) -> Self {
+    pub(super) fn new(cx: &Context, keys: Id) -> Self {
         Self {
             root: None,
+            keys,
             flow: LogicalFlow::new(&BLOCKS),
             message: body::Body::new(cx),
             show_message: false,
@@ -76,6 +79,14 @@ impl Reader {
         self.message.view.surface().shown_rows()
     }
 
+    pub(super) fn begin_frame(&mut self) {
+        self.root = None;
+    }
+
+    pub(super) fn declared(&self) -> bool {
+        self.root.is_some()
+    }
+
     pub(super) fn owns(&self, id: Id) -> bool {
         self.root == Some(id)
     }
@@ -88,7 +99,8 @@ impl Reader {
         review: &mut Review,
         width: f32,
         clipboard: &mut FeedClipboard,
-    ) {
+    ) -> Option<OpenCommit> {
+        let walking = review.commit.is_none();
         let root = ui.scoped(ROOT);
         self.root = Some(root);
         let height = ui.rect(ROOT).map_or(0.0, |rect| rect.h);
@@ -99,12 +111,25 @@ impl Reader {
         self.show_patch = false;
 
         let mut selected = None;
+        let mut open = None;
+        let mut changed = false;
         let can_split = width >= page::SPLIT;
         ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
             ui.flow_block(INTRO, &block, |ui| {
-                page::heading(ui, styles, marks, review, width);
-                page::error(ui, styles, review);
-                if let Some(commit) = &review.pinned {
+                if walking {
+                    open = page::walk_controls(ui, styles, review);
+                    review.sync_patch();
+                } else {
+                    page::heading(ui, styles, marks, review, width);
+                    page::error(ui, styles, review);
+                }
+                let commit = if walking {
+                    review.walk.commits.get(review.walk.selected)
+                } else {
+                    review.pinned.as_ref()
+                };
+                changed = self.message.retarget(commit);
+                if let Some(commit) = commit {
                     ui.container(Id::new("commit-info"), &page::column(), |ui| {
                         page::commit_heading(
                             ui,
@@ -116,16 +141,19 @@ impl Reader {
                         self.show_message = self.message.preview(ui, styles, commit, width);
                     });
                     page::rule(ui, "metadata-edge", false);
-                } else if review.error.is_none() {
+                } else if !walking && review.error.is_none() {
                     page::state(ui, styles, "Loading commit…");
                 }
             });
-            if self.show_message
-                && let Some(commit) = &review.pinned
-            {
-                self.message.declare(ui, commit, clipboard);
-            }
-            if review.pinned.is_some() {
+            let commit = if walking {
+                review.walk.commits.get(review.walk.selected)
+            } else {
+                review.pinned.as_ref()
+            };
+            if let Some(commit) = commit {
+                if self.show_message {
+                    self.message.declare(ui, commit, clipboard);
+                }
                 ui.flow_block(ACTIONS, &block, |ui| match &review.patch.files {
                     None if review.error.is_none() => {
                         page::state(ui, styles, "Loading changed files…");
@@ -134,7 +162,7 @@ impl Reader {
                         page::state(ui, styles, "No files changed.");
                     }
                     Some(_) => {
-                        selected = page::stack_controls(ui, styles, review, can_split, Some(width));
+                        selected = page::stack_controls(ui, styles, review, can_split, width);
                         page::split_labels(ui, styles, can_split && review.patch.split);
                         self.show_patch = true;
                     }
@@ -149,6 +177,12 @@ impl Reader {
             }
         });
 
+        if walking && changed {
+            // events routed to the previous commit cannot address this page
+            self.flow.set_offset(0.0);
+            self.file_jump = None;
+            self.navigation.clear();
+        }
         if let Some((index, order)) = selected {
             review.patch.file_picker = false;
             review.pick_file(index);
@@ -164,12 +198,14 @@ impl Reader {
         review.patch.jump = None;
 
         self.navigation.sort_by_key(|(order, _)| *order);
-        self.reveal_focus = (focus_order.is_some()
+        self.reveal_focus = ((!walking || !changed)
+            && focus_order.is_some()
             && focus_order >= self.navigation.last().and_then(|(order, _)| *order))
         .then_some(self.focus)
         .flatten();
         self.navigate(review, height);
         self.prepare_patch(review, can_split);
+        open
     }
 
     // Navigation is replayed against the frame on which the events arrived.
@@ -271,10 +307,9 @@ impl Reader {
         if !ui.presentation_visible() {
             return None;
         }
-        let review_keys = ui.scoped(Id::new("review-keys"));
         let geometry = ui.geometry();
         let in_reader = |target| {
-            target == review_keys
+            target == self.keys
                 || std::iter::successors(geometry.get(target), |node| geometry.node(node.parent()?))
                     .any(|node| node.id() == root)
         };

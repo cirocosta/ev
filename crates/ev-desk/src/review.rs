@@ -34,13 +34,33 @@ enum Mode {
     Walk,
 }
 
-#[derive(Default)]
-struct History {
-    commits: Vec<Commit>,
+struct History<C> {
+    commits: Vec<C>,
     next: Option<usize>,
     total: Option<usize>,
     loaded: bool,
     selected: usize,
+}
+
+impl<C> Default for History<C> {
+    fn default() -> Self {
+        Self {
+            commits: Vec::new(),
+            next: None,
+            total: None,
+            loaded: false,
+            selected: 0,
+        }
+    }
+}
+
+impl<C> History<C> {
+    fn append(&mut self, commits: Vec<C>, next: Option<usize>, total: Option<usize>) {
+        self.commits.extend(commits);
+        self.next = next;
+        self.total = total;
+        self.loaded = true;
+    }
 }
 
 #[derive(Default)]
@@ -71,16 +91,40 @@ impl Patch {
 pub enum Received {
     Answer(Answer),
     Commit(body::PreparedCommit),
+    Walk {
+        commits: Vec<body::PreparedCommit>,
+        next: Option<usize>,
+        total: Option<usize>,
+    },
     Patch(diff::PreparedPatch),
 }
 
 impl Received {
-    fn from_shared(answer: Arc<Answer>) -> Self {
+    fn prepares_walk(operation: &Operation) -> bool {
+        matches!(
+            operation,
+            Operation::History {
+                scope: HistoryScope::Range { .. },
+                ..
+            }
+        )
+    }
+
+    fn from_shared(answer: Arc<Answer>, walk: bool) -> Self {
         if let Answer::Patch(patch) = &*answer {
             return Self::Patch(diff::PreparedPatch::new(patch));
         }
         match Arc::unwrap_or_clone(answer) {
             Answer::Commit(commit) => Self::Commit(body::PreparedCommit::new(commit)),
+            Answer::History(page) if walk => Self::Walk {
+                commits: page
+                    .commits
+                    .into_iter()
+                    .map(body::PreparedCommit::new)
+                    .collect(),
+                next: page.next,
+                total: page.total,
+            },
             answer => Self::Answer(answer),
         }
     }
@@ -104,12 +148,12 @@ pub struct Review {
     repo: Option<Repository>,
     initialized: bool,
     pinned: Option<body::PreparedCommit>,
-    pinned_reader: Option<Box<pinned::Reader>>,
+    reader: Option<Box<pinned::Reader>>,
     base: Option<String>,
     head: String,
     mode: Mode,
-    history: History,
-    walk: History,
+    history: History<Commit>,
+    walk: History<body::PreparedCommit>,
     search: TextFieldState,
     search_after: Option<ev_host::Time>,
     history_reset_scroll: bool,
@@ -117,7 +161,6 @@ pub struct Review {
     ref_query: TextFieldState,
     ref_picker: Option<bool>,
     ref_grab: bool,
-    message_open: bool,
     sha_copy: page::ShaCopy,
     patch: Patch,
     diff: diff::Diff,
@@ -131,12 +174,10 @@ pub struct Review {
 }
 
 impl Review {
-    /// Rows presented by the expanded pinned commit message.
+    /// Rows presented by the expanded commit message.
     #[cfg(feature = "probe")]
     pub fn commit_body_rows(&self) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
-        self.pinned_reader
-            .iter()
-            .flat_map(|reader| reader.body_rows())
+        self.reader.iter().flat_map(|reader| reader.body_rows())
     }
 
     pub(crate) fn new(
@@ -151,7 +192,7 @@ impl Review {
             picker: RepositoryPicker::new(root.clone()),
             machine,
             root,
-            pinned_reader: commit.as_ref().map(|_| Box::new(pinned::Reader::new(cx))),
+            reader: None,
             commit,
             initial_file: None,
             repo: None,
@@ -169,7 +210,6 @@ impl Review {
             ref_query: TextFieldState::new(),
             ref_picker: None,
             ref_grab: false,
-            message_open: false,
             sha_copy: page::ShaCopy::default(),
             patch: Patch::default(),
             diff: diff::Diff::new(cx),
@@ -214,12 +254,15 @@ impl Review {
         if self.commit.is_some() {
             return self.pinned.as_ref().map(|commit| &commit.meta);
         }
-        let history = match self.mode {
-            Mode::Compare => return None,
-            Mode::History => &self.history,
-            Mode::Walk => &self.walk,
-        };
-        history.commits.get(history.selected)
+        match self.mode {
+            Mode::Compare => None,
+            Mode::History => self.history.commits.get(self.history.selected),
+            Mode::Walk => self
+                .walk
+                .commits
+                .get(self.walk.selected)
+                .map(|commit| &commit.meta),
+        }
     }
 
     fn target(&self) -> Option<Trees> {
@@ -241,7 +284,6 @@ impl Review {
         if self.patch.trees != trees {
             self.invalidate();
             self.patch.clear(trees);
-            self.message_open = false;
             self.reset_diff = true;
             self.diff_dirty = true;
         }
@@ -409,19 +451,29 @@ impl Review {
             (Received::Answer(Answer::Repository(repo)), Operation::Discover) => {
                 self.accept_repository(repo, choosing);
             }
-            (Received::Answer(Answer::History(page)), Operation::History { scope, .. }) => {
-                let history = match scope {
-                    HistoryScope::Tips { .. } => &mut self.history,
-                    HistoryScope::Range { .. } => &mut self.walk,
-                };
-                history.loaded = true;
-                history.next = page.next;
-                history.total = page.total;
-                history.commits.extend(page.commits);
-                if matches!(scope, HistoryScope::Tips { search, .. } if search.is_empty()) {
+            (
+                Received::Answer(Answer::History(page)),
+                Operation::History {
+                    scope: HistoryScope::Tips { search, .. },
+                    ..
+                },
+            ) => {
+                self.history.append(page.commits, page.next, page.total);
+                if search.is_empty() {
                     self.graph.rebuild(&self.history.commits);
                 }
             }
+            (
+                Received::Walk {
+                    commits,
+                    next,
+                    total,
+                },
+                Operation::History {
+                    scope: HistoryScope::Range { .. },
+                    ..
+                },
+            ) => self.walk.append(commits, next, total),
             (Received::Commit(commit), Operation::Commit { .. }) => {
                 self.label = format!("{} · {}", short_id(&commit.meta.id), commit.meta.subject);
                 self.pinned = Some(commit);
@@ -503,6 +555,7 @@ impl Review {
     fn mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
+            self.reader = None;
             self.ref_picker = None;
             // a stack and a single-file diff use separate prepared state
             // even when the selected commit has the comparison's endpoints
@@ -521,6 +574,7 @@ impl Review {
             self.head = name;
         }
         self.ref_picker = None;
+        self.reader = None;
         self.walk = History::default();
         self.invalidate();
         self.sync_patch();
@@ -545,6 +599,9 @@ impl Review {
         self.repo = None;
         self.history = History::default();
         self.history_reset_scroll = true;
+        if self.commit.is_none() {
+            self.reader = None;
+        }
         self.walk = History::default();
         self.sync_patch();
     }
@@ -658,7 +715,7 @@ impl Desk {
         review.sync_patch();
         let mut open = None;
         ui.scope(Id::new("review").with(serial), |ui| {
-            let focus = Id::new("review-keys");
+            let focus = pinned::KEYS;
             if grab {
                 ui.focus(focus);
             }
@@ -669,17 +726,30 @@ impl Desk {
                 ev_ui::Sizing::Fixed(0.0),
                 ev_ui::NO_RING,
             );
-            open = page::show(ui, &self.styles, &mut self.marks, review, width, clipboard);
+            open = page::show(
+                ui,
+                &self.cx,
+                &self.styles,
+                &mut self.marks,
+                review,
+                width,
+                clipboard,
+            );
         });
         if ui.presentation_visible() {
             while let Some((ticket, query)) = review.next(ui) {
+                let walk = Received::prepares_walk(&query.operation);
                 let inbox = Arc::clone(&self.inbox);
                 let waker = self.cx.waker.clone();
                 self.wiring
                     .hub()
                     .git_review(Arc::clone(&review.machine), query, move |answer| {
                         inbox.push(
-                            Mail::Review(serial, ticket, answer.map(Received::from_shared)),
+                            Mail::Review(
+                                serial,
+                                ticket,
+                                answer.map(|answer| Received::from_shared(answer, walk)),
+                            ),
                             &waker,
                         );
                     });
@@ -756,7 +826,7 @@ impl Desk {
             .find_map(|view| match &mut view.body {
                 Body::Review(review)
                     if review
-                        .pinned_reader
+                        .reader
                         .as_ref()
                         .is_some_and(|reader| reader.owns(cx.id())) =>
                 {
@@ -765,7 +835,7 @@ impl Desk {
                 _ => None,
             });
         if let Some(review) = review
-            && let Some(reader) = &mut review.pinned_reader
+            && let Some(reader) = &mut review.reader
         {
             reader.layout(cx, &mut review.diff);
         } else {
@@ -787,7 +857,9 @@ impl Desk {
             return false;
         };
         review.graph.paint(cx);
-        if let Some(reader) = &mut review.pinned_reader {
+        if let Some(reader) = &mut review.reader
+            && reader.declared()
+        {
             reader.paint(cx, &mut review.diff);
         } else {
             review.diff.view.paint(cx);

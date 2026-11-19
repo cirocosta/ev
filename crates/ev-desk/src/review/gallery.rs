@@ -23,6 +23,7 @@ pub(crate) struct Gallery {
     repo: Review,
     pinned: Option<Review>,
     current: usize,
+    presented: usize,
     state: usize,
 }
 
@@ -32,6 +33,7 @@ impl Gallery {
             repo: synthetic(cx),
             pinned: None,
             current: 0,
+            presented: 0,
             state: 0,
         }
     }
@@ -87,10 +89,11 @@ impl Gallery {
         if self.state == 3 && self.repo.error.is_none() {
             self.repo.error = Some("This directory is outside a Git worktree.".to_owned());
         }
+        self.presented = self.current;
         let view = self
             .pinned
             .as_mut()
-            .filter(|_| self.current == 1)
+            .filter(|_| self.presented == 1)
             .unwrap_or(&mut self.repo);
         let mut clipboard = FeedClipboard::default();
         let width = ui.input().size.w - space::S24;
@@ -99,12 +102,16 @@ impl Gallery {
             Id::new("synthetic-review").with(self.current as u64),
             |ui| {
                 view.sync_patch();
-                open = page::show(ui, styles, marks, view, width, &mut clipboard);
+                open = page::show(ui, cx, styles, marks, view, width, &mut clipboard);
                 if matches!(self.state, 0 | 2)
                     && let Some((ticket, query)) = view.next(ui)
                 {
+                    let walk = super::Received::prepares_walk(&query.operation);
                     let reply = answer(query, self.state == 2);
-                    view.answer(ticket, Ok(super::Received::from_shared(Arc::new(reply))));
+                    view.answer(
+                        ticket,
+                        Ok(super::Received::from_shared(Arc::new(reply), walk)),
+                    );
                     ui.request_frame();
                 }
             },
@@ -135,9 +142,12 @@ impl Gallery {
     }
 
     pub(crate) fn layout(&mut self, cx: &mut LogicalLayoutCx<'_>) -> bool {
-        if self.current == 1
-            && let Some(view) = &mut self.pinned
-            && let Some(reader) = &mut view.pinned_reader
+        let view = self
+            .pinned
+            .as_mut()
+            .filter(|_| self.presented == 1)
+            .unwrap_or(&mut self.repo);
+        if let Some(reader) = &mut view.reader
             && reader.owns(cx.id())
         {
             reader.layout(cx, &mut view.diff);
@@ -151,10 +161,12 @@ impl Gallery {
         let view = self
             .pinned
             .as_mut()
-            .filter(|_| self.current == 1)
+            .filter(|_| self.presented == 1)
             .unwrap_or(&mut self.repo);
         view.graph.paint(cx);
-        if let Some(reader) = &mut view.pinned_reader {
+        if let Some(reader) = &mut view.reader
+            && reader.declared()
+        {
             reader.paint(cx, &mut view.diff);
         } else {
             view.diff.view.paint(cx);
@@ -209,7 +221,9 @@ fn commits() -> Vec<Commit> {
             2,
             vec![0],
             "desk: compare two refs",
-            "Resolve both endpoints before reading changes.",
+            "Resolve both endpoints before reading changes.
+
+  Preserve their object IDs.",
         ),
         (1, vec![0], "docs: document the Changes tab", ""),
         (0, vec![], "desk: keep review state in the tab", ""),
