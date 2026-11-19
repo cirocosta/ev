@@ -12,14 +12,14 @@ fn close_takes_waiting_mail_and_late_posts_do_not_wake_or_remain_queued() {
         }),
     );
     let inbox = Inbox::default();
-    inbox.push(Mail::Copy(Ok("before".into())), &waker);
+    inbox.push(Mail::ProbeCopy("before".into()), &waker);
     assert!(inbox.waiting());
     let mut queued = inbox.close();
-    assert!(matches!(queued.pop_front(), Some(Mail::Copy(Ok(text))) if text == "before"));
+    assert!(matches!(queued.pop_front(), Some(Mail::ProbeCopy(text)) if text == "before"));
     assert!(!inbox.waiting());
     assert!(inbox.pop().is_none());
     pending.store(false, Ordering::Release);
-    inbox.push(Mail::Copy(Ok("after".into())), &waker);
+    inbox.push(Mail::ProbeCopy("after".into()), &waker);
     assert_eq!(signals.load(Ordering::SeqCst), 1);
     assert!(!inbox.waiting());
     assert!(inbox.pop().is_none());

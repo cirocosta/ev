@@ -51,6 +51,8 @@ struct Open {
 /// shortcut arrives, and writes `pending` after the frame.
 #[derive(Default)]
 pub(crate) struct Clipboard {
+    /// Advanced when the user starts a copy, including a deferred one.
+    pub generation: u64,
     /// The clipboard's text as of the newest paste shortcut or copy.
     pub text: Option<String>,
     /// Text a widget asked to put on the clipboard.

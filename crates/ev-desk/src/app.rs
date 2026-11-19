@@ -179,6 +179,7 @@ pub struct Desk {
     pub(crate) pictures: Arc<Pictures>,
     pub(crate) config: Config,
     pub(crate) inbox: Arc<Inbox>,
+    pub(crate) shell_copy_reply: Option<(ev_ui::ClipboardRequest, Result<String, String>)>,
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
@@ -577,6 +578,7 @@ impl Desk {
             pictures,
             config,
             inbox,
+            shell_copy_reply: None,
             notices,
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
@@ -1711,6 +1713,7 @@ impl App for Desk {
         }
         self.declare_expansion(ui);
         self.declare_canvas(ui);
+        self.finish_shell_copy(ui);
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }

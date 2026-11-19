@@ -34,7 +34,7 @@ impl Desk {
         assert!(hints <= 129, "bounded Labels pump fixture");
         if let Some(text) = before {
             self.inbox
-                .push(crate::wiring::Mail::Copy(Ok(text.into())), &self.cx.waker);
+                .push(crate::wiring::Mail::ProbeCopy(text.into()), &self.cx.waker);
         }
         for _ in 0..hints {
             self.inbox.push(
@@ -44,7 +44,7 @@ impl Desk {
         }
         if let Some(text) = after {
             self.inbox
-                .push(crate::wiring::Mail::Copy(Ok(text.into())), &self.cx.waker);
+                .push(crate::wiring::Mail::ProbeCopy(text.into()), &self.cx.waker);
         }
     }
 

@@ -357,7 +357,9 @@ impl Desk {
         });
         match clipboard.latest() {
             Some(FeedCopy::Text(text)) => ui.clipboard_set(&text),
-            Some(FeedCopy::Shell { key, row }) => self.request_shell_copy(&key, row),
+            Some(FeedCopy::Shell { key, row }) => {
+                self.request_shell_copy(&key, row, ui.clipboard_request());
+            }
             None => {}
         }
         if self.workbench.overflow {

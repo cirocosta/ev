@@ -732,8 +732,13 @@ impl Desk {
                     self.again = true;
                 }
                 Mail::Credentials(machine, answer) => self.home_credentials(&machine, answer),
-                Mail::Copy(Ok(text)) => ui.clipboard_set(&text),
-                Mail::Copy(Err(why)) => self.notify(format!("Could not copy: {why}")),
+                Mail::ShellCopy(request, answer) => {
+                    if ui.clipboard_request_current(request) {
+                        self.shell_copy_reply = Some((request, answer));
+                    }
+                }
+                #[cfg(any(test, feature = "probe"))]
+                Mail::ProbeCopy(text) => ui.clipboard_set(&text),
                 Mail::Journal(answer) => self.journal_answer(answer),
                 Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, &ticket, answer),
                 Mail::ProjectRepos(ticket, repos) => self.project_repositories(ticket, &repos),
