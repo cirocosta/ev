@@ -92,7 +92,7 @@ pub struct SendRequest {
     pub evidence: Vec<EvidenceRef>,
 }
 
-/// The part of the latest captured request that `session_context` pages.
+/// The capture or conversation projection that `session_context` pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Overview,
@@ -310,7 +310,7 @@ pub fn definitions() -> Vec<ToolSpec> {
         ),
         spec(
             CONTEXT,
-            "Inspect the latest captured request context of this session: overview, instructions (after is a byte offset), tools, or messages (after is an item offset). Messages are the provider-neutral conversation as ev assembles it now; provider reasoning and encrypted checkpoints are opaque.",
+            "Inspect this session's recorded instructions and tools or its projected conversation. Choose overview, instructions (after is a byte offset), tools, or messages (after is an item offset). The projection reports its model and whether it uses current provider configuration or saved settings. Encrypted checkpoints appear as an origin with empty text.",
             json!({"section":{"type":"string","enum":["overview","instructions","tools","messages"]},"after":after,"limit":limit}),
             &[],
         ),

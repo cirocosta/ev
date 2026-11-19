@@ -369,7 +369,7 @@ lets ev run the tools.
 | `session_read` | Reads a page of another session's public records, or with `report: true`, of the report this session holds for its own child |
 | `session_send` | Sends one message to 1 to 20 sessions |
 | `session_attention` | Shows what waits on this session: mail, children and their results, background processes, a forwarded approval |
-| `session_context` | Shows the latest model request of this session: instructions, tools, messages |
+| `session_context` | Shows the latest recorded instructions and tools and a separate projection of the conversation |
 
 Lists and reads return 10 items by default and 20 at most.
 

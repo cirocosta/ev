@@ -437,7 +437,15 @@ useful when you ask it "which instructions did you load?".
 | `overview` (default) | The turn and sequence number of the latest capture, the size of the instructions in bytes, the tool names, the number of messages, and whether the conversation starts with an opaque checkpoint |
 | `instructions` | The instruction text, 16 KiB for each call; `after` is a byte offset |
 | `tools` | Tool definitions, `limit` for each call (default 10, at most 20); a description is cut at 2048 bytes |
-| `messages` | The conversation as ev would send it now, `limit` messages for each call: role, origin, text cut at 4 KiB, tool call names. A summary has the origin `summary`, an encrypted checkpoint `opaque_checkpoint` |
+| `messages` | The projected conversation, `limit` messages for each call, with role, origin, text cut at 4 KiB, and tool call names. A summary has the origin `summary`, an encrypted checkpoint `opaque_checkpoint` |
+
+Overview and message pages report `projection.provider`, `projection.model`,
+and `projection.source`. A source of `provider_configuration` means current
+provider configuration supplies the selection for a new turn. A source of
+`saved_settings` means ev used the saved session settings because the runtime
+or provider selection could not be resolved. Instructions and tools come from
+the latest recorded capture. An opaque checkpoint appears as an origin with
+empty text.
 
 Before the first model request of a session the tool answers `this
 session has no captured request yet`.

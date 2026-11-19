@@ -55,21 +55,26 @@ struct CheckpointFactory {
 }
 impl RuntimeFactory for CheckpointFactory {
     fn provider(&self, settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
-        let resolved =
-            self.factory
-                .provider(&settings.provider, &settings.model, &settings.effort)?;
         Ok(Box::new(CheckpointWire {
-            codex: ev_provider::codex::Codex::new(ev_provider::codex::Config {
-                model: resolved.model().into(),
-                effort: settings.effort.clone(),
-                home: self.factory.home.clone(),
-                codex_home: self.factory.codex_home.clone(),
-                version: self.factory.version.clone(),
-            })?,
+            codex: codex_encoder(&self.factory, settings)?,
             requests: self.requests.clone(),
             automatic: self.compact_next.swap(false, Ordering::AcqRel),
         }))
     }
+}
+
+fn codex_encoder(
+    factory: &ev_provider::Factory,
+    settings: &Settings,
+) -> std::result::Result<ev_provider::codex::Codex, Error> {
+    let resolved = factory.provider(&settings.provider, &settings.model, &settings.effort)?;
+    ev_provider::codex::Codex::new(ev_provider::codex::Config {
+        model: resolved.model().into(),
+        effort: settings.effort.clone(),
+        home: factory.home.clone(),
+        codex_home: factory.codex_home.clone(),
+        version: factory.version.clone(),
+    })
 }
 
 /// Exercise the wire encoder with the resolved model and synthetic replies.
@@ -96,6 +101,14 @@ impl Provider for CheckpointWire {
             message: Message {
                 role: "assistant".into(),
                 text: "answer".into(),
+                replay: Some(ev_protocol::model::Replay {
+                    provider: "codex-output".into(),
+                    model: self.model().into(),
+                    items: vec![json!({
+                        "type":"message","role":"assistant",
+                        "content":[{"type":"output_text","text":"answer"}],
+                    })],
+                }),
                 ..Message::default()
             },
             ..Response::default()
@@ -135,24 +148,20 @@ fn set_codex_models(factory: &ev_provider::Factory, models: Vec<String>) {
     store.save(&revision, config).unwrap();
 }
 
-#[test]
-fn volume_checkpoint_follows_the_effective_model_across_reopen() {
-    let root = std::env::temp_dir().join(format!("ev-effective-compaction-{}", new_id()));
-    fs::create_dir(&root).unwrap();
+fn checkpoint_config(root: &Path) -> (Config, Arc<CheckpointFactory>) {
     let mut config = private_config(root.join("sessions"));
     set_codex_models(&config.provider, Vec::new());
-    let default_provider = config.provider.provider("codex", "", "low").unwrap();
-    let default_model = default_provider.model();
     let capture = Arc::new(CheckpointFactory {
         factory: config.provider.clone(),
         requests: Arc::default(),
         compact_next: AtomicBool::new(false),
     });
     config.runtime = Some(capture.clone());
-    let last_request = || lock(&capture.requests).last().unwrap().clone();
-    let manager = Manager::open(config.clone()).unwrap();
-    let id = new_id();
-    let session = manager
+    (config, capture)
+}
+
+fn inherited_volume(manager: &Manager, id: &str) -> Arc<Session> {
+    manager
         .create_volumes(
             json!({"id":id,"settings":{"provider":"codex","permissions":"full-access"}}),
             Vec::new(),
@@ -160,7 +169,20 @@ fn volume_checkpoint_follows_the_effective_model_across_reopen() {
             &tokio_util::sync::CancellationToken::new(),
             &|_| {},
         )
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn volume_checkpoint_follows_the_effective_model_across_reopen() {
+    let root = std::env::temp_dir().join(format!("ev-effective-compaction-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (config, capture) = checkpoint_config(&root);
+    let default_provider = config.provider.provider("codex", "", "low").unwrap();
+    let default_model = default_provider.model();
+    let last_request = || lock(&capture.requests).last().unwrap().clone();
+    let manager = Manager::open(config.clone()).unwrap();
+    let id = new_id();
+    let session = inherited_volume(&manager, &id);
     assert_eq!(lock(&session.inner).state.view.session.settings.model, "");
     session
         .configure(
@@ -236,6 +258,151 @@ fn volume_checkpoint_follows_the_effective_model_across_reopen() {
         .unwrap();
     converse_from(&session, 8, 8);
     expect_checkpoint(&last_request());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn context_page(session: &Arc<Session>, section: &str, after: usize) -> Value {
+    let result = session.session_tool(
+        &ToolCall {
+            name: "session_context".into(),
+            arguments: json!({"section":section,"after":after,"limit":1}),
+            ..ToolCall::default()
+        },
+        &[],
+        &AtomicBool::new(false),
+    );
+    assert!(!result.failed, "{}", result.text);
+    serde_json::from_str(&result.text).unwrap()
+}
+
+fn assert_context_matches_wire(
+    session: &Arc<Session>,
+    factory: &ev_provider::Factory,
+    expected_capture: &Value,
+    checkpoint: bool,
+) {
+    let mut settings = lock(&session.inner).state.view.session.settings.clone();
+    let encoder = codex_encoder(factory, &settings).unwrap();
+    settings.model = encoder.model().into();
+    let request = session.request(&settings, &session.toolset());
+    let wire: Value = serde_json::from_slice(&encoder.encode(&request, false).unwrap()).unwrap();
+    let input = wire["input"].as_array().unwrap();
+    let overview = context_page(session, "overview", 0);
+    let projection =
+        json!({"source":"provider_configuration","provider":"codex","model":encoder.model()});
+    assert_eq!(overview["projection"], projection);
+    assert_eq!(overview["capture"], expected_capture["capture"]);
+    assert_eq!(overview["messages"], input.len(), "{overview}");
+    assert_eq!(overview["opaque_checkpoint"], checkpoint);
+    assert_eq!(input[0]["type"] == "compaction", checkpoint);
+    for (index, wire) in input.iter().enumerate() {
+        let page = context_page(session, "messages", index);
+        assert_eq!(page["projection"], projection);
+        assert_eq!(page["total"], input.len());
+        assert_eq!(page["next_after"], index + 1);
+        assert_eq!(page["has_more"], index + 1 < input.len());
+        let message = &page["messages"][0];
+        let (origin, role) = if wire["type"] == "compaction" {
+            assert_eq!(message["text"], "");
+            assert!(!page.to_string().contains("opaque-fixture"));
+            ("opaque_checkpoint", "assistant")
+        } else {
+            assert_eq!(message["text"], wire["content"][0]["text"]);
+            match text(wire, "role") {
+                "user" => ("human", "user"),
+                "assistant" => ("assistant", "assistant"),
+                role => panic!("unexpected fixture role {role}"),
+            }
+        };
+        assert_eq!(message["index"], index);
+        assert_eq!(message["role"], role);
+        assert_eq!(message["origin"], origin);
+    }
+}
+
+#[test]
+fn context_inspector_matches_the_inherited_volume_after_reopen() {
+    let root = std::env::temp_dir().join(format!("ev-context-inspector-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (mut config, _) = checkpoint_config(&root);
+    let manager = Manager::open(config.clone()).unwrap();
+    let id = new_id();
+    let session = inherited_volume(&manager, &id);
+    converse(&session, 3);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(count(&session, "compact"), 1);
+    let embedded = context_page(&session, "overview", 0);
+    assert_eq!(
+        embedded["projection"],
+        json!({"source":"saved_settings","provider":"codex","model":""}),
+    );
+    assert_eq!(embedded["opaque_checkpoint"], false);
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+
+    // The native inspector resolves the real configuration. The wire oracle
+    // runs only the encoder, without sending a request.
+    config.runtime = None;
+    let factory = config.provider.clone();
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    assert_eq!(lock(&session.inner).state.view.session.settings.model, "");
+    let pinned_model = factory.provider("codex", "", "low").unwrap();
+    let recorded = context_page(&session, "instructions", 0);
+    let recorded_tools = context_page(&session, "tools", 0);
+    assert_context_matches_wire(&session, &factory, &recorded, true);
+
+    set_codex_models(&factory, vec!["alternate-fixture".into()]);
+    assert_context_matches_wire(&session, &factory, &recorded, false);
+    assert_eq!(context_page(&session, "instructions", 0), recorded);
+    assert_eq!(context_page(&session, "tools", 0), recorded_tools);
+    assert_eq!(lock(&session.inner).state.view.session.settings.model, "");
+
+    session
+        .configure(
+            "client",
+            Change {
+                model: pinned_model.model().into(),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+    assert_context_matches_wire(&session, &factory, &recorded, true);
+    let store = factory.store();
+    let (_, revision) = store.config().unwrap();
+    store
+        .set_auth(&revision, "codex", "logged-out", "")
+        .unwrap();
+    assert!(
+        factory
+            .provider("codex", pinned_model.model(), "low")
+            .is_err()
+    );
+    assert_eq!(
+        context_page(&session, "overview", 0)["opaque_checkpoint"],
+        true
+    );
+
+    session
+        .configure(
+            "client",
+            Change {
+                provider: "missing-fixture".into(),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+    let unresolved = context_page(&session, "overview", 0);
+    assert_eq!(
+        unresolved["projection"],
+        json!({"source":"saved_settings","provider":"missing-fixture","model":pinned_model.model()}),
+    );
+    assert_eq!(unresolved["opaque_checkpoint"], false);
+    assert_eq!(context_page(&session, "instructions", 0), recorded);
+    assert_eq!(context_page(&session, "tools", 0), recorded_tools);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

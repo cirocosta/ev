@@ -231,6 +231,11 @@ pub struct Conversation {
     records: Vec<MessageRecord>,
 }
 impl Conversation {
+    /// The synthetic prefix and retained journal records in projection order.
+    pub fn into_parts(self) -> (Vec<model::Message>, Vec<MessageRecord>) {
+        (self.prefix, self.records)
+    }
+
     pub fn decode(self) -> Vec<Arc<model::Message>> {
         let mut messages = Vec::with_capacity(self.prefix.len() + self.records.len());
         messages.extend(self.prefix.into_iter().map(Arc::new));
