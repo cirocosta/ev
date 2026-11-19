@@ -3,10 +3,9 @@
 //! attaching.rs:1229`): a control tall, a 20 point thumbnail 4 in (so
 //! its corner is concentric with the pill's), the name (at most 180
 //! points), what the chip says (`Preparing`, `37%`, the size, or
-//! `Failed`), a Retry on a failed chip, and a remove cross. A chip is a
-//! static card: the quiet fill and no edge; a failed one says so in the
-//! danger ink and its alert mark. The first chip starts on the box's
-//! edge, 4 above it.
+//! `Failed`), a Retry on a failed chip, and a remove cross. On editable
+//! images the body opens the canvas. Edit and Remove share the pill as
+//! sibling controls. The first chip starts on the box's edge, 4 above it.
 //!
 //! The tree has no image node: the thumbnail's node is reserved here and
 //! the picture is drawn from `App::paint` (`Desk::paint_chips`), dimmed
@@ -15,12 +14,13 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use ev_host::Cursor;
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use crate::chrome::attach::{Attachments, State};
 use crate::chrome::controls::{IconButton, icon_button};
 use crate::chrome::metrics;
-use crate::icons::{Icon, Mark};
+use crate::icons::{self, Icon, Mark};
 use crate::theme::{height, icon, role, space};
 
 /// A chip's height.
@@ -98,72 +98,100 @@ pub fn show(
             );
             let pill = Style::row()
                 .size(Sizing::FIT, Sizing::Fixed(HEIGHT))
-                .padding(Edges {
-                    left: INSET,
-                    top: 0.0,
-                    right: INSET,
-                    bottom: 0.0,
-                })
                 .radius(HEIGHT / 2.0)
                 .fill(Paint::indexed(role::FILL_1))
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("chip").with(chip.id), &pill, |ui| {
-                let thumb = Style::row()
-                    .size(Sizing::Fixed(THUMB), Sizing::Fixed(THUMB))
-                    .radius(THUMB_RADIUS)
-                    .align(Align::Center, Align::Center);
-                let node = ui.scoped(Id::new("thumb"));
-                ui.container(Id::new("thumb"), &thumb, |_| {});
-                if chip.icon && !bad {
-                    thumbs.push(Thumb {
-                        node,
-                        chip: chip.id,
-                        dim,
-                    });
-                } else {
-                    marks.push(Mark {
-                        id: node,
-                        icon: if bad { Icon::CircleAlert } else { Icon::Image },
-                        size: icon::SMALL,
-                        slot: if bad { role::DANGER } else { role::TEXT_3 },
-                    });
-                }
-                ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
-                let text = Style::row()
-                    .size(Sizing::fit(0.0, NAME), Sizing::FIT)
-                    .align(Align::Start, Align::Center);
-                ui.container(Id::new("name"), &text, |ui| {
-                    ui.label_truncated(Id::new("n"), &chip.name, &name);
-                });
-                ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
-                let style = if bad {
-                    &failed
-                } else if dim {
-                    &busy
-                } else {
-                    &faint
-                };
-                ui.label(Id::new("detail"), &chip.detail, style, false);
-                // a chip of a send in flight stays as it is; one whose file
-                // is gone has nothing to try again
                 let free = editable(chip.id);
-                if bad && chip.can_retry() && free {
-                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                    if button(ui, marks, "retry", "Retry", Icon::RotateCw) {
-                        out.retry = Some(chip.id);
+                let edit = free && (chip.annotatable().is_some() || chip.state == State::Local);
+                let body = Style::row()
+                    .size(Sizing::FIT, Sizing::Fixed(HEIGHT))
+                    .padding(Edges::xy(INSET, 0.0))
+                    .radius(HEIGHT / 2.0)
+                    .align(Align::Start, Align::Center);
+                let mut contents = |ui: &mut Ui| {
+                    let thumb = Style::row()
+                        .size(Sizing::Fixed(THUMB), Sizing::Fixed(THUMB))
+                        .radius(THUMB_RADIUS)
+                        .align(Align::Center, Align::Center);
+                    let node = ui.scoped(Id::new("thumb"));
+                    ui.container(Id::new("thumb"), &thumb, |_| {});
+                    if chip.icon && !bad {
+                        thumbs.push(Thumb {
+                            node,
+                            chip: chip.id,
+                            dim,
+                        });
+                    } else {
+                        marks.push(Mark {
+                            id: node,
+                            icon: if bad { Icon::CircleAlert } else { Icon::Image },
+                            size: icon::SMALL,
+                            slot: if bad { role::DANGER } else { role::TEXT_3 },
+                        });
                     }
-                }
-                if free && (chip.annotatable().is_some() || chip.state == State::Local) {
-                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                    if button(ui, marks, "annotate", "Annotate", Icon::Pencil) {
+                    ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
+                    let text = Style::row()
+                        .size(Sizing::fit(0.0, NAME), Sizing::FIT)
+                        .align(Align::Start, Align::Center);
+                    ui.container(Id::new("name"), &text, |ui| {
+                        ui.label_truncated(Id::new("n"), &chip.name, &name);
+                    });
+                    ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
+                    let style = if bad {
+                        &failed
+                    } else if dim {
+                        &busy
+                    } else {
+                        &faint
+                    };
+                    ui.label(Id::new("detail"), &chip.detail, style, false);
+                    if edit {
+                        ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
+                        let pencil = Style::row()
+                            .size(Sizing::Fixed(THUMB), Sizing::Fixed(THUMB))
+                            .align(Align::Center, Align::Center);
+                        ui.container(Id::new("pencil"), &pencil, |ui| {
+                            icons::declare(
+                                ui,
+                                marks,
+                                Id::new("icon"),
+                                Icon::Pencil,
+                                icon::SMALL,
+                                role::TEXT_2,
+                            );
+                        });
+                    }
+                };
+                if edit {
+                    // a press on an older image revision must not open its replacement
+                    if ui
+                        .clickable(
+                            Id::new("edit").with(chip.ticket()),
+                            Role::Button,
+                            &chip.edit_label,
+                            &body.cursor(Cursor::PointingHand),
+                            |ui, _| contents(ui),
+                        )
+                        .clicked()
+                    {
                         out.annotate = Some(chip.id);
                     }
+                } else {
+                    ui.container(Id::new("body"), &body, contents);
                 }
-                if free {
-                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                    if button(ui, marks, "remove", "Remove", Icon::X) {
-                        out.remove = Some(chip.id);
+                if bad && chip.can_retry() && free {
+                    let look = IconButton {
+                        radius: THUMB_RADIUS,
+                        ..IconButton::INLINE
+                    };
+                    if icon_button(ui, marks, Id::new("retry"), "Retry", Icon::RotateCw, look) {
+                        out.retry = Some(chip.id);
                     }
+                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
+                }
+                if free && remove_button(ui, marks) {
+                    out.remove = Some(chip.id);
                 }
             });
         }
@@ -171,12 +199,30 @@ pub fn show(
     out
 }
 
-/// A round inline button with an icon; true when clicked. Its corner is
-/// the pill's, less the inset.
-fn button(ui: &mut Ui, marks: &mut Vec<Mark>, id: &'static str, label: &str, icon: Icon) -> bool {
-    let look = IconButton {
-        radius: THUMB / 2.0,
-        ..IconButton::INLINE
-    };
-    icon_button(ui, marks, Id::new(id), label, icon, look)
+fn remove_button(ui: &mut Ui, marks: &mut Vec<Mark>) -> bool {
+    let target = Style::row()
+        .size(Sizing::Fixed(THUMB + INSET), Sizing::Fixed(HEIGHT))
+        .padding(Edges {
+            right: INSET,
+            ..Edges::xy(0.0, 0.0)
+        })
+        .radius(HEIGHT / 2.0)
+        .align(Align::Center, Align::Center);
+    ui.clickable(
+        Id::new("remove"),
+        Role::Button,
+        "Remove",
+        &target,
+        |ui, _| {
+            icons::declare(
+                ui,
+                marks,
+                Id::new("icon"),
+                Icon::X,
+                icon::SMALL,
+                role::TEXT_2,
+            );
+        },
+    )
+    .clicked()
 }

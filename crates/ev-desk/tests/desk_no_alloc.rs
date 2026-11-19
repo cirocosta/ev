@@ -413,8 +413,8 @@ fn chips() -> Rig {
     ]);
     rig.nudge();
     assert!(
-        rig.rect_of("Annotate").is_some(),
-        "ready PNG exposes Annotate"
+        rig.rect_of("Edit image Screenshot 1").is_some(),
+        "ready PNG exposes its edit control"
     );
     rig
 }

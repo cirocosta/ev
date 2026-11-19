@@ -76,7 +76,7 @@ fn stage_ready_chip(rig: &mut Rig, bus: &Bus, bytes: Vec<u8>) -> u64 {
 
 fn annotate_ready_chip(rig: &mut Rig, bus: &Bus) -> u64 {
     let id = stage_ready_chip(rig, bus, png(320, 160));
-    rig.click_label("Annotate");
+    rig.click_label("Edit image Screenshot 1");
     let started = std::time::Instant::now();
     while rig.center_of("Loading image…").is_some()
         || !rig
@@ -93,6 +93,47 @@ fn annotate_ready_chip(rig: &mut Rig, bus: &Bus) -> u64 {
     draw_arrow(rig);
     assert_eq!(segments(rig), 3);
     id
+}
+
+#[test]
+fn a_ready_chip_name_opens_the_editor_and_remove_only_removes() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    let id = stage_ready_chip(&mut rig, &bus, png(320, 160));
+
+    rig.click_label(CHIP_NAME);
+    assert!(rig.center_of("Drawing surface").is_some());
+    rig.click_label("Cancel");
+    let chip = &rig.desk().feed().unwrap().composer.attach.chips()[0];
+    assert_eq!(chip.id, id);
+    let detail = chip.detail.clone();
+
+    let (x, y, w, h) = rig.rect_of("Edit image Screenshot 1").unwrap();
+    let size = rig.center_of(&detail).unwrap();
+    for (x, y) in [
+        (x + 1.0, y + h / 2.0),  // leading padding
+        (x + 14.0, y + h / 2.0), // thumbnail
+        (size.x, size.y),
+        (x + w - 14.0, y + h / 2.0), // pencil
+    ] {
+        rig.click(x, y);
+        assert!(rig.center_of("Drawing surface").is_some());
+        rig.click_label("Cancel");
+    }
+
+    let edit = (x + w / 2.0, y + h / 2.0);
+    let remove = rig.center_of("Remove").unwrap();
+    let remove = (remove.x, remove.y);
+    for (down, up) in [(remove, edit), (edit, remove)] {
+        queue_stroke(&mut rig, down, up);
+        rig.pump();
+        assert!(rig.center_of("Drawing surface").is_none());
+        assert_eq!(rig.desk().feed().unwrap().composer.attach.chips()[0].id, id);
+    }
+
+    rig.click_label("Remove");
+    assert!(rig.center_of("Drawing surface").is_none());
+    assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
+    assert_eq!(bus.uploads_entered(), 0);
 }
 
 #[test]
@@ -156,7 +197,7 @@ fn an_animated_png_cannot_be_replaced_with_one_frame() {
     writer.finish().unwrap();
     stage_ready_chip(&mut rig, &bus, bytes);
 
-    rig.click_label("Annotate");
+    rig.click_label("Edit image Screenshot 1");
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     rig.pump();
     assert!(rig.center_of("Animated images can’t be replaced").is_some());

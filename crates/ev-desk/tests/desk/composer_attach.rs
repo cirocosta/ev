@@ -466,6 +466,7 @@ fn the_chips_of_a_send_in_flight_cannot_be_removed_or_retried() {
     // no button to click, and the window's own call finds it locked
     let id = the_chip(&mut rig);
     assert!(rig.center_of("Remove").is_none());
+    assert!(rig.center_of("Edit image Screenshot 1").is_none());
     rig.desk().remove_attachment(id);
     assert_eq!(chips(&mut rig).len(), 1, "the image still goes with it");
     bus.hold(false);
