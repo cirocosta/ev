@@ -1025,6 +1025,8 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
     assert!(original[0].1 < original[1].1, "explicit line break");
 
     rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    draw_between(&mut rig, (0.256, 0.26), (0.257, 0.261));
+    assert_eq!(glyphs(&rig), original, "click drift cannot move a label");
     draw_between(&mut rig, (0.256, 0.26), (0.54, 0.55));
     let moved = glyphs(&rig);
     assert_eq!(moved.len(), 2);
@@ -1077,9 +1079,18 @@ fn a_label_stays_reachable_at_the_bottom_corner() {
     rig.enter(false);
     rig.click_label("Text");
     assert!(rig.center_of("Text size").is_some());
-    pick_mark(&mut rig, 0.998, 0.998);
-    rig.type_text("Edge");
-    rig.click_label("Done");
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    let at = (x + w * 0.998, y + h * 0.998);
+    queue_stroke(&mut rig, at, at);
+    rig.send(Event::Text(
+        TextEvent::Commit("Edge".into()),
+        Time::default(),
+    ));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Enter).with_modifiers(Modifiers::META),
+    ));
+    rig.pump();
+    assert!(rig.center_of("Done").is_none(), "queued Cmd+Enter submits");
     pick_mark(&mut rig, 0.994, 0.987);
     rig.cmd('a', code::A);
     rig.cmd('c', code::C);
