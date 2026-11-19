@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
-use ev_protocol::git_review::{File, FileStatus, Trees};
+use ev_protocol::git_review::{File, FileStatus, ModeChange, Trees};
 use ev_protocol::{DiffFacts, Hunk};
 
 use super::{Git, ServerError, invalid_output, require_commit};
@@ -75,14 +75,23 @@ impl Git<'_> {
                 Some("T") => FileStatus::TypeChanged,
                 _ => return Err(invalid_output()),
             };
-            statuses.insert(path, status);
+            let mut modes = raw.strip_prefix(':').ok_or_else(invalid_output)?.split(' ');
+            let before = modes.next().ok_or_else(invalid_output)?;
+            let after = modes.next().ok_or_else(invalid_output)?;
+            let mode = (before != after
+                && !matches!(status, FileStatus::Added | FileStatus::Deleted))
+            .then(|| ModeChange {
+                before: before.to_owned(),
+                after: after.to_owned(),
+            });
+            statuses.insert(path, (status, mode));
         }
         for field in fields {
             let mut pieces = field.splitn(3, '\t');
             let added = pieces.next().ok_or_else(invalid_output)?;
             let removed = pieces.next().ok_or_else(invalid_output)?;
             let path = pieces.next().ok_or_else(invalid_output)?;
-            let status = statuses.remove(path).ok_or_else(invalid_output)?;
+            let (status, mode) = statuses.remove(path).ok_or_else(invalid_output)?;
             let binary = added == "-" && removed == "-";
             let (added, removed) = if binary {
                 (0, 0)
@@ -98,6 +107,7 @@ impl Git<'_> {
                 added,
                 removed,
                 binary,
+                mode,
             });
         }
         if !statuses.is_empty() {

@@ -47,7 +47,11 @@ pub enum Operation {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryScope {
     /// The reachable history of refs captured when the tab opened.
-    Tips { commits: Vec<String> },
+    Tips {
+        commits: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        search: String,
+    },
     /// Reachable from head and not base, in review order.
     Range { base: String, head: String },
 }
@@ -73,6 +77,8 @@ pub enum Answer {
 pub struct History {
     pub commits: Vec<Commit>,
     pub next: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +107,8 @@ pub struct File {
     pub added: u64,
     pub removed: u64,
     pub binary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ModeChange>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,4 +118,10 @@ pub enum FileStatus {
     Modified,
     Deleted,
     TypeChanged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeChange {
+    pub before: String,
+    pub after: String,
 }
