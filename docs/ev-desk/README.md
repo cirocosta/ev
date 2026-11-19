@@ -335,7 +335,9 @@ Desk uses the 3 ms lead and three drawables with one ordinary acquisition
 in flight on a worker. Its UI thread still builds and captures frames while
 acquisition waits. The window defers layer changes while the worker holds
 it, discards a stale drawable on return, then resumes transactional resize
-at the latest size. Raw host windows retain the direct acquisition path.
+at the latest size. An empty or wrong-sized ordinary reply delays the next
+acquisition while preserving the pending redraw. Other work can still
+request a frame. Raw host windows retain the direct acquisition path.
 
 ## Measuring (`ev-gauge`)
 

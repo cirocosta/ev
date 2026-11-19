@@ -430,7 +430,7 @@ impl MacWindow {
         (!self.prefetch.get()).then(|| self.shared.layer.clone())
     }
 
-    /// AppKit live-resize state and the layer's transaction flag.
+    /// `AppKit` live-resize state and the layer's transaction flag.
     #[cfg(feature = "native-measure")]
     pub fn measured_resize_state(&self) -> (bool, bool) {
         (
