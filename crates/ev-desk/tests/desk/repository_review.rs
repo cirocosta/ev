@@ -376,6 +376,89 @@ fn comparison_resize_preserves_the_visible_source_line() {
 }
 
 #[test]
+fn comparison_ignores_a_late_patch_for_the_previous_file() {
+    use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
+    use ev_ui::Role;
+
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 600.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some("b".repeat(40)),
+            refs: vec![Reference {
+                name: "refs/heads/main".to_owned(),
+                commit: "a".repeat(40),
+            }],
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    answer(
+        &bus,
+        1,
+        Answer::Files(
+            ["first.txt", "second.txt"]
+                .into_iter()
+                .map(|path| File {
+                    path: path.to_owned(),
+                    status: FileStatus::Added,
+                    added: 1,
+                    removed: 0,
+                    binary: false,
+                    unreadable_path: false,
+                    mode: None,
+                })
+                .collect(),
+        ),
+    );
+    wait_for(&mut rig, &bus, 3);
+    rig.click_label("second.txt");
+    wait_for(&mut rig, &bus, 4);
+    let patch = |path: &str, source| {
+        Answer::Patch(Patch {
+            diff: DiffFacts {
+                path: path.to_owned(),
+                hunks: vec![Hunk {
+                    new_start: 1,
+                    new_lines: 1,
+                    lines: vec![format!("+{source}")],
+                    ..Hunk::default()
+                }],
+                more: 0,
+            },
+            ..Patch::default()
+        })
+    };
+    draw_reply(&mut rig, &bus, 3, patch("second.txt", "CurrentSource"));
+    draw_reply(&mut rig, &bus, 2, patch("first.txt", "StaleSource"));
+
+    let views = rig.desk().views();
+    let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+        panic!("comparison view");
+    };
+    let code: Vec<_> = review
+        .patch_rows()
+        .filter_map(|row| row.chunk)
+        .flat_map(|chunk| chunk.texts().iter())
+        .filter_map(|text| text.shaped.source())
+        .collect();
+    assert!(code.contains(&"CurrentSource"));
+    assert!(!code.contains(&"StaleSource"));
+    assert!(
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.role() == Role::Group && node.label() == "second.txt")
+    );
+}
+
+#[test]
 fn history_copies_full_shas_without_changing_the_selected_commit() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.resize(1440.0, 800.0);
@@ -476,41 +559,12 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
 #[test]
 #[allow(clippy::too_many_lines)] // one fixture runs both retargeting races
 fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
-    use ev_desk::wiring::Mail;
     use ev_draw::geom::Point;
-    use ev_host::{Button, Event, Host, Pointer, PointerKind};
+    use ev_host::{Button, Event, Pointer, PointerKind};
     use ev_protocol::{
         DiffFacts, Hunk,
         git_review::{HistoryScope, Patch},
     };
-    use std::time::{Duration, Instant};
-
-    fn draw_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
-        rig.pump();
-        let waker = rig.script.host().waker();
-        let inbox = rig.desk().inbox().clone();
-        answer(bus, index, value);
-        // Wait for this callback's actual mail, even when it is stale and
-        // intentionally produces no new request or visible state.
-        let started = Instant::now();
-        let mut pending = Vec::new();
-        loop {
-            if let Some(mail) = inbox.pop() {
-                let arrived = matches!(mail, Mail::Review(..));
-                pending.push(mail);
-                if arrived {
-                    break;
-                }
-            } else {
-                assert!(started.elapsed() < Duration::from_secs(5), "review reply");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-        for mail in pending {
-            inbox.push(mail, &waker);
-        }
-        rig.pump();
-    }
 
     fn assert_commit(rig: &Rig, current: &Commit, absent: &Commit) {
         let sha = |commit: &Commit| format!("Copy full commit SHA {}", &commit.id[..7]);
@@ -917,6 +971,37 @@ fn decline_discovery(bus: &Bus) {
         .unwrap()
         .send(Err(ev_live::RequestError::new("Not a Git worktree.")))
         .unwrap();
+}
+
+fn draw_reply(rig: &mut Rig, bus: &Bus, index: usize, value: Answer) {
+    use ev_desk::wiring::Mail;
+    use ev_host::Host;
+    use std::time::{Duration, Instant};
+
+    rig.pump();
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    answer(bus, index, value);
+    // Wait for this callback's actual mail, even when it is stale and
+    // intentionally produces no new request or visible state.
+    let started = Instant::now();
+    let mut pending = Vec::new();
+    loop {
+        if let Some(mail) = inbox.pop() {
+            let arrived = matches!(mail, Mail::Review(..));
+            pending.push(mail);
+            if arrived {
+                break;
+            }
+        } else {
+            assert!(started.elapsed() < Duration::from_secs(5), "review reply");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    for mail in pending {
+        inbox.push(mail, &waker);
+    }
+    rig.pump();
 }
 
 fn wait_for(rig: &mut Rig, bus: &Bus, count: usize) {
