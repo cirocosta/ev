@@ -848,10 +848,15 @@ impl Canvas {
                     if self.toolbar.tool != tool {
                         self.clear_selection();
                     }
+                    let backdrop = if self.photo.is_some() && !self.editable() {
+                        Paint::indexed(role::FILL_1)
+                    } else {
+                        PAPER
+                    };
                     let mut sheet = Style::column()
                         .size(Sizing::Fixed(paper.w), Sizing::Fixed(paper.h))
                         .align(Align::Center, Align::Center)
-                        .fill(PAPER)
+                        .fill(backdrop)
                         .border(1.0, Paint::indexed(role::LINE));
                     if self.editable()
                         && !self.save.busy()
