@@ -105,7 +105,8 @@ pub trait App {
     /// `App::event` delivery still run even if this callback handles it.
     fn pre_input(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
-    /// Resolves an opt-in logical page after measurement and before paint.
+    /// Resolves one opt-in logical page after measurement and before paint.
+    /// Runs once per page in declaration order. The context names its root.
     /// No call is made for ordinary chrome; existing applications need no hook.
     fn logical_layout(&mut self, _cx: &mut crate::LogicalLayoutCx) {}
 
@@ -953,7 +954,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             scale: self.scale.0,
         };
         let core = &mut self.core;
-        let unchanged = if core.table.flow.root == crate::node::NONE {
+        let unchanged = if core.table.flows.active().is_empty() {
             layout::layout(
                 &mut core.table,
                 &mut core.prev,
@@ -971,20 +972,23 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 env,
                 &mut self.laid,
             );
-            self.app.logical_layout(&mut crate::LogicalLayoutCx {
-                table: &mut core.table,
-                prev: &core.prev,
-                env,
-                now,
-                target: time.target,
-                started: frame_start,
-                request: &mut core.request,
-                request_from: &mut core.request_from,
-            });
-            assert!(
-                core.table.flow.resolved,
-                "logical page must be resolved before painting"
-            );
+            for index in 0..core.table.flows.active().len() {
+                self.app.logical_layout(&mut crate::LogicalLayoutCx {
+                    table: &mut core.table,
+                    index,
+                    env,
+                    now,
+                    target: time.target,
+                    started: frame_start,
+                    request: &mut core.request,
+                    request_from: &mut core.request_from,
+                });
+                assert!(
+                    core.table.flows.active()[index].resolved,
+                    "logical page must be resolved before painting"
+                );
+            }
+            layout::finish_flows(&mut core.table, &core.prev, env);
             false
         };
         // hover follows the new layout before anything is painted

@@ -56,12 +56,13 @@ pub(crate) fn text_geometry(
     let at = table.find(claim.viewport)?;
     let unit = &table.units[table.decl[at].unit as usize];
     let mut origin = unit.origin;
+    let flow = table.flows.containing(table, at)?;
+    let root = flow.root as usize;
     let viewport = table
-        .rect(table.flow.root as usize)
-        .intersect(table.clip[table.flow.root as usize])
+        .rect(root)
+        .intersect(table.clip[root])
         .intersect(Rect::new(0.0, 0.0, window.w, window.h));
-    if let Some(block) = table
-        .flow
+    if let Some(block) = flow
         .blocks
         .iter()
         .find(|b| b.node as usize <= at && at < table.end(b.node as usize))
@@ -213,41 +214,67 @@ pub(crate) struct FrameBlock {
     pub top: f64,
 }
 
+#[derive(Default)]
+pub(crate) struct FrameFlows {
+    pages: Vec<FrameFlow>,
+    count: usize,
+    pub local_pos: Vec<[f32; 2]>,
+    pub local_clip: Vec<Rect>,
+}
+
+impl FrameFlows {
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
+    pub fn open(&mut self, root: u32, offset: f64) {
+        if self.count == self.pages.len() {
+            self.pages.push(FrameFlow {
+                root,
+                offset,
+                blocks: Vec::new(),
+                resolved: false,
+            });
+        } else {
+            let flow = &mut self.pages[self.count];
+            flow.root = root;
+            flow.offset = offset;
+            flow.blocks.clear();
+            flow.resolved = false;
+        }
+        self.count += 1;
+    }
+
+    pub fn active(&self) -> &[FrameFlow] {
+        &self.pages[..self.count]
+    }
+
+    pub fn active_mut(&mut self) -> &mut [FrameFlow] {
+        &mut self.pages[..self.count]
+    }
+
+    // Flows are declared in node order and cannot nest.
+    pub fn containing(&self, table: &Table, node: usize) -> Option<&FrameFlow> {
+        let pages = self.active();
+        let at = pages
+            .partition_point(|flow| (flow.root as usize) <= node)
+            .checked_sub(1)?;
+        let flow = &pages[at];
+        (node < table.end(flow.root as usize)).then_some(flow)
+    }
+}
+
 pub(crate) struct FrameFlow {
     pub root: u32,
     pub blocks: Vec<FrameBlock>,
     pub offset: f64,
     pub resolved: bool,
-    pub local_pos: Vec<[f32; 2]>,
-    pub local_clip: Vec<Rect>,
-}
-
-impl FrameFlow {
-    pub fn new() -> Self {
-        Self {
-            root: NONE,
-            blocks: Vec::new(),
-            offset: 0.0,
-            resolved: false,
-            local_pos: Vec::new(),
-            local_clip: Vec::new(),
-        }
-    }
-    pub fn clear(&mut self) {
-        self.root = NONE;
-        self.blocks.clear();
-        self.offset = 0.0;
-        self.resolved = false;
-    }
-    pub fn contains(&self, table: &Table, node: usize) -> bool {
-        self.root != NONE && node >= self.root as usize && node < table.end(self.root as usize)
-    }
 }
 
 /// Measured bounded chrome, before final paint or host input publication.
 pub struct LogicalLayoutCx<'a> {
     pub(crate) table: &'a mut Table,
-    pub(crate) prev: &'a Table,
+    pub(crate) index: usize,
     pub(crate) env: Env,
     pub(crate) now: Time,
     pub(crate) target: Time,
@@ -257,19 +284,31 @@ pub struct LogicalLayoutCx<'a> {
 }
 
 impl LogicalLayoutCx<'_> {
+    /// Fully scoped ID of the measured flow root.
+    pub fn id(&self) -> Id {
+        self.table.decl[self.flow().root as usize].id
+    }
+
+    fn flow(&self) -> &FrameFlow {
+        &self.table.flows.active()[self.index]
+    }
+
+    fn flow_mut(&mut self) -> &mut FrameFlow {
+        &mut self.table.flows.active_mut()[self.index]
+    }
+
     /// Replaces only a virtual extent, before the single final resolution.
     ///
     /// # Panics
     /// Panics after resolution, for a missing/nonvirtual block, or invalid extent.
     pub fn set_span_extent(&mut self, id: Id, extent: f64) {
-        assert!(!self.table.flow.resolved, "extent changed after resolution");
+        assert!(!self.flow().resolved, "extent changed after resolution");
         assert!(
             extent.is_finite() && extent >= 0.0,
             "invalid virtual extent"
         );
         let block = self
-            .table
-            .flow
+            .flow_mut()
             .blocks
             .iter_mut()
             .find(|b| b.id == id && b.virtual_extent.is_some())
@@ -283,12 +322,12 @@ impl LogicalLayoutCx<'_> {
         if self.table.has(at, flag::FLOAT | flag::IN_FLOAT) {
             return None;
         }
-        let block = self.table.flow.blocks.iter().find(|b| {
+        let block = self.flow().blocks.iter().find(|b| {
             b.virtual_extent.is_none()
                 && b.node as usize <= at
                 && at < self.table.end(b.node as usize)
         })?;
-        Some((block.id, self.table.flow.local_pos.get(at)?[1]))
+        Some((block.id, self.table.flows.local_pos.get(at)?[1]))
     }
 
     /// Chooses work, not presentation, using exact current declared extents.
@@ -299,10 +338,10 @@ impl LogicalLayoutCx<'_> {
         id: Id,
         anchor: Option<FlowAnchor>,
     ) -> Option<crate::surface::SurfaceWorkArea> {
-        if self.table.flow.resolved
+        if self.flow().resolved
             || self
                 .table
-                .has(self.table.flow.root as usize, flag::IN_FLOAT | flag::FLOAT)
+                .has(self.flow().root as usize, flag::IN_FLOAT | flag::FLOAT)
         {
             return None;
         }
@@ -310,7 +349,7 @@ impl LogicalLayoutCx<'_> {
         let mut top = None;
         let mut target = None;
         let mut extent = 0.0;
-        for b in &self.table.flow.blocks {
+        for b in &self.flow().blocks {
             let height = self.block_extent(b.id)?;
             if b.id == id && b.virtual_extent.is_some() {
                 top = Some(total);
@@ -323,7 +362,7 @@ impl LogicalLayoutCx<'_> {
             assert!(total.is_finite(), "flow extent overflow");
         }
         let top = top?;
-        let root = self.table.flow.root as usize;
+        let root = self.flow().root as usize;
         let root_rect = self.table.rect(root);
         let offset = match (anchor, target) {
             (Some(a), Some(prefix)) => prefix + a.within - f64::from(a.viewport_y),
@@ -356,14 +395,11 @@ impl LogicalLayoutCx<'_> {
     }
     /// Measured local extent; no provisional span rectangle is published.
     pub fn block_extent(&self, id: Id) -> Option<f64> {
-        let b = self.table.flow.blocks.iter().find(|b| b.id == id)?;
-        Some(b.virtual_extent.unwrap_or_else(|| {
-            f64::from(if self.table.flow.resolved {
-                self.table.xsize[b.node as usize][1]
-            } else {
-                self.table.size[b.node as usize][1]
-            })
-        }))
+        let b = self.flow().blocks.iter().find(|b| b.id == id)?;
+        Some(
+            b.virtual_extent
+                .unwrap_or_else(|| f64::from(self.table.size[b.node as usize][1])),
+        )
     }
 
     /// Resolves the page once. A supplied anchor overrides pending navigation.
@@ -372,12 +408,12 @@ impl LogicalLayoutCx<'_> {
     /// Panics for duplicate resolution, undeclared blocks, invalid extents or
     /// unsupported immediate blocks. Immediate content must remain bounded.
     pub fn resolve(&mut self, flow: &mut LogicalFlow, anchor: Option<FlowAnchor>) {
-        assert!(!self.table.flow.resolved, "flow resolved twice");
+        assert!(!self.flow().resolved, "flow resolved twice");
         for b in &mut flow.blocks {
             b.active = false;
         }
         let mut extent = 0.0;
-        for b in &self.table.flow.blocks {
+        for b in &self.flow().blocks {
             let height = self.block_extent(b.id).expect("declared block");
             assert!(height.is_finite() && height >= 0.0, "invalid flow extent");
             let entry = flow
@@ -398,37 +434,39 @@ impl LogicalLayoutCx<'_> {
         {
             flow.offset = top + anchor.within - f64::from(anchor.viewport_y);
         }
-        let height = f64::from(self.table.size[self.table.flow.root as usize][1]);
+        let height = f64::from(self.table.size[self.flow().root as usize][1]);
         flow.offset = flow.offset.max(0.0).min((extent - height).max(0.0));
-        self.table.flow.offset = flow.offset;
-        self.table.flow.resolved = true;
-        for b in &mut self.table.flow.blocks {
-            b.top = f64::from(self.table.pos[self.table.flow.root as usize][1])
-                + flow.block_top(b.id).expect("active block")
-                - flow.offset;
+        let origin = f64::from(self.table.pos[self.flow().root as usize][1]);
+        let frame = self.flow_mut();
+        frame.offset = flow.offset;
+        frame.resolved = true;
+        for b in &mut frame.blocks {
+            b.top = origin + flow.block_top(b.id).expect("active block") - flow.offset;
         }
-        crate::layout::finalize_flow(self.table, self.prev, self.env);
+        crate::layout::place_flow(self.table, self.index);
     }
 
     /// Final snapped span intersection. None before resolution or for a block.
     pub fn span(&self, id: Id) -> Option<SpanViewport> {
-        if !self.table.flow.resolved {
+        if !self.flow().resolved {
             return None;
         }
         let b = self
-            .table
-            .flow
+            .flow()
             .blocks
             .iter()
             .find(|b| b.id == id && b.virtual_extent.is_some())?;
-        let root = self.table.flow.root as usize;
-        let clip = self
-            .table
-            .rect(b.node as usize)
-            .intersect(self.table.clip[b.node as usize]);
+        let at = b.node as usize;
+        // Match the final scene's edge snapping without finishing sibling flows.
+        let root =
+            crate::layout::snap_rect(self.table.rect(self.flow().root as usize), self.env.scale);
+        let clip = crate::layout::snap_rect(
+            self.table.rect(at).intersect(self.table.clip[at]),
+            self.env.scale,
+        );
         Some(SpanViewport {
-            origin_x: self.table.pos[root][0],
-            full_width: self.table.size[root][0],
+            origin_x: root.x,
+            full_width: root.w,
             clip,
             content_offset: (f64::from(clip.y) - b.top).max(0.0),
         })
@@ -444,12 +482,12 @@ impl crate::FrameRequest for LogicalLayoutCx<'_> {
 }
 
 impl Ui<'_> {
-    /// Declares one nonnested logical page. Only bounded viewport styles are
+    /// Declares a nonnested logical page. Only bounded viewport styles are
     /// supported; put padding and gaps inside immediate blocks.
     /// Resolve it once in `App::logical_layout` before reading final spans.
     ///
     /// # Panics
-    /// Panics for multiple/nested flows or unsupported root decoration/layout.
+    /// Panics for nested flows or unsupported root decoration/layout.
     pub fn logical_flow(
         &mut self,
         id: Id,
@@ -457,10 +495,7 @@ impl Ui<'_> {
         style: &Style,
         body: impl FnOnce(&mut Ui),
     ) -> Response {
-        assert_eq!(
-            self.core.table.flow.root, NONE,
-            "one nonnested flow per frame"
-        );
+        assert!(!self.core.in_flow(), "logical pages cannot nest");
         assert_eq!(
             style.padding,
             crate::Edges::default(),
@@ -495,8 +530,10 @@ impl Ui<'_> {
             &style,
             "",
         ));
-        self.core.table.flow.root = u32::try_from(root).expect("node index");
-        self.core.table.flow.offset = flow.offset;
+        self.core
+            .table
+            .flows
+            .open(u32::try_from(root).expect("node index"), flow.offset);
         let response = self.core.response(root);
         let height = self.core.prev.rect_of(response.id).map_or(0.0, |r| r.h);
         let mut at = flow.offset;
@@ -536,19 +573,31 @@ impl Ui<'_> {
     pub fn flow_block(&mut self, id: Id, style: &Style, body: impl FnOnce(&mut Ui)) {
         assert_eq!(
             self.core.parent(),
-            self.core.table.flow.root,
+            self.core
+                .table
+                .flows
+                .active()
+                .last()
+                .map_or(NONE, |flow| flow.root),
             "flow block must be a direct child"
         );
         let style = (*style).clip();
         let at = self
             .core
             .open(&Self::spec(id, Role::None, flag::CLIP, &style, ""));
-        self.core.table.flow.blocks.push(FrameBlock {
-            id,
-            node: u32::try_from(at).expect("node index"),
-            virtual_extent: None,
-            top: 0.0,
-        });
+        self.core
+            .table
+            .flows
+            .active_mut()
+            .last_mut()
+            .expect("flow root")
+            .blocks
+            .push(FrameBlock {
+                id,
+                node: u32::try_from(at).expect("node index"),
+                virtual_extent: None,
+                top: 0.0,
+            });
         body(self);
         self.core.close();
     }
@@ -563,7 +612,12 @@ impl Ui<'_> {
     pub fn virtual_span(&mut self, id: Id, extent: f64, role: Role) -> Response {
         assert_eq!(
             self.core.parent(),
-            self.core.table.flow.root,
+            self.core
+                .table
+                .flows
+                .active()
+                .last()
+                .map_or(NONE, |flow| flow.root),
             "span must be a direct child"
         );
         assert!(
@@ -578,12 +632,19 @@ impl Ui<'_> {
             .size(crate::Sizing::GROW, crate::Sizing::Fixed(0.0))
             .clip();
         let at = self.core.open(&Self::spec(id, role, flags, &style, ""));
-        self.core.table.flow.blocks.push(FrameBlock {
-            id,
-            node: u32::try_from(at).expect("node index"),
-            virtual_extent: Some(extent),
-            top: 0.0,
-        });
+        self.core
+            .table
+            .flows
+            .active_mut()
+            .last_mut()
+            .expect("flow root")
+            .blocks
+            .push(FrameBlock {
+                id,
+                node: u32::try_from(at).expect("node index"),
+                virtual_extent: Some(extent),
+                top: 0.0,
+            });
         let response = self.core.response(at);
         self.core.close();
         response
