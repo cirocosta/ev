@@ -434,8 +434,9 @@ any other connection) each hold a JSON array of objects with `id`,
 `context_tokens`, `vision`, and `auto_compact_tokens`. They override
 or supply a model's context window, vision support, and automatic
 compaction threshold. Compaction is the step that replaces the old part
-of a long conversation with a summary. A file that is not valid JSON is
-ignored without an error.
+of a long conversation with a summary. ev caps Codex context overrides
+for `gpt-6.2-sol` and `gpt-6.2-astra` at 872,000 tokens. A file that is
+not valid JSON is ignored without an error.
 [catalog.rs](../crates/ev-provider/src/catalog.rs) has the built-in
 values and the rules that combine them.
 
