@@ -822,7 +822,7 @@ impl Composer {
                 } else {
                     &labels
                 },
-                efforts: lists.map_or(none, |m| m.efforts_of(&provider)),
+                efforts: lists.map_or(none, |m| m.efforts_for(&provider, &model)),
                 model: &model,
                 effort: &effort,
                 goal: stand,

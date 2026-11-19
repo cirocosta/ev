@@ -88,7 +88,7 @@ impl Staged {
         } else {
             &self.effort
         };
-        let efforts = models.efforts_of(provider);
+        let efforts = models.efforts_for(provider, model);
         if !efforts.is_empty() && !efforts.iter().any(|e| e == effort) {
             let first = efforts
                 .iter()
@@ -416,7 +416,12 @@ fn effort_rows(
         &facts.staged.effort
     };
     let mut chosen = false;
-    for (at, effort) in models.efforts_of(&provider).iter().enumerate() {
+    let model = if facts.staged.model.is_empty() {
+        facts.model
+    } else {
+        &facts.staged.model
+    };
+    for (at, effort) in models.efforts_for(&provider, model).iter().enumerate() {
         if item(ui, styles, at as u64, effort, effort == current) {
             out.effort = Some(effort.clone());
             chosen = true;
@@ -488,11 +493,13 @@ mod tests {
                     name: "codex".into(),
                     models: vec!["gpt-a".into(), "gpt-b".into()],
                     efforts: None,
+                    model_efforts: Default::default(),
                 },
                 Provider {
                     name: "claude".into(),
                     models: vec!["opus".into()],
                     efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
+                    model_efforts: Default::default(),
                 },
             ],
         }

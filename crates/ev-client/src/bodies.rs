@@ -3,6 +3,7 @@
 use ev_protocol::machine::Disk;
 use ev_protocol::{Meta, Parent, Question, Time};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::{Verdict, provider_settings};
 
@@ -362,20 +363,41 @@ pub struct Provider {
     /// Connection-specific choices; absent on older servers.
     #[serde(default)]
     pub efforts: Option<Vec<String>>,
+    /// Model-specific choices; absent on older servers.
+    #[serde(default)]
+    pub model_efforts: BTreeMap<String, Vec<String>>,
 }
 
 impl Models {
     pub fn efforts_of(&self, provider: &str) -> &[String] {
+        self.provider(provider)
+            .and_then(|p| p.efforts.as_deref())
+            .unwrap_or(&self.efforts)
+    }
+
+    pub fn efforts_for(&self, provider: &str, model: &str) -> &[String] {
+        self.provider(provider)
+            .and_then(|p| {
+                let model = if model.is_empty() {
+                    p.models.first().map_or("", String::as_str)
+                } else {
+                    model
+                };
+                p.model_efforts
+                    .get(model)
+                    .map(Vec::as_slice)
+                    .or(p.efforts.as_deref())
+            })
+            .unwrap_or(&self.efforts)
+    }
+
+    fn provider(&self, provider: &str) -> Option<&Provider> {
         let provider = if provider.is_empty() {
             "codex"
         } else {
             provider
         };
-        self.providers
-            .iter()
-            .find(|p| p.name == provider)
-            .and_then(|p| p.efforts.as_deref())
-            .unwrap_or(&self.efforts)
+        self.providers.iter().find(|p| p.name == provider)
     }
 
     /// The models of `provider` (Codex for a historical empty name),

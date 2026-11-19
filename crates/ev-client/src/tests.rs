@@ -254,6 +254,25 @@ fn models_follow_the_sessions_provider() {
     );
 }
 
+#[test]
+fn model_efforts_keep_the_provider_fallback() {
+    let models: Models = serde_json::from_value(serde_json::json!({
+        "efforts":["minimal","low"],
+        "providers":[
+            {"name":"codex","models":["known","custom"],"efforts":["minimal","low"],"model_efforts":{"known":["low","max"]}},
+            {"name":"claude","efforts":["low","medium","high"]}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(models.efforts_for("codex", "known"), ["low", "max"]);
+    assert_eq!(models.efforts_for("", ""), ["low", "max"]);
+    assert_eq!(models.efforts_for("codex", "custom"), ["minimal", "low"]);
+    assert_eq!(
+        models.efforts_for("claude", "opus"),
+        ["low", "medium", "high"]
+    );
+}
+
 /// Serves one canned answer per request on a local port and returns
 /// the If-None-Match of each request.
 fn serve(answers: Vec<String>) -> (Endpoint, std::thread::JoinHandle<Vec<Option<String>>>) {

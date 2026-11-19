@@ -431,16 +431,19 @@ fn models() -> ev_live::Models {
                 name: "codex".into(),
                 models: list(&["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.1-luna"]),
                 efforts: None,
+                model_efforts: Default::default(),
             },
             ev_live::Provider {
                 name: "claude".into(),
                 models: list(&["claude-sonnet-5-5", "claude-opus-5"]),
                 efforts: Some(list(&["low", "medium", "high"])),
+                model_efforts: Default::default(),
             },
             ev_live::Provider {
                 name: "openrouter".into(),
                 models: list(&["deepseek-r2"]),
                 efforts: None,
+                model_efforts: Default::default(),
             },
         ],
     }

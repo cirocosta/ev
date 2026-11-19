@@ -372,19 +372,19 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
 }
 
 /// A row of options for a role's field: the chosen one filled.
-fn options(
+fn options<'a>(
     ui: &mut Ui,
     styles: &Styles,
     id: &'static str,
     (role, field): (usize, usize),
-    values: &[&str],
+    values: impl Iterator<Item = &'a str>,
     (current, editable): (&str, bool),
     out: &mut Out,
 ) {
     chips(ui, id, |ui| {
-        for (at, value) in values.iter().enumerate() {
+        for (at, value) in values.enumerate() {
             let label = if value.is_empty() { "Default" } else { value };
-            let on = current == *value;
+            let on = current == value;
             if chip(
                 ui,
                 styles,
@@ -393,7 +393,7 @@ fn options(
                 on,
                 editable,
             ) {
-                out.act = Some(Act::Set(role, field, (*value).to_owned()));
+                out.act = Some(Act::Set(role, field, value.to_owned()));
             }
         }
     });
@@ -540,11 +540,22 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                 if let Some(p) = providers.iter().find(|p| p.id == assignment.connection)
                     && matches!(p.adapter.as_str(), "codex" | "claude")
                 {
-                    let values: &[&str] = if p.adapter == "claude" {
-                        &["low", "medium", "high"]
+                    let model = roles[i][0].text();
+                    let model = if model.is_empty() {
+                        p.models.first().map_or("", String::as_str)
                     } else {
-                        &["", "minimal", "low", "medium", "high"]
+                        model
                     };
+                    let choices = p.model_efforts.get(model);
+                    let leading: &[&str] = match (choices.is_some(), p.adapter.as_str()) {
+                        (true, _) => &[""],
+                        (false, "claude") => &["low", "medium", "high"],
+                        (false, _) => &["", "minimal", "low", "medium", "high"],
+                    };
+                    let values = leading
+                        .iter()
+                        .copied()
+                        .chain(choices.into_iter().flatten().map(String::as_str));
                     labeled(ui, styles, "effort", "Effort", |ui| {
                         options(
                             ui,
@@ -579,7 +590,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                         styles,
                         "voice-options",
                         (i, 3),
-                        &VOICES,
+                        VOICES.iter().copied(),
                         (roles[i][3].text(), editable),
                         out,
                     );
