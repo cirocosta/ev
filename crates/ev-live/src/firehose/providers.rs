@@ -7,7 +7,8 @@
 use std::collections::HashMap;
 
 use ev_protocol::providers::{
-    AdapterInfo, Assignment, AuthSource, Config, Connection, Defaults, ProviderInfo, Snapshot,
+    AdapterInfo, Assignment, AuthSource, CODEX_REALTIME_MODEL, Config, Connection, Defaults,
+    ProviderInfo, Snapshot,
 };
 
 use crate::providers::{ProviderError, ProviderRequest, Providers};
@@ -36,10 +37,11 @@ impl Machine {
             work: role("codex", "gpt-5", true, 0),
             background: role("codex", "gpt-5-mini", true, 20),
             decisions: role("codex", "", false, 5),
-            realtime: role("codex", "gpt-live-1-codex", true, 0),
+            realtime: role("codex", CODEX_REALTIME_MODEL, true, 0),
             dictation: role("codex", "", true, 0),
         };
         defaults.work.effort = "medium".into();
+        defaults.realtime.voice = "maple".into();
         Self {
             revision: 1,
             config: Config {
@@ -107,6 +109,7 @@ impl Machine {
                 adapter("chat", "Chat API", "key"),
             ],
             overrides: Vec::new(),
+            codex_realtime_model: CODEX_REALTIME_MODEL.into(),
             can_manage: manage,
             can_set_defaults: true,
         }
