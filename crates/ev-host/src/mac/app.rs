@@ -16,6 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -39,7 +40,7 @@ use crate::{Command, Event, Handler, WindowId};
 pub(super) enum Queued {
     Start,
     DrawableReady(WindowId),
-    RetryDrawable(WindowId),
+    RetryDrawable(WindowId, Instant),
     Event(WindowId, Event),
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
@@ -142,9 +143,9 @@ impl Core {
                             w.shared().drawable_ready();
                         }
                     }
-                    Queued::RetryDrawable(window) => {
+                    Queued::RetryDrawable(window, due) => {
                         if let Some(w) = host.windows.get(&window) {
-                            w.shared().retry_drawable();
+                            w.shared().retry_drawable(due);
                         }
                     }
                     Queued::Event(window, Event::Frame(frame)) => {

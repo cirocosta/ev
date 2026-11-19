@@ -1,7 +1,7 @@
 //! A single outstanding ordinary Metal drawable request per window.
 
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::{Retained, autoreleasepool};
@@ -91,7 +91,7 @@ pub(super) struct Acquisition {
     receive: Receiver<Option<Acquired>>,
     slot: Slot,
     retry_delay: Duration,
-    retry_scheduled: bool,
+    retry_due: Option<Instant>,
 }
 
 impl Acquisition {
@@ -119,7 +119,7 @@ impl Acquisition {
             receive,
             slot: Slot::Idle,
             retry_delay: INITIAL_RETRY,
-            retry_scheduled: false,
+            retry_due: None,
         })
     }
 
@@ -128,7 +128,7 @@ impl Acquisition {
     }
 
     pub(super) fn request(&mut self, layer: &Retained<CAMetalLayer>) {
-        if matches!(self.slot, Slot::Idle) {
+        if matches!(self.slot, Slot::Idle) && self.retry_due.is_none() {
             self.send
                 .try_send(Layer(layer.clone()))
                 .expect("idle drawable worker");
@@ -147,6 +147,7 @@ impl Acquisition {
 
     pub(super) fn invalidate(&mut self) {
         self.retry_delay = INITIAL_RETRY;
+        self.retry_due = None;
         self.slot = if self.busy() {
             Slot::Acquiring { current: false }
         } else {
@@ -179,13 +180,18 @@ impl Acquisition {
     }
 
     fn schedule_retry(&mut self, window: WindowId) {
-        if self.retry_scheduled {
+        if self.retry_due.is_some() || !matches!(self.slot, Slot::Idle) {
             return;
         }
-        let when = DispatchTime::try_from(self.retry_delay).expect("bounded drawable retry");
-        self.retry_scheduled = DispatchQueue::main()
-            .after(when, move || post(Queued::RetryDrawable(window)))
-            .is_ok();
+        let delay = self.retry_delay;
+        let due = Instant::now() + delay;
+        let when = DispatchTime::try_from(delay).expect("bounded drawable retry");
+        if DispatchQueue::main()
+            .after(when, move || post(Queued::RetryDrawable(window, due)))
+            .is_ok()
+        {
+            self.retry_due = Some(due);
+        }
         self.retry_delay = (self.retry_delay * 2).min(MAX_RETRY);
     }
 }
@@ -213,6 +219,9 @@ impl WindowShared {
             changes.geometry = Some(geometry);
             self.layer_changes.set(changes);
             self.apply_layer_changes();
+            if self.drawable_needed.get() {
+                self.schedule_drawable_retry();
+            }
         }
     }
 
@@ -234,6 +243,9 @@ impl WindowShared {
         changes.display_sync = Some(enabled);
         self.layer_changes.set(changes);
         self.apply_layer_changes();
+        if self.drawable_needed.get() {
+            self.schedule_drawable_retry();
+        }
     }
 
     fn apply_layer_changes(&self) {
@@ -260,6 +272,15 @@ impl WindowShared {
         }
         if let Some(enabled) = changes.display_sync {
             self.layer.setDisplaySyncEnabled(enabled);
+        }
+    }
+
+    fn schedule_drawable_retry(&self) {
+        if self.is_visible()
+            && !self.transaction.get()
+            && let Some(acquisition) = self.acquisition.borrow_mut().as_mut()
+        {
+            acquisition.schedule_retry(self.id);
         }
     }
 
@@ -303,30 +324,35 @@ impl WindowShared {
             .and_then(|acquisition| acquisition.receive(self.geometry.get()));
         let Some(resume) = resume else { return };
         self.apply_layer_changes();
-        if !self.drawable_needed.get() || !self.is_visible() {
+        if !self.is_visible() {
             return;
         }
         match resume {
             Resume::Frame => {
-                self.drawable_needed.set(false);
-                self.resume_drawable_frame();
+                if self.drawable_needed.replace(false) {
+                    self.resume_drawable_frame();
+                }
             }
             Resume::Acquire => {
                 // The surface can be temporarily unavailable despite the
-                // visible bit. Retry acquisition without rebuilding the UI.
-                if let Some(acquisition) = self.acquisition.borrow_mut().as_mut() {
-                    acquisition.schedule_retry(self.id);
-                }
+                // visible bit. Pace acquisition even if no draw has missed
+                // yet, so the next update cannot bypass the retry delay.
+                self.schedule_drawable_retry();
             }
         }
     }
 
-    pub(super) fn retry_drawable(&self) {
-        if let Some(acquisition) = self.acquisition.borrow_mut().as_mut() {
-            acquisition.retry_scheduled = false;
-            if self.drawable_needed.get() && self.is_visible() && !self.transaction.get() {
-                acquisition.request(&self.layer);
-            }
+    pub(super) fn retry_drawable(&self, due: Instant) {
+        let mut acquisition = self.acquisition.borrow_mut();
+        let Some(acquisition) = acquisition
+            .as_mut()
+            .filter(|slot| slot.retry_due == Some(due))
+        else {
+            return;
+        };
+        acquisition.retry_due = None;
+        if self.drawable_needed.get() && self.is_visible() && !self.transaction.get() {
+            acquisition.request(&self.layer);
         }
     }
 }
