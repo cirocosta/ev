@@ -215,7 +215,8 @@ impl Reader {
     ) {
         let (_, height, focus_order) = self.inputs(ui);
         let selected = review.patch.selected;
-        let mut reset = self.comparison_file != Some(selected);
+        let reset =
+            std::mem::take(&mut review.reset_diff) || self.comparison_file != Some(selected);
         self.comparison_file = Some(selected);
         let can_split = width >= page::SPLIT;
         let block = Style::column().size(Sizing::GROW, Sizing::FIT);
@@ -224,33 +225,42 @@ impl Reader {
                 self.show_patch = page::compare_intro(ui, styles, review, can_split, wide);
             });
             if self.show_patch {
-                let split = can_split && review.patch.split;
-                self.split = split;
+                self.split = can_split && review.patch.split;
                 declare_diff(ui, &mut review.diff, clipboard);
-                if review.diff_dirty || review.drawn_split != split {
-                    let files = review
-                        .patch
-                        .files
-                        .as_deref()
-                        .expect("selected comparison files");
-                    let answer = review
-                        .patch
-                        .answer
-                        .as_ref()
-                        .expect("comparison patch ready");
-                    review.diff.show_selected(&files[selected], answer, split);
-                    review.diff_dirty = false;
-                    review.drawn_split = split;
-                    reset = true;
-                }
             }
         });
+        let reset = reset || self.show_patch && review.diff_dirty;
         if reset {
             // Input routed to the previous patch cannot address this one.
             self.flow.set_offset(0.0);
             self.navigation.clear();
         }
         self.finish_navigation(review, height, if reset { None } else { focus_order });
+
+        if self.show_patch && (review.diff_dirty || review.drawn_split != self.split) {
+            let files = review
+                .patch
+                .files
+                .as_deref()
+                .expect("selected comparison files");
+            let answer = review
+                .patch
+                .answer
+                .as_ref()
+                .expect("comparison patch ready");
+            let previous = match self.reading {
+                Some(Reading::Patch(anchor)) if !reset => Some(anchor),
+                _ => None,
+            };
+            let anchor = review
+                .diff
+                .show_selected(&files[selected], answer, self.split, previous);
+            if previous.is_some() {
+                self.reading = anchor.map(Reading::Patch);
+            }
+            review.diff_dirty = false;
+            review.drawn_split = self.split;
+        }
     }
 
     pub(super) fn show_inspector(
