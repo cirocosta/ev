@@ -537,7 +537,17 @@ impl Ui<'_> {
     /// frame is built.
     pub fn clipboard_get(&self) -> Option<&str> {
         let clipboard = &self.core.clipboard;
-        clipboard.pending.as_deref().or(clipboard.text.as_deref())
+        clipboard
+            .pending
+            .as_deref()
+            .or_else(|| clipboard.sample_at(usize::MAX))
+    }
+
+    /// The host text sampled for this input or the most recent earlier paste.
+    /// Widgets replay in declaration order, so a frame's staged copies do
+    /// not change this sample. A widget can replay its own preceding copies.
+    pub fn clipboard_sample_at(&self, order: usize) -> Option<&str> {
+        self.core.clipboard.sample_at(order)
     }
 
     /// Says that the widget `id` takes a pasted image: the driver reads the
@@ -692,7 +702,9 @@ impl Ui<'_> {
                 width: wrap_to,
                 now,
                 page,
-                clipboard: earlier_copy.as_deref().or_else(|| self.clipboard_get()),
+                clipboard: earlier_copy
+                    .as_deref()
+                    .or_else(|| self.clipboard_sample_at(e.order)),
             };
             match &e.event {
                 Event::Key(k) if k.state == KeyState::Down && keyboard => {
@@ -715,12 +727,13 @@ impl Ui<'_> {
                         state.run(cmd, &cx, &mut out);
                         // the toolkit keeps no copy of a pasted secret
                         if state.secret && cmd == keys::Cmd::Paste {
-                            self.core.clipboard.text = None;
+                            self.core.clipboard.forget_paste(e.order);
                             earlier_copy = None;
                         }
-                        // An earlier copy still supplies this field's next command.
+                        // a local copy supplies this field's next paste
                         if let Some(text) = out.copy.take() {
-                            earlier_copy = (!self.clipboard_set_at(&text, e.order)).then_some(text);
+                            self.clipboard_set_at(&text, e.order);
+                            earlier_copy = Some(text);
                         }
                     } else if fresh
                         && !k.modifiers.ctrl()

@@ -529,8 +529,7 @@ impl GridView {
         self.focused = focused;
 
         let line_h = metrics.map_or(16.0, |m| m.line_h);
-        let mut copy = None;
-        let mut paste = false;
+        let mut copy = None::<(usize, String)>;
         self.unpress.clear();
         let mut pointer_events = 0;
         for e in ui.events() {
@@ -541,10 +540,18 @@ impl GridView {
                         // Command belongs to the application, except the
                         // copy and the paste of the grid's own
                         if k.key.base_char() == Some('c') && self.has_selection() {
-                            copy = Some(e.order);
+                            if let Some(text) = self.selection_text(lines) {
+                                copy = Some((e.order, text));
+                            }
                             e.consume();
                         } else if crate::text_field::is_paste(k) {
-                            paste = true;
+                            let text = copy
+                                .as_ref()
+                                .map(|(_, text)| text.as_str())
+                                .or_else(|| ui.clipboard_sample_at(e.order));
+                            if let Some(text) = text {
+                                self.push(GridEvent::Paste(text.to_owned()), now);
+                            }
                             e.consume();
                         }
                     } else if let Some(event) = key_event(k) {
@@ -589,15 +596,8 @@ impl GridView {
         }
         self.press_epoch = ui.press_epoch();
         let _ = pointer_events;
-        let mut local_copy = None;
-        if let Some(order) = copy
-            && let Some(text) = self.selection_text(lines)
-            && !ui.clipboard_set_at(&text, order)
-        {
-            local_copy = Some(text);
-        }
-        if paste && let Some(text) = local_copy.or_else(|| ui.clipboard_get().map(str::to_owned)) {
-            self.push(GridEvent::Paste(text), now);
+        if let Some((order, text)) = copy {
+            ui.clipboard_set_at(&text, order);
         }
         for (key, modifiers, repeat) in self.unpress.drain(..) {
             let keys = &mut ui.core.input.keys;

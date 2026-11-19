@@ -47,17 +47,19 @@ struct Open {
 }
 
 /// The host's clipboard as the build can see it. The host is not
-/// reachable while a frame is built: the driver fills `text` when a paste
-/// shortcut arrives, and writes `pending` after the frame.
+/// reachable while a frame is built: the driver samples paste shortcuts
+/// on arrival and commits the winning copy after the frame.
 #[derive(Default)]
 pub(crate) struct Clipboard {
     /// Advanced when the user starts a copy, including a deferred one.
     pub generation: u64,
     /// Order of the newest accepted clipboard event in this frame.
     pub order: Option<usize>,
-    /// The clipboard's text as of the newest paste shortcut or host write.
+    /// The last host text retained after a frame.
     pub text: Option<String>,
-    /// Text staged for a host write, also visible to this frame's paste.
+    /// This frame's paste samples are ordered by the input that read them.
+    pub pastes: Vec<(usize, Option<String>)>,
+    /// Text staged for a host write after the frame.
     pub pending: Option<String>,
     /// The clipboard's image, read for a paste shortcut that found no text:
     /// kept for the frame that handles that shortcut and no longer.
@@ -66,6 +68,25 @@ pub(crate) struct Clipboard {
     /// the driver reads the clipboard's image only while that widget has
     /// the keyboard.
     pub accepts: Option<crate::Id>,
+}
+
+impl Clipboard {
+    pub(crate) fn sample_at(&self, order: usize) -> Option<&str> {
+        let end = self.pastes.partition_point(|(sample, _)| *sample <= order);
+        self.pastes[..end]
+            .last()
+            .map_or(self.text.as_deref(), |(_, text)| text.as_deref())
+    }
+
+    pub(crate) fn forget_paste(&mut self, order: usize) {
+        if let Ok(index) = self
+            .pastes
+            .binary_search_by_key(&order, |(sample, _)| *sample)
+        {
+            self.pastes[index].1 = None;
+        }
+        self.text = None;
+    }
 }
 
 #[allow(clippy::struct_excessive_bools)] // independent frame and input flags

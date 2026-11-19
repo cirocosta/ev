@@ -316,6 +316,64 @@ fn a_batched_rename_never_submits_as_chat() {
 }
 
 #[test]
+fn composer_pastes_read_their_host_samples_across_panes() {
+    use ev_desk::keys::{Action, PaneAction};
+    use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
+
+    for copy_first in [false, true] {
+        let journal = journal_titled("Clipboard", &[("hi", "hello")]);
+        let neighbor = ev_live::SessionKey::new("alpha", "neighbor");
+        let (mut rig, _) = Rig::with_children(&journal, "", &[("neighbor", &journal)]);
+        rig.resize(1800.0, 700.0);
+        rig.desk().open_details_view();
+        rig.desk().run(Action::Pane(PaneAction::Merge));
+        rig.nudge();
+        let left = rig.desk().panes().command();
+        rig.desk().open_session_beside(left, &neighbor);
+        rig.nudge();
+        rig.settle("the two panes are live", |desk| {
+            desk.feed()
+                .is_some_and(|feed| feed.snapshot().status == ev_live::Status::Live)
+        });
+        let directory = rig
+            .center_of("Copy the session directory")
+            .expect("Details");
+        let composer = rig
+            .center_of("Send a message, or / for commands")
+            .expect("composer");
+        assert!(directory.x < composer.x, "Details is declared first");
+        rig.click(composer.x, composer.y);
+        let click = |rig: &mut Rig, point: ev_draw::geom::Point| {
+            for kind in [PointerKind::Down, PointerKind::Up] {
+                rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+            }
+        };
+        if copy_first {
+            click(&mut rig, directory);
+            click(&mut rig, composer);
+        }
+        for sample in ["first ", "second"] {
+            rig.script.host_mut().clipboard = Some(sample.into());
+            rig.send(Event::Key(
+                KeyEvent::new(KeyState::Down, Key::char('v'))
+                    .with_modifiers(Modifiers::META)
+                    .with_code(code::V),
+            ));
+        }
+        if !copy_first {
+            click(&mut rig, directory);
+            click(&mut rig, composer);
+        }
+        rig.pump();
+        assert_eq!(
+            rig.desk().feed().expect("neighbor").composer.field.text(),
+            "first second",
+        );
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some("/w"));
+    }
+}
+
+#[test]
 fn a_rename_reply_keeps_typing_queued_for_its_pane() {
     use ev_desk::keys::{Action, PaneAction};
 
