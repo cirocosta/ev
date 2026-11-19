@@ -444,6 +444,12 @@ timestamp. It omits hardware input, window-server input delivery and scanout
 measurement. Set `EV_DESK_SELECTION_MEASURE_STAY=1` to leave the window open
 after the report for a visual check.
 
+Set `EV_DESK_SELECTION_EDGE=top` in both runs to start lower in the feed,
+then hold the pointer above the viewport until the selection reaches the
+top. This run checks the final scroll position and exact selected text.
+The trace separately reports display gaps and application-to-display
+time for extents changed by autoscroll during the stationary hold.
+
 The trace also shows time spent acquiring a drawable, creating the command
 buffer, encoding commands, and calling commit. Waiting for the atlas batch
 lock is part of atlas time. For a resize transaction, the wait for scheduling

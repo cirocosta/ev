@@ -1,6 +1,7 @@
 //! Native selection latency in two showcase panes. The producer runs open
 //! loop, and the frame clock and live feeds drive the window as usual.
 
+mod edge;
 mod mail;
 mod persistence;
 
@@ -18,11 +19,12 @@ use ev_host::{Button, FrameTime, Modifiers, PointerKind, Time};
 use ev_live::row::model::{BlockKind, Role, RowBody};
 use ev_live::{Firehose, SessionKey, Status};
 use ev_ui::selection_measure::{self, DRAIN_TIMER, Source};
-use ev_ui::surface::Anchor;
+use ev_ui::surface::{Anchor, Surface};
 use ev_ui::{EventCx, Id, Ui};
 
 use crate::app::Desk;
 use crate::cli::Showcase;
+use crate::feed::{model::FeedList, paint::FeedPrepare};
 use crate::meter::{FrameSample, Script};
 use crate::panes::Resource;
 
@@ -46,11 +48,18 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     let (mut setup, hose) = crate::showcase::setup(params, 1);
     let mail = mail::Trial::configure(&mut setup, &hose);
     let persistence = persistence::Trial::configure(&mut setup);
+    let edge = match std::env::var("EV_DESK_SELECTION_EDGE").as_deref() {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok("top") if mail.is_none() && persistence.is_none() => true,
+        Ok("top") => fail("edge timing uses the streaming workload alone"),
+        _ => fail("EV_DESK_SELECTION_EDGE expects top"),
+    };
     let script = SelectionRun {
         capture,
         right: hose.key(1).expect("two sessions").clone(),
         hose,
         setup: Setup::Split,
+        edge,
         watchdog: false,
         draining: false,
         target: None,
@@ -68,6 +77,7 @@ struct SelectionRun {
     right: SessionKey,
     hose: Arc<Firehose>,
     setup: Setup,
+    edge: bool,
     watchdog: bool,
     draining: bool,
     target: Option<Target>,
@@ -78,10 +88,12 @@ struct SelectionRun {
     persistence: Option<persistence::Trial>,
 }
 
+#[derive(Debug)]
 enum Setup {
     Split,
     History,
     Target,
+    EdgePosition,
     Finished,
 }
 
@@ -95,6 +107,7 @@ struct Frame {
     tail: Option<(u64, u32)>,
     follow: bool,
     target_stable: bool,
+    left_scroll: f32,
 }
 
 struct Target {
@@ -103,9 +116,37 @@ struct Target {
     row: u64,
     rev: u32,
     rect: Rect,
-    points: [Point; SWEEP],
+    gesture: Gesture,
     expected: String,
 }
+
+#[derive(Clone, Copy)]
+enum Gesture {
+    Sweep([Point; SWEEP]),
+    Edge { press: Point, outside: Point },
+}
+
+impl Gesture {
+    fn packets(self) -> usize {
+        match self {
+            Self::Sweep(_) => PACKETS,
+            Self::Edge { .. } => 3,
+        }
+    }
+
+    fn packet(self, index: usize) -> (DragEvent, Point) {
+        match self {
+            Self::Sweep(points) => packet(index, points),
+            Self::Edge { press, outside } => match index {
+                0 => (DragEvent::Down, press),
+                1 => (DragEvent::Move, outside),
+                _ => (DragEvent::Up, outside),
+            },
+        }
+    }
+}
+
+type FeedSurface = Surface<FeedList, FeedPrepare>;
 
 struct Burst {
     receipts: Receiver<Option<PointerReceipt>>,
@@ -167,6 +208,12 @@ impl Script for SelectionRun {
             if let Some(persistence) = &mut self.persistence {
                 persistence.pulse(desk);
             }
+        } else if matches!(self.setup, Setup::EdgePosition) {
+            let left = &mut desk.tabs.get_mut(0).expect("left tab").data;
+            let target = self.target.as_mut().expect("edge target");
+            if edge::place_press(target, left.view().surface(), ui) {
+                self.setup = Setup::Target;
+            }
         } else if self.target.is_none() {
             let observed = observe(desk, *ui.frame_time(), right, None);
             if observed.tail.is_some() && observed.follow {
@@ -174,14 +221,14 @@ impl Script for SelectionRun {
                 let tab = Id::new("tab").with(left.serial);
                 let root = Id::within(tab, Id::new("resource-root"));
                 let feed = Id::within(Id::within(root, tab), Id::new("feed"));
-                let surface = left.data.view().surface();
-                let rows = surface.shown_rows().filter(|shown| {
-                    surface.row_at(shown.index).is_some_and(|row| {
-                        row.row_id() == shown.id && matches!(row.body(), RowBody::Text(block)
-                            if block.role == Role::Answer && block.kind == BlockKind::Paragraph && !block.live)
-                    })
-                });
-                self.target = target(left.serial, rows, ui, feed);
+                let view = left.data.view();
+                self.target = target(left.serial, view.surface(), ui, feed, self.edge);
+                if self.edge && self.target.is_some() {
+                    let node = ui.geometry().get(feed).expect("feed geometry");
+                    let height = node.rect().intersect(node.clip()).h;
+                    view.scroll_by(ui, edge::position_delta(height));
+                    self.setup = Setup::EdgePosition;
+                }
             }
         }
     }
@@ -202,6 +249,9 @@ impl Script for SelectionRun {
             return;
         }
         let Some(target) = &self.target else { return };
+        if matches!(self.setup, Setup::EdgePosition) {
+            return;
+        }
         let injector = cx
             .native_window()
             .and_then(PointerInjector::for_window)
@@ -213,12 +263,15 @@ impl Script for SelectionRun {
         if let Some(persistence) = &mut self.persistence {
             persistence.start();
         }
-        self.burst = Some(produce(injector, target.points, release));
+        self.burst = Some(produce(injector, target.gesture, release));
     }
 
     fn drain(&mut self, desk: &mut Desk, cx: &mut EventCx) {
         if !self.draining {
-            fail("watchdog expired before final input and a subsequent frame");
+            fail(&format!(
+                "watchdog expired in {:?} before final input and a subsequent frame",
+                self.setup
+            ));
         }
         let trace = selection_measure::stop();
         if let Some(mail) = &self.mail {
@@ -236,6 +289,15 @@ impl Script for SelectionRun {
             fail("left tab closed")
         };
         let left = desk.tabs.get_mut(index).expect("left tab");
+        if self.edge
+            && left
+                .data
+                .view()
+                .layout()
+                .is_none_or(|layout| layout.scroll > 0.01)
+        {
+            fail("held edge drag did not stop at the top of the feed");
+        }
         let picked = left.data.view().measured_selection();
         if picked.as_deref() != Some(&target.expected) {
             fail(&format!(
@@ -262,12 +324,15 @@ impl Script for SelectionRun {
 fn observe(desk: &mut Desk, time: FrameTime, right: usize, target: Option<&Target>) -> Frame {
     let left = &mut desk.tabs.get_mut(0).expect("left tab").data;
     let left_seq = left.snapshot().seq;
+    let left_scroll = left.view().layout().map_or(0.0, |layout| layout.scroll);
     let target_stable = target.is_none_or(|target| {
-        left.view().surface().shown_rows().any(|shown| {
-            shown.id == target.row
-                && shown.prepared_revision == Some(target.rev)
-                && shown.rect == target.rect
-        })
+        matches!(target.gesture, Gesture::Edge { .. }) || {
+            left.view().surface().shown_rows().any(|shown| {
+                shown.id == target.row
+                    && shown.prepared_revision == Some(target.rev)
+                    && shown.rect == target.rect
+            })
+        }
     });
     let tab = desk.tabs.get_mut(right).expect("right tab");
     let seq = tab.data.snapshot().seq;
@@ -286,18 +351,22 @@ fn observe(desk: &mut Desk, time: FrameTime, right: usize, target: Option<&Targe
         tail,
         follow: follow && desk.resource_visible(Resource::Session(serial)),
         target_stable,
+        left_scroll,
         ..Frame::default()
     }
 }
 
-fn target<'a>(
-    serial: u64,
-    mut rows: impl Iterator<Item = ev_ui::surface::ShownRow<'a>>,
-    ui: &Ui,
-    feed: Id,
-) -> Option<Target> {
-    let area = ui.geometry().get(feed)?.clip();
-    rows.find_map(|row| {
+fn target(serial: u64, surface: &FeedSurface, ui: &Ui, feed: Id, at_edge: bool) -> Option<Target> {
+    let node = ui.geometry().get(feed)?;
+    let area = node.rect().intersect(node.clip());
+    surface.shown_rows().find_map(|row| {
+        let data = surface.row_at(row.index)?;
+        if data.row_id() != row.id
+            || !matches!(data.body(), RowBody::Text(block)
+                if block.role == Role::Answer && block.kind == BlockKind::Paragraph && !block.live)
+        {
+            return None;
+        }
         let chunk = row.chunk?;
         chunk
             .texts()
@@ -331,14 +400,22 @@ fn target<'a>(
                     if (points[0].x - points[ANCHOR].x).abs() <= ui.theme().drag_threshold {
                         return None;
                     }
+                    let (gesture, expected) = if at_edge {
+                        edge::target(surface, area, row.index, points[ANCHOR], first + ANCHOR)?
+                    } else {
+                        (
+                            Gesture::Sweep(points),
+                            source[first + ANCHOR..first + END].into(),
+                        )
+                    };
                     Some(Target {
                         serial,
                         feed,
                         row: row.id,
                         rev: row.prepared_revision?,
                         rect: row.rect,
-                        points,
-                        expected: source[first + ANCHOR..first + END].into(),
+                        gesture,
+                        expected,
                     })
                 })
             })
@@ -347,19 +424,20 @@ fn target<'a>(
 
 fn produce(
     injector: PointerInjector,
-    points: [Point; SWEEP],
+    gesture: Gesture,
     mut release: Option<mail::Release>,
 ) -> Burst {
-    let (send_receipt, receipts) = sync_channel(PACKETS);
+    let packets = gesture.packets();
+    let (send_receipt, receipts) = sync_channel(packets);
     let done = Arc::new(AtomicBool::new(false));
     let worker_done = Arc::clone(&done);
     std::thread::spawn(move || {
         let mut deadline = Instant::now() + Duration::from_millis(50);
-        for i in 0..PACKETS {
+        for i in 0..packets {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            let (event, point) = packet(i, points);
+            let (event, point) = gesture.packet(i);
             let send = send_receipt.clone();
-            let last = (i == PACKETS - 1).then(|| Arc::clone(&worker_done));
+            let last = (i == packets - 1).then(|| Arc::clone(&worker_done));
             injector.send(event, (point.x, point.y), move |receipt| {
                 let _ = send.try_send(receipt);
                 if let Some(done) = last {
@@ -371,7 +449,11 @@ fn produce(
             {
                 release.send();
             }
-            deadline += PACE;
+            deadline += if matches!(gesture, Gesture::Edge { .. }) && i == 1 {
+                edge::HOLD
+            } else {
+                PACE
+            };
         }
     });
     Burst { receipts, done }
@@ -407,7 +489,8 @@ fn report(
         .try_iter()
         .collect::<Option<_>>()
         .unwrap_or_else(|| fail("native delivery failed"));
-    if receipts.len() != PACKETS
+    let packets = target.gesture.packets();
+    if receipts.len() != packets
         || !receipts.windows(2).all(|p| p[0].sent < p[1].sent)
         || !receipts
             .iter()
@@ -416,7 +499,7 @@ fn report(
         fail("native input was lost, reordered or retimestamped");
     }
     let start = receipts[0].sent;
-    let end = receipts[PACKETS - 1].sent;
+    let end = receipts[packets - 1].sent;
     let active: Vec<_> = frames
         .iter()
         .filter(|f| (start..=end).contains(&f.start))
@@ -426,6 +509,9 @@ fn report(
     };
     if active.iter().any(|frame| !frame.target_stable) {
         fail("selected row geometry or prepared revision changed during input");
+    }
+    if matches!(target.gesture, Gesture::Edge { .. }) {
+        edge::scroll_report(&active);
     }
     let tail_changes = active
         .windows(2)
@@ -441,9 +527,8 @@ fn report(
         fail("both panes must adopt live events while the visible right pane follows its tail");
     }
     println!(
-        "capture={} packets={} selected={:?}",
+        "capture={} packets={packets} selected={:?}",
         trace.is_some(),
-        PACKETS,
         target.expected
     );
     println!(
@@ -489,7 +574,7 @@ fn report(
         active.iter().map(|f| u128::from(f.sample.allocs)),
     );
     if let Some(trace) = trace {
-        display_report(trace, &receipts, target.points, start..=end);
+        display_report(trace, &receipts, target.gesture, start..=end);
     }
     if let Some(mail) = mail {
         mail.report(&receipts, trace);
@@ -502,11 +587,12 @@ fn report(
 fn validate_packets(
     trace: &selection_measure::Report,
     receipts: &[PointerReceipt],
-    points: [Point; SWEEP],
+    gesture: Gesture,
 ) {
-    if trace.received.len() != PACKETS || trace.applied.len() != PACKETS {
+    let packets = gesture.packets();
+    if trace.received.len() != packets || trace.applied.len() != packets {
         fail(&format!(
-            "driver received {} packets and selection saw {}, expected {PACKETS}",
+            "driver received {} packets and selection saw {}, expected {packets}",
             trace.received.len(),
             trace.applied.len()
         ));
@@ -518,7 +604,7 @@ fn validate_packets(
         .zip(receipts)
         .enumerate()
     {
-        let (event, point) = packet(index, points);
+        let (event, point) = gesture.packet(index);
         let (kind, clicks) = match event {
             DragEvent::Down => (PointerKind::Down, 1),
             DragEvent::Move => (PointerKind::Moved, 0),
@@ -547,10 +633,10 @@ fn validate_packets(
 fn display_report(
     trace: &selection_measure::Report,
     receipts: &[PointerReceipt],
-    points: [Point; SWEEP],
+    gesture: Gesture,
     input: std::ops::RangeInclusive<Time>,
 ) {
-    validate_packets(trace, receipts, points);
+    validate_packets(trace, receipts, gesture);
     let end = *input.end();
     if trace.overflow != 0 {
         fail("selection trace storage overflowed");
@@ -595,6 +681,9 @@ fn display_report(
         {
             fail("selected geometry and presentation timestamps are out of order");
         }
+    }
+    if matches!(gesture, Gesture::Edge { .. }) {
+        edge::display_report(trace, &first);
     }
     coverage(trace, first.len(), &input);
     metal_report(&trace.draws, &first, &input);
