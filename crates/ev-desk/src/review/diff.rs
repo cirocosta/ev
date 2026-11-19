@@ -19,6 +19,8 @@ use crate::text::run;
 use crate::theme::{Type, role, space};
 
 const GUTTER: f32 = 46.0;
+pub(super) const VIEW: Id = Id::new("review-diff");
+pub(super) const LINE_HEIGHT: f32 = Type::MONO.line + space::S4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Line {
@@ -301,8 +303,8 @@ impl Diff {
     pub fn new(cx: &Context) -> Self {
         let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
         surface.set_rows(Rows::default(), &[]);
-        let mut view = SurfaceView::new(Id::new("review-diff"), surface);
-        view.set_line_height(Type::MONO.line + space::S4);
+        let mut view = SurfaceView::new(VIEW, surface);
+        view.set_line_height(LINE_HEIGHT);
         view.enable_selection(Paint::indexed(role::FIND), copy);
         Self {
             view,
@@ -361,7 +363,6 @@ impl Diff {
 
     pub fn show_stack(
         &mut self,
-        ui: &mut Ui,
         files: &[File],
         patches: &BTreeMap<usize, PreparedPatch>,
         split: bool,
@@ -429,8 +430,12 @@ impl Diff {
                 .collect(),
         ));
         if reset {
-            self.view.scroll_to_top(ui);
+            self.view.surface_mut().scroll_to_top();
         }
+    }
+
+    pub(super) fn heading_id(&self, index: usize) -> Option<u64> {
+        Some(self.groups.get(index)?.items.first()?.id)
     }
 
     pub fn waiting(&self) -> Option<usize> {

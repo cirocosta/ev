@@ -1716,6 +1716,16 @@ impl App for Desk {
         }
     }
 
+    fn logical_layout(&mut self, cx: &mut ev_ui::LogicalLayoutCx<'_>) {
+        if !self
+            .gallery
+            .as_mut()
+            .is_some_and(|gallery| gallery.logical_layout(cx))
+        {
+            self.layout_review(cx);
+        }
+    }
+
     fn paint(&mut self, cx: &mut PaintCx) {
         self.paint_surfaces(cx);
         self.paint_machine_charts(cx);

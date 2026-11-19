@@ -16,10 +16,12 @@ use crate::{
     wiring::Mail,
 };
 
+mod body;
 mod diff;
 pub(crate) mod gallery;
 mod graph;
 mod page;
+mod pinned;
 mod repository_picker;
 
 use repository_picker::{Focus as PickerFocus, RepositoryPicker};
@@ -68,15 +70,18 @@ impl Patch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Received {
     Answer(Answer),
+    Commit(body::PreparedCommit),
     Patch(diff::PreparedPatch),
 }
 
 impl Received {
     fn from_shared(answer: Arc<Answer>) -> Self {
         if let Answer::Patch(patch) = &*answer {
-            Self::Patch(diff::PreparedPatch::new(patch))
-        } else {
-            Self::Answer(Arc::unwrap_or_clone(answer))
+            return Self::Patch(diff::PreparedPatch::new(patch));
+        }
+        match Arc::unwrap_or_clone(answer) {
+            Answer::Commit(commit) => Self::Commit(body::PreparedCommit::new(commit)),
+            answer => Self::Answer(answer),
         }
     }
 }
@@ -98,7 +103,8 @@ pub struct Review {
     initial_file: Option<String>,
     repo: Option<Repository>,
     initialized: bool,
-    pinned: Option<Commit>,
+    pinned: Option<body::PreparedCommit>,
+    pinned_reader: Option<Box<pinned::Reader>>,
     base: Option<String>,
     head: String,
     mode: Mode,
@@ -137,6 +143,7 @@ impl Review {
             picker: RepositoryPicker::new(root.clone()),
             machine,
             root,
+            pinned_reader: commit.as_ref().map(|_| Box::new(pinned::Reader::new(cx))),
             commit,
             initial_file: None,
             repo: None,
@@ -197,7 +204,7 @@ impl Review {
 
     fn context(&self) -> Option<&Commit> {
         if self.commit.is_some() {
-            return self.pinned.as_ref();
+            return self.pinned.as_ref().map(|commit| &commit.meta);
         }
         let history = match self.mode {
             Mode::Compare => return None,
@@ -407,8 +414,8 @@ impl Review {
                     self.graph.rebuild(&self.history.commits);
                 }
             }
-            (Received::Answer(Answer::Commit(commit)), Operation::Commit { .. }) => {
-                self.label = format!("{} · {}", short_id(&commit.id), commit.subject);
+            (Received::Commit(commit), Operation::Commit { .. }) => {
+                self.label = format!("{} · {}", short_id(&commit.meta.id), commit.meta.subject);
                 self.pinned = Some(commit);
             }
             (Received::Answer(Answer::Files(files)), Operation::Files { .. }) => {
@@ -733,6 +740,29 @@ impl Desk {
         ui.request_frame();
     }
 
+    pub(crate) fn layout_review(&mut self, cx: &mut ev_ui::LogicalLayoutCx<'_>) {
+        let review = self
+            .views
+            .list
+            .iter_mut()
+            .find_map(|view| match &mut view.body {
+                Body::Review(review)
+                    if review
+                        .pinned_reader
+                        .as_ref()
+                        .is_some_and(|reader| reader.owns(cx.id())) =>
+                {
+                    Some(review)
+                }
+                _ => None,
+            });
+        if let Some(review) = review
+            && let Some(reader) = &mut review.pinned_reader
+        {
+            reader.layout(cx, &mut review.diff);
+        }
+    }
+
     pub(crate) fn paint_review(&mut self, cx: &mut PaintCx, serial: u64) -> bool {
         let Some(view) = self
             .views
@@ -746,7 +776,11 @@ impl Desk {
             return false;
         };
         review.graph.paint(cx);
-        review.diff.view.paint(cx);
+        if let Some(reader) = &mut review.pinned_reader {
+            reader.paint(cx, &mut review.diff);
+        } else {
+            review.diff.view.paint(cx);
+        }
         if review.needs_visible_patch() {
             cx.request_frame();
         }

@@ -186,7 +186,8 @@ impl LogicalFlow {
         self.navigation.take()
     }
 
-    fn target_at(&self, offset: f64) -> Option<FlowAnchor> {
+    /// Converts a document offset through the last presented block prefixes.
+    pub fn anchor_at(&self, offset: f64) -> Option<FlowAnchor> {
         let block = self
             .blocks
             .iter()
@@ -289,6 +290,11 @@ impl LogicalLayoutCx<'_> {
         self.table.decl[self.flow().root as usize].id
     }
 
+    /// Bounded height of the measured viewport before logical placement.
+    pub fn viewport_height(&self) -> f32 {
+        self.table.size[self.flow().root as usize][1]
+    }
+
     fn flow(&self) -> &FrameFlow {
         &self.table.flows.active()[self.index]
     }
@@ -316,18 +322,23 @@ impl LogicalLayoutCx<'_> {
         block.virtual_extent = Some(extent);
     }
 
-    /// A measured immediate node's block and local top. Floats are excluded.
+    /// A measured node's block and local top. A span starts at zero; floats are excluded.
     pub fn local_top(&self, node: Id) -> Option<(Id, f32)> {
         let at = self.table.find(node)?;
         if self.table.has(at, flag::FLOAT | flag::IN_FLOAT) {
             return None;
         }
-        let block = self.flow().blocks.iter().find(|b| {
-            b.virtual_extent.is_none()
-                && b.node as usize <= at
-                && at < self.table.end(b.node as usize)
-        })?;
-        Some((block.id, self.table.flows.local_pos.get(at)?[1]))
+        let block = self
+            .flow()
+            .blocks
+            .iter()
+            .find(|b| b.node as usize <= at && at < self.table.end(b.node as usize))?;
+        let top = if block.virtual_extent.is_some() {
+            0.0
+        } else {
+            self.table.flows.local_pos.get(at)?[1]
+        };
+        Some((block.id, top))
     }
 
     /// Chooses work, not presentation, using exact current declared extents.
@@ -559,7 +570,7 @@ impl Ui<'_> {
             }
         }
         if moved {
-            flow.navigation = flow.target_at(at);
+            flow.navigation = flow.anchor_at(at);
         }
         body(self);
         self.core.close();

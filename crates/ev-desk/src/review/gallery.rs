@@ -9,7 +9,7 @@ use ev_protocol::{
         Query, Reference, Repository,
     },
 };
-use ev_ui::{Context, Edges, Id, PaintCx, Style, Ui};
+use ev_ui::{Context, Edges, Id, LogicalLayoutCx, PaintCx, Style, Ui};
 
 use super::{Review, page};
 use crate::{
@@ -43,6 +43,7 @@ impl Gallery {
         styles: &Styles,
         marks: &mut Vec<Mark>,
     ) {
+        let mut open_sample = false;
         ui.container(
             Id::new("review-gallery-toolbar"),
             &Style::row()
@@ -72,6 +73,14 @@ impl Gallery {
                     )
                 {
                     self.current = 0;
+                } else if self.current == 0 && self.state == 0 {
+                    open_sample = button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("pinned-sample"),
+                        Button::new(Kind::Ghost, "Open sample commit"),
+                    );
                 }
             },
         );
@@ -103,6 +112,13 @@ impl Gallery {
         if let Some(FeedCopy::Text(text)) = clipboard.latest() {
             ui.clipboard_set(&text);
         }
+        if open_sample {
+            open = Some(super::OpenCommit {
+                id: id(3),
+                file: None,
+                split: false,
+            });
+        }
         if let Some(open) = open {
             let mut view = Review::new(
                 cx,
@@ -118,6 +134,19 @@ impl Gallery {
         }
     }
 
+    pub(crate) fn layout(&mut self, cx: &mut LogicalLayoutCx<'_>) -> bool {
+        if self.current == 1
+            && let Some(view) = &mut self.pinned
+            && let Some(reader) = &mut view.pinned_reader
+            && reader.owns(cx.id())
+        {
+            reader.layout(cx, &mut view.diff);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
         let view = self
             .pinned
@@ -125,7 +154,11 @@ impl Gallery {
             .filter(|_| self.current == 1)
             .unwrap_or(&mut self.repo);
         view.graph.paint(cx);
-        view.diff.view.paint(cx);
+        if let Some(reader) = &mut view.pinned_reader {
+            reader.paint(cx, &mut view.diff);
+        } else {
+            view.diff.view.paint(cx);
+        }
         if view.needs_visible_patch() {
             cx.request_frame();
         }
@@ -148,7 +181,29 @@ fn commits() -> Vec<Commit> {
             3,
             vec![2, 1],
             "desk: open commits as tabs",
-            "Keep a commit's file and reading position.",
+            concat!(
+                "Keep a commit's file and reading position while switching tabs.
+
+",
+                "Use the full object ID so moving a branch leaves the opened commit intact.
+
+",
+                "The tab stores:
+",
+                "  - The selected repository and commit
+",
+                "  - The unified or split layout
+",
+                "  - The visible file and reading position
+
+",
+                "Open the same commit again to focus the existing tab.
+",
+                "This preserves the file someone was already reading.
+
+",
+                "Signed-off-by: Maya Chen <maya@example.org>"
+            ),
         ),
         (
             2,
