@@ -924,24 +924,19 @@ fn merge_placement(
                 }
             }
         }
-        if let Some(active) = &column.active {
-            column.active = column
-                .tabs
-                .iter()
-                .find(|tab| tab.same_resource(active))
-                .cloned();
-        }
+        column.active = column
+            .active
+            .as_ref()
+            .and_then(|active| column.tabs.iter().find(|tab| tab.same_resource(active)))
+            .cloned();
     }
     for (at, old) in original.columns.iter().enumerate() {
         let opaque: Vec<_> = old
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, tab)| {
-                !matches!(tab, Tab::Changes { .. })
-                    && !emitted(tab)
-                    && !claimed.iter().any(|one| one.same_resource(tab))
-            })
+            .filter(|(_, tab)| !matches!(tab, Tab::Changes { .. }))
+            .filter(|(_, tab)| !emitted(tab) && !claimed.iter().any(|one| one.same_resource(tab)))
             .map(|(at, tab)| (at, tab.clone()))
             .collect();
         if opaque.is_empty() {

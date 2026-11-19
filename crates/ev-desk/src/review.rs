@@ -174,7 +174,7 @@ impl Review {
     }
 
     pub(crate) fn restore_workspace(&mut self, workspace: &str) {
-        self.picker.workspace = workspace.to_owned();
+        workspace.clone_into(&mut self.picker.workspace);
     }
 
     fn resolve(&self, name: &str) -> Option<&str> {
@@ -392,30 +392,7 @@ impl Review {
         };
         match (answer, operation) {
             (Received::Answer(Answer::Repository(repo)), Operation::Discover) => {
-                if choosing {
-                    self.picker.open = false;
-                    self.picker.focus = PickerFocus::Trigger;
-                    if repo.root == self.root && self.repo.is_some() {
-                        return true;
-                    }
-                    self.reset_repository();
-                }
-                self.root.clone_from(&repo.root);
-                if !repo.machine.is_empty() {
-                    self.machine = Arc::from(repo.machine.as_str());
-                }
-                let branch = [
-                    "refs/heads/main",
-                    "refs/remotes/origin/main",
-                    "refs/heads/master",
-                ]
-                .into_iter()
-                .find(|name| repo.refs.iter().any(|r| r.name == *name));
-                if !self.initialized {
-                    self.base = branch.map(str::to_owned).or_else(|| repo.branch.clone());
-                    self.initialized = true;
-                }
-                self.repo = Some(repo);
+                self.accept_repository(repo, choosing);
             }
             (Received::Answer(Answer::History(page)), Operation::History { scope, .. }) => {
                 let history = match scope {
@@ -470,6 +447,33 @@ impl Review {
         }
         self.sync_patch();
         true
+    }
+
+    fn accept_repository(&mut self, repo: Repository, choosing: bool) {
+        if choosing {
+            self.picker.open = false;
+            self.picker.focus = PickerFocus::Trigger;
+            if repo.root == self.root && self.repo.is_some() {
+                return;
+            }
+            self.reset_repository();
+        }
+        self.root.clone_from(&repo.root);
+        if !repo.machine.is_empty() {
+            self.machine = Arc::from(repo.machine.as_str());
+        }
+        if !self.initialized {
+            let branch = [
+                "refs/heads/main",
+                "refs/remotes/origin/main",
+                "refs/heads/master",
+            ]
+            .into_iter()
+            .find(|name| repo.refs.iter().any(|r| r.name == *name));
+            self.base = branch.map(str::to_owned).or_else(|| repo.branch.clone());
+            self.initialized = true;
+        }
+        self.repo = Some(repo);
     }
 
     fn search_changed(&mut self, ui: &mut Ui, submit: bool) {
