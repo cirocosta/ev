@@ -1002,6 +1002,14 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
     rig.send(Event::Key(
         KeyEvent::new(KeyState::Down, Key::char('e')).with_text("e\u{301}"),
     ));
+    rig.send(Event::Text(
+        TextEvent::Compose {
+            text: "候".into(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        Time::default(),
+    ));
     rig.send(Event::Text(TextEvent::Commit("\n".into()), Time::default()));
     rig.script.host_mut().clipboard = Some("界".into());
     rig.send(Event::Key(
@@ -1009,13 +1017,27 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
             .with_code(code::V)
             .with_modifiers(Modifiers::META),
     ));
+    let ended_before = rig.script.window(rig.window).unwrap().composition_ends();
+    rig.send(Event::Text(
+        TextEvent::CommitReplacing {
+            text: "界".repeat(200),
+            range: (0, 1),
+        },
+        Time::default(),
+    ));
     rig.pump();
+    assert!(rig.center_of("Label text exceeds 512 bytes").is_some());
+    assert_eq!(
+        rig.script.window(rig.window).unwrap().composition_ends(),
+        ended_before + 1,
+        "a rejected replacement ends the native mark before publication"
+    );
     rig.cmd('a', code::A);
     rig.cmd('c', code::C);
     assert_eq!(
         rig.script.host().clipboard.as_deref(),
         Some("e\u{301}\n界"),
-        "placement, typing and paste can arrive in one batch"
+        "placement, typing, IME and paste can arrive in one batch"
     );
     rig.type_text(&"界".repeat(200));
     assert!(rig.center_of("Label text exceeds 512 bytes").is_some());

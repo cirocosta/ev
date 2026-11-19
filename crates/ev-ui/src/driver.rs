@@ -165,6 +165,7 @@ enum InputDisposition {
     Unhandled,
     PreservePress,
     CancelPress,
+    Field(Id),
 }
 
 /// What `App::start`, `App::after_build`, `App::event` and `App::command` can do besides
@@ -252,6 +253,13 @@ impl EventCx<'_> {
         if self.disposition == InputDisposition::Unhandled {
             self.disposition = InputDisposition::PreservePress;
         }
+    }
+
+    /// Routes the current key or text event from `pre_input` to a field
+    /// that the next frame will declare. The owner still requests focus
+    /// and stops forwarding if another control takes input.
+    pub fn forward_field_input(&mut self, field: Id) {
+        self.disposition = InputDisposition::Field(field);
     }
 }
 
@@ -877,6 +885,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
             disposition = cx.disposition;
             requested = cx.request || cx.request_at.is_some_and(|(at, _)| at <= cx.now());
         });
+        if let InputDisposition::Field(field) = disposition
+            && matches!(event, Event::Key(_) | Event::Text(..))
+        {
+            if let Event::Key(key) = event
+                && crate::text_field::is_paste(key)
+            {
+                self.core.clipboard.text = host.clipboard_text();
+            }
+            self.queue(event, Some(field), false).forwarded = true;
+            self.want(host, Cause::of("input"));
+            self.note_input(event);
+            return true;
+        }
         if handled && !matches!(event, Event::Focus(false)) {
             let canceled = if disposition == InputDisposition::PreservePress
                 && matches!(event, Event::Scroll(_))
@@ -1271,11 +1292,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
         // itself; equal descriptions of two nodes do not skip the update
         let handover = owner != self.text_owner;
         // undo can end marked text without moving its keyboard owner.
-        let end_composition = handover || ended.is_some_and(|id| self.text_owner == Some(id));
-        if end_composition
-            && self.text_input.is_some()
-            && let Some(w) = self.window.and_then(|id| host.window(id))
-        {
+        let end_composition = (handover && self.text_input.is_some())
+            || ended.is_some_and(|id| self.text_owner == Some(id) || focus == Some(id));
+        if end_composition && let Some(w) = self.window.and_then(|id| host.window(id)) {
             w.end_composition();
         }
         if !(unchanged && self.text_input.is_some() && !handover)

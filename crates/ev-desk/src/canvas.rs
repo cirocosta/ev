@@ -7,7 +7,6 @@ mod settled;
 mod text;
 mod toolbar;
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
@@ -18,9 +17,7 @@ use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState, ImageStore};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Shaper, TextStyle};
-use ev_host::{
-    Button as MouseButton, Cursor, Event, Key, KeyState, Pointer, PointerKind, TextEvent, code,
-};
+use ev_host::{Button as MouseButton, Cursor, Event, Key, KeyState, Pointer, PointerKind};
 use ev_live::{Image, SessionKey};
 use ev_raster::Raster;
 use ev_ui::{
@@ -556,9 +553,7 @@ struct LabelDraft {
     editing: Option<usize>,
     origin: Point,
     brush: Brush,
-    widget: Option<Id>,
     focus: bool,
-    submit: bool,
     issue: Option<&'static str>,
 }
 
@@ -579,6 +574,7 @@ pub(crate) struct Canvas {
     cancel_button: Option<Id>,
     apply_button: Option<Id>,
     live: Option<Mark>,
+    label_field: Option<Id>,
     label_draft: Option<LabelDraft>,
     label_move: Option<LabelMove>,
     motion_pending: bool,
@@ -611,6 +607,7 @@ impl Canvas {
             cancel_button: None,
             apply_button: None,
             live: None,
+            label_field: None,
             label_draft: None,
             label_move: None,
             motion_pending: false,
@@ -1045,9 +1042,7 @@ impl Canvas {
             editing,
             origin,
             brush,
-            widget: None,
             focus: true,
-            submit: false,
             issue: None,
         });
     }
@@ -1061,7 +1056,8 @@ impl Canvas {
             return;
         };
         if matches!(event, Event::Key(key) if key.state == KeyState::Down && !key.repeat && key.key == Key::Escape)
-            && (draft.widget.is_none() || target != draft.widget)
+            && !draft.focus
+            && target != self.label_field
         {
             self.label_draft = None;
             self.toolbar.focus_tool(Tool::Text);
@@ -1072,9 +1068,9 @@ impl Canvas {
         if !draft.focus {
             return;
         }
-        // a press can create the draft before the field is presented.
-        // route ordinary text away from whichever modal control had focus.
-        let text = match event {
+        // the pointer creates the draft before its field is presented.
+        // deliver that batch to the new field with its normal IME handling.
+        match event {
             Event::Focus(false)
             | Event::Pointer(Pointer {
                 kind: PointerKind::Down,
@@ -1082,37 +1078,17 @@ impl Canvas {
                 ..
             }) => {
                 draft.focus = false;
-                return;
             }
-            Event::Key(key) if key.state == KeyState::Down => {
-                if key.key == Key::Tab {
-                    draft.focus = false;
-                    return;
-                }
-                if key.modifiers == ev_host::Modifiers::META && key.key == Key::Enter {
-                    draft.submit = true;
-                    None
-                } else if key.modifiers == ev_host::Modifiers::META
-                    && (key.code == code::V || key.key.base_char() == Some('v'))
-                {
-                    cx.host().clipboard_text().map(Cow::Owned)
-                } else if key.modifiers.is_empty() && key.key == Key::Enter {
-                    Some(Cow::Borrowed("\n"))
-                } else if !key.modifiers.meta() && !key.modifiers.ctrl() {
-                    key.text.as_deref().map(Cow::Borrowed)
-                } else {
-                    None
+            Event::Key(key) if key.state == KeyState::Down && key.key == Key::Tab => {
+                draft.focus = false;
+            }
+            Event::Key(_) | Event::Text(..) => {
+                if let Some(field) = self.label_field {
+                    cx.forward_field_input(field);
                 }
             }
-            Event::Text(TextEvent::Commit(text), _) => Some(Cow::Borrowed(text.as_str())),
-            Event::Text(..) => None,
-            _ => return,
-        };
-        if let Some(text) = text {
-            draft.field.insert(&text);
+            _ => {}
         }
-        cx.handled();
-        cx.request_frame();
     }
 
     fn finish_label(&mut self, shaper: &dyn Shaper, style: TextStyle) {
@@ -1177,11 +1153,11 @@ impl Canvas {
     }
 
     fn declare_label(&mut self, ui: &mut Ui, styles: &Styles, shaper: &dyn Shaper) {
+        let id = Id::new("annotation-text");
+        self.label_field = Some(ui.scoped(id));
         let Some(draft) = &mut self.label_draft else {
             return;
         };
-        let id = Id::new("annotation-text");
-        draft.widget = Some(ui.scoped(id));
         let mut style = TextFieldStyle::from_theme(ui.theme());
         style.max_lines = 3;
         style.submit = Submit::CmdEnter;
@@ -1197,8 +1173,7 @@ impl Canvas {
             draft.issue = Some("Label text exceeds 512 bytes");
         }
         let mut discard = response.escaped;
-        let submitted = std::mem::take(&mut draft.submit) || response.submitted;
-        let mut done = submitted && draft.field.composition().is_none();
+        let mut done = response.submitted && draft.field.composition().is_none();
         let actions = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S8);
         ui.container(Id::new("label-actions"), &actions, |ui| {
             if let Some(issue) = draft.issue {
