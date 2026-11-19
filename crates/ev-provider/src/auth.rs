@@ -3,7 +3,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use fs2::FileExt;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    fmt,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -151,10 +153,37 @@ pub(crate) fn lock(path: &Path) -> Result<File, Error> {
         }
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Credentials {
     pub token: String,
     pub account: String,
+    user: Option<String>,
+    login: Option<String>,
+}
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials").finish_non_exhaustive()
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Owner {
+    account: String,
+    user: Option<String>,
+    login: Option<String>,
+    legacy_token: Option<[u8; 32]>,
+}
+impl Credentials {
+    pub(crate) fn owner(&self) -> Owner {
+        Owner {
+            account: self.account.clone(),
+            user: self.user.clone(),
+            login: self.login.clone(),
+            // A workspace can have several users. A legacy login without
+            // a user or login ID proves continuity only with the same token.
+            legacy_token: (self.user.is_none() && self.login.is_none())
+                .then(|| Sha256::digest(self.token.as_bytes()).into()),
+        }
+    }
 }
 #[derive(Clone)]
 pub struct CodexAuth {
@@ -169,16 +198,15 @@ impl CodexAuth {
             .map_err(|_| Error::Credentials("read Codex CLI login; run codex login".into()))?;
         let v: Value = serde_json::from_slice(&bytes)
             .map_err(|_| Error::Credentials("invalid Codex CLI login; run codex login".into()))?;
-        let token = v["tokens"]["access_token"].as_str().unwrap_or_default();
-        let (expires, mut account) = claims(token)?;
-        if force || !fresh(expires) {
+        let tokens = &v["tokens"];
+        let token = tokens["access_token"].as_str().unwrap_or_default();
+        let claims = claims(token)?;
+        if force || !fresh(claims.expires) {
             return Err(Error::Credentials(
                 "expired or rejected Codex CLI login; run codex login".into(),
             ));
         }
-        if let Some(id) = v["tokens"]["account_id"].as_str().filter(|v| !v.is_empty()) {
-            account = id.into();
-        }
+        let account = nonempty(&tokens["account_id"]).unwrap_or(&claims.account);
         if account.is_empty() {
             return Err(Error::Credentials(
                 "missing account ID in Codex CLI login".into(),
@@ -186,14 +214,24 @@ impl CodexAuth {
         }
         Ok(Credentials {
             token: token.into(),
-            account,
+            account: account.into(),
+            user: claims.user,
+            login: nonempty(&tokens["login_owner_id"]).map(str::to_owned),
         })
     }
 }
 fn fresh(expires: DateTime<Utc>) -> bool {
     Utc::now() + chrono::Duration::seconds(60) < expires
 }
-fn claims(token: &str) -> Result<(DateTime<Utc>, String), Error> {
+struct Claims {
+    expires: DateTime<Utc>,
+    account: String,
+    user: Option<String>,
+}
+fn nonempty(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.is_empty())
+}
+fn claims(token: &str) -> Result<Claims, Error> {
     let pieces: Vec<_> = token.split('.').collect();
     if pieces.len() != 3 {
         return Err(Error::Credentials(
@@ -210,13 +248,17 @@ fn claims(token: &str) -> Result<(DateTime<Utc>, String), Error> {
         .filter(|v| *v > 0)
         .and_then(|n| DateTime::from_timestamp(n, 0))
         .ok_or_else(|| Error::Credentials("missing valid expiry in Codex access token".into()))?;
-    Ok((
+    let auth = &v["https://api.openai.com/auth"];
+    Ok(Claims {
         expires,
-        v["https://api.openai.com/auth"]["chatgpt_account_id"]
-            .as_str()
+        account: nonempty(&auth["chatgpt_account_id"])
             .unwrap_or_default()
             .into(),
-    ))
+        user: [&auth["chatgpt_user_id"], &auth["user_id"], &v["sub"]]
+            .into_iter()
+            .find_map(nonempty)
+            .map(str::to_owned),
+    })
 }
 
 #[cfg(test)]

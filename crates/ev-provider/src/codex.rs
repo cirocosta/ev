@@ -1,17 +1,17 @@
 use crate::{
     Breakpoints, Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request,
     Response, Stats, ToolCall, Usage,
-    auth::CodexAuth,
+    auth::{CodexAuth, Credentials, Owner},
     images::{self, Budget},
     sse,
 };
-use reqwest::StatusCode;
+use reqwest::{StatusCode, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -51,12 +51,17 @@ pub(crate) fn compression_attempts() -> usize {
 }
 /// How many attempts a provider may answer in one compaction.
 const COMPACTION_MAX_ATTEMPTS: usize = 3;
+const TURN_STATE_HEADER: &str = "x-codex-turn-state";
 
+/// One native Codex turn. The endpoint, credential owner and routing
+/// state belong to this instance, even though HTTP connections are pooled.
 pub struct Codex {
     config: Config,
     runtime: &'static tokio::runtime::Runtime,
     client: reqwest::Client,
     endpoint: String,
+    owner: OnceLock<Owner>,
+    route: OnceLock<HeaderValue>,
     budget: Option<(usize, usize)>,
     /// What earlier calls sent, by message.
     sent: std::sync::Mutex<Vec<Option<Encoded>>>,
@@ -72,6 +77,8 @@ impl Codex {
             runtime: &shared.runtime,
             client: shared.codex.clone(),
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
+            owner: OnceLock::new(),
+            route: OnceLock::new(),
             budget: None,
             sent: std::sync::Mutex::default(),
         })
@@ -114,14 +121,28 @@ impl Codex {
     /// message an earlier call of this provider sent unchanged, such as
     /// the history before a turn's newest tool results.
     pub fn encode(&self, request: &Request, compact: bool) -> Result<Vec<u8>, Error> {
+        let envelope = envelope(&self.config.model, &self.config.effort, request)?;
+        self.encode_with_envelope(&envelope, request, compact)
+    }
+    fn encode_with_envelope(
+        &self,
+        envelope: &Value,
+        request: &Request,
+        compact: bool,
+    ) -> Result<Vec<u8>, Error> {
         let mut sent = crate::lock(&self.sent);
-        encode(
-            &self.config.model,
-            &self.config.effort,
-            request,
-            compact,
-            &mut sent,
-        )
+        encode(&self.config.model, envelope, request, compact, &mut sent)
+    }
+    fn credentials(&self, auth: &CodexAuth, cancel: &AtomicBool) -> Result<Credentials, Error> {
+        let credentials = auth.credentials(false, cancel)?;
+        let owner = credentials.owner();
+        if self.owner.get_or_init(|| owner.clone()) != &owner {
+            return Err(Error::Credentials(
+                "Codex login changed during this turn. Send a new message to start a new turn with the current login."
+                    .into(),
+            ));
+        }
+        Ok(credentials)
     }
     #[expect(
         clippy::too_many_lines,
@@ -135,13 +156,14 @@ impl Codex {
         compact: bool,
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
-        // shared, not copied, by each attempt's request.
-        let json = bytes::Bytes::from(self.encode(request, compact)?);
-        let images_left_out = images::images_left_out(request, None);
+        let envelope = envelope(&self.config.model, &self.config.effort, request)?;
         let auth = CodexAuth {
             codex_home: self.config.codex_home.clone(),
         };
-        let credentials = auth.credentials(false, cancel)?;
+        let mut credentials = self.credentials(&auth, cancel)?;
+        // shared, not copied, by each attempt's request.
+        let json = bytes::Bytes::from(self.encode_with_envelope(&envelope, request, compact)?);
+        let images_left_out = images::images_left_out(request, None);
         let mut metrics = Stats::default();
         let start = Instant::now();
         let mut usage = Usage::default();
@@ -160,7 +182,7 @@ impl Codex {
         let mut confirm_encoding_refusal = false;
         loop {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
-            let request = |zstd: bool| {
+            let request = |zstd: bool, credentials: &Credentials| {
                 let send = client
                     .post(&self.endpoint)
                     .bearer_auth(&credentials.token)
@@ -174,6 +196,11 @@ impl Codex {
                     .header("originator", "ev")
                     .header("chatgpt-account-id", &credentials.account)
                     .header("session-id", &request.session);
+                let send = if let Some(route) = self.route.get() {
+                    send.header(TURN_STATE_HEADER, route.clone())
+                } else {
+                    send
+                };
                 let send = if compact {
                     send.header("x-codex-beta-features", "remote_compaction_v2")
                 } else {
@@ -187,21 +214,28 @@ impl Codex {
                 }
             };
             let mut request_id = None;
+            let mut received_route = None;
             let result = async {
                 let mut zstd = compressed.is_some()
                     && !confirm_encoding_refusal
                     && COMPRESS.load(Ordering::Relaxed);
                 loop {
                     request_id = None;
+                    received_route = None;
                     let response = tokio::select! {
                         () = crate::cancelled(cancel) => return Err(Error::Cancelled),
-                        response = request(zstd).send() => response?,
+                        response = request(zstd, &credentials).send() => response?,
                     };
                     let status = response.status();
                     if confirm_encoding_refusal && status.is_success() {
                         COMPRESS.store(false, Ordering::Relaxed);
                     }
                     request_id = crate::request_id(response.headers());
+                    received_route = response
+                        .headers()
+                        .get(TURN_STATE_HEADER)
+                        .filter(|value| value.to_str().is_ok_and(|state| !state.is_empty()))
+                        .cloned();
                     if status == StatusCode::OK {
                         if response
                             .headers()
@@ -213,12 +247,20 @@ impl Codex {
                                 "Codex did not return an event stream".into(),
                             ));
                         }
+                        if let Some(route) = &received_route {
+                            self.route.get_or_init(|| {
+                                let mut route = route.clone();
+                                route.set_sensitive(true);
+                                route
+                            });
+                        }
                         return sse::read(response, cancel, |data| state.consume(data)).await;
                     }
                     // a 415 conclusively rejects the encoding, even if the plain body also fails.
                     if zstd && status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
                         COMPRESS.store(false, Ordering::Relaxed);
                         zstd = false;
+                        credentials = self.credentials(&auth, cancel)?;
                         continue;
                     }
                     let delay = crate::retry_after(response.headers());
@@ -228,6 +270,7 @@ impl Codex {
                     {
                         confirm_encoding_refusal = true;
                         zstd = false;
+                        credentials = self.credentials(&auth, cancel)?;
                         continue;
                     }
                     // only a bad request can refuse context; a 5xx may still carry that code.
@@ -260,10 +303,17 @@ impl Codex {
                 }
                 Err(error) => {
                     usage.add(attempt_usage);
-                    let error = crate::chat::mask(
+                    let mut error = crate::chat::mask(
                         crate::with_request_id(error, request_id.as_deref()),
                         &credentials.token,
                     );
+                    for route in [self.route.get(), received_route.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|route| route.to_str().ok())
+                    {
+                        error = crate::chat::mask(error, route);
+                    }
                     // a context refusal after output must not trigger session compaction.
                     if observed && !compact && matches!(error.cause(), Error::ContextLimit(_)) {
                         return Err(Error::Protocol(format!(
@@ -279,6 +329,9 @@ impl Codex {
                     retries
                         .retry(error, progress, cancel, &mut metrics)
                         .await
+                        .map_err(|error| error.with_usage(usage))?;
+                    credentials = self
+                        .credentials(&auth, cancel)
                         .map_err(|error| error.with_usage(usage))?;
                 }
             }
@@ -517,12 +570,11 @@ struct Encoded {
 /// holds for each message equal to the one before at its position.
 fn encode(
     model: &str,
-    effort: &str,
+    envelope: &Value,
     request: &Request,
     compact: bool,
     sent: &mut Vec<Option<Encoded>>,
 ) -> Result<Vec<u8>, Error> {
-    let envelope = envelope(model, effort, request)?;
     let mut json = Vec::with_capacity(
         sent.iter()
             .flatten()
@@ -1026,7 +1078,8 @@ mod tests {
         };
         let mut sent = Vec::new();
         let mut check = |request: &Request, compact: bool| {
-            let encoded = encode("gpt-test", "high", request, compact, &mut sent).unwrap();
+            let envelope = envelope("gpt-test", "high", request).unwrap();
+            let encoded = encode("gpt-test", &envelope, request, compact, &mut sent).unwrap();
             assert_eq!(
                 String::from_utf8(encoded).unwrap(),
                 String::from_utf8(fresh(request, compact)).unwrap()
