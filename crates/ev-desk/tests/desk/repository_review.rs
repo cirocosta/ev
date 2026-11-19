@@ -1,7 +1,7 @@
 use ev_desk::views::Body;
 use ev_host::{Key, Modifiers, code};
 use ev_protocol::git_review::{
-    Answer, Checkouts, File, FileStatus, Operation, Reference, Repository,
+    Answer, Checkouts, Commit, File, FileStatus, History, Operation, Reference, Repository,
 };
 
 use crate::common::{Bus, Rig, journal};
@@ -130,6 +130,104 @@ fn a_delayed_discovery_failure_does_not_reopen_the_dismissed_picker() {
         rig.pump();
     }
     assert!(rig.center_of("Relative or absolute directory").is_none());
+}
+
+#[test]
+fn history_copies_full_shas_without_changing_the_selected_commit() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 800.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+
+    let head = "b".repeat(40);
+    let parent = "a".repeat(40);
+    answer(
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".to_owned(),
+            head: Some(head.clone()),
+            branch: Some("refs/heads/topic".to_owned()),
+            refs: vec![Reference {
+                name: "refs/heads/main".to_owned(),
+                commit: parent.clone(),
+            }],
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 2);
+    answer(&bus, 1, Answer::Files(Vec::new()));
+    rig.click_label("History");
+    wait_for(&mut rig, &bus, 3);
+    assert!(matches!(
+        bus.git.lock().unwrap()[2].query.operation,
+        Operation::History { .. }
+    ));
+    answer(
+        &bus,
+        2,
+        Answer::History(History {
+            commits: vec![
+                Commit {
+                    id: head.clone(),
+                    parents: vec![parent.clone(), "c".repeat(40)],
+                    author: "Alex".to_owned(),
+                    date: "2026-11-19T09:00:00Z".to_owned(),
+                    subject: "Merge topic".to_owned(),
+                    message: String::new(),
+                },
+                Commit {
+                    id: parent.clone(),
+                    parents: Vec::new(),
+                    author: "Alex".to_owned(),
+                    date: "2026-11-18T09:00:00Z".to_owned(),
+                    subject: "Initial commit".to_owned(),
+                    message: String::new(),
+                },
+            ],
+            ..History::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 4);
+    answer(&bus, 3, Answer::Files(Vec::new()));
+    rig.pump();
+
+    let view = rig.desk().views().shown;
+    rig.click_label("Copy full commit SHA bbbbbbb");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(head.as_str()));
+    let expect_hash = |rig: &Rig| {
+        assert_eq!(
+            rig.script.host().clipboard.as_deref(),
+            Some(parent.as_str())
+        );
+    };
+    rig.click_label("Copy full commit SHA aaaaaaa");
+    expect_hash(&rig);
+    assert!(rig.center_of("First parent").is_some());
+    assert_eq!(bus.git.lock().unwrap().len(), 4);
+
+    rig.script.host_mut().clipboard = None;
+    rig.click_label("Copy full parent SHA aaaaaaa");
+    expect_hash(&rig);
+    rig.script.host_mut().clipboard = None;
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    expect_hash(&rig);
+
+    rig.resize(760.0, 700.0);
+    assert!(rig.center_of("Copy full parent SHA aaaaaaa").is_none());
+    rig.script.host_mut().clipboard = None;
+    rig.click_label("Copy full commit SHA aaaaaaa");
+    expect_hash(&rig);
+    assert_eq!(rig.desk().views().shown, view);
+    assert_eq!(bus.git.lock().unwrap().len(), 4);
+
+    rig.resize(1440.0, 800.0);
+    rig.click_label("Initial commit");
+    wait_for(&mut rig, &bus, 5);
+    answer(&bus, 4, Answer::Files(Vec::new()));
+    rig.nudge();
+    assert!(rig.center_of("Root commit").is_some());
+    assert!(rig.center_of("Copy full parent SHA aaaaaaa").is_none());
 }
 
 fn decline_discovery(bus: &Bus) {

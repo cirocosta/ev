@@ -112,6 +112,7 @@ pub struct Review {
     ref_picker: Option<bool>,
     ref_grab: bool,
     message_open: bool,
+    sha_copy: page::ShaCopy,
     patch: Patch,
     diff: diff::Diff,
     diff_dirty: bool,
@@ -131,9 +132,7 @@ impl Review {
         commit: Option<String>,
     ) -> Self {
         Self {
-            label: commit
-                .as_deref()
-                .map_or_else(|| "Changes".to_owned(), short_id),
+            label: commit.as_deref().map_or("Changes", short_id).to_owned(),
             requested_machine: Arc::clone(&machine),
             picker: RepositoryPicker::new(root.clone()),
             machine,
@@ -156,6 +155,7 @@ impl Review {
             ref_picker: None,
             ref_grab: false,
             message_open: false,
+            sha_copy: page::ShaCopy::default(),
             patch: Patch::default(),
             diff: diff::Diff::new(cx),
             diff_dirty: true,
@@ -559,8 +559,8 @@ fn previewable(file: &File) -> bool {
     !file.binary && !file.unreadable_path
 }
 
-fn short_id(id: &str) -> String {
-    id.chars().take(7).collect()
+fn short_id(id: &str) -> &str {
+    id.char_indices().nth(7).map_or(id, |(end, _)| &id[..end])
 }
 
 impl Desk {

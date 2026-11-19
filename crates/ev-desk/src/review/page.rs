@@ -3,12 +3,12 @@
 use ev_draw::color::Paint;
 use ev_protocol::git_review::{Commit, File, FileStatus};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use super::{Mode, OpenCommit, Review, short_id};
 use crate::{
     chrome::{
-        controls::{Button, Kind, button, field_edge, ghost_icon, segmented},
+        controls::{Button, Kind, button, button_styled, field_edge, ghost_icon, segmented},
         page_shell::typed,
     },
     feed::copy::{FeedClipboard, FeedCopy},
@@ -22,6 +22,56 @@ const SPLIT: f32 = 540.0;
 const COMPACT_HEADING: f32 = 560.0;
 const HISTORY_ROW: f32 = 44.0;
 
+#[derive(Default)]
+pub(super) struct ShaCopy {
+    feedback: Option<(Id, ev_host::Time)>,
+    label: String,
+}
+
+impl ShaCopy {
+    fn expire(&mut self, ui: &mut Ui) {
+        if let Some((_, until)) = self.feedback {
+            if ui.now() < until {
+                ui.request_frame_at(until);
+            } else {
+                self.feedback = None;
+            }
+        }
+    }
+
+    fn button(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        clipboard: &mut FeedClipboard,
+        action: &str,
+        object: &str,
+    ) {
+        let id = Id::within(Id::new(action), Id::new(object));
+        let full = ui.scoped(id);
+        let short = short_id(object);
+        self.label.clear();
+        self.label.push_str(action);
+        self.label.push(' ');
+        self.label.push_str(short);
+        let mono = typed(styles, Type::MONO, role::TEXT_2);
+        let spec = Button {
+            pad: space::S4,
+            ..Button::new(Kind::Ghost, short)
+                .named(&self.label)
+                .on(self.feedback.is_some_and(|(active, _)| active == full))
+        };
+        if button_styled(ui, (mono, mono), None, id, spec, None)
+            && let Some(order) = ui.last_click_order(full)
+        {
+            clipboard.offer(order, FeedCopy::Text(object.to_owned()));
+            // acknowledge the activation; the host has no pasteboard receipt.
+            self.feedback = Some((full, ui.now() + Duration::from_millis(600)));
+            ui.request_frame();
+        }
+    }
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     styles: &Styles,
@@ -30,6 +80,7 @@ pub(super) fn show(
     width: f32,
     clipboard: &mut FeedClipboard,
 ) -> Option<OpenCommit> {
+    review.sha_copy.expire(ui);
     review.graph.marks.clear();
     review.graph.clip = None;
     let mut open = None;
@@ -66,7 +117,15 @@ pub(super) fn show(
         }
         if review.commit.is_some() {
             if let Some(commit) = &review.pinned {
-                metadata(ui, styles, marks, commit, &mut review.message_open);
+                metadata(
+                    ui,
+                    styles,
+                    marks,
+                    commit,
+                    &mut review.message_open,
+                    &mut review.sha_copy,
+                    clipboard,
+                );
                 patch(ui, styles, review, width, false, clipboard);
             } else if review.error.is_none() {
                 state(ui, styles, "Loading commit…");
@@ -75,14 +134,14 @@ pub(super) fn show(
         }
         match review.mode {
             Mode::History => {
-                open = history(ui, styles, review, width);
+                open = history(ui, styles, review, width, clipboard);
             }
             Mode::Compare | Mode::Walk => {
                 refs(ui, styles, marks, review, width);
                 if review.trees().is_none() {
                     state(ui, styles, "Choose two refs with commits to compare.");
                 } else if review.mode == Mode::Walk {
-                    open = walk(ui, styles, marks, review);
+                    open = walk(ui, styles, marks, review, clipboard);
                     if review.context().is_some() {
                         patch(ui, styles, review, width, false, clipboard);
                     }
@@ -410,6 +469,8 @@ fn metadata(
     marks: &mut Vec<Mark>,
     commit: &Commit,
     message_open: &mut bool,
+    sha_copy: &mut ShaCopy,
+    clipboard: &mut FeedClipboard,
 ) {
     ui.container(Id::new("commit-info"), &column(), |ui| {
         text(
@@ -427,45 +488,16 @@ fn metadata(
                 .gap(space::S8)
                 .align(Align::Start, Align::Center),
             |ui| {
-                text(
-                    ui,
-                    styles,
-                    "sha",
-                    &short_id(&commit.id),
-                    Type::MONO,
-                    role::TEXT_2,
-                    false,
-                );
-                let parent = commit.parents.first().map_or_else(
-                    || "Root commit".to_owned(),
-                    |id| {
-                        let label = if commit.parents.len() > 1 {
-                            "First parent"
-                        } else {
-                            "Parent"
-                        };
-                        format!("{label} {}", short_id(id))
-                    },
-                );
+                commit_shas(ui, styles, sha_copy, clipboard, commit);
                 text(
                     ui,
                     styles,
                     "author",
-                    &format!("{} · {} · {parent}", commit.author, date(commit)),
+                    &commit_line(commit, ""),
                     Type::LABEL,
                     role::TEXT_2,
                     false,
                 );
-                if ghost_icon(
-                    ui,
-                    marks,
-                    Id::new("copy-sha"),
-                    "Copy commit SHA",
-                    Icon::Copy,
-                    false,
-                ) {
-                    ui.clipboard_set(&commit.id);
-                }
             },
         );
         let message = commit.message.trim();
@@ -497,6 +529,41 @@ fn metadata(
     rule(ui, "metadata-edge", false);
 }
 
+fn commit_shas(
+    ui: &mut Ui,
+    styles: &Styles,
+    sha_copy: &mut ShaCopy,
+    clipboard: &mut FeedClipboard,
+    commit: &Commit,
+) {
+    ui.container(
+        Id::new("commit-shas"),
+        &Style::row()
+            .gap(space::S4)
+            .align(Align::Start, Align::Center),
+        |ui| {
+            sha_copy.button(ui, styles, clipboard, "Copy full commit SHA", &commit.id);
+            let parent_label = match commit.parents.len() {
+                0 => "Root commit",
+                1 => "Parent",
+                _ => "First parent",
+            };
+            text(
+                ui,
+                styles,
+                "parent",
+                parent_label,
+                Type::LABEL,
+                role::TEXT_2,
+                false,
+            );
+            if let Some(parent) = commit.parents.first() {
+                sha_copy.button(ui, styles, clipboard, "Copy full parent SHA", parent);
+            }
+        },
+    );
+}
+
 fn date(commit: &Commit) -> String {
     chrono::DateTime::parse_from_rfc3339(&commit.date).map_or_else(
         |_| commit.date.clone(),
@@ -509,6 +576,7 @@ fn walk(
     styles: &Styles,
     marks: &mut Vec<Mark>,
     rv: &mut Review,
+    clipboard: &mut FeedClipboard,
 ) -> Option<OpenCommit> {
     if !rv.walk.loaded {
         state(ui, styles, "Loading commits in this range…");
@@ -589,13 +657,27 @@ fn walk(
     rule(ui, "walk-edge", false);
     rv.sync_patch();
     if let Some(commit) = rv.walk.commits.get(rv.walk.selected) {
-        metadata(ui, styles, marks, commit, &mut rv.message_open);
+        metadata(
+            ui,
+            styles,
+            marks,
+            commit,
+            &mut rv.message_open,
+            &mut rv.sha_copy,
+            clipboard,
+        );
     }
     open
 }
 
 #[allow(clippy::too_many_lines)] // commit list and its inspector share the row selection
-fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<OpenCommit> {
+fn history(
+    ui: &mut Ui,
+    styles: &Styles,
+    rv: &mut Review,
+    width: f32,
+    clipboard: &mut FeedClipboard,
+) -> Option<OpenCommit> {
     let wide = width >= WIDE;
     let mut open = None;
     let mut picked = None;
@@ -644,76 +726,85 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                     let row = Style::row()
                         .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
                         .padding(Edges::xy(space::S12, 0.0))
-                        .gap(space::S12)
+                        .gap(space::S8)
                         .align(Align::Start, Align::Center)
                         .radius(radius::CONTROL);
-                    let id = Id::new("commit").with(index as u64);
-                    let row = selectable(ui, row, id, rv.history.selected == index);
-                    let response = ui.control(id, Role::Button, &commit.subject, &row, |ui, _| {
-                        if !searching && let Some(width) = rv.graph.width(if wide { 8 } else { 4 })
-                        {
-                            let graph = Id::new("lane");
-                            rv.graph.marks.push((ui.scoped(graph), index));
-                            ui.container(
-                                graph,
-                                &Style::row().size(Sizing::Fixed(width), Sizing::GROW),
-                                |_| {},
-                            );
-                        } else {
-                            text(
-                                ui,
-                                styles,
-                                "dot",
-                                "●",
-                                Type::MONO,
-                                if head { role::BLUE } else { role::TEXT_3 },
-                                false,
-                            );
+                    let id = Id::within(Id::new("commit"), Id::new(&commit.id));
+                    let pick = Id::new("pick");
+                    let pick_id = Id::within(ui.scoped(id), pick);
+                    let row = selectable(ui, row, pick_id, rv.history.selected == index);
+                    ui.container(id, &row, |ui| {
+                        let nav = Style::row()
+                            .grow()
+                            .gap(space::S12)
+                            .align(Align::Start, Align::Center)
+                            .radius(radius::CONTROL);
+                        let response =
+                            ui.control(pick, Role::Button, &commit.subject, &nav, |ui, _| {
+                                if !searching
+                                    && let Some(width) = rv.graph.width(if wide { 8 } else { 4 })
+                                {
+                                    let graph = Id::new("lane");
+                                    rv.graph.marks.push((ui.scoped(graph), index));
+                                    ui.container(
+                                        graph,
+                                        &Style::row().size(Sizing::Fixed(width), Sizing::GROW),
+                                        |_| {},
+                                    );
+                                } else {
+                                    text(
+                                        ui,
+                                        styles,
+                                        "dot",
+                                        "●",
+                                        Type::MONO,
+                                        if head { role::BLUE } else { role::TEXT_3 },
+                                        false,
+                                    );
+                                }
+                                ui.container(
+                                    Id::new("summary"),
+                                    &Style::column().size(Sizing::GROW, Sizing::FIT),
+                                    |ui| {
+                                        text(
+                                            ui,
+                                            styles,
+                                            "subject",
+                                            &commit.subject,
+                                            Type::UI,
+                                            role::TEXT,
+                                            false,
+                                        );
+                                        text(
+                                            ui,
+                                            styles,
+                                            "meta",
+                                            &commit_line(commit, refs),
+                                            Type::CAPTION,
+                                            role::TEXT_2,
+                                            false,
+                                        );
+                                    },
+                                );
+                            });
+                        if response.clicked() {
+                            picked = Some(index);
+                            if !wide {
+                                open = Some(OpenCommit {
+                                    id: commit.id.clone(),
+                                    file: None,
+                                    split: false,
+                                });
+                            }
                         }
-                        ui.container(
-                            Id::new("summary"),
-                            &Style::column().size(Sizing::GROW, Sizing::FIT),
-                            |ui| {
-                                text(
-                                    ui,
-                                    styles,
-                                    "subject",
-                                    &commit.subject,
-                                    Type::UI,
-                                    role::TEXT,
-                                    false,
-                                );
-                                text(
-                                    ui,
-                                    styles,
-                                    "meta",
-                                    &commit_line(commit, refs),
-                                    Type::CAPTION,
-                                    role::TEXT_2,
-                                    false,
-                                );
-                            },
-                        );
-                        text(
+                        rv.sha_copy.button(
                             ui,
                             styles,
-                            "id",
-                            &short_id(&commit.id),
-                            Type::MONO,
-                            role::TEXT_2,
-                            false,
+                            clipboard,
+                            "Copy full commit SHA",
+                            &commit.id,
                         );
                     });
-                    if response.clicked() {
-                        picked = Some(index);
-                        if !wide {
-                            open = Some(OpenCommit {
-                                id: commit.id.clone(),
-                                file: None,
-                                split: false,
-                            });
-                        }
-                    }
                 }
                 skipped_rows(ui, "after", len - rows.end, HISTORY_ROW);
                 if rv.history.commits.is_empty() && rv.error.is_none() {
@@ -742,7 +833,7 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                 }
             });
         });
-        if wide && let Some(commit) = rv.context() {
+        if wide && let Some(commit) = rv.history.commits.get(rv.history.selected) {
             rule(ui, "inspector-edge", true);
             let side = Style::column().size(Sizing::Fixed(304.0), Sizing::GROW);
             ui.container(Id::new("inspector"), &side, |ui| {
@@ -761,11 +852,12 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
                         ui,
                         styles,
                         "meta",
-                        &commit_line(commit, &short_id(&commit.id)),
+                        &commit_line(commit, ""),
                         Type::LABEL,
                         role::TEXT_2,
                         true,
                     );
+                    commit_shas(ui, styles, &mut rv.sha_copy, clipboard, commit);
                     let message = commit.message.trim();
                     if !message.is_empty() {
                         if message.len() > 160 || message.contains('\n') {
@@ -823,6 +915,7 @@ fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<
     if let Some(picked) = picked {
         rv.history.selected = picked;
         rv.sync_patch();
+        ui.request_frame();
     }
     open
 }
@@ -1089,7 +1182,7 @@ fn diff_body(
 fn selectable(ui: &Ui, style: Style, id: Id, selected: bool) -> Style {
     if selected {
         style.fill(Paint::indexed(role::FILL_2))
-    } else if ui.hovered() == Some(ui.scoped(id)) {
+    } else if ui.hovered() == Some(id) {
         style.fill(Paint::indexed(role::FILL_1))
     } else {
         style
@@ -1135,7 +1228,7 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
         .gap(space::S8)
         .align(Align::Start, Align::Center)
         .radius(radius::CONTROL);
-    let row = selectable(ui, row, id, selected);
+    let row = selectable(ui, row, ui.scoped(id), selected);
     ui.control(id, Role::Button, &file.path, &row, |ui, _| {
         text(ui, styles, "status", flag, Type::MONO, ink, false);
         ui.container(
