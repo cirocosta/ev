@@ -956,13 +956,7 @@ fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
         desk.feed()
             .is_some_and(|feed| !feed.composer.attach.is_empty())
     });
-    let (_, image) = bus.last_upload().expect("the drawing PNG");
-    let mut png = png::Decoder::new(std::io::Cursor::new(&*image.bytes))
-        .read_info()
-        .unwrap();
-    let mut pixels = vec![0; png.output_buffer_size().unwrap()];
-    let frame = png.next_frame(&mut pixels).unwrap();
-    assert_eq!((frame.width, frame.height), (1024, 640));
+    let pixels = drawing_pixels(&bus);
     let pixel = |x: usize, y: usize| &pixels[(y * 1024 + x) * 4..][..4];
     assert_eq!(pixel(512, 160), &[239, 68, 68, 255]);
     assert_eq!(pixel(512, 163), &[255; 4]);
@@ -976,4 +970,178 @@ fn canvas_shapes_use_the_same_geometry_in_preview_and_png() {
     assert_eq!(pixel(512, 600), &[59, 130, 246, 255]);
     assert_eq!(pixel(512, 603), &[59, 130, 246, 255]);
     assert_eq!(pixel(512, 606), &[255; 4]);
+}
+
+fn drawing_pixels(bus: &Bus) -> Vec<u8> {
+    let (_, image) = bus.last_upload().expect("the drawing PNG");
+    let mut png = png::Decoder::new(std::io::Cursor::new(&*image.bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; png.output_buffer_size().unwrap()];
+    let frame = png.next_frame(&mut pixels).unwrap();
+    assert_eq!((frame.width, frame.height), (1024, 640));
+    pixels
+}
+
+#[test]
+fn freehand_keeps_the_bend_on_preview_export_and_redo() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.resize(640.0, 420.0);
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    rig.click_label("Freehand");
+
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    let point = |u, v| (x + w * u, y + h * v);
+    for (kind, at) in [
+        (PointerKind::Down, point(0.25, 0.25)),
+        (PointerKind::Moved, point(0.25, 0.75)),
+        (PointerKind::Moved, point(0.5, 0.75)),
+    ] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, at).with_button(Button::Left),
+        ));
+    }
+    rig.pump();
+    assert_eq!(
+        segments(&rig),
+        2,
+        "two edges are already visible while dragging"
+    );
+
+    let outside = point(1.125, 0.9375);
+    rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Up, outside).with_button(Button::Left),
+    ));
+    rig.pump();
+    assert_eq!(segments(&rig), 3, "release outside ends at the sheet edge");
+
+    rig.cmd('z', code::Z);
+    assert_eq!(segments(&rig), 0, "one undo removes the entire stroke");
+    rig.key(Key::char('Z'), Modifiers::META | Modifiers::SHIFT, code::Z);
+    assert_eq!(segments(&rig), 3);
+
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick_mark(&mut rig, 0.375, 0.75);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(segments(&rig), 0);
+    rig.cmd('z', code::Z);
+    rig.click_label("Attach drawing");
+    rig.settle("the stroke uploads", |desk| {
+        desk.feed()
+            .is_some_and(|feed| !feed.composer.attach.is_empty())
+    });
+    let pixels = drawing_pixels(&bus);
+    let pixel = |x: usize, y: usize| &pixels[(y * 1024 + x) * 4..][..4];
+    let red = &[239, 68, 68, 255];
+    assert_eq!(pixel(256, 320), red);
+    assert_eq!(pixel(896, 552), red);
+    assert_eq!(pixel(1023, 576), red);
+    assert_eq!(
+        pixel(1023, 600),
+        &[255; 4],
+        "exit is clipped, not bent along the edge"
+    );
+    assert_eq!(
+        pixel(512, 320),
+        &[255; 4],
+        "the bend is not a diagonal chord"
+    );
+}
+
+#[test]
+fn freehand_cancels_a_live_stroke_on_capture_loss() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    rig.key(Key::char('p'), Modifiers::NONE, code::P);
+
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    let start = (x + w * 0.25, y + h * 0.25);
+    let end = (x + w * 0.75, y + h * 0.75);
+    for lost in [
+        Event::Focus(false),
+        Event::Pointer(Pointer::new(PointerKind::Left, end)),
+        Event::Pointer(Pointer::new(PointerKind::Moved, end)),
+    ] {
+        for (kind, at) in [(PointerKind::Down, start), (PointerKind::Moved, end)] {
+            rig.send(Event::Pointer(
+                Pointer::new(kind, at).with_button(Button::Left),
+            ));
+        }
+        rig.pump();
+        assert_eq!(segments(&rig), 1);
+        rig.send(lost);
+        rig.pump();
+        assert_eq!(segments(&rig), 0);
+        rig.send(Event::Pointer(
+            Pointer::new(PointerKind::Up, end).with_button(Button::Left),
+        ));
+        rig.send(Event::Focus(true));
+        rig.pump();
+        assert_eq!(
+            segments(&rig),
+            0,
+            "late release did not commit a canceled mark"
+        );
+    }
+    draw_arrow(&mut rig);
+    assert_eq!(segments(&rig), 1, "the next stroke still works");
+}
+
+#[test]
+fn long_freehand_uses_the_settled_layer_when_its_backing_fits() {
+    use std::time::{Duration, Instant};
+
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    let size = (1100.0, 760.0);
+    rig.script.resize(rig.window, size, 3.0);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    rig.key(Key::char('p'), Modifiers::NONE, code::P);
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    let point = |i: u16| {
+        let u = 0.2 + 0.6 * f32::from(i) / 600.0;
+        let v = if i % 2 == 0 { 0.4 } else { 0.6 };
+        (x + w * u, y + h * v)
+    };
+    rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Down, point(0)).with_button(Button::Left),
+    ));
+    for i in 1..600 {
+        rig.send(Event::Pointer(
+            Pointer::new(PointerKind::Moved, point(i)).with_button(Button::Left),
+        ));
+    }
+    rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Up, point(600)).with_button(Button::Left),
+    ));
+    rig.pump();
+    assert_eq!(segments(&rig), 600, "large backing uses bounded vectors");
+
+    rig.script.resize(rig.window, size, 1.0);
+    let started = Instant::now();
+    while rig.script.handler().stats().render.images == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "settled stroke arrived"
+        );
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(segments(&rig), 0, "the warmed raster replaces the vectors");
+
+    rig.script.resize(rig.window, size, 3.0);
+    rig.pump();
+    assert_eq!(
+        segments(&rig),
+        600,
+        "resize restores the same vector geometry"
+    );
+    rig.cmd('z', code::Z);
+    assert_eq!(segments(&rig), 0);
 }

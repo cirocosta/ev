@@ -138,12 +138,12 @@ mod tests {
             rgba: [12, 34, 56, 64].repeat(64 * 32),
             premultiplied: false,
         };
-        let marks = [Mark {
-            tool: Shape::Arrow,
-            brush: Brush::default(),
-            from: Point::new(12.0, 12.0),
-            to: Point::new(50.0, 12.0),
-        }];
+        let marks = [Mark::shape(
+            Shape::Arrow,
+            Brush::default(),
+            Point::new(12.0, 12.0),
+            Point::new(50.0, 12.0),
+        )];
         let export = png("Test-annotated.png".into(), Some(&source), &marks, false).unwrap();
         let decoded = decode(
             &export.image.bytes,
