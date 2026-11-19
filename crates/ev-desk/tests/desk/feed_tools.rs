@@ -616,15 +616,23 @@ fn an_open_recall_restores_by_its_recorded_row_id() {
 
     let journal = journal(FeedWorld::Recalls).text();
     let records = tempfile::tempdir().expect("records");
-    let id = {
+    let open = || {
         let (mut rig, _) = Rig::with_records(&journal, records.path());
+        rig.settle("recall journal is live", |desk| {
+            desk.feed()
+                .is_some_and(|feed| matches!(feed.snapshot().status, ev_live::Status::Live))
+        });
+        rig
+    };
+    let id = {
+        let mut rig = open();
         let first = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)))[0];
         assert_eq!(rig.desk().toggle_fold(first.0), Some((first.1, true)));
         rig.nudge();
         rig.desk().shutdown();
         first.1
     };
-    let (mut rig, _) = Rig::with_records(&journal, records.path());
+    let mut rig = open();
     let controls = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryMore(_)));
     assert_eq!(controls[0].1, id);
     assert_eq!(
