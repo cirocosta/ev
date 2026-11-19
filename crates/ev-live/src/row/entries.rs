@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ev_protocol::{EndReason, Entry, Note, Query, Recall, Setup, Transcript, Turn};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::model::{
     MemoryFact, MemoryRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody, SetupLine,
@@ -120,12 +121,23 @@ fn fact_piece_end(text: &str) -> usize {
     if end == text.len() {
         return end;
     }
-    piece
-        .rmatch_indices(char::is_whitespace)
-        .next()
-        .map(|(at, space)| at + space.len())
-        .filter(|at| *at >= BYTES / 2)
-        .unwrap_or(end)
+    // Include the next scalar so the window does not invent a break at the cap.
+    let window = &text[..text.ceil_char_boundary(end + 1)];
+    let mut last = 0;
+    let mut space = None;
+    for (at, grapheme) in window.grapheme_indices(true) {
+        let next = at + grapheme.len();
+        if next > end {
+            break;
+        }
+        last = next;
+        if next >= BYTES / 2 && grapheme.ends_with(char::is_whitespace) {
+            space = Some(next);
+        }
+    }
+    // One pathological cluster can exceed the whole budget. Keep its bytes
+    // and make progress at a scalar boundary in that case.
+    space.unwrap_or(if last == 0 { end } else { last })
 }
 
 pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> NoteRow {
