@@ -1,22 +1,35 @@
 use super::*;
 
 fn login(home: &Path, account: &str, user: &str, generation: u32) -> String {
-    let claims = json!({
+    login_with(home, account, Some(user), None, generation)
+}
+
+fn login_with(
+    home: &Path,
+    account: &str,
+    user: Option<&str>,
+    owner: Option<&str>,
+    generation: u32,
+) -> String {
+    let mut claims = json!({
         "exp": chrono::Utc::now().timestamp() + 3600,
         "generation": generation,
-        "https://api.openai.com/auth": {
-            "chatgpt_account_id": account,
-            "chatgpt_user_id": user,
-        },
+        "sub": "oauth-subject",
+        "https://api.openai.com/auth": {"chatgpt_account_id": account},
     });
+    if let Some(user) = user {
+        claims["https://api.openai.com/auth"]["chatgpt_user_id"] = json!(user);
+    }
     let token = format!(
         "a.{}.c",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
     );
     auth::replace(
         &home.join("auth.json"),
-        &serde_json::to_vec(&json!({"tokens":{"access_token":token,"account_id":account}}))
-            .unwrap(),
+        &serde_json::to_vec(
+            &json!({"tokens":{"access_token":token,"account_id":account,"login_owner_id":owner}}),
+        )
+        .unwrap(),
     )
     .unwrap();
     token
@@ -54,7 +67,13 @@ fn route_follows_the_owning_turn_and_account() {
     ]);
     let first = codex_fixture(&first_home, &endpoint);
     let second = codex_fixture(&second_home, &endpoint);
-    let original = login(first_home.path(), "one", "alice", 1);
+    let original = login_with(
+        first_home.path(),
+        "one",
+        Some("alice"),
+        Some("login-one"),
+        1,
+    );
     login(second_home.path(), "two", "bob", 1);
     let request = Request {
         session: "source-session".into(),
@@ -73,7 +92,8 @@ fn route_follows_the_owning_turn_and_account() {
     let first_reply = complete(&first, &request).unwrap().message;
     assert_eq!(first_reply.tool_calls[0].id, "tool");
     complete(&second, &other).unwrap();
-    let rotated = login(first_home.path(), "one", "alice", 2);
+    // The explicit user claim can disappear as the same login refreshes.
+    let rotated = login_with(first_home.path(), "one", None, Some("login-one"), 2);
     first.compact(&request, &cancel, &mut |_| {}).unwrap();
     complete(&second, &other).unwrap();
     let followup = Request {
@@ -92,8 +112,12 @@ fn route_follows_the_owning_turn_and_account() {
 
     // An account switch, or a different user in the same workspace, ends
     // the automatic follow-up before any credentials or history are sent.
-    for (account, user) in [("two", "bob"), ("one", "bob")] {
-        login(first_home.path(), account, user, 3);
+    for (account, user, login_id) in [
+        ("two", "alice", "login-one"),
+        ("one", "bob", "login-one"),
+        ("one", "alice", "other-login"),
+    ] {
+        login_with(first_home.path(), account, Some(user), Some(login_id), 3);
         let error = complete(&first, &followup).unwrap_err();
         assert!(matches!(error.cause(), Error::Credentials(_)), "{error}");
         assert!(error.to_string().contains("start a new turn"), "{error}");
@@ -135,6 +159,37 @@ fn route_follows_the_owning_turn_and_account() {
     );
     assert!(sent[2].contains("compaction_trigger"));
     assert!(sent[4].contains("function_call_output"));
+}
+
+#[test]
+fn legacy_rotation_needs_more_than_a_workspace_and_generic_subject() {
+    let home = tempfile::tempdir().unwrap();
+    let (endpoint, worker, count) = server_with_headers(vec![
+        (200, "x-codex-turn-state: legacy-route\r\n", done()),
+        (200, "", done()),
+        (200, "", done()),
+    ]);
+    let provider = codex_fixture(&home, &endpoint);
+    let next = codex_fixture(&home, &endpoint);
+    login_with(home.path(), "one", None, None, 1);
+    let complete = |provider: &codex::Codex| {
+        provider.complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+    };
+    complete(&provider).unwrap();
+    complete(&provider).unwrap();
+
+    login_with(home.path(), "one", None, None, 2);
+    let error = complete(&provider).unwrap_err();
+    assert!(matches!(error.cause(), Error::Credentials(_)), "{error}");
+    assert_eq!(count.load(Ordering::Acquire), 2);
+    complete(&next).unwrap();
+    let raw = worker.join().unwrap();
+    for (request, route) in raw.iter().zip([None, Some("legacy-route"), None]) {
+        assert_eq!(
+            header(std::str::from_utf8(request).unwrap(), "x-codex-turn-state"),
+            route,
+        );
+    }
 }
 
 #[test]
@@ -233,4 +288,95 @@ fn account_switch_during_retry_does_not_send_and_keeps_usage() {
     login(home.path(), "two", "bob", 1);
     next.complete(&request, &cancel, &mut |_| {}).unwrap();
     assert_eq!(worker.join().unwrap().len(), 2);
+}
+
+#[test]
+fn compression_fallback_rechecks_the_owner_and_keeps_the_compaction_route() {
+    let _compression = start_codex_compression_test();
+    for account in ["one", "two"] {
+        codex::allow_compression();
+        let home = tempfile::tempdir().unwrap();
+        let auth_home = home.path().to_path_buf();
+        let (endpoint, worker, count) = server_before_reply(
+            vec![
+                (200, "x-codex-turn-state: compact-route\r\n", checkpoint()),
+                (415, "x-codex-turn-state: refused-route\r\n", "{}".into()),
+                (200, "", done()),
+            ],
+            move |index| {
+                if index == 1 {
+                    login_with(&auth_home, account, Some("alice"), Some("login-one"), 2);
+                }
+            },
+        );
+        let provider = codex_fixture(&home, &endpoint);
+        let next = codex_fixture(&home, &endpoint);
+        let original = login_with(home.path(), "one", None, Some("login-one"), 1);
+        let cancel = AtomicBool::new(false);
+        let request = Request {
+            session: "session".into(),
+            cache_key: "cache".into(),
+            ..Request::default()
+        };
+        provider.compact(&request, &cancel, &mut |_| {}).unwrap();
+        let long = Request {
+            instructions: "a long instruction file ".repeat(4096),
+            ..request.clone()
+        };
+        let result = provider.complete(&long, &cancel, &mut |_| {});
+        let switched = account != "one";
+        if switched {
+            let error = result.unwrap_err();
+            assert!(matches!(error.cause(), Error::Credentials(_)), "{error}");
+            assert_eq!(count.load(Ordering::Acquire), 2);
+            // The remaining fixture response belongs to the fresh turn.
+            next.complete(&request, &cancel, &mut |_| {}).unwrap();
+        } else {
+            assert_eq!(result.unwrap().message.text, "done");
+        }
+
+        let rotated = auth::CodexAuth {
+            codex_home: home.path().to_path_buf(),
+        }
+        .credentials(false, &cancel)
+        .unwrap()
+        .token;
+        let raw = worker.join().unwrap();
+        let [compact, compressed, plain] = raw.as_slice() else {
+            panic!("expected three requests, got {}", raw.len());
+        };
+        let compact_http = String::from_utf8_lossy(compact);
+        let compressed_http = String::from_utf8_lossy(compressed);
+        let plain_http = std::str::from_utf8(plain).unwrap();
+        assert_eq!(header(&compact_http, "x-codex-turn-state"), None);
+        assert_eq!(header(&compressed_http, "content-encoding"), Some("zstd"));
+        assert_eq!(
+            header(&compressed_http, "x-codex-turn-state"),
+            Some("compact-route"),
+        );
+        assert_eq!(
+            header(&compressed_http, "authorization"),
+            Some(format!("Bearer {original}").as_str()),
+        );
+        assert_eq!(header(plain_http, "content-encoding"), None);
+        assert_eq!(
+            header(plain_http, "x-codex-turn-state"),
+            (!switched).then_some("compact-route"),
+        );
+        assert_eq!(header(plain_http, "chatgpt-account-id"), Some(account));
+        assert_eq!(
+            header(plain_http, "authorization"),
+            Some(format!("Bearer {rotated}").as_str()),
+        );
+        if !switched {
+            let body_start = compressed
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .unwrap()
+                + 4;
+            let decompressed = zstd::decode_all(&compressed[body_start..]).unwrap();
+            let (_, plain_body) = plain_http.split_once("\r\n\r\n").unwrap();
+            assert_eq!(decompressed, plain_body.as_bytes());
+        }
+    }
 }

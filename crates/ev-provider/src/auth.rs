@@ -165,12 +165,33 @@ impl fmt::Debug for Credentials {
         f.debug_struct("Credentials").finish_non_exhaustive()
     }
 }
-#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Owner {
     account: String,
     user: Option<String>,
     login: Option<String>,
     legacy_token: Option<[u8; 32]>,
+}
+impl Owner {
+    pub(crate) fn accept(&mut self, next: Self) -> bool {
+        let users = self.user.as_ref().zip(next.user.as_ref());
+        let logins = self.login.as_ref().zip(next.login.as_ref());
+        if self.account != next.account
+            || users.is_some_and(|(known, incoming)| known != incoming)
+            || logins.is_some_and(|(known, incoming)| known != incoming)
+        {
+            return false;
+        }
+        let same_bearer = self.legacy_token.is_some() && self.legacy_token == next.legacy_token;
+        if users.is_none() && logins.is_none() && !same_bearer {
+            return false;
+        }
+        // a refresh can omit an optional ID. remember earlier evidence so
+        // a later conflicting ID still stops the turn.
+        self.user = self.user.take().or(next.user);
+        self.login = self.login.take().or(next.login);
+        self.legacy_token = next.legacy_token;
+        true
+    }
 }
 impl Credentials {
     pub(crate) fn owner(&self) -> Owner {
@@ -178,9 +199,11 @@ impl Credentials {
             account: self.account.clone(),
             user: self.user.clone(),
             login: self.login.clone(),
-            // A workspace can have several users. A legacy login without
-            // a user or login ID proves continuity only with the same token.
-            legacy_token: (self.user.is_none() && self.login.is_none())
+            // a workspace can have several users. without an explicit
+            // user ID, an unchanged bearer can still prove continuity.
+            legacy_token: self
+                .user
+                .is_none()
                 .then(|| Sha256::digest(self.token.as_bytes()).into()),
         }
     }
@@ -254,9 +277,9 @@ fn claims(token: &str) -> Result<Claims, Error> {
         account: nonempty(&auth["chatgpt_account_id"])
             .unwrap_or_default()
             .into(),
-        user: [&auth["chatgpt_user_id"], &auth["user_id"], &v["sub"]]
-            .into_iter()
-            .find_map(nonempty)
+        // the generic JWT subject is distinct from a ChatGPT user ID.
+        user: nonempty(&auth["chatgpt_user_id"])
+            .or_else(|| nonempty(&auth["user_id"]))
             .map(str::to_owned),
     })
 }

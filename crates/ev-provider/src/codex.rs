@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -60,7 +60,7 @@ pub struct Codex {
     runtime: &'static tokio::runtime::Runtime,
     client: reqwest::Client,
     endpoint: String,
-    owner: OnceLock<Owner>,
+    owner: Mutex<Option<Owner>>,
     route: OnceLock<HeaderValue>,
     budget: Option<(usize, usize)>,
     /// What earlier calls sent, by message.
@@ -77,7 +77,7 @@ impl Codex {
             runtime: &shared.runtime,
             client: shared.codex.clone(),
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
-            owner: OnceLock::new(),
+            owner: Mutex::default(),
             route: OnceLock::new(),
             budget: None,
             sent: std::sync::Mutex::default(),
@@ -135,12 +135,17 @@ impl Codex {
     }
     fn credentials(&self, auth: &CodexAuth, cancel: &AtomicBool) -> Result<Credentials, Error> {
         let credentials = auth.credentials(false, cancel)?;
-        let owner = credentials.owner();
-        if self.owner.get_or_init(|| owner.clone()) != &owner {
-            return Err(Error::Credentials(
-                "Codex login changed during this turn. Send a new message to start a new turn with the current login."
-                    .into(),
-            ));
+        let incoming = credentials.owner();
+        let mut owner = crate::lock(&self.owner);
+        if let Some(known) = owner.as_mut() {
+            if !known.accept(incoming) {
+                return Err(Error::Credentials(
+                    "Codex login changed during this turn. Send a new message to start a new turn with the current login."
+                        .into(),
+                ));
+            }
+        } else {
+            *owner = Some(incoming);
         }
         Ok(credentials)
     }
