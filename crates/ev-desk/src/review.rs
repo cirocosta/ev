@@ -175,6 +175,12 @@ impl Review {
         self.reader.iter().flat_map(|reader| reader.body_rows())
     }
 
+    /// Rows presented by the active patch.
+    #[cfg(feature = "probe")]
+    pub fn patch_rows(&self) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
+        self.diff.view.surface().shown_rows()
+    }
+
     pub(crate) fn new(
         cx: &Context,
         machine: Arc<str>,
