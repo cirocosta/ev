@@ -100,6 +100,15 @@ fn overlay(mut value: Model, local: &Model) -> Model {
     value.auto_compact_tokens = local.auto_compact_tokens;
     value
 }
+
+fn clamp_context_window(adapter: &str, model: &str, window: usize) -> usize {
+    if adapter == "codex" && matches!(model, "gpt-6.2-sol" | "gpt-6.2-astra") {
+        window.min(872_000)
+    } else {
+        window
+    }
+}
+
 pub fn budget(home: &Path, id: &str, adapter: &str, model_id: &str) -> (usize, usize) {
     budget_with_window(home, id, adapter, model_id, 128_000)
 }
@@ -121,6 +130,7 @@ pub fn budget_with_window(
     {
         window = m.context_tokens;
     }
+    let window = clamp_context_window(adapter, model_id, window);
     let ceiling = if adapter == "codex" && known {
         window.saturating_mul(90) / 100
     } else {
@@ -191,10 +201,11 @@ pub fn describe_remote(
     crate::check_cancel(cancel)?;
     if let Some(built) = known_model(adapter, model_id) {
         // every override of a built-in model applies, in file order.
-        let merged = overrides_for(home, id, adapter)
+        let mut merged = overrides_for(home, id, adapter)
             .iter()
             .filter(|m| m.id == model_id)
             .fold(built, overlay);
+        merged.context_tokens = clamp_context_window(adapter, model_id, merged.context_tokens);
         return Ok(normalize(merged));
     }
     let local = overrides_for(home, id, adapter)
@@ -343,6 +354,45 @@ mod tests {
             (100_000, 90_000)
         );
         assert_eq!(budget(home, "codex", "codex", "custom"), (100_000, 73_446));
+    }
+
+    #[test]
+    fn codex_context_overrides_respect_the_models_maximum() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let path = home.join("models.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!([
+                {"id":"gpt-6.2-sol","context_tokens":1_000_000,"auto_compact_tokens":950_000},
+                {"id":"gpt-6.2-astra","context_tokens":700_000},
+                {"id":"custom-codex-model","context_tokens":1_000_000},
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            budget(home, "codex", "codex", "gpt-6.2-sol"),
+            (872_000, 784_800)
+        );
+        assert_eq!(
+            budget(home, "codex", "codex", "gpt-6.2-astra"),
+            (700_000, 630_000)
+        );
+        assert_eq!(
+            budget(home, "codex", "codex", "custom-codex-model"),
+            (1_000_000, 0)
+        );
+        let model = describe_remote(
+            home,
+            "codex",
+            "codex",
+            "gpt-6.2-sol",
+            "",
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(model.context_tokens, 872_000);
     }
     #[test]
     fn custom_instances_keep_compaction_overrides_with_live_model_windows() {
