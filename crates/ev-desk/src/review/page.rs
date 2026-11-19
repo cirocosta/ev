@@ -17,8 +17,8 @@ use crate::{
     theme::{Styles, Type, height, radius, role, space},
 };
 
-const RAIL: f32 = 252.0;
-const WIDE: f32 = 820.0;
+pub(super) const RAIL: f32 = 252.0;
+pub(super) const WIDE: f32 = 820.0;
 pub(super) const SPLIT: f32 = 540.0;
 const COMPACT_HEADING: f32 = 560.0;
 const HISTORY_ROW: f32 = 44.0;
@@ -86,65 +86,105 @@ pub(super) fn show(
     review.graph.marks.clear();
     review.graph.clip = None;
     let keys = ui.scoped(super::pinned::KEYS);
-    let show_reader =
-        |ui: &mut Ui, marks: &mut Vec<Mark>, review: &mut Review, clipboard: &mut FeedClipboard| {
-            let mut reader = review
-                .reader
-                .take()
-                .unwrap_or_else(|| Box::new(super::pinned::Reader::new(cx, keys)));
-            let open = if review.commit.is_none() && review.mode == Mode::History {
-                reader.show_inspector(ui, styles, review, clipboard)
-            } else {
-                reader.show(ui, styles, marks, review, width, clipboard)
-            };
-            review.reader = Some(reader);
-            open
-        };
     if let Some(reader) = &mut review.reader {
         reader.begin_frame();
     }
     if review.commit.is_some() {
-        return show_reader(ui, marks, review, clipboard);
+        return with_reader(cx, keys, review, |reader, review| {
+            reader.show(ui, styles, marks, review, width, clipboard)
+        });
     }
     let mut open = None;
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
-    ui.container(Id::new("page"), &page, |ui| {
-        heading(ui, styles, marks, review, width);
-        if review.picker.open {
-            super::repository_picker::show(ui, styles, review);
-            rule(ui, "repository-picker-edge", false);
-        }
-        error(ui, styles, review);
-        if review.commit.is_none() && review.repo.is_none() {
-            if review.error.is_none() && !review.picker.open {
-                state(ui, styles, "Opening Git repository…");
-            }
-            return;
-        }
-        match review.mode {
-            Mode::History => {
+    ui.container(Id::new("page"), &page, |ui| match review.mode {
+        Mode::History => {
+            if repository_intro(ui, styles, marks, review, width, false, clipboard) {
                 open = history(
                     ui,
                     styles,
                     review,
                     width,
                     clipboard,
-                    |ui, review, clipboard| show_reader(ui, marks, review, clipboard),
+                    |ui, review, clipboard| {
+                        with_reader(cx, keys, review, |reader, review| {
+                            reader.show_inspector(ui, styles, review, clipboard)
+                        })
+                    },
                 );
             }
-            Mode::Compare | Mode::Walk => {
-                refs(ui, styles, marks, review, width, clipboard);
-                if review.trees().is_none() {
-                    state(ui, styles, "Choose two refs with commits to compare.");
-                } else if review.mode == Mode::Walk {
-                    open = show_reader(ui, marks, review, clipboard);
-                } else {
-                    compare(ui, cx, styles, review, width, clipboard, keys);
-                }
-            }
+        }
+        Mode::Compare => {
+            with_reader(cx, keys, review, |reader, review| {
+                compare(ui, styles, marks, review, width, clipboard, reader);
+            });
+        }
+        Mode::Walk => {
+            open = with_reader(cx, keys, review, |reader, review| {
+                reader.show(ui, styles, marks, review, width, clipboard)
+            });
         }
     });
     open
+}
+
+fn with_reader<T>(
+    cx: &Context,
+    keys: Id,
+    review: &mut Review,
+    show: impl FnOnce(&mut super::pinned::Reader, &mut Review) -> T,
+) -> T {
+    let generation = review.reader_generation;
+    let mut reader = review
+        .reader
+        .take()
+        .unwrap_or_else(|| Box::new(super::pinned::Reader::new(cx, keys)));
+    let result = show(&mut reader, review);
+    // a mode or ref action may retire the reader inside its introduction
+    if generation == review.reader_generation {
+        review.reader = Some(reader);
+    }
+    result
+}
+
+pub(super) fn repository_intro(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    review: &mut Review,
+    width: f32,
+    copy_command: bool,
+    clipboard: &mut FeedClipboard,
+) -> bool {
+    let generation = review.reader_generation;
+    heading(ui, styles, marks, review, width);
+    if generation != review.reader_generation {
+        ui.request_frame();
+        return false;
+    }
+    if review.picker.open {
+        super::repository_picker::show(ui, styles, review);
+        rule(ui, "repository-picker-edge", false);
+    }
+    error(ui, styles, review);
+    if review.repo.is_none() {
+        if review.error.is_none() && !review.picker.open {
+            state(ui, styles, "Opening Git repository…");
+        }
+        return false;
+    }
+    if review.mode == Mode::History {
+        return true;
+    }
+    refs(ui, styles, marks, review, width, copy_command, clipboard);
+    if generation != review.reader_generation {
+        ui.request_frame();
+        return false;
+    }
+    if review.trees().is_none() {
+        state(ui, styles, "Choose two refs with commits to compare.");
+        return false;
+    }
+    true
 }
 
 pub(super) fn error(ui: &mut Ui, styles: &Styles, review: &mut Review) {
@@ -356,6 +396,7 @@ fn refs(
     marks: &mut Vec<Mark>,
     rv: &mut Review,
     width: f32,
+    copy_command: bool,
     clipboard: &mut FeedClipboard,
 ) {
     ui.container(Id::new("refs"), &bar(), |ui| {
@@ -383,20 +424,21 @@ fn refs(
             });
         }
         spacer(ui);
-        if rv.mode == Mode::Compare
-            && width > WIDE
+        if copy_command
             && let Some(trees) = rv.trees()
             && let Some(base) = trees.base
         {
-            text(
-                ui,
-                styles,
-                "pinned",
-                &format!("{}..{}", short_id(&base), short_id(&trees.head)),
-                Type::MONO,
-                role::TEXT_2,
-                false,
-            );
+            if width > WIDE {
+                text(
+                    ui,
+                    styles,
+                    "pinned",
+                    &format!("{}..{}", short_id(&base), short_id(&trees.head)),
+                    Type::MONO,
+                    role::TEXT_2,
+                    false,
+                );
+            }
             let copy = Id::new("copy-command");
             if ghost_icon(
                 ui,
@@ -912,30 +954,23 @@ fn commit_line(commit: &Commit, suffix: &str) -> String {
 
 fn compare(
     ui: &mut Ui,
-    cx: &Context,
     styles: &Styles,
+    marks: &mut Vec<Mark>,
     rv: &mut Review,
     width: f32,
     clipboard: &mut FeedClipboard,
-    keys: Id,
+    reader: &mut super::pinned::Reader,
 ) {
-    let Some(files) = &rv.patch.files else {
-        if rv.error.is_none() {
-            state(ui, styles, "Loading changed files…");
-        }
-        return;
-    };
-    if files.is_empty() {
-        state(ui, styles, "No files changed.");
-        return;
-    }
     let wide = width >= WIDE;
     let show_list = wide || !rv.patch.detail;
+    let generation = rv.reader_generation;
+    if !wide && show_list && !repository_intro(ui, styles, marks, rv, width, false, clipboard) {
+        return;
+    }
     let mut picked = None;
     let area = Style::row().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("patch-area"), &area, |ui| {
         if show_list {
-            let files = rv.patch.files.as_deref().expect("loaded changed files");
             let w = if wide {
                 Sizing::Fixed(RAIL)
             } else {
@@ -945,6 +980,13 @@ fn compare(
                 Id::new("files"),
                 &Style::column().size(w, Sizing::GROW),
                 |ui| {
+                    let Some(files) = rv.patch.files.as_deref().filter(|files| !files.is_empty())
+                    else {
+                        if !wide {
+                            comparison_files_state(ui, styles, rv);
+                        }
+                        return;
+                    };
                     ui.container(Id::new("files-title"), &bar(), |ui| {
                         file_total(ui, styles, files.len(), rv.patch.totals);
                     });
@@ -974,27 +1016,26 @@ fn compare(
             rule(ui, "files-edge", true);
         }
         if wide || !show_list {
-            let mut reader = rv
-                .reader
-                .take()
-                .unwrap_or_else(|| Box::new(super::pinned::Reader::new(cx, keys)));
-            reader.show_compare(
-                ui,
-                styles,
-                rv,
-                width - if wide { RAIL } else { 0.0 },
-                wide,
-                clipboard,
-            );
-            rv.reader = Some(reader);
+            reader.show_compare(ui, styles, marks, rv, width, clipboard);
         }
     });
-    if let Some((index, row_focused)) = picked {
+    // a click on the presented rail still belongs to the old ref selection
+    if generation == rv.reader_generation
+        && let Some((index, row_focused)) = picked
+    {
         rv.pick_file(index);
         if !wide && row_focused {
-            ui.focus_node(keys);
+            reader.focus_keys(ui);
         }
         ui.request_frame();
+    }
+}
+
+fn comparison_files_state(ui: &mut Ui, styles: &Styles, rv: &Review) {
+    match &rv.patch.files {
+        None if rv.error.is_none() => state(ui, styles, "Loading changed files…"),
+        Some(files) if files.is_empty() => state(ui, styles, "No files changed."),
+        _ => {}
     }
 }
 
@@ -1005,7 +1046,15 @@ pub(super) fn compare_intro(
     can_split: bool,
     wide: bool,
 ) -> bool {
-    let file = &rv.patch.files.as_ref().expect("selected comparison files")[rv.patch.selected];
+    let Some(file) = rv
+        .patch
+        .files
+        .as_ref()
+        .and_then(|files| files.get(rv.patch.selected))
+    else {
+        comparison_files_state(ui, styles, rv);
+        return false;
+    };
     ui.group(
         Id::new("diff-actions"),
         Role::Group,

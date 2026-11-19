@@ -6,7 +6,8 @@ use ev_draw::geom::Rect;
 use ev_host::{Event, Key, KeyState, Scroll, ScrollPhase, ScrollUnit};
 use ev_ui::surface::Anchor;
 use ev_ui::{
-    Context, FlowAnchor, FrameRequest, Id, LogicalFlow, LogicalLayoutCx, PaintCx, Sizing, Style, Ui,
+    Context, FlowAnchor, FrameRequest, Id, LogicalFlow, LogicalLayoutCx, PaintCx, Role, Sizing,
+    Style, Ui,
 };
 
 use super::{OpenCommit, Review, body, diff, page};
@@ -99,6 +100,10 @@ impl Reader {
         self.root == Some(id)
     }
 
+    pub(super) fn focus_keys(&self, ui: &mut Ui) {
+        ui.focus_node(self.keys);
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -114,10 +119,16 @@ impl Reader {
         let mut selected = None;
         let mut open = None;
         let mut changed = false;
+        let mut can_read = true;
         let can_split = width >= page::SPLIT;
         ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
             ui.flow_block(INTRO, &block, |ui| {
                 if walking {
+                    can_read =
+                        page::repository_intro(ui, styles, marks, review, width, false, clipboard);
+                    if !can_read {
+                        return;
+                    }
                     open = page::walk_controls(ui, styles, review);
                     review.sync_patch();
                 } else {
@@ -146,6 +157,9 @@ impl Reader {
                     page::state(ui, styles, "Loading commit…");
                 }
             });
+            if !can_read {
+                return;
+            }
             let commit = if walking {
                 review.walk.commits.get(review.walk.selected)
             } else {
@@ -209,9 +223,9 @@ impl Reader {
         &mut self,
         ui: &mut Ui,
         styles: &Styles,
+        marks: &mut Vec<Mark>,
         review: &mut Review,
         width: f32,
-        wide: bool,
         clipboard: &mut FeedClipboard,
     ) {
         let (_, height, focus_order) = self.inputs(ui);
@@ -219,11 +233,22 @@ impl Reader {
         let reset =
             std::mem::take(&mut review.reset_diff) || self.comparison_file != Some(selected);
         self.comparison_file = Some(selected);
+        let wide = width >= page::WIDE;
+        let copy_command = width > page::WIDE;
+        let width = if wide { width - page::RAIL } else { width };
         let can_split = width >= page::SPLIT;
         let block = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
             ui.flow_block(INTRO, &block, |ui| {
-                self.show_patch = page::compare_intro(ui, styles, review, can_split, wide);
+                self.show_patch = page::repository_intro(
+                    ui,
+                    styles,
+                    marks,
+                    review,
+                    width,
+                    copy_command,
+                    clipboard,
+                ) && page::compare_intro(ui, styles, review, can_split, wide);
             });
             if self.show_patch {
                 self.split = can_split && review.patch.split;
@@ -470,8 +495,13 @@ impl Reader {
         let geometry = ui.geometry();
         let in_reader = |target| {
             target == self.keys
-                || std::iter::successors(geometry.get(target), |node| geometry.node(node.parent()?))
-                    .any(|node| node.id() == root)
+                || std::iter::successors(
+                    geometry
+                        .get(target)
+                        .filter(|node| node.role() != Role::TextField),
+                    |node| geometry.node(node.parent()?),
+                )
+                .any(|node| node.id() == root)
         };
         let focus = ui.focused();
         let changed_focus = focus != self.focus;
