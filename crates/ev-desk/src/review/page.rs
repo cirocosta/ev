@@ -1,0 +1,1144 @@
+//! Native controls and reading surfaces for repository review.
+
+use ev_draw::color::Paint;
+use ev_protocol::git_review::{Commit, File, FileStatus};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
+use std::ops::Range;
+
+use super::{Mode, OpenCommit, Review, short_id};
+use crate::{
+    chrome::{
+        controls::{Button, Kind, button, field_edge, ghost_icon, segmented},
+        page_shell::typed,
+    },
+    feed::copy::{FeedClipboard, FeedCopy},
+    icons::{Icon, Mark},
+    theme::{Styles, Type, height, radius, role, space},
+};
+
+const RAIL: f32 = 252.0;
+const WIDE: f32 = 820.0;
+const SPLIT: f32 = 540.0;
+const HISTORY_ROW: f32 = 44.0;
+
+pub(super) fn show(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    review: &mut Review,
+    width: f32,
+    clipboard: &mut FeedClipboard,
+) -> Option<OpenCommit> {
+    review.graph.marks.clear();
+    review.graph.clip = None;
+    let mut open = None;
+    let page = Style::column().size(Sizing::GROW, Sizing::GROW);
+    ui.container(Id::new("page"), &page, |ui| {
+        heading(ui, styles, marks, review, width);
+        if let Some(error) = review.error.clone() {
+            ui.container(Id::new("failure"), &bar(), |ui| {
+                text(ui, styles, "error", &error, Type::UI, role::DANGER, true);
+                if button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("retry"),
+                    Button::new(Kind::Secondary, "Retry"),
+                ) {
+                    review.error = None;
+                    ui.request_frame();
+                }
+            });
+        }
+        if review.commit.is_none() && review.repo.is_none() {
+            if review.error.is_none() {
+                state(ui, styles, "Opening Git repository…");
+            }
+            return;
+        }
+        if review.commit.is_some() {
+            if let Some(commit) = &review.pinned {
+                metadata(ui, styles, marks, commit, &mut review.message_open);
+                patch(ui, styles, review, width, false, clipboard);
+            } else if review.error.is_none() {
+                state(ui, styles, "Loading commit…");
+            }
+            return;
+        }
+        match review.mode {
+            Mode::History => {
+                open = history(ui, styles, review, width);
+            }
+            Mode::Compare | Mode::Walk => {
+                refs(ui, styles, marks, review, width);
+                if review.trees().is_none() {
+                    state(ui, styles, "Choose two refs with commits to compare.");
+                } else if review.mode == Mode::Walk {
+                    open = walk(ui, styles, marks, review);
+                    if review.context().is_some() {
+                        patch(ui, styles, review, width, false, clipboard);
+                    }
+                } else {
+                    patch(ui, styles, review, width, true, clipboard);
+                }
+            }
+        }
+    });
+    open
+}
+
+fn bar() -> Style {
+    Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .align(Align::Start, Align::Center)
+        .padding(Edges::xy(space::S16, space::S8))
+        .gap(space::S8)
+}
+
+fn column() -> Style {
+    Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(space::S16, space::S12))
+        .gap(space::S8)
+}
+
+fn spacer(ui: &mut Ui) {
+    ui.container(Id::new("spacer"), &Style::row().grow(), |_| {});
+}
+
+fn rule(ui: &mut Ui, id: &str, vertical: bool) {
+    let (w, h) = if vertical {
+        (Sizing::Fixed(1.0), Sizing::GROW)
+    } else {
+        (Sizing::GROW, Sizing::Fixed(1.0))
+    };
+    ui.container(
+        Id::new(id),
+        &Style::row().size(w, h).fill(Paint::indexed(role::LINE)),
+        |_| {},
+    );
+}
+
+fn text(ui: &mut Ui, styles: &Styles, id: &str, value: &str, kind: Type, ink: u8, wrap: bool) {
+    let style = typed(styles, kind, ink);
+    if wrap {
+        ui.label(Id::new(id), value, &style, true);
+    } else {
+        ui.label_truncated(Id::new(id), value, &style);
+    }
+}
+
+// These rows have a fixed height. Keep the ordinary widget focus and
+// accessibility roles while declaring only the viewport and a small margin.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn visible_rows(ui: &mut Ui, scroll: Id, len: usize, height: f32) -> Range<usize> {
+    let y = ui.scroll_offset_of(scroll);
+    let viewport = ui.rect(scroll).map_or(ui.input().size.h, |rect| rect.h);
+    let first = (y / height) as usize;
+    let last = ((y + viewport) / height).ceil() as usize;
+    first.saturating_sub(4).min(len)..last.saturating_add(4).min(len)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn skipped_rows(ui: &mut Ui, id: &str, rows: usize, height: f32) {
+    if rows != 0 {
+        ui.container(
+            Id::new(id),
+            &Style::row().size(Sizing::GROW, Sizing::Fixed(rows as f32 * height)),
+            |_| {},
+        );
+    }
+}
+
+fn state(ui: &mut Ui, styles: &Styles, message: &str) {
+    ui.container(Id::new("state"), &column(), |ui| {
+        text(ui, styles, "label", message, Type::UI, role::TEXT_2, true);
+    });
+}
+
+fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, width: f32) {
+    ui.container(Id::new("heading"), &bar(), |ui| {
+        let title = rv
+            .root
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(&rv.root);
+        text(ui, styles, "name", title, Type::TITLE, role::TEXT, false);
+        if width > WIDE {
+            text(
+                ui,
+                styles,
+                "root",
+                &rv.root,
+                Type::MONO,
+                role::TEXT_2,
+                false,
+            );
+        }
+        spacer(ui);
+        if rv.commit.is_none() {
+            let on = match rv.mode {
+                Mode::Compare => 0,
+                Mode::History => 1,
+                Mode::Walk => 2,
+            };
+            if let Some(next) = segmented(
+                ui,
+                styles,
+                Id::new("view-mode"),
+                &["Compare", "History", "Commit walk"],
+                on,
+            ) {
+                rv.mode([Mode::Compare, Mode::History, Mode::Walk][next]);
+            }
+            if ghost_icon(
+                ui,
+                marks,
+                Id::new("refresh"),
+                "Refresh repository",
+                Icon::RefreshCw,
+                false,
+            ) {
+                rv.refresh();
+            }
+        }
+    });
+    rule(ui, "heading-edge", false);
+}
+
+fn ref_label(name: &str) -> &str {
+    if name.is_empty() {
+        "HEAD"
+    } else {
+        name.strip_prefix("refs/heads/")
+            .or_else(|| name.strip_prefix("refs/remotes/"))
+            .or_else(|| name.strip_prefix("refs/tags/"))
+            .unwrap_or(name)
+    }
+}
+
+fn refs(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, width: f32) {
+    ui.container(Id::new("refs"), &bar(), |ui| {
+        for (base, label, name) in [
+            (true, "Base", rv.base.as_deref().unwrap_or("Select ref")),
+            (false, "Head", rv.head.as_str()),
+        ] {
+            ui.scope(Id::new(label), |ui| {
+                text(ui, styles, "label", label, Type::UI, role::TEXT_2, false);
+                if button(
+                    ui,
+                    styles,
+                    Some(marks),
+                    Id::new("ref"),
+                    Button::new(Kind::Secondary, ref_label(name))
+                        .truncate()
+                        .menu()
+                        .on(rv.ref_picker == Some(base)),
+                ) {
+                    rv.ref_picker = (rv.ref_picker != Some(base)).then_some(base);
+                    rv.ref_query.set_text("");
+                    rv.ref_grab = rv.ref_picker.is_some();
+                    ui.request_frame();
+                }
+            });
+        }
+        spacer(ui);
+        if rv.mode == Mode::Compare
+            && width > WIDE
+            && let Some(trees) = rv.trees()
+            && let Some(base) = trees.base
+        {
+            text(
+                ui,
+                styles,
+                "pinned",
+                &format!("{}..{}", short_id(&base), short_id(&trees.head)),
+                Type::MONO,
+                role::TEXT_2,
+                false,
+            );
+            if ghost_icon(
+                ui,
+                marks,
+                Id::new("copy-command"),
+                "Copy Git comparison command",
+                Icon::Copy,
+                false,
+            ) {
+                ui.clipboard_set(&format!(
+                    "git diff --no-renames --no-ext-diff --no-textconv {base}..{}",
+                    trees.head
+                ));
+            }
+        }
+    });
+    if let Some(base) = rv.ref_picker {
+        ref_picker(ui, styles, rv, base);
+    }
+    rule(ui, "ref-edge", false);
+}
+
+fn field(ui: &mut Ui, styles: &Styles) -> TextFieldStyle {
+    let mut field = TextFieldStyle::from_theme(ui.theme());
+    field.text = typed(styles, Type::UI, role::TEXT);
+    field.placeholder = typed(styles, Type::UI, role::TEXT_2);
+    field.padding = Edges::xy(space::S8, space::S4);
+    field.single_line = true;
+    field.max_lines = 1;
+    field_edge(&mut field);
+    field
+}
+
+fn ref_picker(ui: &mut Ui, styles: &Styles, rv: &mut Review, base: bool) {
+    let Some(repo) = &rv.repo else { return };
+    let mut picked = None;
+    ui.container(Id::new("ref-picker"), &column(), |ui| {
+        let field = field(ui, styles);
+        if std::mem::take(&mut rv.ref_grab) {
+            ui.focus(Id::new("ref-search"));
+        }
+        let response = ui.text_field(
+            Id::new("ref-search"),
+            &mut rv.ref_query,
+            "Find a ref…",
+            &field,
+        );
+        if response.escaped {
+            rv.ref_picker = None;
+            ui.request_frame();
+            return;
+        }
+        let query = rv.ref_query.text().to_lowercase();
+        let choices = std::iter::once(("", "HEAD")).chain(
+            repo.refs
+                .iter()
+                .map(|reference| (reference.name.as_str(), ref_label(&reference.name))),
+        );
+        ui.scroll(
+            Id::new("ref-results"),
+            &Style::column().size(Sizing::GROW, Sizing::Fixed(144.0)),
+            |ui| {
+                for (index, (name, label)) in choices
+                    .filter(|(name, label)| {
+                        name.to_lowercase().contains(&query)
+                            || label.to_lowercase().contains(&query)
+                    })
+                    .enumerate()
+                {
+                    let mut display = label.to_owned();
+                    if name.starts_with("refs/tags/") {
+                        display.push_str(" · tag");
+                    }
+                    if (index == 0 && response.submitted)
+                        || button(
+                            ui,
+                            styles,
+                            None,
+                            Id::new("ref-choice").with(index as u64),
+                            Button::new(Kind::Ghost, &display),
+                        )
+                    {
+                        picked = Some(name.to_owned());
+                    }
+                }
+            },
+        );
+    });
+    if let Some(name) = picked {
+        rv.select_ref(base, name);
+        ui.request_frame();
+    }
+}
+
+fn metadata(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    commit: &Commit,
+    message_open: &mut bool,
+) {
+    ui.container(Id::new("commit-info"), &column(), |ui| {
+        text(
+            ui,
+            styles,
+            "subject",
+            &commit.subject,
+            Type::TITLE,
+            role::TEXT,
+            true,
+        );
+        ui.container(
+            Id::new("commit-meta"),
+            &Style::row()
+                .gap(space::S8)
+                .align(Align::Start, Align::Center),
+            |ui| {
+                text(
+                    ui,
+                    styles,
+                    "sha",
+                    &short_id(&commit.id),
+                    Type::MONO,
+                    role::TEXT_2,
+                    false,
+                );
+                let parent = commit.parents.first().map_or_else(
+                    || "Root commit".to_owned(),
+                    |id| {
+                        let label = if commit.parents.len() > 1 {
+                            "First parent"
+                        } else {
+                            "Parent"
+                        };
+                        format!("{label} {}", short_id(id))
+                    },
+                );
+                text(
+                    ui,
+                    styles,
+                    "author",
+                    &format!("{} · {} · {parent}", commit.author, date(commit)),
+                    Type::LABEL,
+                    role::TEXT_2,
+                    false,
+                );
+                if ghost_icon(
+                    ui,
+                    marks,
+                    Id::new("copy-sha"),
+                    "Copy commit SHA",
+                    Icon::Copy,
+                    false,
+                ) {
+                    ui.clipboard_set(&commit.id);
+                }
+            },
+        );
+        let message = commit.message.trim();
+        if !message.is_empty() {
+            if message.len() <= 140 && !message.contains('\n') {
+                text(ui, styles, "message", message, Type::UI, role::TEXT_2, true);
+            } else {
+                if button(
+                    ui,
+                    styles,
+                    Some(marks),
+                    Id::new("message-open"),
+                    Button::new(Kind::Ghost, "Commit message")
+                        .on(*message_open)
+                        .menu(),
+                ) {
+                    *message_open = !*message_open;
+                }
+                if *message_open {
+                    ui.scroll(
+                        Id::new("message"),
+                        &Style::column().size(Sizing::GROW, Sizing::Fixed(84.0)),
+                        |ui| text(ui, styles, "body", message, Type::UI, role::TEXT_2, true),
+                    );
+                }
+            }
+        }
+    });
+    rule(ui, "metadata-edge", false);
+}
+
+fn date(commit: &Commit) -> String {
+    chrono::DateTime::parse_from_rfc3339(&commit.date).map_or_else(
+        |_| commit.date.clone(),
+        |date| date.format("%b %-d, %Y %H:%M").to_string(),
+    )
+}
+
+fn walk(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    rv: &mut Review,
+) -> Option<OpenCommit> {
+    if !rv.walk.loaded {
+        state(ui, styles, "Loading commits in this range…");
+        return None;
+    }
+    if rv.walk.commits.is_empty() {
+        state(ui, styles, "No commits in this range.");
+        return None;
+    }
+    let mut open = None;
+    let len = rv.walk.commits.len();
+    let selected = rv.walk.selected;
+    ui.container(Id::new("walk"), &bar(), |ui| {
+        if button(
+            ui,
+            styles,
+            None,
+            Id::new("previous"),
+            Button::new(Kind::Ghost, "‹")
+                .named("Previous commit")
+                .enabled(selected > 0),
+        ) {
+            rv.walk.selected -= 1;
+        }
+        let total = rv.walk.total.unwrap_or(len);
+        text(
+            ui,
+            styles,
+            "position",
+            &format!("{} of {total}", selected + 1),
+            Type::LABEL,
+            role::TEXT_2,
+            false,
+        );
+        if button(
+            ui,
+            styles,
+            None,
+            Id::new("next"),
+            Button::new(Kind::Ghost, "›")
+                .named("Next commit")
+                .enabled(selected + 1 < len),
+        ) {
+            rv.walk.selected += 1;
+        }
+        if selected + 1 == len
+            && rv.walk.next.is_some()
+            && button(
+                ui,
+                styles,
+                None,
+                Id::new("more"),
+                Button::new(Kind::Ghost, "Load more"),
+            )
+        {
+            rv.more = true;
+        }
+        spacer(ui);
+        if button(
+            ui,
+            styles,
+            None,
+            Id::new("open-commit"),
+            Button::new(Kind::Primary, "Open as tab"),
+        ) {
+            open = Some(OpenCommit {
+                id: rv.walk.commits[rv.walk.selected].id.clone(),
+                file: rv
+                    .patch
+                    .files
+                    .as_ref()
+                    .and_then(|files| files.get(rv.patch.selected))
+                    .map(|file| file.path.clone()),
+                split: rv.patch.split,
+            });
+        }
+    });
+    rule(ui, "walk-edge", false);
+    rv.sync_patch();
+    if let Some(commit) = rv.walk.commits.get(rv.walk.selected) {
+        metadata(ui, styles, marks, commit, &mut rv.message_open);
+    }
+    open
+}
+
+#[allow(clippy::too_many_lines)] // commit list and its inspector share the row selection
+fn history(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32) -> Option<OpenCommit> {
+    let wide = width >= WIDE;
+    let mut open = None;
+    let mut picked = None;
+    let body = Style::row().size(Sizing::GROW, Sizing::GROW);
+    ui.container(Id::new("history-body"), &body, |ui| {
+        let list = Style::column().size(Sizing::GROW, Sizing::GROW);
+        ui.container(Id::new("commit-list"), &list, |ui| {
+            ui.container(Id::new("search-row"), &bar(), |ui| {
+                let field = field(ui, styles);
+                let search = ui.text_field(
+                    Id::new("search"),
+                    &mut rv.search,
+                    "Search commit messages…",
+                    &field,
+                );
+                if search.changed || search.submitted {
+                    rv.search_changed(ui, search.submitted);
+                }
+            });
+            rule(ui, "search-edge", false);
+            let searching = !rv.search.text().trim().is_empty();
+            let repo = rv.repo.as_ref();
+            let id = Id::new("history-list");
+            let len = rv.history.commits.len();
+            if rv.history_reset_scroll {
+                ui.set_scroll_offset(id, 0.0);
+                rv.history_reset_scroll = false;
+            }
+            let rows = visible_rows(ui, id, len, HISTORY_ROW);
+            rv.graph.clip = Some(ui.scoped(id));
+            ui.scroll(id, &list, |ui| {
+                skipped_rows(ui, "before", rows.start, HISTORY_ROW);
+                for index in rows.clone() {
+                    let commit = &rv.history.commits[index];
+                    let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
+                    let branch = repo.and_then(|repo| {
+                        repo.refs
+                            .iter()
+                            .find(|r| r.commit == commit.id && r.name.starts_with("refs/heads/"))
+                    });
+                    let refs = if head {
+                        "HEAD"
+                    } else {
+                        branch.map_or("", |r| ref_label(&r.name))
+                    };
+                    let row = Style::row()
+                        .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
+                        .padding(Edges::xy(space::S12, 0.0))
+                        .gap(space::S12)
+                        .align(Align::Start, Align::Center)
+                        .radius(radius::CONTROL);
+                    let id = Id::new("commit").with(index as u64);
+                    let row = selectable(ui, row, id, rv.history.selected == index);
+                    let response = ui.control(id, Role::Button, &commit.subject, &row, |ui, _| {
+                        if !searching && let Some(width) = rv.graph.width(if wide { 8 } else { 4 })
+                        {
+                            let graph = Id::new("lane");
+                            rv.graph.marks.push((ui.scoped(graph), index));
+                            ui.container(
+                                graph,
+                                &Style::row().size(Sizing::Fixed(width), Sizing::GROW),
+                                |_| {},
+                            );
+                        } else {
+                            text(
+                                ui,
+                                styles,
+                                "dot",
+                                "●",
+                                Type::MONO,
+                                if head { role::BLUE } else { role::TEXT_3 },
+                                false,
+                            );
+                        }
+                        ui.container(
+                            Id::new("summary"),
+                            &Style::column().size(Sizing::GROW, Sizing::FIT),
+                            |ui| {
+                                text(
+                                    ui,
+                                    styles,
+                                    "subject",
+                                    &commit.subject,
+                                    Type::UI,
+                                    role::TEXT,
+                                    false,
+                                );
+                                text(
+                                    ui,
+                                    styles,
+                                    "meta",
+                                    &commit_line(commit, refs),
+                                    Type::CAPTION,
+                                    role::TEXT_2,
+                                    false,
+                                );
+                            },
+                        );
+                        text(
+                            ui,
+                            styles,
+                            "id",
+                            &short_id(&commit.id),
+                            Type::MONO,
+                            role::TEXT_2,
+                            false,
+                        );
+                    });
+                    if response.clicked() {
+                        picked = Some(index);
+                        if !wide {
+                            open = Some(OpenCommit {
+                                id: commit.id.clone(),
+                                file: None,
+                                split: false,
+                            });
+                        }
+                    }
+                }
+                skipped_rows(ui, "after", len - rows.end, HISTORY_ROW);
+                if rv.history.commits.is_empty() && rv.error.is_none() {
+                    state(
+                        ui,
+                        styles,
+                        if !rv.history.loaded {
+                            "Loading history…"
+                        } else if !searching {
+                            "No commits yet."
+                        } else {
+                            "No commits match."
+                        },
+                    );
+                }
+                if rv.history.next.is_some()
+                    && button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("older"),
+                        Button::new(Kind::Ghost, "Load older commits"),
+                    )
+                {
+                    rv.more = true;
+                }
+            });
+        });
+        if wide && let Some(commit) = rv.context() {
+            rule(ui, "inspector-edge", true);
+            let side = Style::column().size(Sizing::Fixed(304.0), Sizing::GROW);
+            ui.container(Id::new("inspector"), &side, |ui| {
+                let group = column();
+                ui.container(Id::new("selection"), &group, |ui| {
+                    text(
+                        ui,
+                        styles,
+                        "subject",
+                        &commit.subject,
+                        Type::TITLE,
+                        role::TEXT,
+                        true,
+                    );
+                    text(
+                        ui,
+                        styles,
+                        "meta",
+                        &commit_line(commit, &short_id(&commit.id)),
+                        Type::LABEL,
+                        role::TEXT_2,
+                        true,
+                    );
+                    let message = commit.message.trim();
+                    if !message.is_empty() {
+                        if message.len() > 160 || message.contains('\n') {
+                            ui.scroll(
+                                Id::new("message-scroll"),
+                                &Style::column().size(Sizing::GROW, Sizing::Fixed(96.0)),
+                                |ui| {
+                                    text(
+                                        ui,
+                                        styles,
+                                        "message",
+                                        message,
+                                        Type::UI,
+                                        role::TEXT_2,
+                                        true,
+                                    );
+                                },
+                            );
+                        } else {
+                            text(ui, styles, "message", message, Type::UI, role::TEXT_2, true);
+                        }
+                    }
+                    if button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("pin"),
+                        Button::new(Kind::Primary, "Open as tab"),
+                    ) {
+                        open = Some(OpenCommit {
+                            id: commit.id.clone(),
+                            file: None,
+                            split: false,
+                        });
+                    }
+                });
+                rule(ui, "inspector-files-edge", false);
+                if let Some(files) = &rv.patch.files {
+                    ui.container(Id::new("changed"), &bar(), |ui| {
+                        file_total(ui, styles, files.len(), rv.patch.totals);
+                    });
+                    if let Some(index) =
+                        file_list(ui, styles, "inspector-files", files, None, Sizing::GROW)
+                    {
+                        open = Some(OpenCommit {
+                            id: commit.id.clone(),
+                            file: Some(files[index].path.clone()),
+                            split: false,
+                        });
+                    }
+                }
+            });
+        }
+    });
+    if let Some(picked) = picked {
+        rv.history.selected = picked;
+        rv.sync_patch();
+    }
+    open
+}
+
+fn commit_line(commit: &Commit, suffix: &str) -> String {
+    let mut line = format!("{} · {}", commit.author, date(commit));
+    if !suffix.is_empty() {
+        line.push_str(" · ");
+        line.push_str(suffix);
+    }
+    line
+}
+
+#[allow(clippy::too_many_lines)] // one responsive declaration for the file rail and patch
+fn patch(
+    ui: &mut Ui,
+    styles: &Styles,
+    rv: &mut Review,
+    width: f32,
+    rail: bool,
+    clipboard: &mut FeedClipboard,
+) {
+    let Some(files) = &rv.patch.files else {
+        if rv.error.is_none() {
+            state(ui, styles, "Loading changed files…");
+        }
+        return;
+    };
+    if files.is_empty() {
+        state(ui, styles, "No files changed.");
+        return;
+    }
+    if !rail {
+        stack(ui, styles, rv, width, clipboard);
+        return;
+    }
+    let wide = width >= WIDE;
+    let show_list = wide || !rv.patch.detail;
+    let mut picked = None;
+    let area = Style::row().size(Sizing::GROW, Sizing::GROW);
+    ui.container(Id::new("patch-area"), &area, |ui| {
+        if show_list {
+            let w = if wide {
+                Sizing::Fixed(RAIL)
+            } else {
+                Sizing::GROW
+            };
+            ui.container(
+                Id::new("files"),
+                &Style::column().size(w, Sizing::GROW),
+                |ui| {
+                    ui.container(Id::new("files-title"), &bar(), |ui| {
+                        file_total(ui, styles, files.len(), rv.patch.totals);
+                    });
+                    rule(ui, "list-edge", false);
+                    if let Some(index) = file_list(
+                        ui,
+                        styles,
+                        "file-list",
+                        files,
+                        wide.then_some(rv.patch.selected),
+                        Sizing::GROW,
+                    ) {
+                        picked = Some(index);
+                    }
+                },
+            );
+        }
+        if wide {
+            rule(ui, "files-edge", true);
+        }
+        if wide || !show_list {
+            let can_split = width - if wide { RAIL } else { 0.0 } >= SPLIT;
+            let mut back = false;
+            let file = &files[rv.patch.selected];
+            ui.container(
+                Id::new("diff-area"),
+                &Style::column().size(Sizing::GROW, Sizing::GROW),
+                |ui| {
+                    ui.container(Id::new("diff-actions"), &bar(), |ui| {
+                        if !wide {
+                            back = button(
+                                ui,
+                                styles,
+                                None,
+                                Id::new("back"),
+                                Button::new(Kind::Ghost, "‹ Files"),
+                            );
+                        }
+                        spacer(ui);
+                        diff_format(ui, styles, &mut rv.patch.split, can_split);
+                    });
+                    rule(ui, "actions-edge", false);
+                    ui.container(Id::new("filename"), &bar(), |ui| {
+                        text(
+                            ui,
+                            styles,
+                            "path",
+                            &file.path,
+                            Type::MONO,
+                            role::TEXT,
+                            false,
+                        );
+                        spacer(ui);
+                        counts(ui, styles, file.added, file.removed);
+                    });
+                    rule(ui, "filename-edge", false);
+                    if let Some(mode) = &file.mode {
+                        state(
+                            ui,
+                            styles,
+                            &format!("File mode {} → {}", mode.before, mode.after),
+                        );
+                    }
+                    if file.unreadable_path {
+                        state(
+                            ui,
+                            styles,
+                            "The filename is not UTF-8. Preview unavailable.",
+                        );
+                    } else if file.binary {
+                        state(ui, styles, "Binary file changed.");
+                    } else if let Some(patch) = rv.patch.answer.as_ref() {
+                        if patch.unreadable {
+                            state(
+                                ui,
+                                styles,
+                                "The file contents are not UTF-8. Preview unavailable.",
+                            );
+                        } else if patch.empty {
+                            if file.mode.is_none() {
+                                let message = super::diff::empty_message(file);
+                                state(ui, styles, message);
+                            }
+                        } else {
+                            let split = can_split && rv.patch.split;
+                            if rv.diff_dirty || rv.drawn_split != split {
+                                rv.diff.show(ui, patch, split);
+                                rv.diff_dirty = false;
+                                rv.drawn_split = split;
+                            }
+                            diff_body(ui, styles, &mut rv.diff, split, clipboard);
+                        }
+                    } else if rv.error.is_none() {
+                        state(ui, styles, "Loading diff…");
+                    }
+                },
+            );
+            if back {
+                rv.patch.detail = false;
+                ui.request_frame();
+            }
+        }
+    });
+    if let Some(index) = picked {
+        rv.pick_file(index);
+        ui.request_frame();
+    }
+}
+
+fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &mut FeedClipboard) {
+    let Some(files) = &rv.patch.files else { return };
+    let can_split = width >= SPLIT;
+    ui.container(Id::new("stack-actions"), &bar(), |ui| {
+        file_total(ui, styles, files.len(), rv.patch.totals);
+        if button(
+            ui,
+            styles,
+            None,
+            Id::new("jump-to-file"),
+            Button::new(Kind::Ghost, "Jump to file")
+                .on(rv.patch.file_picker)
+                .enabled(files.len() > 1),
+        ) {
+            rv.patch.file_picker = !rv.patch.file_picker;
+        }
+        spacer(ui);
+        diff_format(ui, styles, &mut rv.patch.split, can_split);
+    });
+    rule(ui, "stack-edge", false);
+    let Some(files) = &rv.patch.files else { return };
+    let mut picked = None;
+    if rv.patch.file_picker {
+        picked = file_list(
+            ui,
+            styles,
+            "jump-files",
+            files,
+            Some(rv.patch.selected),
+            Sizing::Fixed(132.0),
+        );
+        rule(ui, "jump-edge", false);
+    }
+    let split = can_split && rv.patch.split;
+    if rv.diff_dirty || rv.drawn_split != split {
+        let reset = std::mem::take(&mut rv.reset_diff);
+        let changed_format = rv.drawn_split != split;
+        if changed_format && !reset && rv.patch.jump.is_none() {
+            rv.patch.jump = rv.diff.leading_file();
+        }
+        rv.diff
+            .show_stack(ui, files, &rv.patch.patches, split, reset || changed_format);
+        rv.diff_dirty = false;
+        rv.drawn_split = split;
+    }
+    if let Some(index) = picked {
+        rv.patch.file_picker = false;
+        rv.pick_file(index);
+        ui.request_frame();
+    }
+    if let Some(index) = rv.patch.jump
+        && rv.diff.reveal(ui, index)
+    {
+        rv.patch.jump = None;
+    }
+    diff_body(ui, styles, &mut rv.diff, split, clipboard);
+}
+
+fn diff_format(ui: &mut Ui, styles: &Styles, split: &mut bool, can_split: bool) {
+    if can_split
+        && let Some(next) = segmented(
+            ui,
+            styles,
+            Id::new("format"),
+            &["Unified", "Split"],
+            usize::from(*split),
+        )
+    {
+        *split = next == 1;
+    }
+}
+
+fn diff_body(
+    ui: &mut Ui,
+    styles: &Styles,
+    diff: &mut super::diff::Diff,
+    split: bool,
+    clipboard: &mut FeedClipboard,
+) {
+    if split {
+        ui.container(Id::new("split-labels"), &bar(), |ui| {
+            for label in ["Before", "After"] {
+                ui.container(Id::new(label), &Style::row().grow(), |ui| {
+                    text(
+                        ui,
+                        styles,
+                        "label",
+                        label,
+                        Type::CAPTION,
+                        role::TEXT_2,
+                        false,
+                    );
+                });
+            }
+        });
+        rule(ui, "split-edge", false);
+    }
+    let response = diff.view.declare(ui);
+    if let Some((order, text)) = response.selection_copy {
+        clipboard.offer(order, FeedCopy::Text(text));
+    }
+}
+
+fn selectable(ui: &Ui, style: Style, id: Id, selected: bool) -> Style {
+    if selected {
+        style.fill(Paint::indexed(role::FILL_2))
+    } else if ui.hovered() == Some(ui.scoped(id)) {
+        style.fill(Paint::indexed(role::FILL_1))
+    } else {
+        style
+    }
+}
+
+fn file_list(
+    ui: &mut Ui,
+    styles: &Styles,
+    id: &str,
+    files: &[File],
+    selected: Option<usize>,
+    h: Sizing,
+) -> Option<usize> {
+    let id = Id::new(id);
+    let rows = visible_rows(ui, id, files.len(), height::LIST);
+    let list = Style::column().size(Sizing::GROW, h);
+    let mut pick = None;
+    ui.scroll(id, &list, |ui| {
+        skipped_rows(ui, "before", rows.start, height::LIST);
+        for index in rows.clone() {
+            if file_row(ui, styles, &files[index], index, selected == Some(index)) {
+                pick = Some(index);
+            }
+        }
+        skipped_rows(ui, "after", files.len() - rows.end, height::LIST);
+    });
+    pick
+}
+
+fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: bool) -> bool {
+    let (parent, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+    let (flag, ink) = match file.status {
+        FileStatus::Added => ("+", role::SUCCESS),
+        FileStatus::Deleted => ("−", role::DANGER),
+        FileStatus::TypeChanged => ("T", role::TEXT_2),
+        FileStatus::Modified => ("M", role::TEXT_2),
+    };
+    let id = Id::new("file").with(index as u64);
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::LIST))
+        .padding(Edges::xy(space::S12, 0.0))
+        .gap(space::S8)
+        .align(Align::Start, Align::Center)
+        .radius(radius::CONTROL);
+    let row = selectable(ui, row, id, selected);
+    ui.control(id, Role::Button, &file.path, &row, |ui, _| {
+        text(ui, styles, "status", flag, Type::MONO, ink, false);
+        ui.container(
+            Id::new("names"),
+            &Style::column().size(Sizing::GROW, Sizing::FIT),
+            |ui| {
+                text(ui, styles, "name", name, Type::UI, role::TEXT, false);
+                if !parent.is_empty() {
+                    text(
+                        ui,
+                        styles,
+                        "dir",
+                        parent,
+                        Type::CAPTION,
+                        role::TEXT_2,
+                        false,
+                    );
+                }
+            },
+        );
+        counts(ui, styles, file.added, file.removed);
+    })
+    .clicked()
+}
+
+fn file_total(ui: &mut Ui, styles: &Styles, n: usize, (added, removed): (u64, u64)) {
+    let label = if n == 1 {
+        "1 changed file".to_owned()
+    } else {
+        format!("{n} changed files")
+    };
+    text(ui, styles, "total", &label, Type::UI, role::TEXT, false);
+    counts(ui, styles, added, removed);
+}
+
+fn counts(ui: &mut Ui, styles: &Styles, added: u64, removed: u64) {
+    if added > 0 {
+        text(
+            ui,
+            styles,
+            "added",
+            &format!("+{added}"),
+            Type::MONO,
+            role::SUCCESS,
+            false,
+        );
+    }
+    if removed > 0 {
+        text(
+            ui,
+            styles,
+            "removed",
+            &format!("−{removed}"),
+            Type::MONO,
+            role::DANGER,
+            false,
+        );
+    }
+}

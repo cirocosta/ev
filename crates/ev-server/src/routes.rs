@@ -230,6 +230,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/machines", LOCAL, Empty, Blocking(api::machines)),
         route(M::GET, "/v1/compute-pools", LOCAL, Empty, Blocking(api::compute)),
         route(M::GET, "/v1/activity", CLIENT, Empty, Blocking(api::activity)),
+        route(M::POST, "/v1/git/review", CLIENT, Read(64 << 10), Blocking(crate::git_review::review)),
         route(M::GET, "/v1/ssh/aliases", LOCAL, Empty, Blocking(ssh::ssh_aliases)),
         route(M::POST, "/v1/ssh/operations", LOCAL, JSON, Blocking(ssh::begin_ssh)),
         route(M::GET, "/v1/ssh/operations/{}", LOCAL, Empty, Blocking(ssh::ssh_operation)),

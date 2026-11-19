@@ -59,7 +59,6 @@ pub struct CacheStats {
 
 struct Entry {
     hash: u64,
-    text: Box<str>,
     runs: Box<[StyleRun]>,
     shaped: Arc<Shaped>,
     /// Counted against the bound: the key and the shaped text.
@@ -70,7 +69,7 @@ struct Entry {
 
 impl Entry {
     fn matches(&self, text: &str, runs: &[StyleRun]) -> bool {
-        *self.text == *text && *self.runs == *runs
+        self.shaped.source() == Some(text) && *self.runs == *runs
     }
 }
 
@@ -170,8 +169,10 @@ impl ShapeCache {
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
         // shaping may be slow, and nobody waits for it
-        let made = Arc::new(super::shape(shaper, text, runs));
-        let bytes = text.len() + size_of_val(runs) + made.heap_bytes() + size_of::<Entry>();
+        let mut made = super::shape(shaper, text, runs);
+        made.source = Some(text.into());
+        let made = Arc::new(made);
+        let bytes = size_of_val(runs) + made.heap_bytes() + size_of::<Entry>();
         if bytes > self.shard_bytes {
             return made;
         }
@@ -183,7 +184,6 @@ impl ShapeCache {
         self.make_room(&mut inner, bytes);
         let entry = Arc::new(Entry {
             hash,
-            text: text.into(),
             runs: runs.into(),
             shaped: Arc::clone(&made),
             bytes,
@@ -292,7 +292,6 @@ mod tests {
             let mut inner = cache.shards[shard_of(hash_b)].0.write();
             let entry = Arc::new(Entry {
                 hash: hash_b,
-                text: a.into(),
                 runs: runs(a).into(),
                 shaped: Arc::clone(&first),
                 bytes: 1,
@@ -303,6 +302,7 @@ mod tests {
         let second = cache.shape(&FixedShaper, b, &runs(b));
         assert!(!Arc::ptr_eq(&first, &second));
         assert_eq!(second.glyphs().len(), 6);
+        assert_eq!(second.source(), Some(b));
         let again = cache.shape(&FixedShaper, b, &runs(b));
         assert!(Arc::ptr_eq(&second, &again), "b's own entry answers now");
         let inner = cache.shards[shard_of(hash_b)].0.read();

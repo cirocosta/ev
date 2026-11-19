@@ -33,6 +33,12 @@ use crate::record::workbench::{
 };
 use crate::record::{Layout, Recorder, Records};
 
+#[cfg(all(target_os = "macos", feature = "native-measure"))]
+pub(crate) mod measure;
+
+#[cfg(all(target_os = "macos", feature = "native-measure"))]
+use ev_host::mac::measurement_now;
+
 /// How long the model waits for a burst of changes to end before it hands
 /// the bytes to the recorder, which writes them `record::DELAY` (750 ms)
 /// after the first: a change reaches the disk about 750 ms after it was
@@ -158,6 +164,8 @@ struct Shared {
     turn: Mutex<()>,
     wake: Condvar,
     failed: AtomicBool,
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    trace: Option<Arc<measure::Trace>>,
     #[cfg(test)]
     gate: Gate,
 }
@@ -249,6 +257,27 @@ pub struct Persist {
 impl Persist {
     /// Reads the records of `records` and starts the writer.
     pub fn open(records: Records) -> std::io::Result<(Self, Restored)> {
+        Self::open_inner(
+            records,
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            None,
+        )
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    pub(crate) fn open_measured(
+        records: Records,
+        trace: Arc<measure::Trace>,
+    ) -> std::io::Result<(Self, Restored)> {
+        Self::open_inner(records, Some(trace))
+    }
+
+    fn open_inner(
+        records: Records,
+        #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<
+            Arc<measure::Trace>,
+        >,
+    ) -> std::io::Result<(Self, Restored)> {
         let layout = Layout::load(&records.layout()).clamped();
         let (file, set_aside) = match WorkbenchFile::load(&records.workbench()) {
             Loaded::Empty => (WorkbenchFile::default(), false),
@@ -304,6 +333,8 @@ impl Persist {
             turn: Mutex::new(()),
             wake: Condvar::new(),
             failed: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            trace,
             #[cfg(test)]
             gate: Gate::default(),
         });
@@ -496,13 +527,17 @@ impl Persist {
         self.shared.wake.notify_one();
     }
 
-    /// Writes everything now and waits for the files: for quitting. It
-    /// first waits for a pass of the writer that is under way: the bytes
-    /// it builds under the model lock and its hand-off to the recorder's
-    /// queue, whose only disk work is the rename, once, of a workbench
-    /// that could not be read.
+    /// Writes everything now and waits for the files when quitting.
+    /// An in-flight writer pass gets its turn through enqueue before
+    /// flush takes a newer snapshot.
     pub fn flush(&self) -> Result<(), crate::record::FlushError> {
-        write_now(&self.shared, &self.recorder, &self.records);
+        write_now(
+            &self.shared,
+            &self.recorder,
+            &self.records,
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            None,
+        );
         #[cfg(test)]
         self.shared.gate.placed();
         let result = self.recorder.flush();
@@ -558,43 +593,68 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
             }
         }
         std::thread::sleep(COALESCE);
-        write_now(shared, recorder, records);
+        write_now(
+            shared,
+            recorder,
+            records,
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            shared.trace.as_deref(),
+        );
     }
 }
 
-/// Builds the bytes of the changed files under the lock and hands them to
-/// the recorder after it, in its turn: a write that took an older
-/// snapshot cannot enqueue it after a newer one (issue #896).
-fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
+/// Takes an owned workbench snapshot under the model lock and encodes it
+/// after releasing that lock. The writer turn preserves snapshot order
+/// through enqueue (issue #896).
+fn write_now(
+    shared: &Shared,
+    recorder: &Recorder,
+    records: &Records,
+    #[cfg(all(target_os = "macos", feature = "native-measure"))] trace: Option<&measure::Trace>,
+) {
     #[cfg(test)]
     if let Err(TryLockError::WouldBlock) = shared.turn.try_lock() {
         shared.gate.placed();
     }
-    let _turn = lock(&shared.turn);
-    let (layout, workbench, set_aside, seen) = {
+    let turn = lock(&shared.turn);
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    let mut timing = trace.map(|_| measure::WritePass {
+        requested: measurement_now(),
+        ..measure::WritePass::default()
+    });
+    let (layout, file, set_aside, seen) = {
         let mut model = lock(&shared.model);
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        if let Some(timing) = &mut timing {
+            timing.locked = measurement_now();
+        }
         if !model.dirty {
             return;
         }
         model.dirty = false;
         let layout = serde_json::to_vec(&model.layout).ok();
         let file = merged(&model);
-        let bytes = match file.encode() {
-            Ok(bytes) => Some(bytes),
-            Err(error) => {
-                shared.failed.store(true, Ordering::Relaxed);
-                eprintln!("ev-view: {error}");
-                None
-            }
-        };
         let aside = model.set_aside;
         let seen = std::mem::take(&mut model.seen_dirty)
             .then(|| serde_json::to_vec(&model.seen).ok())
             .flatten();
-        (layout, bytes, aside, seen)
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        if let Some(timing) = &mut timing {
+            timing.before_unlock = measurement_now();
+        }
+        (layout, file, aside, seen)
     };
     #[cfg(test)]
     shared.gate.pass();
+    let workbench = match file.encode() {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            shared.failed.store(true, Ordering::Relaxed);
+            eprintln!("ev-view: {error}");
+            None
+        }
+    };
+    drop(file);
     let replace = !set_aside
         || match workbench::set_aside(&records.workbench()) {
             Ok(()) => {
@@ -611,10 +671,27 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
         let _ = recorder.put(&records.layout(), bytes);
     }
     if replace && let Some(bytes) = workbench {
-        let _ = recorder.put(&records.workbench(), bytes);
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        let size = bytes.len();
+        let result = recorder.put(&records.workbench(), bytes);
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        if result.is_ok()
+            && let Some(timing) = &mut timing
+        {
+            timing.enqueued = measurement_now();
+            timing.bytes = size;
+        }
+        let _ = result;
     }
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
+    }
+    drop(turn);
+    #[cfg(all(target_os = "macos", feature = "native-measure"))]
+    if let (Some(trace), Some(timing)) = (trace, timing)
+        && timing.bytes != 0
+    {
+        trace.record(timing);
     }
 }
 
@@ -835,6 +912,10 @@ fn merge_placement(
                             | (
                                 workbench::ViewReference::Files { extra, .. },
                                 workbench::ViewReference::Files { extra: old, .. },
+                            )
+                            | (
+                                workbench::ViewReference::Review { extra, .. },
+                                workbench::ViewReference::Review { extra: old, .. },
                             ) => extra.clone_from(old),
                             _ => {}
                         }

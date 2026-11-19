@@ -251,6 +251,10 @@ pub struct Desk {
     /// What was typed on Home and on the directory page when the page was
     /// put away, for the page that opens next.
     pub(crate) start_kept: (String, String),
+    pub(crate) home_images: crate::chrome::attach::Attachments,
+    pub(crate) home_owner: u64,
+    pub(crate) home_thumbs: Vec<crate::chrome::chips::Thumb>,
+    pub(crate) home_image_notice: Option<String>,
     /// Home's mentions and the machine its directory was named on, kept
     /// with its words.
     pub(crate) start_context_kept: (Vec<crate::mention::Mention>, Option<String>),
@@ -610,6 +614,10 @@ impl Desk {
             catalog_failed: Vec::new(),
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
+            home_images: crate::chrome::attach::Attachments::local(),
+            home_owner: crate::attach_ops::home_owner(),
+            home_thumbs: Vec::new(),
+            home_image_notice: None,
             start_context_kept: (Vec::new(), None),
             unknown_views: Vec::new(),
             strip_widths: crate::chrome::titlebar::Widths::default(),
@@ -752,6 +760,7 @@ impl Desk {
             Launch::Settings => self.set_settings_open(true),
             Launch::Cluster(id) => self.want(&id, false),
             Launch::Local(id) => self.want(&id, true),
+            Launch::Review(root) => self.open_local_review(root),
         }
     }
 
@@ -1674,6 +1683,10 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 impl App for Desk {
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        if let Some(script) = &mut self.script {
+            script.after_build(cx);
+        }
     }
 
     fn build(&mut self, ui: &mut Ui) {
@@ -1970,13 +1983,7 @@ impl App for Desk {
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
             Event::FilesDropped { paths, .. } => {
-                if let Some(resource) = self.presented_resource(cx, target)
-                    && let Some(index) = self
-                        .resource_owner(resource)
-                        .and_then(|key| self.tabs.find(key))
-                {
-                    self.attach_files_at(index, paths);
-                }
+                self.files_dropped(cx, target, paths);
                 cx.request_frame();
             }
             _ => {}
@@ -1986,6 +1993,17 @@ impl App for Desk {
     }
 
     fn command(&mut self, cx: &mut EventCx, command: Command) {
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        if matches!(
+            command,
+            Command::Timer(ev_ui::selection_measure::DRAIN_TIMER)
+        ) {
+            if let Some(mut script) = self.script.take() {
+                script.drain(self, cx);
+                self.script = Some(script);
+            }
+            return;
+        }
         match command {
             Command::Menu(id) => {
                 if let Some(action) = Action::from_menu(id)

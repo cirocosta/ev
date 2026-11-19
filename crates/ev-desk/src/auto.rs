@@ -840,6 +840,8 @@ enum Pose {
     PlanReady,
     /// The Plan line of a plan whose file changed after it was presented.
     PlanChanged,
+    /// The Plan line when the draft file is missing.
+    PlanMissing,
     /// The conversation shown, with Files, Details and a file in the strip.
     StripViews,
     /// More tabs than the strip holds, the last file shown.
@@ -1228,6 +1230,18 @@ static SHOTS: &[Shot] = &[
     shot("121-plan-ready-dark", PLANNING, true, Pose::PlanReady),
     shot("122-plan-changed-light", PLANNING, false, Pose::PlanChanged),
     shot("123-plan-changed-dark", PLANNING, true, Pose::PlanChanged),
+    shot(
+        "393-plan-draft-missing-light",
+        PLANNING,
+        false,
+        Pose::PlanMissing,
+    ),
+    shot(
+        "394-plan-draft-missing-dark",
+        PLANNING,
+        true,
+        Pose::PlanMissing,
+    ),
     shot("127-approved-light", ASK_APPROVED, false, Pose::Plain),
     shot("128-approved-dark", ASK_APPROVED, true, Pose::Plain),
     shot(
@@ -2065,6 +2079,13 @@ static SHOTS: &[Shot] = &[
         NARROW,
     ),
     sized(
+        "395-plan-draft-missing-narrow-dark",
+        PLANNING,
+        true,
+        Pose::PlanMissing,
+        NARROW,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2568,8 +2589,9 @@ impl Auto {
                 }
                 _ => desk.open_terminal(),
             },
-            Pose::PlanReady => desk.stage_plan("v1"),
-            Pose::PlanChanged => desk.stage_plan("v2"),
+            Pose::PlanReady => desk.stage_plan(Some("v1")),
+            Pose::PlanChanged => desk.stage_plan(Some("v2")),
+            Pose::PlanMissing => desk.stage_plan(None),
             Pose::StripViews => {
                 desk.clear_views();
                 desk.show_files(&["crates", "app"]);

@@ -180,6 +180,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         &mut self.surface
     }
 
+    /// Reads the same selection text that the copy command would offer.
+    #[cfg(feature = "native-measure")]
+    pub fn measured_selection(&mut self) -> Option<String> {
+        self.selection.as_mut()?.copy(&self.surface)
+    }
+
     /// Sets what a line is: the step of a notched wheel and of the arrow
     /// keys.
     pub fn set_line_height(&mut self, height: f32) {
@@ -238,13 +244,22 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         let mut click_at = None;
         let click_order = ui.last_click_order(self.full);
         let mut selection_copy = None;
+        #[cfg(feature = "native-measure")]
+        let measure = crate::selection_measure::observing(ui.window(), Some(self.full))
+            .then_some(ui.window());
         for e in ui.events() {
             if let Some(selection) = &mut self.selection {
                 match &e.event {
                     Event::Pointer(p) => {
-                        if selection.pointer(&mut self.surface, e, p, self.full)
-                            && click_order == Some(e.order)
-                        {
+                        let suppress = selection.pointer(
+                            &mut self.surface,
+                            e,
+                            p,
+                            self.full,
+                            #[cfg(feature = "native-measure")]
+                            measure,
+                        );
+                        if suppress && click_order == Some(e.order) {
                             continue;
                         }
                     }
@@ -306,10 +321,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             ui.set_cursor(Cursor::PointingHand);
         } else if let Some(point) = self.pointer
             && let Some(selection) = &self.selection
-            && self
-                .surface
-                .text_point(point, selection.clip, false)
-                .is_some()
+            && self.surface.contains_selectable_text(point, selection.clip)
         {
             ui.set_cursor(Cursor::IBeam);
         }
@@ -335,7 +347,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                 || ui.pressed() != Some(self.full)
                 || !selection.can_extend(&self.surface))
         {
-            selection.tracking = false;
+            selection.stop_drag();
         }
         self.selection_pointer = response
             .drag()
@@ -442,12 +454,40 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         }
         self.surface.paint_clipped(cx.frame(), clip);
         if let Some(selection) = &mut self.selection {
-            if let Some(point) = edge
-                && selection.update_edge(&mut self.surface, point)
-            {
-                cx.request_frame();
+            #[cfg(feature = "native-measure")]
+            let measure = crate::selection_measure::observing(cx.window(), Some(self.full));
+            if let Some(point) = edge {
+                #[cfg(feature = "native-measure")]
+                let before = measure.then(|| selection.extent()).flatten();
+                if selection.update_edge(&mut self.surface, point) {
+                    cx.request_frame();
+                }
+                #[cfg(feature = "native-measure")]
+                if measure {
+                    crate::selection_measure::edge(cx.window(), before, selection.extent());
+                }
             }
-            selection.paint(&self.surface, cx.frame());
+            #[cfg(feature = "native-measure")]
+            let mut visible = false;
+            selection.paint(
+                &self.surface,
+                cx.frame(),
+                #[cfg(feature = "native-measure")]
+                measure.then_some(&mut visible),
+            );
+            #[cfg(feature = "native-measure")]
+            if measure {
+                match selection.extent() {
+                    Some(extent) if visible => {
+                        crate::selection_measure::painted(cx.window(), extent);
+                    }
+                    None => crate::selection_measure::cleared(cx.window()),
+                    Some(_) if !selection.can_extend(&self.surface) => {
+                        crate::selection_measure::cleared(cx.window());
+                    }
+                    Some(_) => {}
+                }
+            }
         }
         if let Some(trace) = cx.trace() {
             trace.surfaces.push(crate::trace::report(

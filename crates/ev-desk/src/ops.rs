@@ -697,6 +697,7 @@ impl Desk {
         self.scan_after = Time::default();
     }
 
+    #[allow(clippy::too_many_lines)] // one dispatch arm per mailbox message
     pub(crate) fn handle_mail(&mut self, ui: &mut Ui) {
         while self.labels_mail_remaining > 0 {
             let Some(mail) = self.inbox.pop() else { break };
@@ -708,6 +709,10 @@ impl Desk {
                 }
                 Mail::Request(Request::Open { session }) => {
                     self.want(&session, false);
+                    self.bring_forward();
+                }
+                Mail::Request(Request::Review { root }) => {
+                    self.open_local_review(root);
                     self.bring_forward();
                 }
                 Mail::Request(Request::OpenLocal { session }) => {
@@ -733,6 +738,9 @@ impl Desk {
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
+                Mail::Review(serial, ticket, answer) => {
+                    self.review_answer(ui, serial, ticket, answer);
+                }
                 Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
                 Mail::MdPreviewImage(serial, answer) => {
@@ -783,6 +791,7 @@ impl Desk {
                     self.document_answer(serial, ticket, answer);
                 }
                 Mail::Attach(asked, step) => self.attached(&asked, step),
+                Mail::HomeAttach(owner, ticket, step) => self.home_attached(owner, ticket, step),
                 Mail::Canvas(ticket, answer) => self.canvas_answer(ticket, answer),
                 Mail::Draft(serial, ticket, answer) => {
                     self.draft_answer(serial, ticket, answer);

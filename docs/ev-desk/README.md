@@ -423,6 +423,76 @@ Tests do not assert on wall-clock limits or on the text of a backtrace
 (a build without debug info has none). A test builds its rig paused
 (`Rig::new_paused`) when its meaning depends on nothing arriving.
 
+### Native selection timing
+
+On macOS, run the same drag in the Desk showcase with the trace off and on.
+Use the same visible display and window size for both runs.
+
+```sh
+cargo build --release -p ev-desk --features native-measure
+EV_DESK_SELECTION_MEASURE=off target/release/ev-view showcase
+EV_DESK_SELECTION_MEASURE=on target/release/ev-view showcase
+```
+
+The fixture drags across history while a second visible pane follows its
+streaming tail. Both runs verify the exact selected text and report frame
+cadence and CPU cost. The trace also matches each new painted selection to
+its earliest reported Metal presentation. It counts effective inputs that
+never produced a new paint separately from missing drawable reports. The
+timing starts on the synthetic input producer and ends at Metal's drawable
+timestamp. It omits hardware input, window-server input delivery and scanout
+measurement. Set `EV_DESK_SELECTION_MEASURE_STAY=1` to leave the window open
+after the report for a visual check.
+
+Set `EV_DESK_SELECTION_EDGE=top` in both runs to start lower in the feed,
+then hold the pointer above the viewport until the selection reaches the
+top. This run checks the final scroll position and exact selected text.
+The trace separately reports display gaps and application-to-display
+time for extents changed by autoscroll during the stationary hold.
+
+The trace also shows time spent acquiring a drawable, creating the command
+buffer, encoding commands, and calling commit. Waiting for the atlas batch
+lock is part of atlas time. For a resize transaction, the wait for scheduling
+is measured separately. Commit entry to reported display includes GPU
+execution and display scheduling.
+
+To measure a file completion during the same drag, set
+`EV_DESK_SELECTION_MAIL=hold` for the control or
+`EV_DESK_SELECTION_MAIL=deliver` for the pressure run. Both stage the same
+hidden text tab. The pressure run releases a synthetic 1 MB file through the
+usual Desk inbox halfway through input. The report verifies the version, byte
+count, and adoption during the drag, and shows costs for the adopting frame.
+
+From the checkout, set `EV_DESK_SELECTION_PERSIST=hold` or `write` to add a
+private seeded workbench. Both modes use fresh records under
+`.agi.local/selection-persist`. The write case changes a hidden draft twice and
+verifies successful background enqueues during the drag. The report checks
+the final draft on disk before quit flushes any records. Combine this option
+with the file reply options to exercise both workloads in one window.
+
+### Native live-resize timing
+
+Use the same macOS release build with `native-measure` enabled. Start a
+window with a streaming feed, then drag its native window edge after
+the command prints `ready`.
+
+```sh
+EV_DESK_WINDOW=1000x650 EV_DESK_RESIZE_MEASURE=on target/release/ev-view showcase
+```
+
+Repeat the gesture if the command asks for another resize. The run ends
+after recording at least three frames with AppKit live resize and the
+Metal layer transaction flag both set, followed by a normal frame once
+the drag ends. The feed must continue following new output during the
+trial. The report matches the resize scheduling waits and presentation
+times to their draw serials. Callback-to-display timing starts at the
+host frame callback. Single-frame gestures verify the transaction
+path. Display gaps and feed progress within a gesture require multiple
+frames in that gesture.
+
+Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
+draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
+
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,

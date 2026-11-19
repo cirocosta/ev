@@ -110,7 +110,7 @@ define_class!(
             guard(|| {
                 // SAFETY: forwards to NSView's own implementation.
                 let _: () = unsafe { msg_send![super(self), viewDidHide] };
-                self.ivars().release_deferred_resize();
+                self.ivars().release_deferred_frame();
             });
         }
 
@@ -120,7 +120,7 @@ define_class!(
                 // SAFETY: forwards to NSView's own implementation.
                 let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
                 if !self.display_link_can_tick() {
-                    self.ivars().release_deferred_resize();
+                    self.ivars().release_deferred_frame();
                 }
             });
         }
@@ -141,9 +141,13 @@ define_class!(
             guard(|| {
                 // SAFETY: forwards to NSView's own implementation.
                 let _: () = unsafe { msg_send![super(self), viewDidEndLiveResize] };
-                self.ivars().set_live_resize(false);
+                let shared = self.ivars();
+                shared.set_live_resize(false);
                 // one frame without the transaction, now that the edge rests.
-                self.ivars().request_frame();
+                shared.request_frame(|| false);
+                if !shared.is_visible() || !self.display_link_can_tick() {
+                    shared.release_deferred_frame();
+                }
             });
         }
 
@@ -452,7 +456,7 @@ impl EvView {
         // before the view joins a window its scale is a guess; the sync
         // that follows the attach reports the real one.
         let Some(window) = self.window() else {
-            shared.release_deferred_resize();
+            shared.release_deferred_frame();
             return;
         };
         let displayed = self.display_link_can_tick();
@@ -486,11 +490,11 @@ impl EvView {
         }
         // display availability can change without changing the size or scale.
         if !displayed {
-            shared.release_deferred_resize();
+            shared.release_deferred_frame();
         }
     }
 
-    fn display_link_can_tick(&self) -> bool {
+    pub(super) fn display_link_can_tick(&self) -> bool {
         !self.isHiddenOrHasHiddenAncestor()
             && self
                 .window()

@@ -358,22 +358,23 @@ impl Desk {
         self.again = true;
     }
 
-    /// Has the active session's draft read as the data plane would,
-    /// holding `version` of a short plan, without waiting for it: a
-    /// screenshot's pose.
-    pub fn stage_plan(&mut self, version: &str) {
+    /// Stages a draft read for a screenshot, with `None` for a missing file.
+    pub fn stage_plan(&mut self, version: Option<&str>) {
         let Some(tab) = self.tabs.active_tab() else {
             return;
         };
         let Some(plan) = tab.data.facts().facts.planning.clone() else {
             return;
         };
-        let file = ev_live::FileContent {
-            path: plan.path.clone(),
-            content: "# Rename hello.txt\n\nMove it to greeting.txt and update the readers.".into(),
-            version: version.into(),
-            git_head: None,
-        };
+        let draft = version.map_or(PlanDraft::Missing, |version| {
+            PlanDraft::Available(Arc::new(ev_live::FileContent {
+                path: plan.path.clone(),
+                content: "# Rename hello.txt\n\nMove it to greeting.txt and update the readers."
+                    .into(),
+                version: version.into(),
+                git_head: None,
+            }))
+        });
         let check = self
             .plans
             .entry(tab.key.clone())
@@ -381,7 +382,7 @@ impl Desk {
         check.seen = Some(plan);
         check.generation += 1;
         check.staged = true;
-        check.draft = PlanDraft::Available(Arc::new(file));
+        check.draft = draft;
         self.again = true;
     }
 

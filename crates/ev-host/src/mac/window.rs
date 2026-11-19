@@ -110,8 +110,12 @@ impl WindowShared {
             self.post(Event::Visibility(visible));
         }
         if !visible {
-            self.release_deferred_resize();
+            self.release_deferred_frame();
         }
+    }
+
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible.get()
     }
 
     fn teardown(&self) {
@@ -384,6 +388,20 @@ impl MacWindow {
     pub fn metal_layer(&self) -> Retained<CAMetalLayer> {
         self.shared.layer.clone()
     }
+
+    /// AppKit live-resize state and the layer's transaction flag.
+    #[cfg(feature = "native-measure")]
+    pub fn measured_resize_state(&self) -> (bool, bool) {
+        (
+            self.window.inLiveResize(),
+            self.shared.layer.presentsWithTransaction(),
+        )
+    }
+
+    #[cfg(feature = "native-measure")]
+    pub(super) fn window_number(&self) -> isize {
+        self.window.windowNumber()
+    }
 }
 
 /// The Metal layer of a window from the host, if it is a macOS window.
@@ -423,7 +441,14 @@ impl Window for MacWindow {
     }
 
     fn request_frame(&mut self) {
-        self.shared.request_frame();
+        let wait = self.shared.clock.wheel_demand_waits();
+        self.shared.request_frame(|| {
+            wait && self.shared.is_visible()
+                && try_appkit("wheel display availability", || {
+                    self.view.display_link_can_tick()
+                })
+                .unwrap_or(false)
+        });
     }
 
     fn set_display_sync(&mut self, enabled: bool) {

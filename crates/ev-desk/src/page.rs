@@ -367,8 +367,14 @@ impl Desk {
                     return;
                 }
                 if let Some(gallery) = &mut self.gallery {
-                    let dark =
-                        gallery.show(ui, &self.styles, &self.keys, &mut self.marks, self.dark);
+                    let dark = gallery.show(
+                        ui,
+                        &self.cx,
+                        &self.styles,
+                        &self.keys,
+                        &mut self.marks,
+                        self.dark,
+                    );
                     if let Some(dark) = dark {
                         self.set_dark(ui, dark);
                         ui.request_frame();
@@ -543,6 +549,9 @@ impl Desk {
                             self.file_page(ui, serial, width, clipboard);
                         }
                         Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
+                        Some(crate::views::Body::Review(_)) => {
+                            self.review_page(ui, serial, width, clipboard);
+                        }
                         Some(_) => self.view_page(ui, serial),
                         None => {}
                     },
@@ -796,6 +805,7 @@ impl Desk {
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
+        let serial = tab.serial;
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
             out = show(ui, styles, composer, &view, marks);
@@ -804,6 +814,15 @@ impl Desk {
         self.fetch_models_at(index, ui);
         if out != Outcome::default() {
             self.composer_outcome_at(index, &out);
+        }
+        if self.canvas.is_none()
+            && let Some(tab) = self.tabs.get_mut(index).filter(|tab| tab.serial == serial)
+            && tab
+                .data
+                .composer
+                .submit_initial(self.wiring.hub(), &tab.key, snap.closed)
+        {
+            self.again = true;
         }
     }
 
@@ -823,6 +842,10 @@ impl Desk {
         self.paint_archives(cx);
         self.paint_marks(cx);
         tabs::paint_fades(cx, &self.strip_spans);
+        self.paint_home_chips(cx);
+        if let Some(gallery) = &mut self.gallery {
+            gallery.paint(cx);
+        }
         if !self.covered() {
             for at in 0..self.panes.panes().len() {
                 let Some(resource) = self.panes.panes()[at].selected() else {
@@ -852,6 +875,7 @@ impl Desk {
                         if !self.paint_file(cx, serial)
                             && !self.views.paint_term(cx, serial)
                             && !self.paint_changes(cx, serial)
+                            && !self.paint_review(cx, serial)
                         {
                             self.paint_timeline(cx, serial);
                         }

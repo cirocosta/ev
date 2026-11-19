@@ -9,6 +9,7 @@ description = "ev-desk's OS layer: run loop, windows, input, wakes"
 doctest = false
 
 [features]
+native-measure = []
 perf = ["dep:ev-gauge"]
 
 [dependencies]

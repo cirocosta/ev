@@ -98,7 +98,7 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
         } else {
             let room = Style::row().size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT);
             ui.container(Id::new("plan-room"), &room, |ui| {
-                ui.label(Id::new("plan-note"), view.note, &ink(slots::FAINT), true);
+                ui.label(Id::new("plan-note"), view.note, &ink(role::TEXT_2), true);
             });
         }
         if view.changed {

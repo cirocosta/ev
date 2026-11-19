@@ -54,9 +54,12 @@ mod window_test {
     const TIMEOUT: Duration = Duration::from_secs(60);
     /// The frame lead the late-latch check runs with.
     const LEAD: Duration = Duration::from_millis(3);
+    pub const PRIMARY_TITLE: &str = "ev-host mac_window";
+    pub const WHEEL_PEER_TITLE: &str = "ev-host wheel peer";
 
     /// Everything the handler saw while recording.
     pub struct Logged {
+        pub window: Option<WindowId>,
         pub event: Option<Event>,
         pub command: Option<Command>,
         /// The layer's `presentsWithTransaction` when a frame arrived.
@@ -97,7 +100,7 @@ mod window_test {
         })
     }
 
-    fn frames_since(mark: usize) -> Vec<FrameTime> {
+    pub fn frames_since(mark: usize) -> Vec<FrameTime> {
         since(mark)
             .into_iter()
             .filter_map(|e| match e {
@@ -107,12 +110,32 @@ mod window_test {
             .collect()
     }
 
+    pub fn frame_routes_since(mark: usize) -> Vec<(WindowId, FrameKind)> {
+        LOG.with(|log| {
+            log.borrow()[mark..]
+                .iter()
+                .filter_map(|entry| match (entry.window, &entry.event) {
+                    (Some(id), Some(Event::Frame(frame))) => Some((id, frame.kind)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
     #[derive(Clone, Copy, PartialEq)]
     enum Phase {
         Running,
         Idle,
         OneFrame,
         Waking,
+        Wheel,
+        WheelIdle,
+        WheelPeerOpening,
+        WheelScope,
+        WheelQuiet,
+        WheelHide,
+        WheelStale,
+        WheelRequeued,
         Probing,
     }
 
@@ -140,6 +163,7 @@ mod window_test {
 
     struct Test {
         window: Option<WindowId>,
+        wheel_peer: Option<WindowId>,
         phase: Phase,
         frames: u64,
         mark: u64,
@@ -219,6 +243,59 @@ mod window_test {
             }
         }
 
+        fn wheel_event(&self, host: &mut dyn Host, window: WindowId, event: &Event) -> bool {
+            match event {
+                Event::Scroll(_) if self.phase == Phase::WheelScope => {
+                    if let Some(peer) = self.wheel_peer.and_then(|id| host.window(id)) {
+                        peer.request_frame();
+                    }
+                    if self.window == Some(window) {
+                        self.request(host);
+                    }
+                }
+                Event::Scroll(_) if matches!(self.phase, Phase::Wheel | Phase::WheelHide) => {
+                    self.request(host);
+                }
+                Event::Scroll(scroll)
+                    if matches!(self.phase, Phase::WheelStale | Phase::WheelRequeued) =>
+                {
+                    self.request(host);
+                    match (self.phase, scroll.phase) {
+                        (Phase::WheelStale, ev_host::ScrollPhase::Changed) => {
+                            probes::queue_resize_then_wheel_fallback(405.0, false);
+                        }
+                        (Phase::WheelRequeued, ev_host::ScrollPhase::Changed) => {
+                            probes::queue_resize_then_wheel_fallback(410.0, true);
+                        }
+                        (Phase::WheelRequeued, ev_host::ScrollPhase::None) => {
+                            probes::queue_resize_then_wheel_fallback(415.0, false);
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Frame(frame)
+                    if self.phase == Phase::WheelStale && frame.kind == FrameKind::Resize =>
+                {
+                    // the obsolete callback must not consume this fresh demand.
+                    self.request(host);
+                }
+                _ => return self.wheel_peer == Some(window),
+            }
+            true
+        }
+
+        fn open_wheel_peer(&mut self, host: &mut dyn Host) {
+            let peer = host.open_window(WindowOptions {
+                title: WHEEL_PEER_TITLE.into(),
+                size: (240.0, 160.0),
+                ..WindowOptions::default()
+            });
+            self.wheel_peer = Some(peer);
+            if let Some(window) = host.window(peer) {
+                window.request_frame();
+            }
+        }
+
         /// Size, scale and the layer's drawable size must agree.
         fn check_sizes(&self, host: &mut dyn Host, event_size: (f32, f32), event_scale: f32) {
             let Some(window) = self.window.and_then(|id| host.window(id)) else {
@@ -256,6 +333,9 @@ mod window_test {
         }
 
         fn finish(&mut self, host: &mut dyn Host) {
+            if let Some(id) = self.wheel_peer.take() {
+                host.close_window(id);
+            }
             if let Some(id) = self.window.take() {
                 host.close_window(id);
             }
@@ -297,9 +377,30 @@ mod window_test {
             host.set_timer(host.now() + POLL, 100);
         }
 
+        fn awaiting_wheel_frame(&mut self, host: &mut dyn Host, ready: bool) -> bool {
+            if ready || self.polls >= MAX_POLLS {
+                return false;
+            }
+            self.polls += 1;
+            host.set_timer(host.now() + POLL, 100);
+            true
+        }
+
+        fn wheel_frames_arrived(&mut self, host: &mut dyn Host, want: &[FrameKind]) -> bool {
+            let frames = frames_since(self.log_mark);
+            if self.awaiting_wheel_frame(host, frames.len() >= want.len()) {
+                return false;
+            }
+            check(
+                frames.iter().map(|f| f.kind).eq(want.iter().copied()),
+                || format!("wheel frames: {frames:?}, wanted {want:?}"),
+            );
+            true
+        }
+
         /// Runs `probe` from the main queue, outside any callback, then
         /// wakes the handler for the next step.
-        fn probe(host: &dyn Host, probe: fn(&Env)) {
+        fn probe(host: &dyn Host, probe: impl FnOnce(&Env) + Send + 'static) {
             let waker: Waker = host.waker();
             DispatchQueue::main().exec_async(move || {
                 match Env::new() {
@@ -757,10 +858,29 @@ mod window_test {
         }
     }
 
+    fn record_event(host: &mut dyn Host, window: WindowId, event: &Event) {
+        if !RECORD.with(Cell::get) {
+            return;
+        }
+        let tx = matches!(event, Event::Frame(_))
+            && host
+                .window(window)
+                .and_then(metal_layer)
+                .is_some_and(|l| l.presentsWithTransaction());
+        LOG.with(|log| {
+            log.borrow_mut().push(Logged {
+                window: Some(window),
+                event: Some(event.clone()),
+                command: None,
+                tx,
+            });
+        });
+    }
+
     impl Handler for Test {
         fn start(&mut self, host: &mut dyn Host) {
             let id = host.open_window(WindowOptions {
-                title: "ev-host mac_window".into(),
+                title: PRIMARY_TITLE.into(),
                 size: (400.0, 300.0),
                 ..WindowOptions::default()
             });
@@ -772,7 +892,7 @@ mod window_test {
             host.set_timer(host.now() + TIMEOUT, 99);
         }
 
-        fn event(&mut self, host: &mut dyn Host, _window: WindowId, event: Event) {
+        fn event(&mut self, host: &mut dyn Host, window: WindowId, event: Event) {
             self.sample_input(host, &event);
             if let Event::Frame(_) = event {
                 self.frames += 1;
@@ -828,19 +948,9 @@ mod window_test {
             if let Event::Text(..) = event {
                 self.react(host);
             }
-            if RECORD.with(Cell::get) {
-                let tx = matches!(event, Event::Frame(_))
-                    && self
-                        .window_of(host)
-                        .and_then(metal_layer)
-                        .is_some_and(|l| l.presentsWithTransaction());
-                LOG.with(|log| {
-                    log.borrow_mut().push(Logged {
-                        event: Some(event.clone()),
-                        command: None,
-                        tx,
-                    });
-                });
+            record_event(host, window, &event);
+            if self.wheel_event(host, window, &event) {
+                return;
             }
             if self.phase == Phase::Probing
                 && matches!(event, Event::Frame(_))
@@ -889,6 +999,97 @@ mod window_test {
         fn wake(&mut self, host: &mut dyn Host) {
             match self.phase {
                 Phase::Waking => {
+                    self.phase = Phase::Wheel;
+                    self.polls = 0;
+                    RECORD.with(|record| record.set(true));
+                    self.log_mark = log_len();
+                    Self::probe(host, probes::overdue_wheel_burst);
+                }
+                Phase::Wheel => {
+                    if !self.wheel_frames_arrived(host, &[FrameKind::Immediate, FrameKind::Clock]) {
+                        return;
+                    }
+                    self.phase = Phase::WheelIdle;
+                    self.log_mark = log_len();
+                    host.set_timer(host.now() + IDLE, 100);
+                }
+                Phase::WheelIdle => {
+                    check(frames_since(self.log_mark).is_empty(), || {
+                        "the display link kept drawing after the final wheel frame".into()
+                    });
+                    self.phase = Phase::WheelPeerOpening;
+                    self.log_mark = log_len();
+                    self.open_wheel_peer(host);
+                    self.wait(host);
+                }
+                Phase::WheelPeerOpening => {
+                    let primary = self.window.expect("the primary window");
+                    let peer = self.wheel_peer.expect("the peer window");
+                    let started = frame_routes_since(self.log_mark)
+                        .iter()
+                        .any(|&(id, _)| id == peer);
+                    if self.awaiting_wheel_frame(host, started) {
+                        return;
+                    }
+                    check(started, || "the wheel peer did not draw at startup".into());
+                    self.phase = Phase::WheelScope;
+                    self.log_mark = log_len();
+                    self.polls = 0;
+                    Self::probe(host, move |env| {
+                        probes::wheel_frame_scope(env, primary, peer);
+                    });
+                }
+                Phase::WheelScope => {
+                    let primary = self.window.expect("the primary window");
+                    let peer = self.wheel_peer.expect("the peer window");
+                    let frames = frame_routes_since(self.log_mark);
+                    if self.awaiting_wheel_frame(host, frames.len() >= 5) {
+                        return;
+                    }
+                    check(
+                        frames
+                            == [
+                                (peer, FrameKind::Immediate),
+                                (peer, FrameKind::Immediate),
+                                (primary, FrameKind::Immediate),
+                                (peer, FrameKind::Immediate),
+                                (primary, FrameKind::Clock),
+                            ],
+                        || format!("cross-window wheel frames: {frames:?}"),
+                    );
+                    self.phase = Phase::WheelQuiet;
+                    self.log_mark = log_len();
+                    host.set_timer(host.now() + IDLE, 100);
+                }
+                Phase::WheelQuiet => {
+                    check(frames_since(self.log_mark).is_empty(), || {
+                        "a wheel window kept drawing without demand".into()
+                    });
+                    if let Some(id) = self.wheel_peer.take() {
+                        host.close_window(id);
+                    }
+                    self.phase = Phase::WheelHide;
+                    Self::probe(host, probes::pending_wheel_then_hide_during_live_resize);
+                }
+                Phase::WheelHide => {
+                    self.phase = Phase::WheelStale;
+                    self.log_mark = log_len();
+                    self.polls = 0;
+                    Self::probe(host, |env| {
+                        probes::stale_wheel_fallback(env, &[FrameKind::Resize]);
+                    });
+                }
+                Phase::WheelStale => {
+                    let want = [FrameKind::Immediate, FrameKind::Resize, FrameKind::Clock];
+                    if !self.wheel_frames_arrived(host, &want) {
+                        return;
+                    }
+                    self.phase = Phase::WheelRequeued;
+                    Self::probe(host, |env| {
+                        probes::stale_wheel_fallback(env, &[FrameKind::Resize, FrameKind::Resize]);
+                    });
+                }
+                Phase::WheelRequeued => {
                     self.phase = Phase::Probing;
                     self.step(host);
                 }
@@ -901,6 +1102,7 @@ mod window_test {
             if RECORD.with(Cell::get) {
                 LOG.with(|log| {
                     log.borrow_mut().push(Logged {
+                        window: None,
                         event: None,
                         command: Some(command.clone()),
                         tx: false,
@@ -974,7 +1176,7 @@ mod window_test {
                     let waker = host.waker();
                     thread::spawn(move || waker.wake());
                 }
-                100 => self.step(host),
+                100 => self.wake(host),
                 99 => {
                     check(false, || format!("timed out in phase {}", self.phase as u8));
                     self.finish(host);
@@ -999,6 +1201,7 @@ mod window_test {
         }
         run(Test {
             window: None,
+            wheel_peer: None,
             phase: Phase::Running,
             frames: 0,
             mark: 0,

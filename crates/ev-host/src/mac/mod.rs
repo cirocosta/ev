@@ -73,6 +73,8 @@ mod pointer;
 mod present;
 mod probe;
 mod secure;
+#[cfg(feature = "native-measure")]
+mod selection_input;
 mod synth;
 mod timers;
 mod usage;
@@ -81,9 +83,13 @@ mod wake;
 mod window;
 
 pub use app::run;
+#[cfg(feature = "native-measure")]
+pub use host::measurement_now;
 pub use present::on_presented;
 #[doc(hidden)]
 pub use probe::{accessibility, input_client, remove_frame_clock, set_marked_text};
+#[cfg(feature = "native-measure")]
+pub use selection_input::{DragEvent, PointerInjector, PointerReceipt};
 pub use synth::ScrollInjector;
 pub use usage::{ProcessUsage, process_usage};
 pub use window::{MacWindow, metal_layer};

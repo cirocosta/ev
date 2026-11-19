@@ -128,7 +128,7 @@ mod tests {
     use ev_raster::decode::{Limits, Target, decode};
 
     use super::*;
-    use crate::canvas::{Brush, Tool};
+    use crate::canvas::{Brush, Shape};
 
     #[test]
     fn png_keeps_straight_source_pixels_and_paints_over_transparency() {
@@ -139,7 +139,7 @@ mod tests {
             premultiplied: false,
         };
         let marks = [Mark {
-            tool: Tool::Arrow,
+            tool: Shape::Arrow,
             brush: Brush::default(),
             from: Point::new(12.0, 12.0),
             to: Point::new(50.0, 12.0),

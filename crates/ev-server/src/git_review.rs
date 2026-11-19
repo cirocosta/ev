@@ -1,0 +1,447 @@
+//! Git objects in a worktree the client explicitly opened on this host.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ev_protocol::git_review::{Answer, Operation, Query, Reference, Repository, valid_commit};
+
+use crate::ServerError;
+use crate::routes::{Call, Reply, json_response};
+
+mod diff;
+mod history;
+
+pub(crate) fn review(call: &Call) -> Reply {
+    let query: Query = call.json()?;
+    let git = Git::new(&query.root)?;
+    if !matches!(query.operation, Operation::Discover) {
+        git.verify_root()?;
+    }
+    let answer = match query.operation {
+        Operation::Discover => Answer::Repository(repository(&query.root)?),
+        Operation::History { scope, offset } => Answer::History(git.history(scope, offset)?),
+        Operation::Commit { id } => Answer::Commit(
+            git.commits(&[&id])?
+                .pop()
+                .ok_or_else(|| ServerError::not_found("Git commit not found"))?,
+        ),
+        Operation::Files { trees } => Answer::Files(git.files(&trees)?),
+        Operation::Patch { trees, path } => Answer::Patch(git.patch(&trees, &path)?),
+    };
+    Ok(json_response(answer))
+}
+
+fn require_commit(id: &str) -> Result<(), ServerError> {
+    if valid_commit(id) {
+        Ok(())
+    } else {
+        Err(ServerError::invalid(
+            "review requests require full Git commit IDs",
+        ))
+    }
+}
+
+fn repository(directory: &str) -> Result<Repository, ServerError> {
+    let request = Git::new(directory)?;
+    let location = request.read(&["rev-parse", "--is-inside-work-tree", "--show-toplevel"])?;
+    let root = location
+        .strip_prefix("true\n")
+        .and_then(|path| path.strip_suffix('\n'))
+        .ok_or_else(invalid_output)?;
+    let requested = Path::new(directory).canonicalize()?;
+    let canonical = Path::new(root).canonicalize()?;
+    if !requested.starts_with(&canonical) {
+        return Err(ServerError::invalid(
+            "directory is outside the Git worktree",
+        ));
+    }
+    let root = canonical.to_str().ok_or_else(invalid_output)?;
+    let git = Git {
+        root,
+        deadline: request.deadline,
+    };
+    if requested != canonical
+        && request.read(&["rev-parse", "--absolute-git-dir"])?
+            != git.read(&["rev-parse", "--absolute-git-dir"])?
+    {
+        return Err(ServerError::invalid(
+            "directory and worktree use different Git metadata",
+        ));
+    }
+
+    let refs = git.read(&[
+        "for-each-ref",
+        "--format=%(HEAD)%00%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)",
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+    ])?;
+    let mut branch = None;
+    let mut references = Vec::new();
+    for line in refs.lines() {
+        let [current, name, kind, id, peeled_kind, peeled_id] =
+            <[&str; 6]>::try_from(line.split('\0').collect::<Vec<_>>())
+                .map_err(|_| invalid_output())?;
+        let id = match (kind, peeled_kind) {
+            ("commit", _) => id,
+            ("tag", "commit") => peeled_id,
+            _ => continue,
+        };
+        if !valid_commit(id) {
+            return Err(invalid_output());
+        }
+        if current == "*" {
+            branch = Some(name.to_owned());
+        }
+        references.push(Reference {
+            name: name.to_owned(),
+            commit: id.to_owned(),
+        });
+    }
+    // An unborn branch has a symbolic HEAD, but no matching ref or tree.
+    let head = match git.read(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]) {
+        Ok(id) if valid_commit(id.trim_end()) => Some(id.trim_end().to_owned()),
+        Ok(_) => return Err(invalid_output()),
+        Err(error) if error.status == axum::http::StatusCode::BAD_REQUEST => {
+            let symbolic = git.read(&["symbolic-ref", "-q", "HEAD"])?;
+            let symbolic = symbolic.trim_end();
+            if !symbolic.starts_with("refs/heads/") || references.iter().any(|r| r.name == symbolic)
+            {
+                return Err(error);
+            }
+            branch = Some(symbolic.to_owned());
+            None
+        }
+        Err(error) => return Err(error),
+    };
+
+    if head.is_some()
+        && branch.as_ref().is_some_and(|name| {
+            references
+                .iter()
+                .all(|r| r.name != *name || Some(&r.commit) != head.as_ref())
+        })
+    {
+        branch = None;
+    }
+    Ok(Repository {
+        machine: String::new(),
+        root: root.to_owned(),
+        head,
+        branch,
+        refs: references,
+    })
+}
+
+struct Git<'a> {
+    root: &'a str,
+    deadline: Instant,
+}
+
+impl<'a> Git<'a> {
+    fn new(root: &'a str) -> Result<Self, ServerError> {
+        if !Path::new(root).is_absolute() || root.as_bytes().contains(&0) {
+            return Err(ServerError::invalid(
+                "choose an absolute repository directory on this machine",
+            ));
+        }
+        Ok(Self {
+            root,
+            deadline: Instant::now() + Duration::from_secs(5),
+        })
+    }
+
+    fn verify_root(&self) -> Result<(), ServerError> {
+        let path = self.read(&["rev-parse", "--show-toplevel"])?;
+        let actual = Path::new(path.strip_suffix('\n').ok_or_else(invalid_output)?);
+        if actual.canonicalize()? != Path::new(self.root) {
+            return Err(ServerError::invalid(
+                "the Git worktree at this location changed; reopen the repository",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read(&self, args: &[&str]) -> Result<String, ServerError> {
+        String::from_utf8(self.bytes(args)?).map_err(|_| invalid_output())
+    }
+
+    fn bytes(&self, args: &[&str]) -> Result<Vec<u8>, ServerError> {
+        let mut read_only = vec![
+            "--no-replace-objects",
+            "-c",
+            "diff.suppressBlankEmpty=false",
+        ];
+        read_only.extend_from_slice(args);
+        crate::files::git_with_timeout(
+            self.root,
+            &read_only,
+            self.deadline.saturating_duration_since(Instant::now()),
+        )
+    }
+}
+
+fn invalid_output() -> ServerError {
+    ServerError::invalid("Git returned review data that could not be read")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_protocol::git_review::{FileStatus, HistoryScope, Trees};
+    use std::process::Command;
+
+    #[test]
+    fn discovery_resolves_nested_directories_and_keeps_ref_identities() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        run(root, &["init", "-q", "-b", "main"]);
+        assert_eq!(repository(root.to_str().unwrap()).unwrap().head, None);
+        run(root, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        run(root, &["branch", "topic"]);
+        run(root, &["tag", "-a", "topic", "-m", "same name as branch"]);
+        let nested = root.join("src");
+        std::fs::create_dir(&nested).unwrap();
+
+        let result = repository(nested.to_str().unwrap()).unwrap();
+        assert_eq!(Path::new(&result.root), root.canonicalize().unwrap());
+        assert_eq!(result.branch.as_deref(), Some("refs/heads/main"));
+        assert!(result.head.as_deref().is_some_and(valid_commit));
+        assert_eq!(
+            result
+                .refs
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["refs/heads/main", "refs/heads/topic", "refs/tags/topic"]
+        );
+        assert!(
+            result
+                .refs
+                .iter()
+                .all(|r| Some(r.commit.as_str()) == result.head.as_deref())
+        );
+
+        let second = tempfile::tempdir().unwrap();
+        let linked = second.path().join("linked");
+        run(
+            root,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "topic"],
+        );
+        assert!(linked.join(".git").is_file());
+        assert_eq!(
+            Path::new(&repository(linked.to_str().unwrap()).unwrap().root),
+            linked.canonicalize().unwrap()
+        );
+        let nested = root.join("src").canonicalize().unwrap();
+        assert!(
+            Git::new(nested.to_str().unwrap())
+                .unwrap()
+                .verify_root()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn patch_keeps_blank_context_and_matches_the_exact_path() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cwd = root.to_str().unwrap();
+        let head = || repository(cwd).unwrap().head.unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        run(&root, &["config", "diff.suppressBlankEmpty", "true"]);
+        std::fs::write(root.join("file"), "old").unwrap();
+        std::fs::write(root.join("script"), "echo test\n").unwrap();
+        std::fs::write(root.join("old-empty"), "").unwrap();
+        std::fs::write(root.join("text"), "same\n\nold").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["commit", "-qm", "before"]);
+        let base = head();
+        std::fs::remove_file(root.join("file")).unwrap();
+        std::fs::create_dir(root.join("file")).unwrap();
+        std::fs::write(root.join("file/new"), "added\n").unwrap();
+        std::fs::remove_file(root.join("old-empty")).unwrap();
+        std::fs::write(root.join("new-empty"), "").unwrap();
+        std::fs::write(root.join("text"), "same\n\nnew").unwrap();
+        run(&root, &["add", "--all"]);
+        run(&root, &["update-index", "--chmod=+x", "script"]);
+        run(&root, &["commit", "-qm", "after"]);
+        let trees = Trees {
+            base: Some(base),
+            head: head(),
+        };
+        let git = Git::new(cwd).unwrap();
+        let files = git.files(&trees).unwrap();
+        let file = |name: &str| files.iter().find(|f| f.path == name).unwrap();
+        let mode = file("script").mode.as_ref().unwrap();
+        assert_eq!(
+            (mode.before.as_str(), mode.after.as_str()),
+            ("100644", "100755")
+        );
+        assert_eq!(file("old-empty").status, FileStatus::Deleted);
+        assert_eq!(file("new-empty").status, FileStatus::Added);
+        assert!(
+            git.patch(&trees, "new-empty")
+                .unwrap()
+                .diff
+                .hunks
+                .is_empty()
+        );
+        assert!(
+            git.patch(&trees, "old-empty")
+                .unwrap()
+                .diff
+                .hunks
+                .is_empty()
+        );
+        assert!(git.patch(&trees, "script").unwrap().diff.hunks.is_empty());
+        assert_eq!(
+            git.patch(&trees, "file").unwrap().diff.hunks[0].lines,
+            ["-old"]
+        );
+        assert_eq!(
+            git.patch(&trees, "file/new").unwrap().diff.hunks[0].lines,
+            ["+added"]
+        );
+        assert_eq!(
+            git.patch(&trees, "text").unwrap().diff.hunks[0].lines,
+            [" same", " ", "-old", "+new"]
+        );
+    }
+
+    pub(super) fn run(root: &Path, args: &[&str]) {
+        let result = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Review",
+                "-c",
+                "user.email=review@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[test]
+    fn comparison_uses_exact_trees_and_walk_uses_only_the_range() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let cwd = root.to_str().unwrap();
+        let head = || repository(cwd).unwrap().head.unwrap();
+        run(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(":notes[1].rs"), "original\n").unwrap();
+        run(root, &["add", "--all"]);
+        run(root, &["commit", "-qm", "fork point"]);
+        let fork = head();
+        run(root, &["branch", "topic"]);
+        std::fs::write(root.join(":notes[1].rs"), "only on main\n").unwrap();
+        run(root, &["commit", "-qam", "main changed"]);
+        let main = head();
+        run(root, &["switch", "-q", "topic"]);
+        std::fs::write(root.join(":notes[1].rs"), "only on topic\n").unwrap();
+        run(root, &["commit", "-qam", "first change"]);
+        let first = head();
+        std::fs::write(root.join("data"), [0, 1, 2]).unwrap();
+        run(root, &["add", "--all"]);
+        run(root, &["commit", "-qm", "second change"]);
+        let topic = head();
+        std::fs::write(root.join(":notes[1].rs"), "uncommitted\n").unwrap();
+
+        let git = Git::new(cwd).unwrap();
+        let trees = Trees {
+            base: Some(main.clone()),
+            head: topic.clone(),
+        };
+        let files = git.files(&trees).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            (
+                &*files[0].path,
+                files[0].status,
+                files[0].added,
+                files[0].removed
+            ),
+            (":notes[1].rs", FileStatus::Modified, 1, 1)
+        );
+        assert_eq!(files[1].status, FileStatus::Added);
+        assert!(files[1].binary);
+        let patch = git.patch(&trees, ":notes[1].rs").unwrap();
+        assert_eq!(
+            patch.diff.hunks[0].lines,
+            ["-only on main", "+only on topic"]
+        );
+        let walk = git
+            .history(
+                HistoryScope::Range {
+                    base: main.clone(),
+                    head: topic.clone(),
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            walk.commits
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            [first.as_str(), topic.as_str()]
+        );
+        assert_eq!(walk.commits[0].parents, [fork.clone()]);
+        let history = git
+            .history(
+                HistoryScope::Tips {
+                    commits: vec![main, topic],
+                    search: String::new(),
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(history.commits.len(), 4);
+        let found = git
+            .history(
+                HistoryScope::Tips {
+                    commits: vec![trees.head.clone()],
+                    search: "FORK POINT".to_owned(),
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(found.commits.len(), 1);
+        assert_eq!(found.commits[0].id, fork);
+        let root_patch = git
+            .patch(
+                &Trees {
+                    base: None,
+                    head: fork,
+                },
+                ":notes[1].rs",
+            )
+            .unwrap();
+        assert_eq!(root_patch.diff.hunks[0].lines, ["+original"]);
+    }
+}

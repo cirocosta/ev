@@ -58,9 +58,12 @@ mod perf_text_field;
 pub mod perf_window;
 pub mod polyline;
 mod present;
+#[cfg(feature = "native-measure")]
+pub mod selection_measure;
 mod state;
 mod style;
 pub mod surface;
+mod text_boundaries;
 mod text_cache;
 mod text_field;
 mod theme;

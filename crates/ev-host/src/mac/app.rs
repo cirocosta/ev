@@ -32,13 +32,14 @@ use super::inbox::Inbox;
 use super::input;
 use super::menu;
 use super::wake;
+use super::window::WindowShared;
 use crate::{Command, Event, Handler, WindowId};
 
 /// Something for the handler to see.
 pub(super) enum Queued {
     Start,
     Event(WindowId, Event),
-    FallbackFrame(WindowId, crate::FrameTime),
+    FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
     /// A timer fired; stale if the token moved since `generation`.
     Timer {
@@ -46,6 +47,11 @@ pub(super) enum Queued {
         generation: u64,
     },
     Wake,
+}
+
+pub(super) enum Fallback {
+    Timer,
+    Wheel(u64),
 }
 
 /// Where a system request to quit stands.
@@ -57,6 +63,15 @@ enum Terminate {
     Asked,
     /// The handler saw `QuitRequested`; the answer follows its return.
     Delivered,
+}
+
+/// The delayed wheel hint belongs to one window for one handler callback.
+struct WheelDispatch(Rc<WindowShared>);
+
+impl Drop for WheelDispatch {
+    fn drop(&mut self) {
+        self.0.clock.end_wheel_dispatch();
+    }
 }
 
 /// The handler, the host state it drives, and the re-entrancy queue.
@@ -112,6 +127,8 @@ impl Core {
         // out of one of those calls ends this item, is logged, and the
         // loop goes on with the next.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
+            // keep cleanup outside the closure an AppKit exception can abandon.
+            let _wheel = self.wheel_dispatch(&item);
             try_appkit("handler", || {
                 let mut handler = self.handler.borrow_mut();
                 let mut host = self.host.borrow_mut();
@@ -121,12 +138,11 @@ impl Core {
                     Queued::Event(window, Event::Frame(frame)) => {
                         Self::run_frame(&mut **handler, host, window, frame);
                     }
-                    Queued::FallbackFrame(window, frame) => {
-                        if host
-                            .windows
-                            .get(&window)
-                            .is_some_and(|w| w.shared().begin_fallback())
-                        {
+                    Queued::FallbackFrame(window, frame, fallback) => {
+                        if host.windows.get(&window).is_some_and(|w| match fallback {
+                            Fallback::Timer => w.shared().begin_fallback(),
+                            Fallback::Wheel(ticket) => w.shared().begin_wheel_fallback(ticket),
+                        }) {
                             Self::run_frame(&mut **handler, host, window, frame);
                         }
                     }
@@ -160,6 +176,16 @@ impl Core {
         if let Err(payload) = outcome {
             die(payload.as_ref());
         }
+    }
+
+    fn wheel_dispatch(&self, item: &Queued) -> Option<WheelDispatch> {
+        let Queued::Event(window, Event::Scroll(scroll)) = item else {
+            return None;
+        };
+        let host = self.host.borrow();
+        let shared = host.windows.get(window)?.shared();
+        shared.clock.begin_wheel_dispatch(scroll);
+        Some(WheelDispatch(Rc::clone(shared)))
     }
 
     /// Delivers a frame between the window's `begin_frame` and

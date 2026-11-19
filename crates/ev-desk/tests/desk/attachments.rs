@@ -8,8 +8,9 @@ use crate::common;
 use common::{Rig, png};
 use ev_desk::feed::hit::Hit;
 use ev_desk::pictures::{Pictures, Variant};
+use ev_draw::geom::Rect;
 use ev_draw::image::ImageState;
-use ev_host::{Key, Modifiers, code};
+use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
 use ev_live::RowBody;
 use ev_ui::Click;
 use ev_ui::surface::SurfaceHit;
@@ -151,6 +152,67 @@ fn a_row_whose_size_was_unknown_paints_again_when_it_is_known_and_when_a_load_fa
         let feed = desk.feed().expect("feed");
         feed.row_rev(first) != before.0 && feed.row_rev(third) != before.1
     });
+}
+
+fn pointer(rig: &mut Rig, kind: PointerKind, at: (f32, f32)) {
+    rig.send(Event::Pointer(Pointer {
+        kind,
+        position: at,
+        button: Some(Button::Left),
+        clicks: 1,
+        modifiers: Modifiers::NONE,
+        time: ev_host::Time::default(),
+    }));
+    rig.pump();
+}
+
+fn has_overlay(rig: &Rig, rect: Rect) -> bool {
+    let theme = rig.script.handler().app().theme();
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .any(|(instance, slot)| {
+            let drawn = instance.rect().translate(slot.offset[0], slot.offset[1]);
+            let same = [
+                drawn.x - rect.x,
+                drawn.y - rect.y,
+                drawn.w - rect.w,
+                drawn.h - rect.h,
+            ]
+            .into_iter()
+            .all(|difference| difference.abs() < 0.51);
+            same && (instance.fill_paint() == theme.hover || instance.fill_paint() == theme.press)
+        })
+}
+
+#[test]
+fn preview_surfaces_absorb_clicks_without_hover_or_press_overlays() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        bus.set_blob(reference, png(640, 480));
+    }
+    settle_ready(&mut rig, SHOT1, Variant::Thumb);
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    rig.pump();
+    let (panel, picture) = rig.desk().preview_drawn().expect("preview");
+    assert!(panel.w > 0.0 && picture.w > 0.0 && picture.h > 0.0);
+    let padding = (panel.x + 3.0, panel.y + panel.h / 2.0);
+    for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
+        pointer(&mut rig, kind, padding);
+        assert!(!has_overlay(&rig, panel), "the preview panel must not tint");
+        assert!(rig.desk().preview().is_some(), "panel absorbs clicks");
+    }
+    let window = Rect::new(0.0, 0.0, common::WIDTH, common::HEIGHT);
+    for kind in [PointerKind::Moved, PointerKind::Down] {
+        pointer(&mut rig, kind, (4.0, 4.0));
+        assert!(!has_overlay(&rig, window), "the scrim must not tint");
+    }
+    pointer(&mut rig, PointerKind::Up, (4.0, 4.0));
+    assert!(rig.desk().preview().is_none());
 }
 
 #[test]

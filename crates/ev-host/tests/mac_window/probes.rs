@@ -3,7 +3,9 @@
 //! main queue, outside any handler callback, so events reach the handler
 //! synchronously and the log is complete when the call returns.
 
-use ev_host::{Command, Event, KeyState, PointerKind, TextEvent, Time, code};
+use ev_host::{
+    Command, Event, FrameKind, KeyState, PointerKind, ScrollPhase, TextEvent, Time, WindowId, code,
+};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -11,9 +13,11 @@ use objc2_app_kit::{
     NSApplicationDelegate, NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
     NSTextInputClient, NSView, NSWindow, NSWindowButton,
 };
+use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit, CGScrollPhase};
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
 
+use super::window_test::{PRIMARY_TITLE, WHEEL_PEER_TITLE, frame_routes_since, frames_since};
 use super::{LOG, REACT, React, fail, log_len, since};
 
 /// What a probe works on.
@@ -26,8 +30,12 @@ pub struct Env {
 impl Env {
     pub fn new() -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let app = NSApplication::sharedApplication(mtm);
-        let window = app.windows().firstObject()?;
+        Self::named(NSApplication::sharedApplication(mtm), PRIMARY_TITLE)
+    }
+
+    fn named(app: Retained<NSApplication>, title: &str) -> Option<Self> {
+        let title = NSString::from_str(title);
+        let window = app.windows().iter().find(|w| w.title() == title)?;
         let view = window.contentView()?;
         Some(Self { app, window, view })
     }
@@ -438,6 +446,145 @@ pub fn pending_resize_then_hide(env: &Env) {
     check(
         since(mark).iter().any(|e| matches!(e, Event::Frame(_))),
         || "hiding stranded an already deferred resize".into(),
+    );
+    env.view.setHidden(false);
+}
+
+fn wheel(env: &Env, (x, y): (i32, i32), phase: CGScrollPhase, seconds: f64) {
+    let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, y, x, 0)
+        .expect("a scroll wheel event");
+    CGEvent::set_integer_value_field(
+        Some(&event),
+        CGEventField::ScrollWheelEventScrollPhase,
+        i64::from(phase.0),
+    );
+    CGEvent::set_timestamp(Some(&event), host_time(seconds).as_nanos());
+    let event = NSEvent::eventWithCGEvent(&event).expect("a native scroll wheel event");
+    env.view.scrollWheel(&event);
+}
+
+pub fn overdue_wheel_burst(env: &Env) {
+    let stamp = CACurrentMediaTime() - 1.0;
+    let mark = log_len();
+    wheel(env, (0, 3), CGScrollPhase::Began, stamp);
+    let first = frames_since(mark);
+    check(
+        first.len() == 1 && first[0].kind == FrameKind::Immediate,
+        || format!("first wheel frame after idle: {first:?}"),
+    );
+    let continuation = log_len();
+    wheel(env, (5, -7), CGScrollPhase::Changed, stamp + 0.001);
+    wheel(env, (-9, 11), CGScrollPhase::Changed, stamp + 0.002);
+    wheel(env, (0, 0), CGScrollPhase::Ended, stamp + 0.003);
+    check(frames_since(continuation).is_empty(), || {
+        "overdue wheel continuation drew inside delivery".into()
+    });
+    let scroll: Vec<_> = since(mark)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Scroll(scroll) => Some((scroll.delta, scroll.phase)),
+            _ => None,
+        })
+        .collect();
+    check(
+        scroll
+            == [
+                ((0.0, 3.0), ScrollPhase::Began),
+                ((5.0, -7.0), ScrollPhase::Changed),
+                ((-9.0, 11.0), ScrollPhase::Changed),
+                ((0.0, 0.0), ScrollPhase::Ended),
+            ],
+        || format!("wheel order: {scroll:?}"),
+    );
+}
+
+/// Each scroll asks the peer first, then the primary if it received the event.
+pub fn wheel_frame_scope(env: &Env, primary: WindowId, peer: WindowId) {
+    let Some(peer_env) = Env::named(env.app.clone(), WHEEL_PEER_TITLE) else {
+        fail("no peer window to probe".into());
+        return;
+    };
+    let stamp = CACurrentMediaTime();
+    let mark = log_len();
+    wheel(&peer_env, (0, 3), CGScrollPhase::Began, stamp);
+    wheel(env, (0, 7), CGScrollPhase::Began, stamp - 1.0);
+    let first = frame_routes_since(mark);
+    check(
+        first
+            == [
+                (peer, FrameKind::Immediate),
+                (peer, FrameKind::Immediate),
+                (primary, FrameKind::Immediate),
+            ],
+        || format!("priming wheel requests: {first:?}"),
+    );
+    let mark = log_len();
+    wheel(env, (0, 11), CGScrollPhase::Changed, stamp - 0.999);
+    let next = frame_routes_since(mark);
+    check(next == [(peer, FrameKind::Immediate)], || {
+        format!("only the wheel's peer should draw synchronously: {next:?}")
+    });
+}
+
+pub fn pending_wheel_then_hide_during_live_resize(env: &Env) {
+    let stamp = CACurrentMediaTime() - 1.0;
+    let mark = log_len();
+    // no phase boundary: this checks expiry of the previous wheel demand.
+    wheel(env, (0, 3), CGScrollPhase::Changed, stamp);
+    let first = frames_since(mark);
+    check(
+        first.len() == 1 && first[0].kind == FrameKind::Immediate,
+        || format!("first overdue wheel after quiet: {first:?}"),
+    );
+    let mark = log_len();
+    wheel(env, (0, 7), CGScrollPhase::Changed, stamp + 0.001);
+    env.view.viewWillStartLiveResize();
+    env.view.setHidden(true);
+    check(frames_since(mark).is_empty(), || {
+        "the hidden wheel request drew during live resize".into()
+    });
+    env.view.viewDidEndLiveResize();
+    let frames = frames_since(mark);
+    check(
+        frames.len() == 1 && frames[0].kind == FrameKind::Immediate,
+        || format!("the deferred wheel request after live resize: {frames:?}"),
+    );
+    check(
+        LOG.with(|log| log.borrow()[mark..].iter().all(|e| !e.tx)),
+        || "the released wheel request presented with a resize transaction".into(),
+    );
+    env.view.setHidden(false);
+}
+
+/// Called inside wheel delivery, so the resize and fallback share the inbox.
+pub fn queue_resize_then_wheel_fallback(width: f64, requeue: bool) {
+    let Some(env) = Env::new() else {
+        fail("no primary window for the queued resize".into());
+        return;
+    };
+    env.view.viewWillStartLiveResize();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(width, 305.0));
+    env.view.viewDidEndLiveResize();
+    if requeue {
+        // this scroll will run between the resize and the obsolete fallback.
+        wheel(&env, (0, 11), CGScrollPhase(0), CACurrentMediaTime() - 1.0);
+    }
+    env.view.setHidden(true);
+    if requeue {
+        env.view.setHidden(false);
+    }
+}
+
+pub fn stale_wheel_fallback(env: &Env, want: &[FrameKind]) {
+    let stamp = CACurrentMediaTime() - 1.0;
+    wheel(env, (0, 3), CGScrollPhase::Began, stamp);
+    let mark = log_len();
+    wheel(env, (0, 7), CGScrollPhase::Changed, stamp + 0.001);
+    let frames = frames_since(mark);
+    check(
+        frames.iter().map(|f| f.kind).eq(want.iter().copied()),
+        || format!("queued wheel fallback after resize: {frames:?}, wanted {want:?}"),
     );
     env.view.setHidden(false);
 }

@@ -67,6 +67,8 @@ pub enum State {
     /// A chip of the record whose file the worker is looking for: it
     /// settles to `Failed` with the answer.
     Checking,
+    /// Prepared locally; no server holds this image yet.
+    Local,
     /// The percent sent.
     Uploading(u8),
     /// The server holds it.
@@ -161,9 +163,81 @@ pub struct Attachments {
     /// added, removed or ready): not with progress or a failure, which
     /// the record does not hold.
     saved_revision: u64,
+    /// Changes when a reader changes the draft's images, excluding work progress.
+    content_revision: u64,
+    local: bool,
+}
+
+/// The exact local chip version an annotation may replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalImage {
+    pub id: u64,
+    ticket: u64,
 }
 
 impl Attachments {
+    pub(crate) fn local() -> Self {
+        Self {
+            local: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn local_image(&self, id: u64) -> Option<(LocalImage, Arc<Prepared>)> {
+        let chip = self
+            .chips
+            .iter()
+            .find(|c| c.id == id && c.state == State::Local)?;
+        Some((
+            LocalImage {
+                id,
+                ticket: chip.ticket,
+            },
+            chip.prepared.clone()?,
+        ))
+    }
+
+    pub(crate) fn still_local(&self, original: &LocalImage) -> bool {
+        self.chips
+            .iter()
+            .any(|c| c.id == original.id && c.ticket == original.ticket && c.state == State::Local)
+    }
+
+    pub(crate) fn replace_local(
+        &mut self,
+        original: &LocalImage,
+        prepared: Arc<Prepared>,
+    ) -> Reply {
+        if !self.still_local(original) {
+            return Reply::default();
+        }
+        let chip = self.chip_mut(original.id);
+        chip.name = std::path::Path::new(&chip.name)
+            .with_extension("png")
+            .to_string_lossy()
+            .into_owned();
+        // after a restart the original file cannot restore the annotated pixels
+        chip.source = Source::Lost;
+        chip.ticket = ticket();
+        chip.state = State::Preparing;
+        let ticket = chip.ticket;
+        let reply = self.prepared(ticket, Ok(prepared));
+        self.saved_revision += 1;
+        self.content_revision += 1;
+        reply
+    }
+
+    pub(crate) fn start_uploads(&mut self) -> Vec<Work> {
+        self.local = false;
+        self.chips
+            .iter_mut()
+            .filter_map(|chip| {
+                (chip.state == State::Local)
+                    .then(|| chip.upload(chip.prepared.clone().expect("local pixels")))
+            })
+            .collect()
+    }
+
     pub fn chips(&self) -> &[Chip] {
         &self.chips
     }
@@ -175,6 +249,10 @@ impl Attachments {
     /// See `saved_revision`.
     pub fn saved_revision(&self) -> u64 {
         self.saved_revision
+    }
+
+    pub(crate) fn content_revision(&self) -> u64 {
+        self.content_revision
     }
 
     pub(crate) fn ready_drawing(&mut self, attachment: Attachment) {
@@ -211,6 +289,7 @@ impl Attachments {
         chip.icon = false;
         chip.source = Source::Lost;
         self.saved_revision += 1;
+        self.content_revision += 1;
         Some(chip)
     }
 
@@ -221,6 +300,7 @@ impl Attachments {
         let detail = match &state {
             State::Preparing => "Preparing".to_owned(),
             State::Checking => "Checking".to_owned(),
+            State::Local => "Ready to attach".to_owned(),
             State::Uploading(percent) => format!("{percent}%"),
             State::Ready(attachment) => fmt::bytes(attachment.size),
             State::Failed(_) => "Failed".to_owned(),
@@ -237,6 +317,7 @@ impl Attachments {
             cancel: Arc::default(),
         });
         self.saved_revision += 1;
+        self.content_revision += 1;
         id
     }
 
@@ -376,6 +457,7 @@ impl Attachments {
             cancel: Arc::clone(&cancel),
         });
         self.saved_revision += 1;
+        self.content_revision += 1;
         Work::Prepare {
             ticket,
             source,
@@ -415,9 +497,13 @@ impl Attachments {
     /// The worker prepared the image of the step `ticket`, or could not.
     pub fn prepared(&mut self, ticket: u64, answer: Result<Arc<Prepared>, String>) -> Reply {
         let mut reply = Reply::default();
+        let local = self.local;
         let Some(chip) = self.by_ticket(ticket) else {
             return reply;
         };
+        if chip.state != State::Preparing {
+            return reply;
+        }
         match answer {
             Ok(prepared) => {
                 chip.icon = true;
@@ -428,7 +514,12 @@ impl Attachments {
                 }
                 reply.icon = Some((chip.id, prepared.icon.clone()));
                 chip.prepared = Some(Arc::clone(&prepared));
-                reply.work = Some(chip.upload(prepared));
+                if local {
+                    chip.state = State::Local;
+                    chip.detail = fmt::bytes(prepared.bytes.len() as u64);
+                } else {
+                    reply.work = Some(chip.upload(prepared));
+                }
             }
             Err(why) => {
                 chip.fail(why.clone());
@@ -506,6 +597,8 @@ impl Attachments {
                 cancel: Arc::clone(&chip.cancel),
             }
         };
+        // a retry may read a file whose contents have changed
+        self.content_revision += 1;
         Some(work)
     }
 
@@ -516,6 +609,7 @@ impl Attachments {
             chip.cancel.store(true, Ordering::Relaxed);
             self.gone.push(chip.id);
             self.saved_revision += 1;
+            self.content_revision += 1;
         }
     }
 
@@ -528,6 +622,7 @@ impl Attachments {
             self.gone.push(chip.id);
         }
         self.saved_revision += 1;
+        self.content_revision += 1;
     }
 
     /// Removes the chips of a message the server accepted. Chips added
@@ -551,7 +646,7 @@ impl Attachments {
                         chip.name
                     ));
                 }
-                State::Preparing | State::Uploading(_) => {
+                State::Local | State::Preparing | State::Uploading(_) => {
                     return Err(format!("{} is still uploading", chip.name));
                 }
                 State::Checking => {

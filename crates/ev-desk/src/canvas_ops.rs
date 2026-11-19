@@ -10,7 +10,7 @@ use ev_ui::{EventCx, Id, Ui};
 
 use crate::app::Desk;
 use crate::attach_ops::icon_key;
-use crate::canvas::{Action, Canvas, Exported, Save, Tool};
+use crate::canvas::{Action, Canvas, Destination, Exported, Save, Tool};
 use crate::chrome::attach::ReadyImage;
 use crate::pane_ops::Origin;
 use crate::panes::Resource;
@@ -23,9 +23,40 @@ static NEXT_CANVAS: AtomicU64 = AtomicU64::new(1);
 pub enum Answer {
     Exported(Result<Exported, String>),
     Uploaded(Result<Attachment, UploadError>),
+    Local(Result<Arc<ev_raster::prepare::Prepared>, String>),
 }
 
 impl Desk {
+    pub(crate) fn begin_home_canvas(&mut self, chip: u64) {
+        if self.canvas.is_some() {
+            return;
+        }
+        let Some((original, prepared)) = self.home_images.local_image(chip) else {
+            return;
+        };
+        let name = self
+            .home_images
+            .chips()
+            .iter()
+            .find(|c| c.id == chip)
+            .expect("local chip")
+            .name
+            .clone();
+        let origin = (self.panes.command(), self.command_resource());
+        let mut canvas = Canvas::at(
+            origin,
+            Destination::Home {
+                owner: self.home_owner,
+                original,
+            },
+            NEXT_CANVAS.fetch_add(1, Ordering::Relaxed),
+        );
+        canvas.load_local(name, Arc::clone(&prepared.bytes), &self.pictures);
+        self.canvas = Some(canvas);
+        self.canvas_owned = true;
+        self.again = true;
+    }
+
     pub(crate) fn begin_canvas(&mut self, tab_index: usize) -> bool {
         let Some(tab) = self.tabs.get(tab_index) else {
             return false;
@@ -106,9 +137,14 @@ impl Desk {
             return;
         };
         canvas.drop_photo(&self.pictures);
-        if self.panes.command() == canvas.origin.0
+        if matches!(&canvas.destination, Destination::Home { owner, .. } if *owner == self.home_owner)
+            && self.home_visible()
+            && let Some(start) = &mut self.start
+        {
+            start.focus = true;
+        } else if self.panes.command() == canvas.origin.0
             && self.origin_live(canvas.origin)
-            && let Some(at) = self.tabs.find(&canvas.key)
+            && let Some(at) = canvas.key().and_then(|key| self.tabs.find(key))
             && let Some(tab) = self.tabs.get_mut(at)
             && canvas.origin.1 == Some(Resource::Session(tab.serial))
         {
@@ -145,13 +181,32 @@ impl Desk {
         if matches!(event, Event::Focus(false)) && canvas.cancel_stroke() {
             cx.request_frame();
         }
-        // a drag or tool shortcut may follow this release before a build.
-        if let Some(changed) = cx.primary_click().and_then(|id| canvas.edit_click(id)) {
-            if changed {
-                cx.request_frame();
+        // a stroke or editing key can follow the activation before a build.
+        let activation = cx.primary_click().or_else(|| match event {
+            Event::Key(key)
+                if key.state == KeyState::Down
+                    && !key.repeat
+                    && matches!(key.key, Key::Enter | Key::Space)
+                    && !(key.modifiers.ctrl() || key.modifiers.alt() || key.modifiers.meta()) =>
+            {
+                target
             }
-            cx.handled();
-            return true;
+            _ => None,
+        });
+        if let Some(id) = activation {
+            if canvas.apply_click(id) {
+                self.apply_canvas();
+                cx.handled();
+                cx.request_frame();
+                return true;
+            }
+            if let Some(changed) = canvas.edit_click(id) {
+                if changed {
+                    cx.request_frame();
+                }
+                cx.handled();
+                return true;
+            }
         }
         match event {
             Event::Pointer(p) if p.button.is_none_or(|button| button == Button::Left) => {
@@ -162,7 +217,7 @@ impl Desk {
             }
             Event::Key(key) if key.state == KeyState::Down => {
                 if key.key == Key::Escape {
-                    if !key.repeat && !canvas.cancel_stroke() {
+                    if !key.repeat && !canvas.cancel_stroke() && !canvas.clear_selection() {
                         canvas.cancel = true;
                     }
                     cx.handled();
@@ -174,6 +229,13 @@ impl Desk {
                         _ => return true,
                     };
                     if changed {
+                        cx.request_frame();
+                    }
+                    cx.handled();
+                } else if key.modifiers.is_empty()
+                    && matches!(key.key, Key::Backspace | Key::Delete)
+                {
+                    if !key.repeat && canvas.delete_selected() {
                         cx.request_frame();
                     }
                     cx.handled();
@@ -226,6 +288,9 @@ impl Desk {
         let Some(canvas) = &self.canvas else {
             return;
         };
+        if !canvas.can_apply() {
+            return;
+        }
         if !self.canvas_is_live(canvas) {
             self.close_canvas();
             return;
@@ -234,9 +299,7 @@ impl Desk {
             return;
         }
         let canvas = self.canvas.as_mut().expect("current drawing");
-        if !canvas.can_apply() {
-            return;
-        }
+        canvas.clear_selection();
         if let Save::Failed {
             retry: Some(export),
             ..
@@ -260,13 +323,26 @@ impl Desk {
         let Some(canvas) = &mut self.canvas else {
             return;
         };
+        if matches!(canvas.destination, Destination::Home { .. }) {
+            let ticket = canvas.ticket;
+            let inbox = Arc::clone(&self.inbox);
+            let waker = self.cx.waker.clone();
+            canvas.save = Save::Exporting;
+            self.wiring.hub().compute(
+                move || ev_raster::prepare::prepare(&export.image.bytes).map(Arc::new),
+                move |answer| {
+                    inbox.push(Mail::Canvas(ticket, Answer::Local(answer)), &waker);
+                },
+            );
+            return;
+        }
         let image = export.image.clone();
         canvas.save = Save::Uploading(export);
         let ticket = canvas.ticket;
         let inbox = Arc::clone(&self.inbox);
         let waker = self.cx.waker.clone();
         self.wiring.hub().upload(
-            &canvas.key,
+            canvas.key().expect("session drawing"),
             image,
             |_| {},
             move |result| {
@@ -297,6 +373,20 @@ impl Desk {
                 Ok(export) => self.upload_canvas(export),
                 Err(why) => canvas.save = Save::Failed { why, retry: None },
             },
+            Answer::Local(result) if matches!(canvas.save, Save::Exporting) => {
+                let Destination::Home { original, .. } = &canvas.destination else {
+                    return;
+                };
+                match result {
+                    Ok(prepared) => {
+                        let reply = self.home_images.replace_local(original, prepared);
+                        self.home_image_notice = None;
+                        self.home_reply(reply);
+                        self.close_canvas();
+                    }
+                    Err(why) => canvas.save = Save::Failed { why, retry: None },
+                }
+            }
             Answer::Uploaded(result) if matches!(canvas.save, Save::Uploading(_)) => {
                 let Save::Uploading(export) = std::mem::take(&mut canvas.save) else {
                     unreachable!("the canvas is uploading")
@@ -320,10 +410,13 @@ impl Desk {
         let Some(canvas) = &self.canvas else {
             return false;
         };
+        if let Destination::Home { owner, original } = &canvas.destination {
+            return *owner == self.home_owner && self.home_images.still_local(original);
+        }
         let Some(original) = canvas.replacing() else {
             return true;
         };
-        if let Some(at) = self.tabs.find(&canvas.key)
+        if let Some(at) = canvas.key().and_then(|key| self.tabs.find(key))
             && let Some(tab) = self.tabs.get_mut(at)
             && canvas.origin.1 == Some(Resource::Session(tab.serial))
         {
@@ -344,7 +437,7 @@ impl Desk {
             return;
         };
         attachment.name = export.image.name;
-        if let Some(at) = self.tabs.find(&canvas.key)
+        if let Some(at) = canvas.key().and_then(|key| self.tabs.find(key))
             && let Some(tab) = self.tabs.get_mut(at)
             && canvas.origin.1 == Some(Resource::Session(tab.serial))
         {
@@ -370,6 +463,15 @@ impl Desk {
     }
 
     fn canvas_is_live(&self, canvas: &Canvas) -> bool {
-        self.origin_live(canvas.origin) && !self.session_closed(&canvas.key)
+        match &canvas.destination {
+            Destination::Session(key) => {
+                self.origin_live(canvas.origin) && !self.session_closed(key)
+            }
+            Destination::Home { owner, original } => {
+                self.home_visible()
+                    && *owner == self.home_owner
+                    && self.home_images.still_local(original)
+            }
+        }
     }
 }

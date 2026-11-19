@@ -15,7 +15,10 @@ pub struct Directory {
 
 pub fn directory(input: &[String]) -> Result<Option<Directory>> {
     if input.first().is_none_or(|word| {
-        ["open", "settings", "sessions", "dump", "perf", "showcase"].contains(&word.as_str())
+        [
+            "open", "review", "settings", "sessions", "dump", "perf", "showcase",
+        ]
+        .contains(&word.as_str())
     }) {
         return Ok(None);
     }

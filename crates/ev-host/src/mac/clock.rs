@@ -7,9 +7,12 @@
 //!   not ask for another, so there is no extra tick.
 //! - A request while the link is paused delivers an `Immediate` frame as
 //!   soon as the running callback and the events queued behind it are done,
-//!   and resumes the link only if the handler asks again.
+//!   and resumes the link if the handler asks again. When a wheel burst
+//!   falls behind, its continuing requests use the display link so an
+//!   immediate frame cannot block the pending input callbacks.
 //! - A request while the link runs waits for its tick. With a frame lead
-//!   the tick arms a timer and the frame comes at `target - lead`.
+//!   the tick arms a timer for `target - lead`. Overdue wheel bursts draw
+//!   at the tick to give the input a full refresh to catch up.
 //! - A live size change delivers a `Resize` frame at once, in the same
 //!   transaction as the window edge. Other external size changes wait for
 //!   the display link, so bursts cannot exhaust transaction drawables or
@@ -31,11 +34,11 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSScreen, NSView, NSWindow};
 use objc2_quartz_core::CADisplayLink;
 
-use super::app::{Queued, post};
+use super::app::{Fallback, Queued, post};
 use super::host::{media_time, now};
 use super::link::Link;
 use super::window::WindowShared;
-use crate::{Event, FrameKind, FrameTime, Time};
+use crate::{Event, FrameKind, FrameTime, Scroll, ScrollPhase, Time};
 
 /// 120 Hz, until the screen or a tick says otherwise.
 const DEFAULT_INTERVAL: u64 = 8_333_333;
@@ -69,6 +72,31 @@ fn suppress_after_immediate(
     !fresh_request && now.since(immediate.0) < half && target.since(immediate.1) < half
 }
 
+fn wheel_waits_for_clock(
+    now: Time,
+    previous: Option<(Time, bool)>,
+    stamp: Time,
+    interval: Duration,
+) -> bool {
+    let Some((previous, waiting)) = previous else {
+        return false;
+    };
+    // measure continuity between requests and delay from the original event stamp.
+    now.since(previous) <= interval * 2
+        && stamp != Time::default()
+        && stamp <= now
+        && (waiting || now.since(stamp) >= interval)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deferred {
+    /// The resize waits for the clock even when an immediate frame was queued earlier.
+    Resize,
+    /// Requested by an overdue wheel continuation. A hidden view uses the
+    /// queued fallback identified by its ticket.
+    Wheel { fallback: Option<u64> },
+}
+
 /// The state of one window's frame clock. See the module contract.
 pub(super) struct Clock {
     /// A frame was asked for and not yet started.
@@ -77,9 +105,11 @@ pub(super) struct Clock {
     running: Cell<bool>,
     link: RefCell<Option<Link>>,
     live_resize: Cell<bool>,
-    /// A non-live resize waits for a clock frame, even if an older
-    /// immediate frame is already queued.
-    deferred_resize: Cell<bool>,
+    deferred: Cell<Option<Deferred>>,
+    /// Most recent wheel demand and whether its burst has switched to the clock.
+    last_wheel_request: Cell<Option<(Time, bool)>>,
+    wheel_dispatch: Cell<Option<(Time, ScrollPhase)>>,
+    next_wheel_fallback: Cell<u64>,
     in_frame: Cell<bool>,
     /// one no-clock follow-up is queued; cleared only when it is delivered.
     fallback_pending: Cell<bool>,
@@ -101,7 +131,10 @@ impl Clock {
             running: Cell::new(false),
             link: RefCell::new(None),
             live_resize: Cell::new(false),
-            deferred_resize: Cell::new(false),
+            deferred: Cell::new(None),
+            last_wheel_request: Cell::new(None),
+            wheel_dispatch: Cell::new(None),
+            next_wheel_fallback: Cell::new(0),
             in_frame: Cell::new(false),
             fallback_pending: Cell::new(false),
             fresh_request: Cell::new(false),
@@ -110,6 +143,46 @@ impl Clock {
             lead: Cell::new(None),
             armed: Cell::new(None),
         }
+    }
+
+    pub(super) fn begin_wheel_dispatch(&self, scroll: &Scroll) {
+        if matches!(
+            scroll.phase,
+            ScrollPhase::MayBegin
+                | ScrollPhase::Began
+                | ScrollPhase::MomentumBegan
+                | ScrollPhase::Ended
+                | ScrollPhase::Cancelled
+                | ScrollPhase::MomentumEnded
+        ) {
+            self.last_wheel_request.set(None);
+        }
+        self.wheel_dispatch.set(Some((scroll.time, scroll.phase)));
+    }
+
+    pub(super) fn end_wheel_dispatch(&self) {
+        self.wheel_dispatch.set(None);
+    }
+
+    pub(super) fn wheel_demand_waits(&self) -> bool {
+        let Some((stamp, phase)) = self.wheel_dispatch.take() else {
+            return false;
+        };
+        if matches!(
+            phase,
+            ScrollPhase::Ended | ScrollPhase::Cancelled | ScrollPhase::MomentumEnded
+        ) {
+            return false;
+        }
+        let now = now();
+        let waits = wheel_waits_for_clock(
+            now,
+            self.last_wheel_request.get(),
+            stamp,
+            Duration::from_nanos(self.refresh.get().1),
+        );
+        self.last_wheel_request.set(Some((now, waits)));
+        waits
     }
 
     pub(super) fn set_lead(&self, lead: Option<Duration>) {
@@ -129,7 +202,7 @@ impl Clock {
     /// Stops the clock for good.
     pub(super) fn teardown(&self) {
         self.requested.set(false);
-        self.deferred_resize.set(false);
+        self.deferred.set(None);
         self.running.set(false);
         self.armed.set(None);
         if let Some(link) = self.link.borrow_mut().take() {
@@ -195,7 +268,7 @@ impl WindowShared {
     }
 
     /// Asks for one frame. See the module contract.
-    pub(super) fn request_frame(&self) {
+    pub(super) fn request_frame(&self, defer_wheel: impl FnOnce() -> bool) {
         let clock = &self.clock;
         if clock.requested.replace(true) {
             return;
@@ -211,6 +284,11 @@ impl WindowShared {
         if clock.live_resize.get() {
             // resize frames drive the window; the link resumes for what
             // follows the resize.
+            self.resume();
+            return;
+        }
+        if clock.link.borrow().is_some() && defer_wheel() {
+            clock.deferred.set(Some(Deferred::Wheel { fallback: None }));
             self.resume();
             return;
         }
@@ -281,7 +359,9 @@ impl WindowShared {
         let when = DispatchTime::try_from(Duration::from_nanos(interval))
             .expect("bounded fallback interval");
         DispatchQueue::main()
-            .after(when, move || post(Queued::FallbackFrame(id, frame)))
+            .after(when, move || {
+                post(Queued::FallbackFrame(id, frame, Fallback::Timer));
+            })
             .expect("bounded main-queue deadline");
     }
 
@@ -298,7 +378,7 @@ impl WindowShared {
         if !displayed || clock.live_resize.get() || clock.link.borrow().is_none() {
             return false;
         }
-        clock.deferred_resize.set(true);
+        clock.deferred.set(Some(Deferred::Resize));
         clock.requested.set(true);
         clock.fresh_request.set(true);
         if !clock.running.get() && !clock.in_frame.get() {
@@ -307,11 +387,45 @@ impl WindowShared {
         true
     }
 
-    /// A hidden or detached view cannot deliver the tick this resize awaits.
-    pub(super) fn release_deferred_resize(&self) {
-        if self.clock.deferred_resize.replace(false) {
-            self.post_resize_frame();
+    /// Answer pending demand if the view cannot wait for a display link tick.
+    pub(super) fn release_deferred_frame(&self) {
+        let clock = &self.clock;
+        match clock.deferred.get() {
+            Some(Deferred::Resize) => {
+                clock.deferred.set(None);
+                self.post_resize_frame();
+            }
+            Some(Deferred::Wheel { fallback: None }) if !clock.live_resize.get() => {
+                let ticket = clock.next_wheel_fallback.get();
+                clock.next_wheel_fallback.set(ticket.wrapping_add(1));
+                clock.deferred.set(Some(Deferred::Wheel {
+                    fallback: Some(ticket),
+                }));
+                post(Queued::FallbackFrame(
+                    self.id,
+                    self.frame_time(FrameKind::Immediate),
+                    Fallback::Wheel(ticket),
+                ));
+            }
+            _ => {}
         }
+    }
+
+    /// A queued callback cannot consume demand that an earlier frame already answered.
+    pub(super) fn begin_wheel_fallback(&self, ticket: u64) -> bool {
+        let clock = &self.clock;
+        if clock.deferred.get()
+            != Some(Deferred::Wheel {
+                fallback: Some(ticket),
+            })
+        {
+            return false;
+        }
+        if clock.live_resize.get() {
+            clock.deferred.set(Some(Deferred::Wheel { fallback: None }));
+            return false;
+        }
+        true
     }
 
     /// Queues a transactional resize, including the unavailable-clock fallback.
@@ -326,16 +440,22 @@ impl WindowShared {
         let clock = &self.clock;
         match frame.kind {
             FrameKind::Resize => {
-                clock.deferred_resize.set(false);
+                clock.deferred.set(None);
                 clock.requested.set(false);
                 self.layer.setPresentsWithTransaction(true);
             }
-            FrameKind::Immediate if clock.deferred_resize.get() => return false,
+            FrameKind::Immediate if clock.deferred.get() == Some(Deferred::Resize) => return false,
+            FrameKind::Clock
+                if clock.live_resize.get()
+                    && matches!(clock.deferred.get(), Some(Deferred::Wheel { .. })) =>
+            {
+                return false;
+            }
             FrameKind::Immediate | FrameKind::Clock => {
                 if !clock.requested.replace(false) {
                     return false;
                 }
-                clock.deferred_resize.set(false);
+                clock.deferred.set(None);
             }
         }
         clock
@@ -395,7 +515,9 @@ impl WindowShared {
         {
             return;
         }
-        if let Some(lead) = clock.lead.get() {
+        if !matches!(clock.deferred.get(), Some(Deferred::Wheel { .. }))
+            && let Some(lead) = clock.lead.get()
+        {
             let at = target.since(now).saturating_sub(lead);
             if at > MIN_ARM {
                 clock.armed.set(Some((target, interval)));
@@ -431,6 +553,27 @@ impl WindowShared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overdue_wheel_burst_waits_for_the_clock_until_quiet() {
+        let ms = |millis: u64| Time::from_nanos(millis * 1_000_000);
+        let now = ms(100);
+        let interval = Duration::from_millis(16);
+        let recent = Some((ms(90), false));
+        let waiting = Some((ms(90), true));
+        assert!(wheel_waits_for_clock(now, recent, ms(84), interval));
+        assert!(wheel_waits_for_clock(now, waiting, ms(95), interval));
+        assert!(!wheel_waits_for_clock(now, None, ms(84), interval));
+        assert!(!wheel_waits_for_clock(
+            now,
+            Some((ms(67), true)),
+            ms(84),
+            interval
+        ));
+        assert!(!wheel_waits_for_clock(now, recent, ms(85), interval));
+        assert!(!wheel_waits_for_clock(now, waiting, ms(0), interval));
+        assert!(!wheel_waits_for_clock(now, waiting, ms(101), interval));
+    }
 
     #[test]
     fn a_recent_immediate_does_not_suppress_a_different_refresh_target() {

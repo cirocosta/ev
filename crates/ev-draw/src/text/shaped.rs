@@ -55,6 +55,7 @@ pub struct Shaped {
     pub(super) splits: Vec<Split>,
     pub(super) paragraphs: Vec<Paragraph>,
     pub(super) runs: Vec<RunInfo>,
+    pub(super) source: Option<Box<str>>,
     width: f32,
     len: u32,
 }
@@ -79,10 +80,17 @@ impl Shaped {
         self.len == 0
     }
 
+    /// The exact text retained by cached shaping. Direct shaping leaves
+    /// ownership of the input text with its caller.
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
     /// The memory the shaped text holds on the heap, in bytes, for caches
     /// that bound their size.
     pub fn heap_bytes(&self) -> usize {
-        self.glyphs.capacity() * size_of::<ShapedGlyph>()
+        self.source().map_or(0, str::len)
+            + self.glyphs.capacity() * size_of::<ShapedGlyph>()
             + self.flags.capacity()
             + self.splits.capacity() * size_of::<Split>()
             + self
@@ -178,6 +186,7 @@ pub fn shape(shaper: &dyn Shaper, text: &str, runs: &[StyleRun]) -> Shaped {
         splits,
         paragraphs,
         runs: infos,
+        source: None,
         width,
         len: text.len() as u32,
     }

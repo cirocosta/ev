@@ -65,7 +65,7 @@ impl Desk {
         serial
     }
 
-    fn add_view(&mut self, owner: &SessionKey, body: Body) -> u64 {
+    pub(crate) fn add_view(&mut self, owner: &SessionKey, body: Body) -> u64 {
         let serial = self.views.next_serial();
         self.views.list.push(View {
             serial,
@@ -156,6 +156,7 @@ impl Desk {
             | Body::Details
             | Body::Prompt(_)
             | Body::Changes(_)
+            | Body::Review(_)
             | Body::Timeline(_) => {}
         }
         self.set_settings_open(false);
@@ -180,7 +181,10 @@ impl Desk {
             Some(_) => {}
             None => return,
         }
-        let owner = self.views.get(serial).map(|view| view.owner.clone());
+        let owner = self
+            .views
+            .get(serial)
+            .and_then(|view| (!matches!(view.body, Body::Review(_))).then(|| view.owner.clone()));
         self.views.remove(serial);
         self.forget_view(serial, owner.as_ref());
         self.terminals_changed();
@@ -421,6 +425,13 @@ impl Desk {
                 key: key("app.terminal"),
                 enabled,
             },
+            Item {
+                label: "Repository Changes",
+                key: String::new(),
+                enabled: self
+                    .resource_owner(resource)
+                    .is_some_and(|owner| self.repository_review_root(owner).is_some()),
+            },
         ]);
     }
 
@@ -452,7 +463,11 @@ impl Desk {
         }) else {
             return;
         };
-        self.open_view_in(origin, &owner, pick);
+        if pick == 5 {
+            self.open_repository_review(origin, &owner);
+        } else {
+            self.open_view_in(origin, &owner, pick);
+        }
     }
 
     pub(crate) fn open_view_in(

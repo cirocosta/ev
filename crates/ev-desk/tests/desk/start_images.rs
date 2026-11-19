@@ -1,0 +1,556 @@
+//! Home images stay local until creation, then use composer acceptance.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::common::{Rig, calm, png};
+use ev_desk::app::Setup;
+use ev_desk::chrome::attach::State;
+use ev_desk::wiring::{Asked, Mail};
+use ev_host::{
+    Button, Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code,
+};
+use ev_live::{
+    Command, Create, DirectoryUpdate, Firehose, Image, Params, RequestError, SessionKey, Source,
+    UploadError,
+};
+
+#[derive(Default)]
+struct Ledger {
+    creates: Mutex<Vec<Create>>,
+    uploads: Mutex<Vec<(SessionKey, Image)>>,
+    sent: Mutex<Vec<(SessionKey, Command)>>,
+    create_hold: AtomicBool,
+    upload_hold: AtomicBool,
+    send_hold: AtomicBool,
+    refuse: AtomicBool,
+    unknown: AtomicBool,
+}
+struct Starter(Arc<Ledger>);
+async fn wait(flag: &AtomicBool) {
+    while flag.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+}
+impl Source for Starter {
+    fn follow(
+        &self,
+        _: SessionKey,
+        _: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: "alpha".into(),
+                    sessions: Vec::new(),
+                })
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+    fn create_session(
+        &self,
+        machine: Arc<str>,
+        create: Create,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        self.0.creates.lock().unwrap().push(create);
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            wait(&ledger.create_hold).await;
+            Ok(SessionKey {
+                machine,
+                id: "created".into(),
+            })
+        })
+    }
+    fn upload(
+        &self,
+        key: SessionKey,
+        image: Image,
+        _: Arc<dyn Fn(usize) + Send + Sync>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, UploadError>> {
+        self.0.uploads.lock().unwrap().push((key, image.clone()));
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            wait(&ledger.upload_hold).await;
+            Ok(ev_protocol::Attachment {
+                reference: "owned-reference".into(),
+                name: image.name,
+                mime: image.mime,
+                size: image.bytes.len() as u64,
+                width: 320,
+                height: 160,
+            })
+        })
+    }
+    fn request(
+        &self,
+        key: SessionKey,
+        command: Command,
+    ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
+        self.0.sent.lock().unwrap().push((key, command));
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            wait(&ledger.send_hold).await;
+            if ledger.unknown.swap(false, Ordering::SeqCst) {
+                Err(RequestError::Uncertain("lost".into()))
+            } else if ledger.refuse.swap(false, Ordering::SeqCst) {
+                Err(RequestError::new("try again"))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+fn rig() -> (Rig, Arc<Ledger>) {
+    let ledger = Arc::new(Ledger::default());
+    let setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("machine known", |d| {
+        !d.sidebar().snapshot().machines.is_empty()
+    });
+    (rig, ledger)
+}
+fn paste(rig: &mut Rig) {
+    rig.script.host_mut().clipboard_image = Some(png(320, 160));
+    rig.cmd('v', code::V);
+    rig.settle("prepared local image", |d| {
+        d.home_chips()
+            .first()
+            .is_some_and(|c| c.state == State::Local)
+    });
+}
+fn local_only(ledger: &Ledger) {
+    assert!(ledger.creates.lock().unwrap().is_empty());
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(ledger.sent.lock().unwrap().is_empty());
+}
+fn submissions(ledger: &Ledger) -> Vec<(SessionKey, String, String, Vec<ev_protocol::Attachment>)> {
+    ledger
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(key, command)| match command {
+            Command::Submit {
+                text,
+                id,
+                attachments,
+                ..
+            } => Some((key.clone(), text.clone(), id.clone(), attachments.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn take_answer(rig: &mut Rig, wanted: impl Fn(&Mail) -> bool) -> Mail {
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    let mut rest = Vec::new();
+    let started = Instant::now();
+    loop {
+        match inbox.pop() {
+            Some(answer) if wanted(&answer) => {
+                for other in rest {
+                    inbox.push(other, &waker);
+                }
+                return answer;
+            }
+            Some(other) => rest.push(other),
+            None => {
+                assert!(started.elapsed() < Duration::from_secs(20), "worker answer");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+fn draw_on_home_image(rig: &mut Rig) {
+    rig.click_label("Annotate");
+    let started = Instant::now();
+    while rig.center_of("Loading image…").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(20), "image loaded");
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    super::canvas::draw_arrow(rig);
+}
+
+#[test]
+fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    local_only(&ledger);
+    let id = rig.desk().home_chips()[0].id;
+    let ticket = rig.desk().home_chips()[0].ticket();
+    rig.click_label("Annotate");
+    rig.click_label("Cancel");
+    assert_eq!(rig.desk().home_chips()[0].ticket(), ticket);
+    draw_on_home_image(&mut rig);
+    rig.click_label("Replace attachment");
+    rig.settle("annotation replaced locally", |d| {
+        d.home_chips()[0].ticket() != ticket
+    });
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+    assert_eq!(rig.desk().home_chips()[0].state, State::Local);
+    local_only(&ledger);
+    rig.enter(false);
+    rig.settle("annotated image uploaded", |_| {
+        ledger.uploads.lock().unwrap().len() == 1
+    });
+    let uploads = ledger.uploads.lock().unwrap();
+    assert_eq!(uploads[0].1.name, "Screenshot 1.png");
+    let pixels = |bytes: &[u8]| {
+        ev_raster::decode::decode_still(bytes, &Default::default(), Default::default(), |_, _| {})
+            .unwrap()
+    };
+    let original = pixels(&png(320, 160));
+    let annotated = pixels(&uploads[0].1.bytes);
+    assert_eq!((annotated.width, annotated.height), (320, 160));
+    assert_ne!(annotated.rgba, original.rgba);
+}
+
+#[test]
+fn cancel_wins_over_a_queued_home_annotation_export() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    let ticket = rig.desk().home_chips()[0].ticket();
+    draw_on_home_image(&mut rig);
+    let at = rig.center_of("Replace attachment").expect("Apply");
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+        ));
+    }
+    // keep the real export queued until Escape reaches the modal
+    let answer = take_answer(&mut rig, |mail| matches!(mail, Mail::Canvas(..)));
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(answer, &waker);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("Drawing surface").is_none());
+    assert_eq!(rig.desk().home_chips()[0].ticket(), ticket);
+    local_only(&ledger);
+}
+
+#[test]
+fn a_home_prepare_reply_after_creation_reaches_the_created_session() {
+    let (mut rig, ledger) = rig();
+    rig.script.host_mut().clipboard_image = Some(png(320, 160));
+    let key = KeyEvent::new(KeyState::Down, Key::char('v'))
+        .with_modifiers(Modifiers::META)
+        .with_code(code::V);
+    rig.send(Event::Key(key));
+    // paste starts preparation after this frame's inbox drain
+    assert!(rig.script.frame(rig.window));
+    let answer = take_answer(&mut rig, |mail| {
+        matches!(mail, Mail::HomeAttach(.., ev_desk::Step::Prepared(_)))
+    });
+    let chip = &rig.desk().home_chips()[0];
+    assert_eq!(chip.state, State::Preparing);
+    let id = chip.id;
+    rig.enter(false);
+    rig.settle("session opened while image prepares", |d| {
+        d.feed().is_some()
+    });
+    let chip = &rig.desk().feed().unwrap().composer.attach.chips()[0];
+    assert_eq!(chip.id, id);
+    assert_eq!(chip.state, State::Preparing);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(submissions(&ledger).is_empty());
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(answer, &waker);
+    rig.settle("late prepare uploaded and submitted", |_| {
+        submissions(&ledger).len() == 1
+    });
+    let sent = submissions(&ledger);
+    let uploads = ledger.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(sent[0].0, uploads[0].0);
+    assert_eq!(sent[0].0.id.as_ref(), "created");
+    assert_eq!(sent[0].3[0].reference, "owned-reference");
+}
+#[test]
+fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    ledger.upload_hold.store(true, Ordering::SeqCst);
+    ledger.send_hold.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("creation entered", |_| {
+        ledger.creates.lock().unwrap().len() == 1
+    });
+    assert!(rig.center_of("Annotate").is_none());
+    assert!(rig.center_of("Remove").is_none());
+    rig.script.host_mut().clipboard_image = Some(png(160, 80));
+    rig.cmd('v', code::V);
+    assert_eq!(rig.desk().home_chips().len(), 1);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("upload entered", |_| {
+        ledger.uploads.lock().unwrap().len() == 1
+    });
+    assert_eq!(submissions(&ledger), []);
+    let owner = ledger.uploads.lock().unwrap()[0].0.clone();
+    assert_eq!(owner.id.as_ref(), "created");
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("initial submit entered", |_| {
+        submissions(&ledger).len() == 1
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].0, owner);
+    assert_eq!(sent[0].1, "");
+    assert_ne!(sent[0].2, "");
+    assert_eq!(sent[0].3[0].reference, "owned-reference");
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
+    ledger.send_hold.store(false, Ordering::SeqCst);
+    rig.settle("accepted input clears chips", |d| {
+        d.feed().unwrap().composer.attach.is_empty()
+    });
+    assert_eq!(submissions(&ledger), sent);
+    rig.cmd('n', code::N);
+    assert!(rig.desk().home_chips().is_empty());
+}
+
+fn starting_with_held_upload() -> (Rig, Arc<Ledger>) {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    rig.type_text("look here");
+    ledger.upload_hold.store(true, Ordering::SeqCst);
+    ledger.send_hold.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("upload entered in the live composer", |d| {
+        d.feed().is_some() && ledger.uploads.lock().unwrap().len() == 1
+    });
+    assert_eq!(submissions(&ledger), []);
+    (rig, ledger)
+}
+
+#[test]
+fn text_edited_during_initial_upload_waits_for_send() {
+    let (mut rig, ledger) = starting_with_held_upload();
+    rig.cmd('l', code::L);
+    rig.type_text(" again");
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("image uploaded", |d| {
+        d.feed().unwrap().composer.attach.ready().is_ok()
+    });
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+    assert_eq!(submissions(&ledger), []);
+    rig.enter(false);
+    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].1, "look here again");
+    assert_eq!(sent[0].3.len(), 1);
+    assert_eq!(sent[0].0, ledger.uploads.lock().unwrap()[0].0);
+    ledger.send_hold.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn removing_initial_image_keeps_text_until_send() {
+    let (mut rig, ledger) = starting_with_held_upload();
+    let before = rig.desk().attachments_consumed();
+    rig.click_label("Remove");
+    assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("removed image's late reply consumed", |d| {
+        d.attachments_consumed() > before
+    });
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+    assert_eq!(submissions(&ledger), []);
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].1, "look here");
+    assert!(sent[0].3.is_empty());
+    assert_eq!(sent[0].0, ledger.uploads.lock().unwrap()[0].0);
+    ledger.send_hold.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn a_paste_in_the_upload_completion_frame_waits_for_send() {
+    let (mut rig, ledger) = starting_with_held_upload();
+    rig.cmd('l', code::L);
+    let chip = &rig.desk().feed().unwrap().composer.attach.chips()[0];
+    let asked = Asked {
+        key: ledger.uploads.lock().unwrap()[0].0.clone(),
+        ticket: chip.ticket(),
+    };
+    let reply = ev_protocol::Attachment {
+        reference: "owned-reference".into(),
+        name: chip.name.clone(),
+        mime: "image/png".into(),
+        size: 1024,
+        width: 320,
+        height: 160,
+    };
+    let waker = rig.script.host().waker();
+    // queue both inputs before drawing: mail drains before the composer sees paste
+    rig.desk().inbox().push(
+        Mail::Attach(asked, ev_desk::Step::Uploaded(Ok(reply))),
+        &waker,
+    );
+    rig.script.host_mut().clipboard_image = Some(png(160, 80));
+    rig.cmd('v', code::V);
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 2);
+    assert!(!rig.desk().feed().unwrap().composer.sending());
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("both chips ready", |d| {
+        d.feed().unwrap().composer.attach.ready().is_ok()
+    });
+    assert_eq!(submissions(&ledger), []);
+    rig.enter(false);
+    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].1, "look here");
+    assert_eq!(sent[0].3.len(), 2);
+    assert_eq!(sent[0].3[0].name, "Screenshot 1");
+    assert_eq!(sent[0].3[1].name, "Screenshot 2");
+    ledger.send_hold.store(false, Ordering::SeqCst);
+}
+#[test]
+fn initial_refusal_keeps_text_images_and_input_identity_for_manual_retry() {
+    retry_input(false);
+}
+#[test]
+fn initial_unknown_keeps_text_images_and_input_identity_for_manual_retry() {
+    retry_input(true);
+}
+fn retry_input(unknown: bool) {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    rig.type_text("look here");
+    if unknown {
+        ledger.unknown.store(true, Ordering::SeqCst);
+    } else {
+        ledger.refuse.store(true, Ordering::SeqCst);
+    }
+    rig.enter(false);
+    rig.settle("initial refusal", |d| {
+        d.feed().is_some_and(|f| f.composer.retry_id().is_some())
+    });
+    let first = submissions(&ledger);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "look here"
+    );
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    rig.settle("retry accepted", |d| {
+        d.feed().unwrap().composer.attach.is_empty()
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(first[0].2, sent[1].2);
+    assert_eq!(ledger.creates.lock().unwrap().len(), 1);
+    assert_eq!(ledger.uploads.lock().unwrap().len(), 1);
+}
+#[test]
+fn home_images_and_text_survive_close_reopen_without_network_work() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    rig.type_text("draft");
+    let id = rig.desk().home_chips()[0].id;
+    rig.key(ev_host::Key::Escape, ev_host::Modifiers::NONE, code::ESCAPE);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_message(), Some("draft"));
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+    assert_eq!(rig.desk().home_chips()[0].state, State::Local);
+    local_only(&ledger);
+}
+
+#[test]
+fn a_drop_on_settings_leaves_the_hidden_home_draft_alone() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    let id = rig.desk().home_chips()[0].id;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shot.png");
+    std::fs::write(&path, png(160, 80)).unwrap();
+    rig.cmd(',', code::COMMA);
+    assert!(rig.desk().settings_open());
+    rig.send(Event::FilesDropped {
+        position: (600.0, 500.0),
+        paths: vec![path],
+    });
+    rig.pump();
+    rig.key(ev_host::Key::Escape, ev_host::Modifiers::NONE, code::ESCAPE);
+    assert!(!rig.desk().settings_open());
+    assert_eq!(rig.desk().home_chips().len(), 1);
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+    local_only(&ledger);
+}
+
+#[test]
+fn editing_home_dismisses_an_earlier_drop_notice() {
+    let (mut rig, ledger) = rig();
+    rig.send(Event::FilesDropped {
+        position: (600.0, 500.0),
+        paths: vec!["notes.txt".into()],
+    });
+    rig.pump();
+    assert!(rig.center_of("Only images can be attached").is_some());
+    rig.type_text("draft");
+    assert!(rig.center_of("Only images can be attached").is_none());
+    local_only(&ledger);
+}
+
+#[test]
+fn directory_creation_does_not_consume_or_send_the_retained_home_draft() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    let id = rig.desk().home_chips()[0].id;
+    rig.desk().open_directory_page();
+    rig.nudge();
+    rig.click_label("Start without a project");
+    rig.settle("directory session opened", |d| d.start_page().is_none());
+    assert_eq!(ledger.creates.lock().unwrap().len(), 1);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert_eq!(submissions(&ledger), []);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+}
+
+#[test]
+fn a_creation_callback_for_a_closed_origin_preserves_local_images_without_upload() {
+    use ev_desk::keys::{Action, PaneAction};
+    let (mut rig, ledger) = rig();
+    let first = SessionKey::new("alpha", "first");
+    let second = SessionKey::new("alpha", "second");
+    rig.desk().open_session(&first);
+    rig.desk().open_session(&second);
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    rig.cmd('n', code::N);
+    paste(&mut rig);
+    let id = rig.desk().home_chips()[0].id;
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("create entered", |_| {
+        ledger.creates.lock().unwrap().len() == 1
+    });
+    let at = rig.desk().tabs().find(&second).unwrap();
+    rig.desk().close_tab(at);
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("stale origin rejected", |d| d.start_page().is_none());
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert_eq!(submissions(&ledger), []);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+}

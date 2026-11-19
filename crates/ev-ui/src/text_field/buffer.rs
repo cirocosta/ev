@@ -17,6 +17,8 @@ use std::ops::Range;
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::text_boundaries;
+
 /// The text, the selection as (anchor, head), and the marked range.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Buffer {
@@ -123,37 +125,17 @@ impl Buffer {
     /// what a double click selects. At the end of the text it is the
     /// last one.
     pub fn word_at(&self, at: usize) -> Range<usize> {
-        let at = self.snap(at);
-        if self.text.is_empty() {
-            return 0..0;
-        }
-        // the bounds of the paragraph keep the walk short on long texts
-        let para = self.paragraph_start(at)..self.paragraph_end(at);
-        let base = para.start;
-        let mut last = base..base;
-        for (i, segment) in self.text[para].split_word_bound_indices() {
-            let range = base + i..base + i + segment.len();
-            if at < range.end {
-                return range;
-            }
-            last = range;
-        }
-        last
+        text_boundaries::word(&self.text, self.snap(at))
     }
 
     /// Where the paragraph (hard line) containing `at` starts.
     pub fn paragraph_start(&self, at: usize) -> usize {
-        self.text[..at.min(self.text.len())]
-            .rfind('\n')
-            .map_or(0, |i| i + 1)
+        text_boundaries::line_start(&self.text, at.min(self.text.len()))
     }
 
     /// Where the paragraph containing `at` ends, before its newline.
     pub fn paragraph_end(&self, at: usize) -> usize {
-        let at = at.min(self.text.len());
-        self.text[at..]
-            .find('\n')
-            .map_or(self.text.len(), |i| at + i)
+        text_boundaries::line_end(&self.text, at.min(self.text.len()))
     }
 
     /// The paragraph containing `at` with its newline, what a triple

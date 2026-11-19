@@ -53,6 +53,32 @@ pub struct Line {
     pub height: f32,
 }
 
+impl Line {
+    /// The grapheme under `x`, clamped to this visual line. Word and line
+    /// selection need the character hit, even in the last half of its glyph.
+    #[allow(clippy::cast_precision_loss)] // a ligature covers a handful of graphemes
+    pub fn grapheme_at(&self, shaped: &Shaped, x: f32) -> u32 {
+        let mut pen = self.left;
+        let mut last = self.bytes.start;
+        for unit in Units::new(shaped, self) {
+            let right = pen + unit.advance;
+            let bounds = unit.bounds(shaped);
+            if x < right {
+                let width = unit.advance / (bounds.len() + 1) as f32;
+                let crossed = bounds
+                    .iter()
+                    .enumerate()
+                    .take_while(|(k, _)| x >= pen + (*k + 1) as f32 * width)
+                    .last();
+                return crossed.map_or(unit.start, |(_, &byte)| byte);
+            }
+            last = bounds.last().copied().unwrap_or(unit.start);
+            pen = right;
+        }
+        last
+    }
+}
+
 /// The lines of a text for one width. Keep one and pass it to
 /// [`Shaped::wrap`] again: its buffer is reused.
 #[derive(Clone, Debug, Default)]

@@ -39,6 +39,11 @@ fn queue_stroke(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
     }
 }
 
+fn pick_mark(rig: &mut Rig, u: f32, v: f32) {
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    rig.click(x + w * u, y + h * v);
+}
+
 fn segments(rig: &Rig) -> usize {
     rig.script
         .handler()
@@ -323,6 +328,8 @@ fn cancellation_wins_over_a_queued_upload_acknowledgment() {
         rig.type_text("/draw");
         rig.enter(false);
         draw_arrow(&mut rig);
+        rig.key(Key::char('v'), Modifiers::NONE, code::V);
+        pick_mark(&mut rig, 0.5, 0.5);
         bus.hold_uploads(true);
         rig.click_label("Attach drawing");
         rig.settle("upload waits for the source", |_| {
@@ -360,6 +367,57 @@ fn cancellation_wins_over_a_queued_upload_acknowledgment() {
             "canceled with Escape={escape}"
         );
     }
+}
+
+#[test]
+fn apply_keeps_a_selected_mark_when_a_later_delete_is_batched() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    draw_arrow(&mut rig);
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick_mark(&mut rig, 0.5, 0.5);
+
+    let at = rig.center_of("Attach drawing").unwrap();
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+        ));
+    }
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    rig.settle("Attach processes its mark before the later key", |desk| {
+        desk.feed()
+            .is_some_and(|feed| !feed.composer.attach.is_empty())
+    });
+    assert_eq!(bus.uploads_entered(), 1);
+}
+
+#[test]
+fn an_ineligible_canvas_apply_cannot_become_eligible_after_undo() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    draw_arrow(&mut rig);
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick_mark(&mut rig, 0.5, 0.5);
+    let at = rig.center_of("Attach drawing").unwrap();
+    bus.hold_uploads(true);
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Backspace).with_code(code::BACKSPACE),
+    ));
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+        ));
+    }
+    rig.cmd('z', code::Z);
+
+    assert_eq!(segments(&rig), 3);
+    assert!(rig.center_of("Preparing drawing…").is_none());
+    assert!(rig.center_of("Uploading drawing…").is_none());
+    assert_eq!(bus.uploads_entered(), 0);
 }
 
 #[test]
@@ -453,6 +511,70 @@ fn annotating_can_redo_until_a_new_arrow_is_drawn() {
             && matches!(&chip.state, State::Ready(image) if image.reference == ORIGINAL)
     ));
     assert_eq!(bus.uploads_entered(), 0);
+}
+
+#[test]
+fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
+    let mut rig = Rig::with_journal(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.resize(640.0, 420.0);
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    draw_between(&mut rig, (0.125, 0.5), (0.875, 0.5));
+    rig.click_label("Blue ink");
+    rig.key(Key::char('r'), Modifiers::NONE, code::R);
+    draw_between(&mut rig, (0.25, 0.25), (0.75, 0.75));
+    rig.click_label("Green ink");
+    rig.key(Key::char('l'), Modifiers::NONE, code::L);
+    draw_between(&mut rig, (0.125, 0.875), (0.875, 0.875));
+    let ink = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .filter(|(instance, _)| instance.flags() & SEGMENT != 0)
+            .map(|(instance, _)| instance.fill_paint())
+            .collect::<Vec<_>>()
+    };
+    let red = Paint::Literal(Rgba::new(239, 68, 68, 255));
+    let blue = Paint::Literal(Rgba::new(59, 130, 246, 255));
+    let green = Paint::Literal(Rgba::new(34, 197, 94, 255));
+    let original = [red, blue, blue, blue, blue, green];
+    assert_eq!(ink(&rig), original);
+
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick_mark(&mut rig, 0.5, 0.5);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    let remaining = [blue, blue, blue, blue, green];
+    assert_eq!(
+        ink(&rig),
+        remaining,
+        "the hollow rectangle misses the click"
+    );
+    rig.click_label("Undo");
+    assert_eq!(
+        ink(&rig),
+        original,
+        "Undo restores the original stacking order"
+    );
+    rig.click_label("Redo");
+    assert_eq!(ink(&rig), remaining);
+
+    pick_mark(&mut rig, 0.25, 0.25);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.rect_of("Drawing surface").is_some());
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(ink(&rig), remaining, "Escape cleared the selected mark");
+    pick_mark(&mut rig, 0.25, 0.25);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    pick_mark(&mut rig, 0.5, 0.875);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(segments(&rig), 0);
+    rig.click_label("Undo");
+    assert_eq!(ink(&rig), [green], "Undo is available with no marks");
 }
 
 #[test]

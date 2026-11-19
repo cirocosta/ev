@@ -508,6 +508,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             index: s.index,
             rect: s.rect,
             chunk: s.held.as_ref().map(|h| &h.chunk),
+            #[cfg(feature = "native-measure")]
+            prepared_revision: s.held.as_ref().map(|h| h.rev),
         })
     }
 

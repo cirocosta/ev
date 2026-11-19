@@ -682,7 +682,7 @@ impl MdPreview {
         let mut view = SurfaceView::new(Id::new("md-preview"), surface);
         view.enable_selection(
             Paint::indexed(ev_edit::palette::slot::SELECTION),
-            |row, previous, range, displayed, out| match row {
+            |row, previous, range, _, displayed, out| match row {
                 PreviewRow::Feed(row, _) => {
                     let previous = match previous {
                         Some(PreviewRow::Feed(row, _)) => Some(row),

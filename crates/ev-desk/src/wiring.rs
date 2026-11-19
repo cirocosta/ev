@@ -133,6 +133,7 @@ pub enum Mail {
     /// A step of an image above the composer's box ended: the session, the
     /// ticket of the step, and how it ended.
     Attach(Asked, crate::attach_ops::Step),
+    HomeAttach(u64, u64, crate::attach_ops::Step),
     /// Export or upload of a drawing associated with one open canvas.
     Canvas(u64, crate::canvas_ops::Answer),
     /// What a draft editor's adapter answered: the session tab's serial,
@@ -156,6 +157,11 @@ pub enum Mail {
     /// The net diff a Changes view asked for: the view's serial and the
     /// answer, with the ticket it is for.
     ChangesNet(u64, ev_live::NetAnswer),
+    Review(
+        u64,
+        u64,
+        Result<crate::review::Received, ev_live::RequestError>,
+    ),
     /// The steps a Changes view asked for.
     ChangesSteps(u64, ev_live::StepsAnswer),
     /// The repositories of a project's sessions, for the project page

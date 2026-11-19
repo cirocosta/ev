@@ -195,6 +195,7 @@ mod sidebar_scale;
 mod slash;
 mod slash_chips;
 mod start;
+mod start_images;
 mod start_mentions;
 mod start_narrow;
 mod start_settings;
