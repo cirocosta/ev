@@ -48,6 +48,198 @@ fn last_turn_end(session: &Session) -> Value {
         .clone()
 }
 
+struct CheckpointFactory {
+    factory: Arc<ev_provider::Factory>,
+    requests: Arc<Mutex<Vec<Value>>>,
+    compact_next: AtomicBool,
+}
+impl RuntimeFactory for CheckpointFactory {
+    fn provider(&self, settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        let resolved =
+            self.factory
+                .provider(&settings.provider, &settings.model, &settings.effort)?;
+        Ok(Box::new(CheckpointWire {
+            codex: ev_provider::codex::Codex::new(ev_provider::codex::Config {
+                model: resolved.model().into(),
+                effort: settings.effort.clone(),
+                home: self.factory.home.clone(),
+                codex_home: self.factory.codex_home.clone(),
+                version: self.factory.version.clone(),
+            })?,
+            requests: self.requests.clone(),
+            automatic: self.compact_next.swap(false, Ordering::AcqRel),
+        }))
+    }
+}
+
+/// Exercise the wire encoder with the resolved model and synthetic replies.
+struct CheckpointWire {
+    codex: ev_provider::codex::Codex,
+    requests: Arc<Mutex<Vec<Value>>>,
+    automatic: bool,
+}
+impl Provider for CheckpointWire {
+    fn model(&self) -> &str {
+        self.codex.model()
+    }
+    fn context_budget(&self) -> Option<(usize, usize)> {
+        Some((1 << 20, if self.automatic { 1 } else { 900_000 }))
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        lock(&self.requests).push(serde_json::from_slice(&self.codex.encode(request, false)?)?);
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: "answer".into(),
+                ..Message::default()
+            },
+            ..Response::default()
+        })
+    }
+    fn compact(
+        &self,
+        request: &Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        lock(&self.requests).push(serde_json::from_slice(&self.codex.encode(request, true)?)?);
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                replay: Some(ev_protocol::model::Replay {
+                    provider: "codex".into(),
+                    model: self.model().into(),
+                    items: vec![json!({"type":"compaction","encrypted_content":"opaque-fixture"})],
+                }),
+                ..Message::default()
+            },
+            ..Response::default()
+        })
+    }
+}
+
+fn set_codex_models(factory: &ev_provider::Factory, models: Vec<String>) {
+    let store = factory.store();
+    let (mut config, revision) = store.config().unwrap();
+    config
+        .connections
+        .iter_mut()
+        .find(|connection| connection.id == "codex")
+        .unwrap()
+        .models = models;
+    store.save(&revision, config).unwrap();
+}
+
+#[test]
+fn volume_checkpoint_follows_the_effective_model_across_reopen() {
+    let root = std::env::temp_dir().join(format!("ev-effective-compaction-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    set_codex_models(&config.provider, Vec::new());
+    let default_provider = config.provider.provider("codex", "", "low").unwrap();
+    let default_model = default_provider.model();
+    let capture = Arc::new(CheckpointFactory {
+        factory: config.provider.clone(),
+        requests: Arc::default(),
+        compact_next: AtomicBool::new(false),
+    });
+    config.runtime = Some(capture.clone());
+    let last_request = || lock(&capture.requests).last().unwrap().clone();
+    let manager = Manager::open(config.clone()).unwrap();
+    let id = new_id();
+    let session = manager
+        .create_volumes(
+            json!({"id":id,"settings":{"provider":"codex","permissions":"full-access"}}),
+            Vec::new(),
+            false,
+            &tokio_util::sync::CancellationToken::new(),
+            &|_| {},
+        )
+        .unwrap();
+    assert_eq!(lock(&session.inner).state.view.session.settings.model, "");
+    session
+        .configure(
+            "client",
+            Change {
+                effort: "high".into(),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+    converse(&session, 3);
+    let notice = session
+        .events()
+        .iter()
+        .find_map(|event| {
+            event["turn_start"]["notice"]
+                .as_str()
+                .filter(|notice| !notice.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap();
+    capture.compact_next.store(true, Ordering::Release);
+    converse_from(&session, 4, 4);
+    assert_eq!(count(&session, "compact"), 1);
+
+    let expect_checkpoint = |request: &Value| {
+        assert_eq!(request["model"], default_model);
+        let input = request["input"].to_string();
+        assert!(input.contains("opaque-fixture"), "{input}");
+        assert!(!input.contains("question 1"), "{input}");
+    };
+    let request = last_request();
+    expect_checkpoint(&request);
+    assert!(request["input"].to_string().contains("question 4"));
+    assert!(text(&request, "instructions").contains(&notice));
+
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 5);
+    assert_eq!(count(&session, "compact"), 2);
+    let request = last_request();
+    expect_checkpoint(&request);
+    assert!(request["input"].to_string().contains("compaction_trigger"));
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    assert_eq!(lock(&session.inner).state.view.session.settings.model, "");
+    converse_from(&session, 6, 6);
+    let request = last_request();
+    expect_checkpoint(&request);
+    assert!(text(&request, "instructions").contains(&notice));
+
+    set_codex_models(&capture.factory, vec!["alternate-fixture".into()]);
+    converse_from(&session, 7, 7);
+    let request = last_request();
+    assert_eq!(request["model"], "alternate-fixture");
+    assert_eq!(lock(&session.inner).state.view.session.settings.model, "");
+    let input = request["input"].to_string();
+    assert!(input.contains("question 1"), "{input}");
+    assert!(!input.contains("opaque-fixture"), "{input}");
+    assert!(!text(&request, "instructions").contains(&notice));
+
+    session
+        .configure(
+            "client",
+            Change {
+                model: default_model.into(),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+    converse_from(&session, 8, 8);
+    expect_checkpoint(&last_request());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_turn_only_compacts_on_a_genuine_context_refusal() {
     // the Codex loopback tests cover the wire classifications and the send cap.
