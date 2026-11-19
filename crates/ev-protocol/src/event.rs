@@ -315,7 +315,7 @@ pub struct ChildActivity {
 #[serde(default)]
 pub struct Ping {
     pub reason: AttachReason,
-    /// Transient frames the subscriber's queue could not take before.
+    /// Transient frames that the subscriber's full queue rejected.
     pub missed: u64,
 }
 
@@ -326,8 +326,7 @@ pub struct Ping {
 pub enum AttachReason {
     #[default]
     None,
-    /// The subscriber's queue was full when a record or `live` frame was
-    /// due, so the session removed it.
+    /// The subscriber fell behind and the session removed it.
     Slow,
     #[serde(other)]
     Other,

@@ -95,7 +95,7 @@ it. A request whose caller leaves before then is not counted.
 | `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
 | `lock_ns` | counter | ns | Turn-thread time blocked on a contended lock in the session code. |
 | `dropped` | counter | count | Transient frames a full subscriber queue could not take. |
-| `removed` | counter | count | Subscribers removed because their full queue could not take a record or a `live` frame. |
+| `removed` | counter | count | Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta. |
 | `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
 
 ## Providers and models

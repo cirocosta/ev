@@ -113,7 +113,7 @@ pub const METRICS: &[Metric] = {
             "removed",
             Counter,
             Count,
-            "Subscribers removed because their full queue could not take a record or a `live` frame.",
+            "Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta.",
         ),
         metric(
             "reattached",
@@ -206,7 +206,7 @@ pub struct Fanout {
     /// Transient frames a full queue could not take.
     pub dropped: u64,
     /// Subscribers removed because their full queue could not take a
-    /// record or a `live` frame.
+    /// record, a `live` frame, or a passive subscriber's text delta.
     pub removed: u64,
     /// Event streams that attached again to a loaded session after their
     /// subscription ended, within the same response.

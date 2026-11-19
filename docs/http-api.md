@@ -318,16 +318,16 @@ server sends a `ping` frame every 15 seconds; the official client treats
 15 seconds after the stream opens, at a moment the server draws for each
 stream, so streams that open together do not ping together.
 
-Each stream has a queue of 1024 frames on the server. A full queue drops
-transient frames. If a record or a `live` frame is due while the queue
-is full, the server removes the subscriber, and the stream attaches
-again from the last record it sent, within the same response: the replay
-and a new `live` frame follow, with no record missed or repeated. Before
-that replay the stream sends a `ping` with a `ping` object: `reason` is
-`slow`, and `missed` counts the transient frames the queue could not
-take. A client can treat it as a keep-alive and lose nothing; treat a
-`reason` you do not know the same way. A client that shows it can tell
-falling behind from a lost connection.
+Each stream has a queue of 1024 frames on the server. If the queue
+cannot take a record, a `live` frame, or a text delta, the server removes
+the subscriber. The stream attaches again within the same response from
+the last record it sent. The replay includes each missed record once.
+The new `live` frame contains the current partial text, even when the
+model has stopped sending deltas. Before the replay the stream sends a
+`ping` with a `ping` object. Its `reason` is `slow`, and `missed` counts
+the transient frames that the full queue rejected. Clients can treat
+this and any unknown reason as keep-alives. Clients that display
+`slow` can distinguish falling behind from a lost connection.
 
 To resume, keep the highest `seq` you have processed and reconnect with
 `after` set to it. The stream ends without an error line when the server

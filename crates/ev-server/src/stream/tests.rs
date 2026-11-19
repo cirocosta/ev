@@ -3,21 +3,27 @@ use axum::body::Body;
 use ev_protocol::{MetaChange, Settings};
 use http_body_util::BodyExt as _;
 
-fn fixture() -> (tempfile::TempDir, App, std::sync::Arc<ev_session::Session>) {
-    let root = tempfile::tempdir().unwrap();
+mod text_recovery;
+
+fn test_app(root: &tempfile::TempDir) -> App {
     let config = crate::Config::new(
         root.path().join("state"),
         root.path().join("home"),
         root.path().into(),
     );
     let (shutdown, _) = tokio::sync::watch::channel(false);
-    let app = crate::make_app(
+    crate::make_app(
         config,
         "secret".into(),
         shutdown,
         crate::identity::synthetic(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn fixture() -> (tempfile::TempDir, App, std::sync::Arc<ev_session::Session>) {
+    let root = tempfile::tempdir().unwrap();
+    let app = test_app(&root);
     let settings = Settings {
         provider: "codex".into(),
         model: "gpt-5.5".into(),

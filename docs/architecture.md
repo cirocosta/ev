@@ -228,17 +228,12 @@ waiter and request handlers: that time goes to the regime the turn
 thread is in while it waits. A subagent wait inside a tool call counts
 as tools. Model time includes the hosted Claude Code runtime's run.
 
-The route also counts, per loaded session and in total, what the
-session's subscribers lost (see [The life of a
-turn](#the-life-of-a-turn)): `dropped`, transient frames a full queue
-could not take; `removed`, subscribers removed because a full queue
-could not take a record or `live` frame; and `reattached`, event streams
-that attached again to a loaded session within their response. Each
-session row lists its subscriptions, by id, with the same counts of
-their own; there `removed` is 1 once the session removed it, and
-`reattached` counts its stream's attaches again before it. Each number
-is a count read as it stands. The total keeps the counts of sessions
-that have gone, even while something still holds them.
+The route counts `dropped` transient frames, `removed` subscribers, and
+`reattached` subscriptions (see [The life of a turn](#the-life-of-a-turn)).
+Each session row lists these counts for its subscriptions by id.
+A subscription's `removed` is 1 once removed, and its `reattached` counts
+its stream's prior reattaches to the loaded session. The process total
+keeps counts from sessions that have since gone away.
 
 `METRICS` in [timing.rs](../crates/ev-protocol/src/timing.rs) declares
 every metric the route reports; serializing an undeclared key fails the
@@ -341,10 +336,12 @@ together to a restarted server do not ping together. The clients spread
 that return too; see [Event streams](http-api.md#event-streams). Each
 subscriber has a queue of 1024 frames. A full queue drops transient
 frames. The session removes a subscriber whose queue cannot take a
-journal record or a `live` frame, and the stream attaches again from the
-cursor after the last record it sent, so a follower never misses or
-repeats a record. Before that attach the stream sends a `ping` that
-names the reason, `slow`, and the transient frames missed: a plain
+journal record or a `live` frame. A missed text delta also removes a
+passive subscriber, such as an HTTP follower. The stream attaches again
+from the cursor after the last record it sent. It replays missed
+records, then sends a fresh `live` frame with the current partial text.
+Before that attach the stream sends a `ping` with the reason, `slow`,
+and the count of rejected transient frames. It is a plain
 keep-alive to clients that predate it. `publish` in
 [lib.rs](../crates/ev-session/src/lib.rs) counts frames dropped and
 subscribers removed only when a queue is full, under the session lock
