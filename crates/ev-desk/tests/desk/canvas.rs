@@ -130,7 +130,12 @@ fn a_ready_chip_name_opens_the_editor_and_remove_only_removes() {
         assert_eq!(rig.desk().feed().unwrap().composer.attach.chips()[0].id, id);
     }
 
-    rig.click_label("Remove");
+    rig.enter(false);
+    assert!(rig.center_of("Drawing surface").is_some());
+    rig.click_label("Cancel");
+
+    let (x, y, w, h) = rig.rect_of("Remove").unwrap();
+    rig.click(x + w - 1.0, y + h / 2.0);
     assert!(rig.center_of("Drawing surface").is_none());
     assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
     assert_eq!(bus.uploads_entered(), 0);

@@ -9,7 +9,7 @@ use crate::common;
 
 use common::{Bus, Rig, png};
 use ev_desk::chrome::attach::State;
-use ev_host::{Event, code};
+use ev_host::{Button, Event, Pointer, PointerKind, code};
 use ev_live::{Command, SessionKey};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -460,6 +460,12 @@ fn the_chips_of_a_send_in_flight_cannot_be_removed_or_retried() {
     rig.click_label("high");
     rig.pump();
     bus.hold(true);
+    let edit = rig.center_of("Edit image Screenshot 1").unwrap();
+    let edit = (edit.x, edit.y);
+    rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Down, edit).with_button(Button::Left),
+    ));
+    rig.pump();
     rig.cmd('l', code::L);
     send(&mut rig, "with a pick");
     bus.await_entered(1);
@@ -467,6 +473,11 @@ fn the_chips_of_a_send_in_flight_cannot_be_removed_or_retried() {
     let id = the_chip(&mut rig);
     assert!(rig.center_of("Remove").is_none());
     assert!(rig.center_of("Edit image Screenshot 1").is_none());
+    rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Up, edit).with_button(Button::Left),
+    ));
+    rig.pump();
+    assert!(rig.center_of("Drawing surface").is_none());
     rig.desk().remove_attachment(id);
     assert_eq!(chips(&mut rig).len(), 1, "the image still goes with it");
     bus.hold(false);
