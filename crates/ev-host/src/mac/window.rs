@@ -28,7 +28,7 @@ use objc2_quartz_core::CAMetalLayer;
 use super::app::{Queued, post};
 use super::clock::Clock;
 use super::cursor;
-use super::drawable::{Acquisition, Geometry, LayerChanges, MetalTarget};
+use super::drawable::{Acquisition, Geometry, LayerChanges, MetalTarget, Reveal, RevealDraw};
 use super::guard::{guard, try_appkit};
 use super::input::{self, Marked};
 use super::view::EvView;
@@ -45,6 +45,7 @@ pub(super) struct WindowShared {
     pub(super) layer_changes: Cell<LayerChanges>,
     pub(super) transaction: Cell<bool>,
     pub(super) drawable_needed: Cell<bool>,
+    pub(super) reveal: Cell<Reveal>,
     /// The frame clock.
     pub(super) clock: Clock,
     /// The input method description, `None` when text input is off.
@@ -91,6 +92,7 @@ impl WindowShared {
             layer_changes: Cell::new(LayerChanges::default()),
             transaction: Cell::new(false),
             drawable_needed: Cell::new(false),
+            reveal: Cell::new(Reveal::Initial),
             clock: Clock::new(),
             input: RefCell::new(None),
             marked: RefCell::new(None),
@@ -118,7 +120,14 @@ impl WindowShared {
     /// Reports a visibility change, if there is one.
     fn set_visible(&self, visible: bool) {
         if self.visible.replace(visible) != visible {
-            self.drawable_visibility_changed(visible);
+            self.invalidate_drawable();
+            if self.reveal.get() != Reveal::Initial {
+                self.reveal.set(if visible {
+                    Reveal::AwaitingDrawable
+                } else {
+                    Reveal::Idle
+                });
+            }
             if !visible {
                 self.drawable_needed.set(false);
             }
@@ -333,11 +342,28 @@ impl MacWindow {
 
     /// Takes an ordinary drawable or reserves this callback's resize target.
     pub fn draw_target(&self, resize: bool) -> MetalTarget {
-        if self.prefetch.get() && self.shared.acquisition.borrow().is_none() {
+        let visible = window_visible(&self.window);
+        // The first draw can see an occluded window before AppKit notifies us.
+        // Record what stopped the draw so the first visible event rearms it.
+        if visible != self.shared.is_visible() {
+            self.shared.set_visible(visible);
+        }
+        if !visible || (self.prefetch.get() && self.shared.acquisition.borrow().is_none()) {
             return MetalTarget::Pending;
         }
         self.shared.draw_target(resize)
     }
+
+    /// Track a startup or reveal attempt until its submission is known.
+    pub fn observe_reveal(&self, resize: bool) -> Option<RevealDraw> {
+        self.shared.observe_reveal(resize)
+    }
+
+    /// An unsubmitted attempt cannot supersede a pending presentation.
+    pub fn finish_reveal_draw(&self, draw: RevealDraw, submitted: bool) {
+        self.shared.finish_reveal_draw(draw, submitted);
+    }
+
     pub(super) fn open(mtm: MainThreadMarker, id: WindowId, options: &WindowOptions) -> Self {
         let layer = CAMetalLayer::new();
         layer.setFramebufferOnly(true);

@@ -119,18 +119,12 @@ impl MetalPresenter {
             Present::Now
         };
         let target;
+        let mut reveal = None;
         #[cfg(feature = "native-measure")]
         let mut resize_acquire = None;
         let (target, present) = if let Some(target) = &mut self.offscreen {
             (Target::Offscreen(target), Present::Now)
         } else {
-            if !window.is_visible() {
-                self.unsubmitted = true;
-                return RenderStats {
-                    skipped: true,
-                    ..RenderStats::default()
-                };
-            }
             let Some(native) = window.as_any().downcast_ref::<MacWindow>() else {
                 return RenderStats::default();
             };
@@ -138,7 +132,7 @@ impl MetalPresenter {
             #[cfg(feature = "native-measure")]
             let begin = (resize && timing.is_some()).then(ev_host::mac::measurement_now);
             target = native.draw_target(resize);
-            match &target {
+            let selected = match &target {
                 MetalTarget::Drawable { drawable, texture } => {
                     #[cfg(feature = "native-measure")]
                     if let Some(begin) = begin {
@@ -164,7 +158,14 @@ impl MetalPresenter {
                         ..RenderStats::default()
                     };
                 }
+            };
+            if let Some(draw) = native.observe_reveal(resize) {
+                if let Some(retry) = draw.on_drop(Duration::from_nanos(time.interval)) {
+                    self.renderer.notify_if_dropped(retry);
+                }
+                reveal = Some((native, draw, self.renderer.submitted_serial()));
             }
+            selected
         };
         #[cfg(feature = "native-measure")]
         let stats = if let Some(timing) = timing {
@@ -179,6 +180,9 @@ impl MetalPresenter {
         };
         #[cfg(not(feature = "native-measure"))]
         let stats = self.renderer.render_to(frame, palette, target, present);
+        if let Some((native, draw, previous)) = reveal {
+            native.finish_reveal_draw(draw, self.renderer.submitted_serial() != previous);
+        }
         if let Some(error) = self.renderer.take_error() {
             // nothing above the presenter can act on it, and a frame is lost
             eprintln!("ev-ui: Metal skipped a frame: {error}");

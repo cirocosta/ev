@@ -1,5 +1,6 @@
 //! A single outstanding ordinary Metal drawable request per window.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
@@ -13,7 +14,6 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 
 use super::app::{Queued, post};
 use super::guard::try_appkit;
-use super::present::on_presented;
 use super::window::WindowShared;
 use crate::WindowId;
 
@@ -91,12 +91,76 @@ enum Resume {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Reveal {
+pub(super) enum Reveal {
     Initial,
-    Visible,
-    Covered,
+    Idle,
     AwaitingDrawable,
     Watching(u64),
+}
+
+impl Reveal {
+    fn invalidate(self) -> Self {
+        match self {
+            Self::Initial => Self::Initial,
+            _ => Self::Idle,
+        }
+    }
+}
+
+/// An onscreen attempt can attach a watch before Metal submits it. Its
+/// result decides whether to keep that watch or retire an older one.
+pub struct RevealDraw {
+    window: WindowId,
+    before: Reveal,
+    token: Option<u64>,
+}
+
+impl RevealDraw {
+    fn start(window: WindowId, reveal: &Cell<Reveal>, resize: bool) -> Option<Self> {
+        let before = reveal.get();
+        if before == Reveal::Idle {
+            return None;
+        }
+        let token = if !resize && matches!(before, Reveal::Initial | Reveal::AwaitingDrawable) {
+            let token = NEXT_REVEAL.fetch_add(1, Ordering::Relaxed);
+            reveal.set(Reveal::Watching(token));
+            Some(token)
+        } else {
+            None
+        };
+        Some(Self {
+            window,
+            before,
+            token,
+        })
+    }
+
+    /// A callback that can run on Metal's own presentation thread.
+    pub fn on_drop(&self, refresh: Duration) -> Option<impl Fn() + Send + Sync + 'static + use<>> {
+        let token = self.token?;
+        let window = self.window;
+        let cold = self.before == Reveal::Initial;
+        Some(move || {
+            let retry = move || post(Queued::RetryReveal(window, token));
+            let queue = DispatchQueue::main();
+            if cold && let Ok(when) = DispatchTime::try_from(refresh) {
+                // A new layer may still be joining the display on its first drop.
+                let _ = queue.after(when, retry);
+            } else {
+                queue.exec_async(retry);
+            }
+        })
+    }
+
+    fn finish(self, reveal: &Cell<Reveal>, submitted: bool) {
+        match self.token {
+            Some(token) if !submitted && reveal.get() == Reveal::Watching(token) => {
+                reveal.set(self.before);
+            }
+            None if submitted && reveal.get() == self.before => reveal.set(Reveal::Idle),
+            _ => {}
+        }
+    }
 }
 
 pub(super) struct Acquisition {
@@ -105,7 +169,6 @@ pub(super) struct Acquisition {
     slot: Slot,
     retry_delay: Duration,
     retry_due: Option<Instant>,
-    reveal: Reveal,
 }
 
 impl Acquisition {
@@ -134,7 +197,6 @@ impl Acquisition {
             slot: Slot::Idle,
             retry_delay: INITIAL_RETRY,
             retry_due: None,
-            reveal: Reveal::Initial,
         })
     }
 
@@ -161,9 +223,6 @@ impl Acquisition {
     }
 
     pub(super) fn invalidate(&mut self) {
-        if matches!(self.reveal, Reveal::AwaitingDrawable | Reveal::Watching(_)) {
-            self.reveal = Reveal::Visible;
-        }
         self.retry_delay = INITIAL_RETRY;
         self.retry_due = None;
         self.slot = if self.busy() {
@@ -171,41 +230,6 @@ impl Acquisition {
         } else {
             Slot::Idle
         };
-    }
-
-    fn visibility_changed(&mut self, visible: bool) {
-        self.invalidate();
-        self.reveal = match (self.reveal, visible) {
-            (Reveal::Initial, _) => Reveal::Initial,
-            (_, false) => Reveal::Covered,
-            (Reveal::Covered, true) => Reveal::AwaitingDrawable,
-            (_, true) => Reveal::Visible,
-        };
-    }
-
-    fn watch_reveal(&mut self) -> Option<u64> {
-        match self.reveal {
-            Reveal::AwaitingDrawable => {
-                let token = NEXT_REVEAL.fetch_add(1, Ordering::Relaxed);
-                self.reveal = Reveal::Watching(token);
-                Some(token)
-            }
-            Reveal::Initial | Reveal::Watching(_) => {
-                // A newer drawable can already answer a dropped older frame.
-                self.reveal = Reveal::Visible;
-                None
-            }
-            // The renderer can see the window before the visibility event arrives.
-            Reveal::Covered | Reveal::Visible => None,
-        }
-    }
-
-    fn take_reveal_retry(&mut self, token: u64) -> bool {
-        if self.reveal != Reveal::Watching(token) {
-            return false;
-        }
-        self.reveal = Reveal::Visible;
-        true
     }
 
     /// Retires the acquisition and decides whether it can answer a missed frame.
@@ -250,16 +274,19 @@ impl Acquisition {
 }
 
 impl WindowShared {
-    pub(super) fn drawable_visibility_changed(&self, visible: bool) {
-        if let Some(acquisition) = self.acquisition.borrow_mut().as_mut() {
-            acquisition.visibility_changed(visible);
-        }
-    }
-
     pub(super) fn invalidate_drawable(&self) {
+        self.reveal.set(self.reveal.get().invalidate());
         if let Some(acquisition) = self.acquisition.borrow_mut().as_mut() {
             acquisition.invalidate();
         }
+    }
+
+    pub(super) fn observe_reveal(&self, resize: bool) -> Option<RevealDraw> {
+        RevealDraw::start(self.id, &self.reveal, resize)
+    }
+
+    pub(super) fn finish_reveal_draw(&self, draw: RevealDraw, submitted: bool) {
+        draw.finish(&self.reveal, submitted);
     }
 
     pub(super) fn prefetch_drawable(&self) {
@@ -372,17 +399,6 @@ impl WindowShared {
         } else if !self.transaction.get() {
             if let Some(drawable) = acquisition.take() {
                 self.drawable_needed.set(false);
-                let reveal = acquisition.watch_reveal();
-                drop(acquisition_borrow);
-                if let Some(token) = reveal {
-                    let id = self.id;
-                    on_presented(ProtocolObject::from_ref(&*drawable), move |at| {
-                        if at.is_none() {
-                            DispatchQueue::main()
-                                .exec_async(move || post(Queued::RetryReveal(id, token)));
-                        }
-                    });
-                }
                 return MetalTarget::acquired(drawable);
             }
             acquisition.request(&self.layer);
@@ -440,15 +456,11 @@ impl WindowShared {
     }
 
     pub(super) fn retry_reveal(&self, token: u64) {
-        if !self.is_visible() || self.transaction.get() {
-            return;
-        }
-        let retry = self
-            .acquisition
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|acquisition| acquisition.take_reveal_retry(token));
-        if retry {
+        if self.is_visible()
+            && !self.transaction.get()
+            && self.reveal.get() == Reveal::Watching(token)
+        {
+            self.reveal.set(Reveal::Idle);
             self.request_frame(|| false);
         }
     }
@@ -459,41 +471,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_covered_painted_window_gets_one_reveal_retry() {
-        let mut acquisition = Acquisition::start(WindowId(1)).expect("drawable worker");
-        acquisition.visibility_changed(false);
-        acquisition.visibility_changed(true);
-        assert!(acquisition.watch_reveal().is_none());
+    fn cold_start_and_reveal_watch_one_submitted_ordinary_draw() {
+        for state in [Reveal::Initial, Reveal::AwaitingDrawable] {
+            let reveal = Cell::new(state);
+            let first = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+            assert!(first.token.is_some());
+            first.finish(&reveal, true);
+            let watching = reveal.get();
 
-        acquisition.visibility_changed(false);
-        assert!(acquisition.watch_reveal().is_none());
-        acquisition.visibility_changed(true);
-        let token = acquisition.watch_reveal().expect("real reveal");
-        assert!(acquisition.take_reveal_retry(token));
-        assert!(!acquisition.take_reveal_retry(token));
-        assert!(acquisition.watch_reveal().is_none());
+            let failed = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+            assert!(failed.token.is_none());
+            failed.finish(&reveal, false);
+            assert!(reveal.get() == watching);
+
+            let newer = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+            assert!(newer.token.is_none());
+            newer.finish(&reveal, true);
+            assert!(reveal.get() == Reveal::Idle);
+        }
     }
 
     #[test]
-    fn changed_geometry_and_newer_drawable_supersede_reveal() {
-        let mut acquisition = Acquisition::start(WindowId(1)).expect("drawable worker");
-        assert!(acquisition.watch_reveal().is_none());
-        acquisition.visibility_changed(false);
-        acquisition.visibility_changed(true);
-        acquisition.invalidate();
-        assert!(acquisition.watch_reveal().is_none());
+    fn unsubmitted_attempt_keeps_an_uninterrupted_reveal_armed() {
+        let reveal = Cell::new(Reveal::AwaitingDrawable);
+        let failed = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+        let token = failed.token.unwrap();
+        failed.finish(&reveal, false);
+        assert!(reveal.get() == Reveal::AwaitingDrawable);
 
-        acquisition.visibility_changed(false);
-        acquisition.visibility_changed(true);
-        let token = acquisition.watch_reveal().expect("uninterrupted reveal");
-        acquisition.invalidate();
-        assert!(!acquisition.take_reveal_retry(token));
-
-        acquisition.visibility_changed(false);
-        acquisition.visibility_changed(true);
-        let next = acquisition.watch_reveal().expect("new reveal");
-        assert!(!acquisition.take_reveal_retry(token));
-        assert!(acquisition.watch_reveal().is_none());
-        assert!(!acquisition.take_reveal_retry(next));
+        let stale = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+        assert_ne!(Some(token), stale.token);
+        reveal.set(reveal.get().invalidate());
+        stale.finish(&reveal, false);
+        assert!(reveal.get() == Reveal::Idle);
     }
 }

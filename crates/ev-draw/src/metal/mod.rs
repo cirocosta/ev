@@ -249,6 +249,7 @@ pub struct MetalRenderer {
     completion: Arc<Completion>,
     serial: u64,
     track_presented: bool,
+    on_dropped: Option<Box<dyn Fn() + Send + Sync>>,
     text_contrast: f32,
     error: Option<MetalError>,
 }
@@ -395,6 +396,7 @@ impl MetalRenderer {
             completion: Arc::new(Completion::default()),
             serial: 0,
             track_presented: false,
+            on_dropped: None,
             text_contrast: DEFAULT_TEXT_CONTRAST,
             error: None,
             device,
@@ -520,6 +522,12 @@ impl MetalRenderer {
         self.arena.collect_after_discard(Completed::new(completed));
     }
 
+    /// Calls the observer on a Metal thread if the next render attempt
+    /// submits a drawable and Metal reports no presentation for it.
+    pub fn notify_if_dropped(&mut self, observer: impl Fn() + Send + Sync + 'static) {
+        self.on_dropped = Some(Box::new(observer));
+    }
+
     /// Draws `frame` into `target`. Never waits for the GPU, except for
     /// [`Present::InTransaction`], which waits until the work is
     /// scheduled. A failure skips the frame, returns empty stats, and is
@@ -563,7 +571,7 @@ impl MetalRenderer {
         present: Present,
         #[cfg(feature = "native-measure")] timing: Option<&mut RenderTiming>,
     ) -> RenderStats {
-        autoreleasepool(|_| {
+        let stats = autoreleasepool(|_| {
             match self.encode(
                 frame,
                 palette,
@@ -584,7 +592,9 @@ impl MetalRenderer {
                     RenderStats::default()
                 }
             }
-        })
+        });
+        self.on_dropped = None;
+        stats
     }
 
     fn sync_blocks(&mut self) {
@@ -887,7 +897,7 @@ impl MetalRenderer {
 
     /// Registers the completion handler, presents, and commits.
     fn finish(
-        &self,
+        &mut self,
         command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
         drawable: Option<&ProtocolObject<dyn MTLDrawable>>,
         present: Present,
@@ -911,20 +921,28 @@ impl MetalRenderer {
         // SAFETY: the block lives until Metal copies it; the handler only
         // touches the `Arc` it owns.
         unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&handler)) };
-        if let (true, Some(drawable)) = (self.track_presented, drawable) {
+        let on_dropped = self.on_dropped.take();
+        let track = self.track_presented;
+        if let (true, Some(drawable)) = (track || on_dropped.is_some(), drawable) {
             let completion = Arc::clone(&self.completion);
             let presented =
                 RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
                     // SAFETY: Metal passes the presented drawable, alive for
                     // the duration of the handler.
                     let seconds = unsafe { drawable.as_ref() }.presentedTime();
-                    completion
-                        .presented
-                        .store(seconds.to_bits(), Ordering::Release);
-                    // a frame the system dropped reports no time
-                    completion.ring.publish(serial, seconds);
+                    if track {
+                        completion
+                            .presented
+                            .store(seconds.to_bits(), Ordering::Release);
+                        completion.ring.publish(serial, seconds);
+                    }
+                    if seconds == 0.0
+                        && let Some(notify) = &on_dropped
+                    {
+                        notify();
+                    }
                 });
-            // SAFETY: Metal copies the block; it only touches its own `Arc`.
+            // SAFETY: Metal copies the block, which only captures thread-safe state.
             unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&presented)) };
         }
         match (drawable, present) {
