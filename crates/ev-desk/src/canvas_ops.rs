@@ -24,6 +24,7 @@ pub enum Answer {
     Exported(Result<Exported, String>),
     Uploaded(Result<Attachment, UploadError>),
     Local(Result<Arc<ev_raster::prepare::Prepared>, String>),
+    Glyphs(crate::canvas::WarmReply),
 }
 
 impl Desk {
@@ -288,6 +289,19 @@ impl Desk {
             }
             None => {}
         }
+        if let Some(canvas) = &mut self.canvas
+            && let Some(job) = canvas.glyph_job(&self.cx.atlas, &self.cx.shaper)
+        {
+            let ticket = canvas.ticket;
+            let inbox = Arc::clone(&self.inbox);
+            let waker = self.cx.waker.clone();
+            self.wiring.hub().compute(
+                move || job.run(),
+                move |reply| {
+                    inbox.push(Mail::Canvas(ticket, Answer::Glyphs(reply)), &waker);
+                },
+            );
+        }
     }
 
     fn apply_canvas(&mut self) {
@@ -368,6 +382,13 @@ impl Desk {
         };
         if !self.canvas_is_live(canvas) {
             self.close_canvas();
+            return;
+        }
+        if let Answer::Glyphs(reply) = answer {
+            let canvas = self.canvas.as_mut().expect("current drawing");
+            canvas.glyph_reply(reply, self.cx.atlas.epoch());
+            // A stale reply still releases the reservation for the next edit.
+            self.again = true;
             return;
         }
         if !self.canvas_target_ready() {

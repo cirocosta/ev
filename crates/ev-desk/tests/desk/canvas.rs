@@ -992,6 +992,23 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
             })
             .collect::<Vec<_>>()
     };
+    let wait_for_ink = |rig: &mut Rig, expected: usize| {
+        use std::time::{Duration, Instant};
+
+        let started = Instant::now();
+        loop {
+            rig.pump();
+            let ink = glyphs(rig);
+            if ink.len() == expected {
+                return ink;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "canvas ink never appeared"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
 
     rig.key(Key::char('l'), Modifiers::NONE, code::L);
     draw_between(&mut rig, (0.2, 0.8), (0.8, 0.8));
@@ -1042,8 +1059,7 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
     rig.type_text(&"界".repeat(200));
     assert!(rig.center_of("Label text exceeds 512 bytes").is_some());
     rig.click_label("Done");
-    let original = glyphs(&rig);
-    assert_eq!(original.len(), 2);
+    let original = wait_for_ink(&mut rig, 2);
     assert!(original[0].1 < original[1].1, "explicit line break");
 
     rig.key(Key::char('v'), Modifiers::NONE, code::V);
@@ -1068,8 +1084,7 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
     rig.cmd('a', code::A);
     rig.type_text("X");
     rig.click_label("Done");
-    let edited = glyphs(&rig);
-    assert_eq!(edited.len(), 1, "editing replaces the moved label");
+    let edited = wait_for_ink(&mut rig, 1);
 
     rig.cmd('z', code::Z);
     assert_eq!(glyphs(&rig), moved, "undo edit");
