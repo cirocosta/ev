@@ -208,6 +208,14 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
     directory.relist(&Arc::from(MACHINE), &listing);
     let mut sidebar = Sidebar::new(&cx, Styles::new(&*cx.shaper), NOW_MS);
     let child = row_id(&listing[CHILD].key);
+    let project_match = row_id(&listing[PROJECT_MATCH].key);
+    let shows_match = |sidebar: &mut Sidebar| {
+        sidebar
+            .view()
+            .surface()
+            .shown_rows()
+            .any(|row| row.id == project_match)
+    };
     let top = row_id(&listing[usize::from(query.hides_parent())].key);
     let anchor = Anchor::Row {
         id: top,
@@ -224,6 +232,7 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
         settle_label(&mut sidebar, &cx.pool, child, LABELS[0]);
         sidebar.set_project_names(Arc::clone(&catalogs[1]));
         settle_label(&mut sidebar, &cx.pool, child, LABELS[1]);
+        assert!(shows_match(&mut sidebar));
 
         let filter = filters[1].clone();
         let after = match stage {
@@ -240,6 +249,7 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
         assert_eq!(sidebar.len(), after.shown.len());
         settle_label(&mut sidebar, &cx.pool, child, LABELS[1]);
         assert_eq!(sidebar.view().surface().anchor(), anchor);
+        assert_eq!(shows_match(&mut sidebar), !query.drops_match());
 
         if sample == 0 {
             note_changes(run, &before, &after, query, &listing);
