@@ -670,15 +670,17 @@ fn history_scrolls_the_body_and_file_rows_in_one_inspector() {
     rig.click_label("History");
     let short = "desk: compare two refs";
     let list = rig.rect_of(short).unwrap();
-    rig.click_label("View more");
-    let toggle = rig.center_of("View less").unwrap();
     let action = rig.rect_of("Open as tab").unwrap();
+    let inspector = rig.center_of("Open as tab").unwrap();
     let scroll = |rig: &mut Rig, delta| {
         rig.send(Event::Scroll(
-            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position((toggle.x, toggle.y)),
+            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position((inspector.x, inspector.y)),
         ));
         rig.pump();
     };
+    scroll(&mut rig, -120.0);
+    rig.click_label("View more");
+    assert!(rig.rect_of("View less").is_some());
     scroll(&mut rig, -1200.0);
     assert_ne!(rig.rect_of("Open as tab").unwrap(), action);
     assert_eq!(rig.rect_of(short).unwrap(), list);
@@ -695,6 +697,7 @@ fn history_scrolls_the_body_and_file_rows_in_one_inspector() {
     assert!(rig.rect_of("View less").is_none());
     assert!(rig.rect_of("View more").is_none());
     assert!(rig.rect_of("  Preserve their object IDs.").is_some());
+    scroll(&mut rig, -1200.0);
     rig.click_label(file);
     assert!(rig.rect_of("Back to Changes").is_some());
     assert!(rig.rect_of("Copy full commit SHA 2b3f196").is_some());
