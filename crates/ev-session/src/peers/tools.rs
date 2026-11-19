@@ -758,7 +758,7 @@ impl Session {
                 let conversation = owner.state.conversation_records(provider, model);
                 let projection = json!({"source":source,"provider":provider,"model":model});
                 drop(owner);
-                projected_context(request, after, capture, &prompt, projection, conversation)
+                projected_context(request, after, capture, &prompt, &projection, conversation)
             }
             Section::Instructions => {
                 drop(owner);
@@ -794,7 +794,7 @@ fn projected_context(
     after: usize,
     capture: u64,
     prompt: &ev_protocol::Prompt,
-    projection: Value,
+    projection: &Value,
     conversation: Conversation,
 ) -> Value {
     let (prefix, records) = conversation.into_parts();
