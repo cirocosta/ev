@@ -50,6 +50,7 @@ pub struct MetalPresenter {
     offscreen: Option<OffscreenTarget>,
     /// The target `capture` reads back, kept while the size holds.
     scratch: Option<OffscreenTarget>,
+    covered: bool,
 }
 
 impl MetalPresenter {
@@ -62,6 +63,7 @@ impl MetalPresenter {
             layer: None,
             offscreen: None,
             scratch: None,
+            covered: false,
         }
     }
 
@@ -110,6 +112,7 @@ impl MetalPresenter {
         time: &FrameTime,
         #[cfg(feature = "native-measure")] timing: Option<&mut RenderTiming>,
     ) -> RenderStats {
+        self.covered = false;
         let present = if time.kind == FrameKind::Resize {
             Present::InTransaction
         } else {
@@ -119,6 +122,10 @@ impl MetalPresenter {
         let (target, present) = if let Some(target) = &mut self.offscreen {
             (Target::Offscreen(target), Present::Now)
         } else {
+            if time.kind != FrameKind::Resize && !window.is_visible() {
+                self.covered = true;
+                return RenderStats::default();
+            }
             let Some(window_layer) = metal_layer(window) else {
                 return RenderStats::default();
             };
@@ -151,6 +158,12 @@ impl MetalPresenter {
 }
 
 impl Presenter for MetalPresenter {
+    fn finish_frame(&mut self, frame: &mut Frame) {
+        if self.covered {
+            self.renderer.discard_frame(frame);
+        }
+    }
+
     fn present(
         &mut self,
         frame: &Frame,

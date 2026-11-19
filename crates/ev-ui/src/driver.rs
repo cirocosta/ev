@@ -1147,6 +1147,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             moved.then_some(Cause::of("hover"))
         };
         self.capture_requested();
+        self.presenter.finish_frame(&mut self.frame);
         self.after_frame(host, again, paint_at);
     }
 

@@ -499,12 +499,24 @@ impl Arena {
     /// `release` or `begin_frame` for long. Renderers only: the
     /// [`Completed`] must come from frames that really finished.
     pub(crate) fn collect(&self, done: Completed) {
-        let completed_serial = done.0;
+        self.collect_released(done, false);
+    }
+
+    /// Collects after the CPU discarded the frame it was assembling.
+    /// If every submitted frame is also done, no reader can still refer
+    /// to a range released for the next frame.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn collect_after_discard(&self, done: Completed) {
+        self.collect_released(done, true);
+    }
+
+    fn collect_released(&self, done: Completed, discarded: bool) {
         loop {
             let mut st = self.inner.state.lock();
+            let through = done.0 + u64::from(discarded && done.0 == st.serial);
             for _ in 0..COLLECT_BATCH {
                 match st.pending.front() {
-                    Some(&(serial, range)) if serial <= completed_serial => {
+                    Some(&(serial, range)) if serial <= through => {
                         st.pending.pop_front();
                         st.pending_len -= u64::from(range.len);
                         st.free.insert_merged(range, self.inner.capacity);
@@ -902,6 +914,24 @@ mod tests {
     fn oversized_upload_panics_clearly() {
         let (arena, _) = arena(4);
         arena.upload(&marked(5, 0.0));
+    }
+
+    #[test]
+    fn a_discarded_frame_reclaims_ranges_after_submitted_readers_finish() {
+        let (arena, _) = arena(16);
+        let lease = arena.upload(&marked(16, 1.0));
+        let range = lease.range();
+        let submitted = arena.begin_frame();
+        drop(lease);
+
+        arena.collect_after_discard(Completed::new(submitted - 1));
+        assert_eq!(arena.stats().pending, 16);
+        arena.collect(Completed::new(submitted));
+        assert_eq!(arena.stats().pending, 16);
+        arena.collect_after_discard(Completed::new(submitted));
+        assert_eq!(arena.stats().pending, 0);
+        assert_eq!(arena.upload(&marked(16, 2.0)).range(), range);
+        assert_eq!(arena.begin_frame(), submitted + 1);
     }
 
     /// The free runs as (block, start, len), walked through the size

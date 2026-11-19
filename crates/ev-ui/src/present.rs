@@ -76,6 +76,9 @@ pub trait Presenter {
     fn capture(&mut self, _frame: &Frame, _palette: &Palette) -> Option<Capture> {
         None
     }
+
+    /// Releases an assembled frame once presentation and capture are done.
+    fn finish_frame(&mut self, _frame: &mut Frame) {}
 }
 
 /// Validates and counts, drawing nothing: for tests and headless cases.
