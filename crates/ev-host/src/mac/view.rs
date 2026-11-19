@@ -142,9 +142,8 @@ define_class!(
                 // SAFETY: forwards to NSView's own implementation.
                 let _: () = unsafe { msg_send![super(self), viewDidEndLiveResize] };
                 let shared = self.ivars();
-                shared.set_live_resize(false);
                 // one frame without the transaction, now that the edge rests.
-                shared.request_frame(|| false);
+                shared.finish_live_resize();
                 if !shared.is_visible() || !self.display_link_can_tick() {
                     shared.release_deferred_frame();
                 }

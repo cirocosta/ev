@@ -455,6 +455,12 @@ impl WindowShared {
         }
     }
 
+    pub(super) fn retry_after_resize(&self) {
+        if !self.clock.live_resize.get() {
+            self.request_frame(|| false);
+        }
+    }
+
     /// Whether the frame about to run is still wanted; if so the clock is
     /// in the frame. A resize frame is always wanted and answers any
     /// request made before it.
@@ -466,13 +472,8 @@ impl WindowShared {
                 clock.requested.set(false);
                 self.set_transaction(true);
             }
+            FrameKind::Immediate | FrameKind::Clock if clock.live_resize.get() => return false,
             FrameKind::Immediate if clock.deferred.get() == Some(Deferred::Resize) => return false,
-            FrameKind::Clock
-                if clock.live_resize.get()
-                    && matches!(clock.deferred.get(), Some(Deferred::Wheel { .. })) =>
-            {
-                return false;
-            }
             FrameKind::Immediate | FrameKind::Clock => {
                 if !clock.requested.replace(false) {
                     return false;
@@ -514,6 +515,15 @@ impl WindowShared {
             self.drawable_needed.set(false);
         }
         self.set_transaction(on);
+    }
+
+    pub(super) fn finish_live_resize(&self) {
+        self.set_live_resize(false);
+        if self.clock.requested.get() && !self.clock.running.get() {
+            self.resume();
+        } else {
+            self.request_frame(|| false);
+        }
     }
 
     /// One tick of the display link, about one refresh before `target`.

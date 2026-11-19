@@ -241,11 +241,15 @@ impl WindowShared {
             if self.transaction.get() && !acquisition.busy() {
                 self.drawable_needed.set(false);
                 drop(acquisition_borrow);
-                return autoreleasepool(|_| {
+                let target = autoreleasepool(|_| {
                     try_appkit("acquire resize drawable", || self.layer.nextDrawable())
                         .flatten()
                         .map_or(MetalTarget::Pending, MetalTarget::acquired)
                 });
+                if matches!(target, MetalTarget::Pending) {
+                    self.retry_after_resize();
+                }
+                return target;
             }
         } else if !self.transaction.get() {
             if let Some(drawable) = acquisition.take() {
