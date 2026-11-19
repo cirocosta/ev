@@ -184,15 +184,15 @@ fn image(rig: &mut Rig, size: (f32, f32), red: u8) -> ImageKey {
 
 #[test]
 fn a_workspace_image_retries_from_the_presented_row() {
-    let expected = alpha_request("img/first image.png");
+    let expected = alpha_request("img/first image?#.png");
     let beta = DocumentImageRequest {
         session: SessionKey::new("beta", "fixture"),
         ..expected.clone()
     };
     let text = format!(
-        "![On screen](../img/first%20image.png)\n\n\
-         ![Same asset](%2e%2e/img/first%20image.png)\n\n\
-         ![Escapes](../%2e%2e/private.png)\n\n\
+        "![On screen](../img/first%20image%3F%23.png?v=2#chart)\n\n\
+         ![Same asset](%2e%2e/img/first%20image%3F%23.png#overview)\n\n\
+         ![Escapes](../%2e%2e/private.png?v=2#chart)\n\n\
          ![Alt](https://example.invalid/image.png)\n\n{}\n\
          ![Far away](../img/offscreen.png)\n",
         "Reading between images.\n\n".repeat(110)
@@ -208,6 +208,19 @@ fn a_workspace_image_retries_from_the_presented_row() {
     rig.click(point.x, point.y);
 
     let alpha_image = image(&mut rig, (60.0, 30.0), 4);
+    rig.settle("both aliases paint the same workspace image", |desk| {
+        desk.shown_preview().is_some_and(|preview| {
+            preview
+                .view
+                .surface()
+                .shown_rows()
+                .filter_map(|row| row.chunk)
+                .flat_map(ev_draw::chunk::Chunk::images)
+                .filter(|image| image.key == alpha_image)
+                .count()
+                == 2
+        })
+    });
     assert_eq!(
         *requests.lock().unwrap(),
         [expected.clone(), expected.clone()]
