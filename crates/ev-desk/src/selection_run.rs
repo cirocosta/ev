@@ -770,12 +770,12 @@ fn coverage(
         .iter()
         .filter(|draw| draw.presented.is_some())
         .count();
-    let covered = trace
+    let unmeasured_skips = trace
         .draws
         .iter()
         .filter(|draw| draw.skipped && draw.render_timing.is_none())
         .count();
-    let skipped = trace.draws.iter().filter(|draw| draw.skipped).count() - covered;
+    let measured_skips = trace.draws.iter().filter(|draw| draw.skipped).count() - unmeasured_skips;
     let no_serial = trace
         .draws
         .iter()
@@ -790,7 +790,7 @@ fn coverage(
         .filter(|draw| draw.presented.is_none())
         .count();
     println!(
-        "draws={} drawable misses={skipped} covered={covered} no serial={no_serial} submitted={submitted} reported={presented} missing={} evicted={} overflow={}",
+        "draws={} skipped with render timing={measured_skips} skipped without render timing={unmeasured_skips} no serial={no_serial} submitted={submitted} reported={presented} missing={} evicted={} overflow={}",
         trace.draws.len(),
         submitted - presented,
         trace.evicted,
