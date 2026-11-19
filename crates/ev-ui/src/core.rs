@@ -53,9 +53,11 @@ struct Open {
 pub(crate) struct Clipboard {
     /// Advanced when the user starts a copy, including a deferred one.
     pub generation: u64,
-    /// The clipboard's text as of the newest paste shortcut or copy.
+    /// Order of the newest accepted clipboard event in this frame.
+    pub order: Option<usize>,
+    /// The clipboard's text as of the newest paste shortcut or host write.
     pub text: Option<String>,
-    /// Text a widget asked to put on the clipboard.
+    /// Text staged for a host write, also visible to this frame's paste.
     pub pending: Option<String>,
     /// The clipboard's image, read for a paste shortcut that found no text:
     /// kept for the frame that handles that shortcut and no longer.
@@ -208,6 +210,7 @@ impl Core {
         self.text_input_keep = None;
         self.text_input_end = None;
         self.secret_focus = false;
+        self.clipboard.order = None;
         self.inter.overlays.clear();
         self.inter.overlay_rects.clear();
         self.inter.tabs_in = None;

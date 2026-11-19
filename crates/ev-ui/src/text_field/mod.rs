@@ -536,7 +536,8 @@ impl Ui<'_> {
     /// (or copy) the driver saw, since the host cannot be reached while a
     /// frame is built.
     pub fn clipboard_get(&self) -> Option<&str> {
-        self.core.clipboard.text.as_deref()
+        let clipboard = &self.core.clipboard;
+        clipboard.pending.as_deref().or(clipboard.text.as_deref())
     }
 
     /// Says that the widget `id` takes a pasted image: the driver reads the
@@ -558,13 +559,37 @@ impl Ui<'_> {
     /// Puts `text` on the system clipboard. The driver hands it to the
     /// host at the end of the frame.
     pub fn clipboard_set(&mut self, text: &str) {
-        self.clipboard_request();
-        self.core.clipboard.text = Some(text.to_owned());
+        self.advance_clipboard_request();
         self.core.clipboard.pending = Some(text.to_owned());
     }
 
-    /// Starts a copy whose text will arrive later.
-    pub fn clipboard_request(&mut self) -> ClipboardRequest {
+    /// Puts text on the clipboard if `order` is the newest accepted input.
+    /// Returns whether this copy won the frame's ordering.
+    pub fn clipboard_set_at(&mut self, text: &str, order: usize) -> bool {
+        if self.clipboard_request_at(order).is_none() {
+            return false;
+        }
+        self.core.clipboard.pending = Some(text.to_owned());
+        true
+    }
+
+    /// Starts a copy whose text will arrive later, using [`crate::UiEvent::order`]
+    /// or [`Ui::last_click_order`]. A newer input may already have been handled.
+    pub fn clipboard_request_at(&mut self, order: usize) -> Option<ClipboardRequest> {
+        if self
+            .core
+            .clipboard
+            .order
+            .is_some_and(|latest| order < latest)
+        {
+            return None;
+        }
+        self.core.clipboard.order = Some(order);
+        self.core.clipboard.pending = None;
+        Some(self.advance_clipboard_request())
+    }
+
+    fn advance_clipboard_request(&mut self) -> ClipboardRequest {
         self.core.clipboard.generation += 1;
         ClipboardRequest(self.core.clipboard.generation)
     }
@@ -651,6 +676,7 @@ impl Ui<'_> {
         let page = rect.map_or(lh, |r| r.h);
         let mut out = Out::default();
         let mut ended_composition = false;
+        let mut earlier_copy: Option<String> = None;
         let events = std::mem::take(&mut self.core.events);
         let rules = keys::Rules {
             submit: style.submit,
@@ -666,7 +692,7 @@ impl Ui<'_> {
                 width: wrap_to,
                 now,
                 page,
-                clipboard: self.core.clipboard.text.as_deref(),
+                clipboard: earlier_copy.as_deref().or_else(|| self.clipboard_get()),
             };
             match &e.event {
                 Event::Key(k) if k.state == KeyState::Down && keyboard => {
@@ -690,10 +716,11 @@ impl Ui<'_> {
                         // the toolkit keeps no copy of a pasted secret
                         if state.secret && cmd == keys::Cmd::Paste {
                             self.core.clipboard.text = None;
+                            earlier_copy = None;
                         }
-                        // a copy is on the clipboard for the next command
+                        // An earlier copy still supplies this field's next command.
                         if let Some(text) = out.copy.take() {
-                            self.clipboard_set(&text);
+                            earlier_copy = (!self.clipboard_set_at(&text, e.order)).then_some(text);
                         }
                     } else if fresh
                         && !k.modifiers.ctrl()

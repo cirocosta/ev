@@ -710,6 +710,39 @@ fn message_and_code_copy_follow_input_order() {
 }
 
 #[test]
+fn composer_and_code_copy_follow_input_order() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+
+    for code_first in [false, true] {
+        let mut rig = Rig::with_journal(&journal(&[("show a block", "```text\nblock\n```")]));
+        rig.desk().focus_composer();
+        rig.nudge();
+        rig.type_text("draft");
+        let block = rig.center_of("Copy code").expect("code copy control");
+        let composer = rig
+            .center_of("Send a message, or / for commands")
+            .expect("composer");
+        if code_first {
+            queue_click(&mut rig, block);
+            queue_click(&mut rig, composer);
+        }
+        for (character, hardware) in [('a', code::A), ('c', code::C)] {
+            rig.send(Event::Key(
+                KeyEvent::new(KeyState::Down, Key::char(character))
+                    .with_modifiers(Modifiers::META)
+                    .with_code(hardware),
+            ));
+        }
+        if !code_first {
+            queue_click(&mut rig, block);
+        }
+        rig.pump();
+        let expected = if code_first { "draft" } else { "block" };
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn the_controls_go_when_the_pointer_leaves_the_message() {
     let mut rig = Rig::with_journal(&journal(&[("prompt", "answer")]));
     let user = text_rows(&mut rig, Role::User)[0].1;

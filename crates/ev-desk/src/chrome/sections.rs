@@ -1551,8 +1551,9 @@ fn skills(ui: &mut Ui, look: &Look, rows: &Rows, out: &mut Out) {
                     }
                 })
                 .clicked()
+                && let Some(order) = ui.last_click_order(ui.scoped(id))
             {
-                out.copy = Some(skill.path.clone());
+                out.offer_copy(order, &skill.path);
             }
         }
         if !group.more.is_empty() {

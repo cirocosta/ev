@@ -529,7 +529,7 @@ impl GridView {
         self.focused = focused;
 
         let line_h = metrics.map_or(16.0, |m| m.line_h);
-        let mut copy = false;
+        let mut copy = None;
         let mut paste = false;
         self.unpress.clear();
         let mut pointer_events = 0;
@@ -541,7 +541,7 @@ impl GridView {
                         // Command belongs to the application, except the
                         // copy and the paste of the grid's own
                         if k.key.base_char() == Some('c') && self.has_selection() {
-                            copy = true;
+                            copy = Some(e.order);
                             e.consume();
                         } else if crate::text_field::is_paste(k) {
                             paste = true;
@@ -589,8 +589,10 @@ impl GridView {
         }
         self.press_epoch = ui.press_epoch();
         let _ = pointer_events;
-        if copy && let Some(text) = self.selection_text(lines) {
-            ui.clipboard_set(&text);
+        if let Some(order) = copy
+            && let Some(text) = self.selection_text(lines)
+        {
+            ui.clipboard_set_at(&text, order);
         }
         if paste && let Some(text) = ui.clipboard_get() {
             let text = text.to_owned();

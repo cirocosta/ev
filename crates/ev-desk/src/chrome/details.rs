@@ -113,7 +113,7 @@ pub struct FieldSave {
 #[derive(Default)]
 pub struct Out {
     /// Text for the clipboard.
-    pub copy: Option<String>,
+    pub copy: Option<(usize, String)>,
     /// The id was clicked: show where the journal is.
     pub journal: bool,
     /// A field's new text to save (`""` resets it to automatic) and the
@@ -134,6 +134,14 @@ pub struct Out {
     pub marks: Option<(usize, Id)>,
     /// A change of the session's memory to send.
     pub memory: Option<super::memory::Send>,
+}
+
+impl Out {
+    pub(super) fn offer_copy(&mut self, order: usize, text: &str) {
+        if self.copy.as_ref().is_none_or(|(latest, _)| order > *latest) {
+            self.copy = Some((order, text.to_owned()));
+        }
+    }
 }
 
 /// The editor in the panel, if one is open, and how many were opened.
@@ -1194,19 +1202,14 @@ fn workspace(
             "Directory unavailable"
         };
         if available {
+            let id = Id::new("workspace");
             let clicked = ui
-                .clickable(
-                    Id::new("workspace"),
-                    Role::Button,
-                    label,
-                    &style,
-                    |ui, _| {
-                        fact_inner(ui, look, marks, Icon::Folder, text, false);
-                    },
-                )
+                .clickable(id, Role::Button, label, &style, |ui, _| {
+                    fact_inner(ui, look, marks, Icon::Folder, text, false);
+                })
                 .clicked();
-            if clicked {
-                out.copy = Some(texts.cwd.clone());
+            if clicked && let Some(order) = ui.last_click_order(ui.scoped(id)) {
+                out.offer_copy(order, &texts.cwd);
             }
         } else {
             ui.group(Id::new("workspace"), Role::None, label, &style, |ui| {

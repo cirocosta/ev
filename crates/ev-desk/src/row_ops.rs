@@ -56,8 +56,12 @@ impl Desk {
                     self.begin_rename(origin, &state.key, None);
                 }
             }
-            Pick::CopyId => ui.clipboard_set(&state.key.id),
-            Pick::CopyDirectory => ui.clipboard_set(&state.cwd),
+            Pick::CopyId(order) => {
+                ui.clipboard_set_at(&state.key.id, order);
+            }
+            Pick::CopyDirectory(order) => {
+                ui.clipboard_set_at(&state.cwd, order);
+            }
             Pick::Archive => self.archive(&state.key),
             Pick::Toggle(Toggle::Read) => {
                 let index = self.sidebar.seen_index().with(&state.key, state.updated_ms);

@@ -337,6 +337,23 @@ fn request_shell_copy(rig: &mut Rig) {
     assert!(rig.script.frame(rig.window));
 }
 
+fn hold_shell_reply(rig: &mut Rig) -> (ev_ui::ClipboardRequest, String) {
+    request_shell_copy(rig);
+    let inbox = rig.desk().inbox().clone();
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(mail) = inbox.pop() {
+            let Mail::ShellCopy(request, Ok(text)) = mail else {
+                panic!("expected a shell transcript, got {mail:?}");
+            };
+            assert!(text.starts_with("$ pwd"));
+            return (request, text);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn copying_a_shell_call_puts_its_whole_transcript_on_the_clipboard() {
     let mut rig = Rig::with_journal(SHELL_JOURNAL);
@@ -362,16 +379,7 @@ fn copying_a_shell_call_puts_its_whole_transcript_on_the_clipboard() {
 fn a_held_shell_transcript_cannot_overwrite_a_newer_copy() {
     let mut rig = Rig::with_journal(SHELL_JOURNAL);
     let inbox = rig.desk().inbox().clone();
-    request_shell_copy(&mut rig);
-    let started = std::time::Instant::now();
-    let held = loop {
-        if let Some(mail) = inbox.pop() {
-            assert!(matches!(&mail, Mail::ShellCopy(_, Ok(text)) if text.starts_with("$ pwd")));
-            break mail;
-        }
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    };
+    let (request, text) = hold_shell_reply(&mut rig);
 
     rig.desk().focus_composer();
     rig.nudge();
@@ -380,9 +388,73 @@ fn a_held_shell_transcript_cannot_overwrite_a_newer_copy() {
     rig.cmd('c', code::C);
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("newer copy"));
 
-    inbox.push(held, &rig.script.host().waker());
+    inbox.push(
+        Mail::ShellCopy(request, Ok(text)),
+        &rig.script.host().waker(),
+    );
     rig.pump();
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("newer copy"));
+}
+
+#[test]
+fn shell_replies_drained_together_keep_the_newer_intent() {
+    let mut rig = Rig::with_journal(SHELL_JOURNAL);
+    let (old, _) = hold_shell_reply(&mut rig);
+    let (new, text) = hold_shell_reply(&mut rig);
+    let inbox = rig.desk().inbox().clone();
+    let waker = rig.script.host().waker();
+    inbox.push(Mail::ShellCopy(new, Ok(text.clone())), &waker);
+    inbox.push(Mail::ShellCopy(old, Ok("earlier result".into())), &waker);
+    rig.pump();
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(text.as_str()));
+}
+
+#[test]
+fn a_newer_copy_suppresses_a_shell_error_in_the_same_frame() {
+    let mut rig = Rig::with_journal(SHELL_JOURNAL);
+    let (request, _) = hold_shell_reply(&mut rig);
+    let inbox = rig.desk().inbox().clone();
+    rig.desk().focus_composer();
+    rig.nudge();
+    rig.type_text("newer copy");
+    rig.cmd('a', code::A);
+
+    inbox.push(
+        Mail::ShellCopy(request, Err("stale shell reply".into())),
+        &rig.script.host().waker(),
+    );
+    rig.cmd('c', code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("newer copy"));
+    assert!(rig.center_of("Could not copy: stale shell reply").is_none());
+}
+
+#[test]
+fn a_shell_reply_leaves_an_already_sampled_paste_intact() {
+    let mut rig = Rig::with_journal(SHELL_JOURNAL);
+    let (request, transcript) = hold_shell_reply(&mut rig);
+    let inbox = rig.desk().inbox().clone();
+    rig.desk().focus_composer();
+    rig.nudge();
+    rig.script.host_mut().clipboard = Some("pasteboard sample".into());
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('v'))
+            .with_modifiers(Modifiers::META)
+            .with_code(code::V),
+    ));
+    inbox.push(
+        Mail::ShellCopy(request, Ok(transcript.clone())),
+        &rig.script.host().waker(),
+    );
+    rig.pump();
+
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.field.text(),
+        "pasteboard sample"
+    );
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(transcript.as_str())
+    );
 }
 
 #[test]

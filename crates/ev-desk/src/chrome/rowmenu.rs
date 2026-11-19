@@ -97,8 +97,8 @@ pub enum Pick {
     Open,
     Beside,
     Rename,
-    CopyId,
-    CopyDirectory,
+    CopyId(usize),
+    CopyDirectory(usize),
     Toggle(Toggle),
     /// "Archive": starts at once, with no confirmation.
     Archive,
@@ -151,8 +151,10 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
         if item(ui, styles, 6, "Rename\u{2026}", state.origin.is_some()) {
             out.pick = Some(Pick::Rename);
         }
-        if item(ui, styles, 1, "Copy Session ID", true) {
-            out.pick = Some(Pick::CopyId);
+        if item(ui, styles, 1, "Copy Session ID", true)
+            && let Some(order) = ui.last_click_order(ui.scoped(Id::new("item").with(1)))
+        {
+            out.pick = Some(Pick::CopyId(order));
         }
         if item(
             ui,
@@ -160,8 +162,10 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
             2,
             "Copy Session Directory",
             !state.cwd.is_empty(),
-        ) {
-            out.pick = Some(Pick::CopyDirectory);
+        ) && let Some(order) = ui.last_click_order(ui.scoped(Id::new("item").with(2)))
+            && !matches!(out.pick, Some(Pick::CopyId(prior)) if prior > order)
+        {
+            out.pick = Some(Pick::CopyDirectory(order));
         }
         let toggle = state.toggle.map(|toggle| match toggle {
             Toggle::Read => ("Mark as Read", toggle),
