@@ -37,7 +37,7 @@ use ev_ui::{Context, FrameRequest, Id, SurfaceView, Ui};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::model::{FeedList, Folds, Waits, convert, one};
-use super::{copy, paint::FeedPrepare};
+use super::{copy, paint::FeedPrepare, recall::RecallControls};
 use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
 use crate::pictures::Pictures;
@@ -126,6 +126,7 @@ pub struct FeedTab {
     end_below: bool,
     /// The code headers whose chunks the visible surface presented.
     code_headers: copy::CodeHeaders,
+    recall_controls: RecallControls,
     /// The reader sent a message and has not scrolled away since: the
     /// surface stays on its `Tail` anchor.
     following: bool,
@@ -270,6 +271,7 @@ impl FeedTab {
             reveal: None,
             end_below: false,
             code_headers: copy::CodeHeaders::default(),
+            recall_controls: RecallControls::default(),
             following: false,
             hovered: None,
             search: None,
@@ -658,7 +660,8 @@ impl FeedTab {
         }
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface());
-        self.judge_answers(view.w) || changed || headers_changed
+        let recall_changed = self.recall_controls.track(self.view.surface());
+        self.judge_answers(view.w) || changed || headers_changed || recall_changed
     }
 
     /// Declares code headers and returns the latest block copy request.
@@ -679,6 +682,12 @@ impl FeedTab {
             },
         )?;
         Some((order, copy::code_text(rows, at)?))
+    }
+
+    /// Declares the recall disclosures in view and returns the activated row.
+    pub(crate) fn recall_controls(&self, ui: &mut Ui, styles: &Styles) -> Option<usize> {
+        self.recall_controls
+            .declare(ui, styles, self.view.surface(), &self.list)
     }
 
     /// The scroll anchor, for the records: the recorded one while it

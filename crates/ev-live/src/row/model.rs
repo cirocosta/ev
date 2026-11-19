@@ -86,8 +86,12 @@ pub enum RowBody {
     /// The images a user message or a tool result carries, up to 40 to a
     /// row; the bytes are not here.
     Attachments(AttachmentsRow),
-    /// What ev showed the model of its memory.
+    /// How many memories ev showed the model and how many it could search.
     Memory(MemoryRow),
+    /// One bounded piece of a recorded recall's fact.
+    MemoryFact(MemoryFact),
+    /// The label of a recall's disclosure when closed.
+    MemoryMore(Arc<str>),
     /// Errors, compaction, mail, discards, interruptions.
     Note(NoteRow),
     /// "Worked for 2m 5s" with its tokens, or the error that ended a turn.
@@ -771,16 +775,23 @@ pub struct ChildRef {
 #[derive(Debug, PartialEq, Eq)]
 pub struct MemoryFact {
     pub level: Arc<str>,
-    pub text: Arc<str>,
+    pub source: Arc<str>,
+    pub range: Range<usize>,
+}
+
+impl MemoryFact {
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.source[self.range.clone()]
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct MemoryRow {
     /// "Recalled 3 memories".
     pub label: Arc<str>,
-    pub facts: Vec<MemoryFact>,
-    /// Facts past the ones listed.
-    pub more: u64,
+    /// Other searchable memories that were not part of this recall.
+    pub available: Option<Arc<str>>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

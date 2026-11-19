@@ -142,3 +142,56 @@ fn every_note_has_a_row_with_the_products_words() {
     assert_eq!(&*other.text, "Edited outside the session: ./a.rs");
     assert_eq!(other.lines, (2, 1));
 }
+
+#[test]
+fn recall_rows_keep_the_fact_count_and_exact_source_at_the_preview_boundary() {
+    let source = "café\n".repeat(250);
+    for count in [0, 1, 3, 4] {
+        let recall = Recall {
+            facts: (0..count)
+                .map(|_| ev_protocol::Fact {
+                    level: "project".into(),
+                    text: source.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            more: 2,
+            ..Default::default()
+        };
+        let mut pieces = Vec::new();
+        memory_rows(&recall, &mut pieces);
+        let RowBody::Memory(head) = &pieces[0].body else {
+            panic!("recall heading");
+        };
+        assert_eq!(
+            head.available.as_deref(),
+            Some("2 other memories available")
+        );
+
+        let mut facts = 0;
+        let mut rebuilt = String::new();
+        let mut disclosure = None;
+        for piece in &pieces[1..] {
+            match &piece.body {
+                RowBody::MemoryFact(fact) => {
+                    let text = fact.text();
+                    assert!(text.len() <= 1200 && text.lines().count() <= 40);
+                    if fact.range.start == 0 {
+                        facts += 1;
+                    }
+                    assert_eq!(piece.depth, if facts <= 3 { 1 } else { 2 });
+                    rebuilt.push_str(text);
+                }
+                RowBody::MemoryMore(label) => {
+                    assert_eq!(facts, 3);
+                    assert_eq!(piece.fold, Fold::Closed);
+                    disclosure = Some(&**label);
+                }
+                _ => panic!("unexpected recall row"),
+            }
+        }
+        assert_eq!(facts, count);
+        assert_eq!(rebuilt, source.repeat(count));
+        assert_eq!(disclosure, (count == 4).then_some("View more (1)"));
+    }
+}

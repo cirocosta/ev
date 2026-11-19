@@ -13,9 +13,8 @@
 use std::fmt::Write as _;
 
 use super::model::{
-    BlockKind, CaseStatus, Decision, DiffKind, Fold, LinkTarget, MemoryRow, OutputKind,
-    QuestionState, Role, Row, RowBody, SpanStyle, StepStatus, TextBlock, ThinkingState, ToolState,
-    TurnState,
+    BlockKind, CaseStatus, Decision, DiffKind, Fold, LinkTarget, OutputKind, QuestionState, Role,
+    Row, RowBody, SpanStyle, StepStatus, TextBlock, ThinkingState, ToolState, TurnState,
 };
 use crate::tree::Tree;
 
@@ -213,16 +212,6 @@ fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     let more = text.lines().count() > 1;
     format!("{}{}", escape(line), if more { " ..." } else { "" })
-}
-
-fn memory(row: &MemoryRow, out: &mut String) {
-    let _ = write!(out, "[memory] {}", row.label);
-    for fact in &row.facts {
-        let _ = write!(out, "  {}: {}", fact.level, escape(&fact.text));
-    }
-    if row.more > 0 {
-        let _ = write!(out, "  +{} more", row.more);
-    }
 }
 
 #[allow(clippy::too_many_lines)] // one arm per kind of row
@@ -502,7 +491,23 @@ fn body(body: &RowBody, out: &mut String) {
                 let _ = write!(out, " blob:{}", item.blob.get(..12).unwrap_or(&item.blob));
             }
         }
-        RowBody::Memory(m) => memory(m, out),
+        RowBody::Memory(memory) => {
+            let _ = write!(out, "[memory] {}", memory.label);
+            if let Some(available) = &memory.available {
+                let _ = write!(out, "  {available}");
+            }
+        }
+        RowBody::MemoryFact(fact) => {
+            let level = if fact.range.start == 0 {
+                &*fact.level
+            } else {
+                "continued"
+            };
+            let _ = write!(out, "[memory fact] {level}: {}", escape(fact.text()));
+        }
+        RowBody::MemoryMore(label) => {
+            let _ = write!(out, "[memory more] {label}");
+        }
         RowBody::Note(n) => {
             let _ = write!(out, "[note {:?}] {}", n.kind, escape(&n.text));
             if !n.detail.is_empty() {

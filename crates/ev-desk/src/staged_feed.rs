@@ -143,6 +143,8 @@ pub enum FeedWorld {
     Questions,
     /// synthetic MCP display labels and a colliding relayed approval.
     McpApprovals,
+    /// A repeated historical recall with facts beyond the preview.
+    Recalls,
 }
 
 /// The id of every staged feed's session.
@@ -160,6 +162,7 @@ pub fn journal(world: FeedWorld) -> Journal {
         FeedWorld::Approvals => approvals(),
         FeedWorld::Questions => questions(),
         FeedWorld::McpApprovals => mcp_approvals(),
+        FeedWorld::Recalls => recalls(),
     }
 }
 
@@ -176,6 +179,7 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::Approvals => ("Approval states (synthetic)", SessionStatus::Running),
         FeedWorld::Questions => ("Question states (synthetic)", SessionStatus::Idle),
         FeedWorld::McpApprovals => ("Remote approvals (synthetic)", SessionStatus::Running),
+        FeedWorld::Recalls => ("Recalled memories", SessionStatus::Idle),
     };
     let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
     match world {
@@ -187,8 +191,50 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         | FeedWorld::Groups
         | FeedWorld::Credentials
         | FeedWorld::Questions
-        | FeedWorld::McpApprovals => (staged, key),
+        | FeedWorld::McpApprovals
+        | FeedWorld::Recalls => (staged, key),
     }
+}
+
+fn recalls() -> Journal {
+    let mut journal = Journal::new(json!({"title": "Recalled memories"}));
+    journal.push(1, "turn.start", json!({"id": "t1"}));
+    let mut facts = vec![
+        json!({"id": "memory-1", "level": "project", "text": "Run tests with TZ=UTC."}),
+        json!({"id": "memory-2", "level": "machine", "text": "Reuse the Rust build cache."}),
+        json!({"id": "memory-3", "level": "session", "text": "Check the narrow layout in both themes."}),
+    ];
+    for index in 4..256 {
+        facts.push(json!({
+            "id": format!("memory-{index}"),
+            "level": "project",
+            "text": format!("Recorded test note {index}."),
+        }));
+    }
+    facts.push(json!({
+        "id": "memory-256",
+        "level": "machine",
+        "text": format!("{} Final recorded byte.", "Full café recall. ".repeat(100)),
+    }));
+    let message = json!({
+        "role": "user",
+        "text": "[ev memory] Recorded synthetic facts.",
+        "memory": {"facts": facts, "more": 13},
+    });
+    journal.push(1, "message", message.clone());
+    journal.push(2, "message", message);
+    journal.push(
+        3,
+        "message",
+        json!({"role": "user", "text": "Review the changes."}),
+    );
+    journal.push(
+        4,
+        "message",
+        json!({"role": "assistant", "text": "I checked the tests and the narrow layout."}),
+    );
+    journal.push(5, "turn.end", json!({"id": "t1", "status": "done"}));
+    journal
 }
 
 fn turns() -> Journal {

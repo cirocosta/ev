@@ -10,7 +10,7 @@ use ev_protocol::{Item, ToolCallItem, Transcript, Turn};
 
 use super::blocks;
 use super::detail;
-use super::entries::{memory_row, note_row, query_row};
+use super::entries::{memory_rows, note_row, query_row};
 use super::groups::Contrib;
 use super::hints;
 use super::links;
@@ -397,7 +397,7 @@ pub fn build(
             )
         }
         Item::Memory { recall, .. } => {
-            out.push(piece(0, 0, Fold::None, RowBody::Memory(memory_row(recall))));
+            memory_rows(recall, out);
             Built::new(
                 RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
                 Class::Barrier,

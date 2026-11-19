@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use ev_protocol::{EndReason, Entry, Note, Query, Recall, Setup, Transcript, Turn};
 
-use super::hints;
 use super::model::{
     MemoryFact, MemoryRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody, SetupLine,
     SetupState, TurnEndRow, TurnHead, TurnState,
 };
 use super::tools;
+use super::{Fold, Piece, hints};
 
 pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> QueryRow {
     QueryRow {
@@ -52,25 +52,80 @@ fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
     }
 }
 
-pub(super) fn memory_row(recall: &Recall) -> MemoryRow {
-    const SHOWN: usize = 20;
-    MemoryRow {
-        label: plural_memories(recall.facts.len()).into(),
-        facts: recall
-            .facts
-            .iter()
-            .take(SHOWN)
-            .map(|fact| MemoryFact {
-                level: fact.level.as_str().into(),
-                text: clip(&fact.text, 200).into(),
-            })
-            .collect(),
-        more: recall.facts.len().saturating_sub(SHOWN) as u64 + recall.more as u64,
+/// The recall always keeps its heading id. The disclosure owns a stable part id
+/// and covers only the facts past the preview.
+pub(super) fn memory_rows(recall: &Recall, out: &mut Vec<Piece>) {
+    const PREVIEW: usize = 3;
+    let count = tools::plural(recall.facts.len(), "memory", "memories");
+    out.push(Piece {
+        key: 0,
+        depth: 0,
+        fold: Fold::None,
+        body: RowBody::Memory(MemoryRow {
+            label: format!("Recalled {count}").into(),
+            available: (recall.more > 0).then(|| {
+                let noun = if recall.more == 1 {
+                    "memory"
+                } else {
+                    "memories"
+                };
+                format!("{} other {noun} available", recall.more).into()
+            }),
+        }),
+    });
+    let mut key = 2;
+    for (index, fact) in recall.facts.iter().enumerate() {
+        if index == PREVIEW {
+            let hidden = recall.facts.len() - PREVIEW;
+            out.push(Piece {
+                key: 1,
+                depth: 1,
+                fold: Fold::Closed,
+                body: RowBody::MemoryMore(format!("View more ({hidden})").into()),
+            });
+        }
+        let level: Arc<str> = fact.level.as_str().into();
+        let source: Arc<str> = fact.text.as_str().into();
+        let mut start = 0;
+        loop {
+            let end = start + fact_piece_end(&source[start..]);
+            out.push(Piece {
+                key,
+                depth: if index < PREVIEW { 1 } else { 2 },
+                fold: Fold::None,
+                body: RowBody::MemoryFact(MemoryFact {
+                    level: Arc::clone(&level),
+                    source: Arc::clone(&source),
+                    range: start..end,
+                }),
+            });
+            key += 1;
+            if end == source.len() {
+                break;
+            }
+            start = end;
+        }
     }
 }
 
-pub(super) fn plural_memories(n: usize) -> String {
-    format!("Recalled {}", tools::plural(n, "memory", "memories"))
+/// A current stored fact fits one piece. Imported or historical text can be
+/// longer. Bound the slice before searching for a break, and keep every byte.
+fn fact_piece_end(text: &str) -> usize {
+    const BYTES: usize = 1200;
+    let end = text.floor_char_boundary(text.len().min(BYTES));
+    let piece = &text[..end];
+    if let Some((newline, _)) = piece.match_indices('\n').nth(super::blocks::MAX_LINES - 1) {
+        return newline + 1;
+    }
+    if end == text.len() {
+        return end;
+    }
+    piece
+        .rmatch_indices(char::is_whitespace)
+        .next()
+        .map(|(at, space)| at + space.len())
+        .filter(|at| *at >= BYTES / 2)
+        .unwrap_or(end)
 }
 
 pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> NoteRow {

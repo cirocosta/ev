@@ -136,6 +136,11 @@ pub fn gap_above(row: &FeedRow) -> f32 {
                 S16
             }
         }
+        RowBody::MemoryFact(_) | RowBody::MemoryMore(_)
+            if matches!(before, Before::Call | Before::Detail) =>
+        {
+            S4
+        }
         RowBody::Output(o) if o.more => 0.0,
         RowBody::Diff(d) if d.more => 0.0,
         RowBody::Output(_) | RowBody::Diff(_) | RowBody::Tests(_) => S8,
@@ -597,6 +602,10 @@ impl<'a, 'b> Canvas<'a, 'b> {
 /// than a group, and the file and case rows of a test run, share the
 /// last edge.
 pub fn indent_of(row: &FeedRow) -> f32 {
+    // the later recall facts nest under the disclosure for folding only.
+    if matches!(row.body(), RowBody::MemoryFact(_) | RowBody::MemoryMore(_)) {
+        return LEVEL;
+    }
     let deepest = if hangs_icons(row.body()) {
         LEVEL
     } else {
@@ -701,7 +710,9 @@ impl FeedPrepare {
             RowBody::Approval(a) => ask::estimate_approval(row, a, w),
             RowBody::Question(q) => ask::estimate_question_row(row, q, w),
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown),
-            RowBody::Memory(m) => note::estimate_memory(m, w, shown),
+            RowBody::Memory(m) => note::estimate_memory(m, w - LEVEL),
+            RowBody::MemoryFact(f) => note::estimate_fact(f, w),
+            RowBody::MemoryMore(_) => crate::theme::height::CONTROL,
             RowBody::Note(n) => note::estimate_note(n, w),
             RowBody::Setup(_) => note::ESTIMATE_SETUP,
             RowBody::Originals(_) => shell::HEIGHT,
@@ -729,6 +740,8 @@ impl FeedPrepare {
             RowBody::Question(question) => ask::question(c, question),
             RowBody::Plan(plan) => ask::plan(c, plan),
             RowBody::Memory(memory) => note::memory(c, memory),
+            RowBody::MemoryFact(fact) => note::memory_fact(c, fact),
+            RowBody::MemoryMore(_) => note::memory_control(c),
             RowBody::Note(n) => note::note(c, n),
             RowBody::Setup(setup) => note::setup(c, setup),
             RowBody::Originals(head) => shell::originals(c, head),
