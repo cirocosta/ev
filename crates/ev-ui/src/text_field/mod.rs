@@ -717,6 +717,15 @@ impl Ui<'_> {
             }
         }
         self.core.events = events;
+        if !focused
+            && self.core.inter.pending_focus.map(|(id, _)| id) != Some(full)
+            && state.composition.is_some()
+        {
+            // a forwarded composition can be followed by a focus change
+            // before the new field has ever held focus.
+            state.end_composition(now);
+            ended_composition = true;
+        }
         // earlier pointer history runs before cancellation. an absent field or
         // a queue with no later pointer still catches up before edge scrolling.
         if state.press_epoch != self.core.press_epoch || self.core.inter.pressed != Some(full) {
