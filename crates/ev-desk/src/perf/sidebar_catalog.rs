@@ -23,6 +23,8 @@ use crate::{
     theme::Styles,
 };
 
+pub(super) mod snapshot;
+
 const MACHINE: &str = "local";
 const NOW_MS: i64 = 1_800_000_000_000;
 const PROJECTS: u16 = 64;
@@ -85,11 +87,8 @@ fn settle_label(sidebar: &mut Sidebar, pool: &Pool, id: u64, label: &str) {
     panic!("sidebar did not present {expected:?}");
 }
 
-pub(super) fn run<const ROWS: u32, const DENSE: bool>(run: &mut Run) {
-    let cx = context();
-    let mut sidebar = Sidebar::new(&cx, Styles::new(&*cx.shaper), NOW_MS);
-    let catalogs = LABELS.map(catalog);
-    let listing: Vec<_> = (0..ROWS)
+fn listing<const DENSE: bool>(rows: u32, names: &Catalog, title: &str) -> Vec<Summary> {
+    (0..rows)
         .map(|index| {
             let project = if index == 0 || DENSE && index % 2 == 0 {
                 0
@@ -98,7 +97,7 @@ pub(super) fn run<const ROWS: u32, const DENSE: bool>(run: &mut Run) {
             };
             Summary {
                 key: SessionKey::new(MACHINE, &format!("session-{index:05}")),
-                title: format!("Review sample {index:05}").into(),
+                title: format!("{title} {index:05}").into(),
                 status: SessionStatus::Idle,
                 updated_ms: NOW_MS - i64::from(index),
                 parent: None,
@@ -106,11 +105,18 @@ pub(super) fn run<const ROWS: u32, const DENSE: bool>(run: &mut Run) {
                 cwd: "".into(),
                 activity: "".into(),
                 last_turn: None,
-                project: Some(Arc::clone(&catalogs[0][project].0)),
+                project: Some(Arc::clone(&names[project].0)),
                 extra: None,
             }
         })
-        .collect();
+        .collect()
+}
+
+pub(super) fn run<const ROWS: u32, const DENSE: bool>(run: &mut Run) {
+    let cx = context();
+    let mut sidebar = Sidebar::new(&cx, Styles::new(&*cx.shaper), NOW_MS);
+    let catalogs = LABELS.map(catalog);
+    let listing = listing::<DENSE>(ROWS, &catalogs[0], "Review sample");
     let hub = Hub::new(
         Arc::new(Staged::new(Vec::new(), Default::default())),
         Wakes::new(|| {}),
