@@ -445,7 +445,10 @@ provider configuration supplies the selection for a new turn. A source of
 `saved_settings` means ev used the saved session settings because the runtime
 or provider selection could not be resolved. Instructions and tools come from
 the latest recorded capture. An opaque checkpoint appears as an origin with
-empty text.
+empty text. Message pages reflect the conversation at the time of each call.
+`capture` identifies the recorded instructions and tools. If the reported
+projection changes between pages, restart from the first message. History
+can also advance while the projection's provider and model stay the same.
 
 Before the first model request of a session the tool answers `this
 session has no captured request yet`.
