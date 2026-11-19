@@ -61,6 +61,12 @@ fn server(responses: Vec<(u16, String)>) -> CapturedRequests {
     )
 }
 fn server_with_headers(responses: Vec<(u16, &'static str, String)>) -> CapturedRequests {
+    server_before_reply(responses, |_| {})
+}
+fn server_before_reply(
+    responses: Vec<(u16, &'static str, String)>,
+    mut before_reply: impl FnMut(usize) + Send + 'static,
+) -> CapturedRequests {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = format!(
@@ -71,13 +77,14 @@ fn server_with_headers(responses: Vec<(u16, &'static str, String)>) -> CapturedR
     let server_count = Arc::clone(&count);
     let handle = std::thread::spawn(move || {
         let mut requests = Vec::new();
-        for (status, headers, body) in responses {
+        for (index, (status, headers, body)) in responses.into_iter().enumerate() {
             let start = Instant::now();
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         requests.push(read_request(&mut stream));
                         server_count.fetch_add(1, Ordering::Release);
+                        before_reply(index);
                         reply_with_headers(&mut stream, status, headers, &body);
                         break;
                     }
@@ -94,6 +101,12 @@ fn server_with_headers(responses: Vec<(u16, &'static str, String)>) -> CapturedR
         requests
     });
     (address, handle, count)
+}
+fn start_codex_compression_test() -> std::sync::MutexGuard<'static, ()> {
+    static COMPRESSION_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = crate::lock(&COMPRESSION_TEST);
+    codex::allow_compression();
+    guard
 }
 fn chat(url: String) -> chat::Chat {
     chat::Chat::new(chat::Config::new(
@@ -1215,6 +1228,7 @@ fn codex_context_refusals_before_output_can_trigger_compaction() {
 
 #[test]
 fn codex_compresses_large_bodies_and_falls_back_when_refused() {
+    let _compression = start_codex_compression_test();
     let temp = tempfile::tempdir().unwrap();
     let done = event(
         json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":1,"output_tokens":1}}}),
