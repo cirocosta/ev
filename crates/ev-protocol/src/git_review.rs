@@ -36,6 +36,7 @@ pub struct Query {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Checkouts,
     Discover,
     History { scope: HistoryScope, offset: usize },
     Commit { id: String },
@@ -66,11 +67,18 @@ pub struct Trees {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Answer {
+    Checkouts(Checkouts),
     Repository(Repository),
     History(History),
     Commit(Commit),
     Files(Vec<File>),
     Patch(Patch),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkouts {
+    pub directories: Vec<String>,
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

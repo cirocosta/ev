@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ev_protocol::git_review::{Answer, Operation, Query, Reference, Repository, valid_commit};
+use ev_protocol::git_review::{
+    Answer, Checkouts, Operation, Query, Reference, Repository, valid_commit,
+};
 
 use crate::ServerError;
 use crate::routes::{Call, Reply, json_response};
@@ -14,10 +16,11 @@ mod history;
 pub(crate) fn review(call: &Call) -> Reply {
     let query: Query = call.json()?;
     let git = Git::new(&query.root)?;
-    if !matches!(query.operation, Operation::Discover) {
+    if !matches!(query.operation, Operation::Checkouts | Operation::Discover) {
         git.verify_root()?;
     }
     let answer = match query.operation {
+        Operation::Checkouts => Answer::Checkouts(checkouts(Path::new(&query.root))?),
         Operation::Discover => Answer::Repository(repository(&query.root)?),
         Operation::History { scope, offset } => Answer::History(git.history(scope, offset)?),
         Operation::Commit { id } => Answer::Commit(
@@ -29,6 +32,42 @@ pub(crate) fn review(call: &Call) -> Reply {
         Operation::Patch { trees, path } => Answer::Patch(git.patch(&trees, &path)?),
     };
     Ok(json_response(answer))
+}
+
+fn checkouts(workspace: &Path) -> Result<Checkouts, ServerError> {
+    const ENTRY_LIMIT: usize = 4096;
+    const CHECKOUT_LIMIT: usize = 64;
+
+    let workspace = workspace.canonicalize()?;
+    let mut directories = Vec::new();
+    let mut truncated = false;
+    let has_git = |path: &Path| {
+        path.join(".git")
+            .metadata()
+            .is_ok_and(|marker| marker.is_dir() || marker.is_file())
+    };
+    if let Some(root) = workspace.to_str().filter(|_| has_git(&workspace)) {
+        directories.push(root.to_owned());
+    }
+    for (index, entry) in workspace.read_dir()?.enumerate() {
+        if index == ENTRY_LIMIT || directories.len() == CHECKOUT_LIMIT {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if entry.file_name() == ".git" || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(path) = path.to_str().filter(|_| has_git(&path)) {
+            directories.push(path.to_owned());
+        }
+    }
+    directories.sort_unstable();
+    Ok(Checkouts {
+        directories,
+        truncated,
+    })
 }
 
 fn require_commit(id: &str) -> Result<(), ServerError> {
@@ -190,6 +229,37 @@ mod tests {
     use super::*;
     use ev_protocol::git_review::{FileStatus, HistoryScope, Trees};
     use std::process::Command;
+
+    #[test]
+    fn checkout_suggestions_include_named_repositories_and_worktrees() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let app = root.join("app");
+        let worktree = root.join("worktree");
+        let nested = root.join("other/nested");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        run(&app, &["init", "-q", "-b", "main"]);
+        run(&app, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        run(
+            &app,
+            &["worktree", "add", "-q", "-b", "topic", "../worktree"],
+        );
+        run(&nested, &["init", "-q", "-b", "main"]);
+
+        let suggested = checkouts(&root).unwrap();
+        assert_eq!(
+            suggested.directories,
+            [app.to_str().unwrap(), worktree.to_str().unwrap()]
+        );
+        assert!(!suggested.truncated);
+
+        run(&root, &["init", "-q", "-b", "main"]);
+        assert_eq!(
+            checkouts(&root).unwrap().directories.first().unwrap(),
+            root.to_str().unwrap()
+        );
+    }
 
     #[test]
     fn discovery_resolves_nested_directories_and_keeps_ref_identities() {
