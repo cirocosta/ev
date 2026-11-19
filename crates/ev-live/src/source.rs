@@ -375,6 +375,16 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no notifications")) })
     }
 
+    /// Git history or a pinned tree comparison on `machine`.
+    fn git_review(
+        &self,
+        machine: Arc<str>,
+        query: ev_protocol::git_review::Query,
+    ) -> BoxFuture<'static, Result<ev_protocol::git_review::Answer, RequestError>> {
+        let _ = (machine, query);
+        Box::pin(async { Err(RequestError::new("this source has no Git review")) })
+    }
+
     /// One directory of `session`'s workspace (`path` is relative to it;
     /// empty is its root), without git status when the server sends it
     /// separately (`git_deferred`). A source that has no files keeps this

@@ -540,6 +540,21 @@ pub(super) async fn changes(
         .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
+pub(super) async fn git_review(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    query: ev_protocol::git_review::Query,
+) -> Result<ev_protocol::git_review::Answer, RequestError> {
+    transport_of(&inner, &machine).await?;
+    let moved = || RequestError::new("The machine connection changed. Refresh the repository.");
+    let route = inner.registry.routed(&machine).ok_or_else(moved)?;
+    let answer = route.transport.git_review(&query).await;
+    if !inner.registry.holds_route(&machine, &route) {
+        return Err(moved());
+    }
+    answer.map_err(|error| RequestError::new(&client_error_text(&error)))
+}
+
 /// The text of one file of the session's workspace.
 pub(super) async fn read_file(
     inner: Arc<Inner>,

@@ -3,13 +3,39 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ev_protocol::git_review::{Reference, Repository, valid_commit};
+use ev_protocol::git_review::{Answer, Operation, Query, Reference, Repository, valid_commit};
 
 use crate::ServerError;
 use crate::routes::{Call, Reply, json_response};
 
-pub(crate) fn discover(call: &Call) -> Reply {
-    Ok(json_response(repository(call.query("root"))?))
+mod diff;
+mod history;
+
+pub(crate) fn review(call: &Call) -> Reply {
+    let query: Query = call.json()?;
+    let git = Git::new(&query.root)?;
+    let answer = match query.operation {
+        Operation::Discover => Answer::Repository(repository(&query.root)?),
+        Operation::History { scope, offset } => Answer::History(git.history(scope, offset)?),
+        Operation::Commit { id } => Answer::Commit(
+            git.commits(&[&id])?
+                .pop()
+                .ok_or_else(|| ServerError::not_found("Git commit not found"))?,
+        ),
+        Operation::Files { trees } => Answer::Files(git.files(&trees)?),
+        Operation::Patch { trees, path } => Answer::Patch(git.patch(&trees, &path)?),
+    };
+    Ok(json_response(answer))
+}
+
+fn require_commit(id: &str) -> Result<(), ServerError> {
+    if valid_commit(id) {
+        Ok(())
+    } else {
+        Err(ServerError::invalid(
+            "review requests require full Git commit IDs",
+        ))
+    }
 }
 
 fn repository(directory: &str) -> Result<Repository, ServerError> {
@@ -134,12 +160,13 @@ impl<'a> Git<'a> {
 }
 
 fn invalid_output() -> ServerError {
-    ServerError::invalid("Git returned repository metadata that could not be read")
+    ServerError::invalid("Git returned review data that could not be read")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ev_protocol::git_review::{FileStatus, HistoryScope, Trees};
     use std::process::Command;
 
     #[test]
@@ -200,5 +227,93 @@ mod tests {
             "{args:?}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+
+    #[test]
+    fn comparison_uses_exact_trees_and_walk_uses_only_the_range() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let cwd = root.to_str().unwrap();
+        let head = || repository(cwd).unwrap().head.unwrap();
+        run(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(":notes[1].rs"), "original\n").unwrap();
+        run(root, &["add", "--all"]);
+        run(root, &["commit", "-qm", "fork point"]);
+        let fork = head();
+        run(root, &["branch", "topic"]);
+        std::fs::write(root.join(":notes[1].rs"), "only on main\n").unwrap();
+        run(root, &["commit", "-qam", "main changed"]);
+        let main = head();
+        run(root, &["switch", "-q", "topic"]);
+        std::fs::write(root.join(":notes[1].rs"), "only on topic\n").unwrap();
+        run(root, &["commit", "-qam", "first change"]);
+        let first = head();
+        std::fs::write(root.join("data"), [0, 1, 2]).unwrap();
+        run(root, &["add", "--all"]);
+        run(root, &["commit", "-qm", "second change"]);
+        let topic = head();
+        std::fs::write(root.join(":notes[1].rs"), "uncommitted\n").unwrap();
+
+        let git = Git::new(cwd).unwrap();
+        let trees = Trees {
+            base: Some(main.clone()),
+            head: topic.clone(),
+        };
+        let files = git.files(&trees).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            (
+                &*files[0].path,
+                files[0].status,
+                files[0].added,
+                files[0].removed
+            ),
+            (":notes[1].rs", FileStatus::Modified, 1, 1)
+        );
+        assert_eq!(files[1].status, FileStatus::Added);
+        assert!(files[1].binary);
+        let patch = git.patch(&trees, ":notes[1].rs").unwrap();
+        assert_eq!(patch.hunks[0].lines, ["-only on main", "+only on topic"]);
+        let walk = git
+            .history(
+                HistoryScope::Range {
+                    base: main.clone(),
+                    head: topic.clone(),
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            walk.commits
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            [first.as_str(), topic.as_str()]
+        );
+        assert_eq!(walk.commits[0].parents, [fork.clone()]);
+        let history = git
+            .history(
+                HistoryScope::Tips {
+                    commits: vec![main, topic],
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(history.commits.len(), 4);
+        let root_patch = git
+            .patch(
+                &Trees {
+                    base: None,
+                    head: fork,
+                },
+                ":notes[1].rs",
+            )
+            .unwrap();
+        assert_eq!(root_patch.hunks[0].lines, ["+original"]);
     }
 }

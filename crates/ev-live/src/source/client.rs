@@ -366,6 +366,18 @@ impl Source for ClientSource {
         Box::pin(notify::act(Arc::clone(&self.inner), machine, act))
     }
 
+    fn git_review(
+        &self,
+        machine: Arc<str>,
+        query: ev_protocol::git_review::Query,
+    ) -> BoxFuture<'static, Result<ev_protocol::git_review::Answer, RequestError>> {
+        Box::pin(requests::git_review(
+            Arc::clone(&self.inner),
+            machine,
+            query,
+        ))
+    }
+
     fn list_dir(
         &self,
         session: SessionKey,
