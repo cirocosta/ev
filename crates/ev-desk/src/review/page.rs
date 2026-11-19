@@ -931,6 +931,7 @@ fn compare(
     let area = Style::row().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("patch-area"), &area, |ui| {
         if show_list {
+            let files = rv.patch.files.as_deref().expect("loaded changed files");
             let w = if wide {
                 Sizing::Fixed(RAIL)
             } else {
