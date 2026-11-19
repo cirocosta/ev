@@ -155,11 +155,11 @@ fn drain_matches_late_reports_without_drawing() {
 }
 
 #[derive(Clone)]
-struct SelectionRow;
+struct SelectionRow(u64);
 
 impl Row for SelectionRow {
     fn id(&self) -> u64 {
-        1
+        self.0
     }
 
     fn rev(&self) -> u32 {
@@ -171,28 +171,31 @@ impl Row for SelectionRow {
     }
 }
 
-impl RowList for SelectionRow {
-    type Row = Self;
+#[derive(Clone)]
+struct SelectionRows(usize);
+
+impl RowList for SelectionRows {
+    type Row = SelectionRow;
 
     fn len(&self) -> usize {
-        1
+        self.0
     }
 
-    fn get(&self, index: usize) -> Option<Self> {
-        (index == 0).then_some(Self)
+    fn get(&self, index: usize) -> Option<Self::Row> {
+        (index < self.0).then(|| SelectionRow(u64::try_from(index).unwrap() + 1))
     }
 }
 
 const TEXT: &str = "abcdefghijkl";
 
-impl Prepare for SelectionRow {
-    type Row = Self;
+impl Prepare for SelectionRows {
+    type Row = SelectionRow;
 
-    fn estimate(&self, _: &Self, _: f32) -> f32 {
+    fn estimate(&self, _: &Self::Row, _: f32) -> f32 {
         32.0
     }
 
-    fn prepare(&self, _: &Self, cx: &mut PrepareCx<'_>) -> Prepared {
+    fn prepare(&self, _: &Self::Row, cx: &mut PrepareCx<'_>) -> Prepared {
         let style = TextStyle {
             font: FontId(0),
             size: 10.0,
@@ -227,7 +230,7 @@ const VIEWPORT: Id = Id::new("viewport");
 const BODY: Id = Id::new("body");
 
 struct ClippedView {
-    view: SurfaceView<SelectionRow, SelectionRow>,
+    view: SurfaceView<SelectionRows, SelectionRows>,
     width: f32,
 }
 
@@ -255,25 +258,27 @@ impl App for ClippedView {
     }
 }
 
-#[test]
-fn clipped_selection_only_matches_the_revealed_serial() {
+fn selection_script(rows: usize, options: WindowOptions) -> Script<Driver<ClippedView, Tracking>> {
     let shaper = Arc::new(FixedShaper);
     let theme = Theme::dark(&*shaper);
     let atlas = Atlas::default();
     let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 14);
     let pool = Pool::inline(shaper.clone(), atlas.clone(), arena.clone());
-    let mut surface = Surface::new(Arc::new(SelectionRow), &pool);
+    let mut surface = Surface::new(Arc::new(SelectionRows(rows)), &pool);
     surface.set_rows(
-        SelectionRow,
+        SelectionRows(rows),
         &[Change {
             old: 0..0,
-            new: 0..1,
+            new: 0..rows,
         }],
     );
     surface.scroll_to_top();
     let mut view = SurfaceView::new(SURFACE, surface);
-    view.enable_selection(Paint::indexed(3), |_, _, range, _, out| {
-        out.push_str(&TEXT[range.start as usize..range.end as usize]);
+    view.enable_selection(Paint::indexed(3), |_, previous, range, _, out| {
+        if previous.is_some() {
+            out.push('\n');
+        }
+        out.push_str(&TEXT[range.start as usize..(range.end as usize).min(TEXT.len())]);
         true
     });
     let mut script = Script::new(Driver::new(
@@ -282,13 +287,20 @@ fn clipped_selection_only_matches_the_revealed_serial() {
         shaper,
         atlas,
         arena,
-        WindowOptions::default(),
+        options,
         theme,
     ));
     let window = script.windows()[0];
     while script.frame(window) {
-        pool.run_pending(8);
+        pool.run_pending(rows);
     }
+    script
+}
+
+#[test]
+fn clipped_selection_only_matches_the_revealed_serial() {
+    let mut script = selection_script(1, WindowOptions::default());
+    let window = script.windows()[0];
     start(window, Id::within(Id::within(VIEWPORT, BODY), SURFACE));
     for (stamp, kind, x) in [
         (1, PointerKind::Down, 86.1),
@@ -335,6 +347,84 @@ fn clipped_selection_only_matches_the_revealed_serial() {
         Source::Pointer(Time::from_nanos(4))
     );
     assert_eq!(first[0].presented, Some(Time::from_nanos(30)));
+}
+
+#[test]
+fn a_held_surface_drag_reports_scrolled_extents_and_stops_on_release() {
+    let mut script = selection_script(
+        12,
+        WindowOptions {
+            size: (400.0, 128.0),
+            ..WindowOptions::default()
+        },
+    );
+    script.set_refresh_interval(Duration::from_millis(20));
+    let window = script.windows()[0];
+    start(window, Id::within(Id::within(VIEWPORT, BODY), SURFACE));
+    let pointer = |kind, position, stamp| {
+        Event::Pointer(
+            Pointer::new(kind, position)
+                .with_button(Button::Left)
+                .with_time(Time::from_nanos(stamp)),
+        )
+    };
+    script.send(window, pointer(PointerKind::Down, (86.1, 16.0), 1));
+    assert!(script.frame(window));
+    // hold 70 points beyond the clip: the scroll advances one 32-point
+    // row per 20 ms refresh, exposing a new last caret without any Move
+    let outside = (200.0, 198.0);
+    script.send(window, pointer(PointerKind::Moved, outside, 2));
+    assert!(script.frame(window));
+    let mut reports = Vec::new();
+    for offset in [32.0, 64.0] {
+        assert!(script.frame(window));
+        let scroll = script.handler().app().view.layout().unwrap().scroll;
+        assert!((scroll - offset).abs() < 0.01, "scroll at {scroll}");
+        let presented = script.host().now() + Duration::from_millis(1);
+        reports.push((script.handler().presenter().serial(), presented));
+    }
+
+    // release before the content limit, while another frame is requested
+    script.send(window, pointer(PointerKind::Up, outside, 3));
+    assert!(script.frame(window));
+    assert!((script.handler().app().view.layout().unwrap().scroll - 64.0).abs() < 0.01);
+    assert!(!script.frame(window));
+    let expected = format!("bcdefghijkl{}", "\nabcdefghijkl".repeat(5));
+    assert_eq!(
+        script
+            .handler_mut()
+            .app_mut()
+            .view
+            .measured_selection()
+            .as_deref(),
+        Some(expected.as_str())
+    );
+
+    script
+        .handler_mut()
+        .presenter_mut()
+        .available
+        .clone_from(&reports);
+    script.command(ev_host::Command::Timer(DRAIN_TIMER));
+    assert!(!script.frame(window));
+    let report = stop().unwrap();
+    assert_eq!(report.applied.len(), 3);
+    assert_eq!(report.edge_changes, 2);
+    let first = report.first_presentations();
+    assert_eq!(first.len(), 2);
+    for (index, (draw, (serial, presented))) in first.iter().zip(reports).enumerate() {
+        assert_eq!(draw.serial, Some(serial));
+        assert_eq!(draw.presented, Some(presented));
+        assert_eq!(draw.highlight.unwrap().source, Source::Edge(index + 1));
+    }
+    assert_ne!(
+        first[0].highlight.unwrap().generation,
+        first[1].highlight.unwrap().generation
+    );
+    assert_eq!(
+        report.draws.last().unwrap().highlight.unwrap().generation,
+        first[1].highlight.unwrap().generation
+    );
 }
 
 #[test]
