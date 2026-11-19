@@ -394,6 +394,33 @@ fn apply_keeps_a_selected_mark_when_a_later_delete_is_batched() {
 }
 
 #[test]
+fn an_ineligible_canvas_apply_cannot_become_eligible_after_undo() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    draw_arrow(&mut rig);
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick_mark(&mut rig, 0.5, 0.5);
+    let at = rig.center_of("Attach drawing").unwrap();
+    bus.hold_uploads(true);
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Backspace).with_code(code::BACKSPACE),
+    ));
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+        ));
+    }
+    rig.cmd('z', code::Z);
+
+    assert_eq!(segments(&rig), 3);
+    assert!(rig.center_of("Preparing drawing…").is_none());
+    assert!(rig.center_of("Uploading drawing…").is_none());
+    assert_eq!(bus.uploads_entered(), 0);
+}
+
+#[test]
 fn archiving_the_destination_discards_a_pending_drawing() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     rig.cmd('l', code::L);

@@ -636,7 +636,7 @@ impl Canvas {
     }
 
     pub(crate) fn apply_click(&self, id: Id) -> bool {
-        self.apply_button == Some(id) && self.can_apply()
+        self.apply_button == Some(id)
     }
 
     pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
@@ -967,7 +967,12 @@ impl Canvas {
         let mut action = None;
         ui.container(Id::new("actions"), &row, |ui| {
             let can_edit = self.can_apply();
-            self.apply_button = Some(ui.scoped(Id::new("attach")));
+            let failed_photo = self
+                .photo
+                .as_ref()
+                .is_some_and(|photo| matches!(photo.state, PhotoState::Failed(_)));
+            // consume a presented Apply even when a later edit would re-enable it
+            self.apply_button = (!failed_photo).then(|| ui.scoped(Id::new("attach")));
             let undo = Id::new("undo");
             self.undo_button = Some(ui.scoped(undo));
             if button(
@@ -1003,10 +1008,6 @@ impl Canvas {
                 Id::new("cancel"),
                 Button::new(Kind::Secondary, "Cancel"),
             );
-            let failed_photo = self
-                .photo
-                .as_ref()
-                .is_some_and(|photo| matches!(photo.state, PhotoState::Failed(_)));
             let label = match (failed_photo, &self.save, self.replacing(), &self.photo) {
                 (true, _, _, _) => "Retry image",
                 (_, Save::Failed { .. }, _, _) => "Retry",
