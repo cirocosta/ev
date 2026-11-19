@@ -45,6 +45,7 @@ pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::{AuthoritativeState, text};
 use ev_protocol::command::{ExpectTitle, TitleEdit};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
+use ev_protocol::{TYPE_LIVE, TYPE_TEXT};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
@@ -1401,20 +1402,23 @@ pub struct Session {
     /// This session, for work a repair starts on a borrowed one.
     me: std::sync::Weak<Session>,
 }
-/// Count a frame a full queue could not take, and whether its subscriber
-/// stays: a record or `live` frame removes it, and its stream reads why
-/// once it has drained the queue. Off the path of a frame queued.
+/// Count a full queue's loss and decide whether the subscriber stays. A
+/// follower needs a fresh snapshot after a missed text delta or live reset,
+/// even if the model stops streaming. Off the path of a frame queued.
 #[cold]
-fn full(fanout: &timing::Fanout, lag: &Lag, must_deliver: bool) -> bool {
-    if must_deliver {
-        // a read-modify-write, as `behind` reads it: see there.
-        lag.slow.swap(true, Ordering::AcqRel);
-        timing::bump(&fanout.removed, 1);
-        return false;
+fn full(fanout: &timing::Fanout, lag: &Lag, frame: &Published) -> bool {
+    let kind = text(frame, "type");
+    if frame["seq"].as_u64().unwrap_or(0) == 0 && kind != TYPE_LIVE {
+        timing::bump(&lag.missed, 1);
+        timing::bump(&fanout.dropped, 1);
+        if !lag.passive || kind != TYPE_TEXT {
+            return true;
+        }
     }
-    timing::bump(&lag.missed, 1);
-    timing::bump(&fanout.dropped, 1);
-    true
+    // publish the loss count before marking the subscription slow.
+    lag.slow.swap(true, Ordering::AcqRel);
+    timing::bump(&fanout.removed, 1);
+    false
 }
 /// A durable record or live frame as subscribers receive it.
 #[derive(Debug, Clone)]
@@ -1505,10 +1509,9 @@ impl Subscription {
             .map(|line| serde_json::from_slice(line).map_err(Into::into))
             .collect()
     }
-    /// If the session removed this subscription because its queue was full
-    /// when a record or `live` frame was due, the transient frames the
-    /// queue could not take before that. Call it once the queue has
-    /// ended: the frames it held arrive first.
+    /// If the session removed this subscription because its queue was
+    /// full, the transient frames the queue could not take. Call it once
+    /// the queue has ended: the frames it held arrive first.
     pub fn behind(&self) -> Option<u64> {
         // flume marks the end with a relaxed store, which orders nothing.
         // read-modify-writes of one atomic are ordered, though: had this
@@ -2420,15 +2423,12 @@ impl Session {
             return;
         }
         let published = Published { event, line };
-        // a missed live reset would mix text from different provider attempts.
-        let must_deliver =
-            published["seq"].as_u64().unwrap_or(0) > 0 || published["type"] == "live";
         let subscribers = owner.subscribers.len();
         let fanout = &*self.fanout;
         owner.subscribers.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
-                Err(flume::TrySendError::Full(_)) => full(fanout, &subscriber.lag, must_deliver),
+                Err(flume::TrySendError::Full(frame)) => full(fanout, &subscriber.lag, &frame),
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
