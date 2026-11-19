@@ -19,6 +19,7 @@ use crate::{
 const RAIL: f32 = 252.0;
 const WIDE: f32 = 820.0;
 const SPLIT: f32 = 540.0;
+const COMPACT_HEADING: f32 = 560.0;
 const HISTORY_ROW: f32 = 44.0;
 
 pub(super) fn show(
@@ -35,7 +36,13 @@ pub(super) fn show(
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("page"), &page, |ui| {
         heading(ui, styles, marks, review, width);
-        if let Some(error) = review.error.clone() {
+        if review.picker.open {
+            super::repository_picker::show(ui, styles, review);
+            rule(ui, "repository-picker-edge", false);
+        }
+        if let Some(error) = review.error.clone()
+            && !(review.picker.open && review.repo.is_none())
+        {
             ui.container(Id::new("failure"), &bar(), |ui| {
                 text(ui, styles, "error", &error, Type::UI, role::DANGER, true);
                 if button(
@@ -87,7 +94,7 @@ pub(super) fn show(
     open
 }
 
-fn bar() -> Style {
+pub(super) fn bar() -> Style {
     Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .align(Align::Start, Align::Center)
@@ -95,7 +102,7 @@ fn bar() -> Style {
         .gap(space::S8)
 }
 
-fn column() -> Style {
+pub(super) fn column() -> Style {
     Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(space::S16, space::S12))
@@ -119,7 +126,15 @@ fn rule(ui: &mut Ui, id: &str, vertical: bool) {
     );
 }
 
-fn text(ui: &mut Ui, styles: &Styles, id: &str, value: &str, kind: Type, ink: u8, wrap: bool) {
+pub(super) fn text(
+    ui: &mut Ui,
+    styles: &Styles,
+    id: &str,
+    value: &str,
+    kind: Type,
+    ink: u8,
+    wrap: bool,
+) {
     let style = typed(styles, kind, ink);
     if wrap {
         ui.label(Id::new(id), value, &style, true);
@@ -164,7 +179,21 @@ fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review,
             .rsplit('/')
             .next()
             .unwrap_or(&rv.root);
-        text(ui, styles, "name", title, Type::TITLE, role::TEXT, false);
+        if rv.commit.is_some() {
+            text(ui, styles, "name", title, Type::TITLE, role::TEXT, false);
+        } else if button(
+            ui,
+            styles,
+            Some(marks),
+            Id::new("repository"),
+            Button::new(Kind::Secondary, title)
+                .named("Choose repository")
+                .truncate()
+                .menu()
+                .on(rv.picker.open),
+        ) {
+            rv.toggle_repository_picker(ui);
+        }
         if width > WIDE {
             text(
                 ui,
@@ -177,34 +206,43 @@ fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review,
             );
         }
         spacer(ui);
-        if rv.commit.is_none() {
-            let on = match rv.mode {
-                Mode::Compare => 0,
-                Mode::History => 1,
-                Mode::Walk => 2,
-            };
-            if let Some(next) = segmented(
-                ui,
-                styles,
-                Id::new("view-mode"),
-                &["Compare", "History", "Commit walk"],
-                on,
-            ) {
-                rv.mode([Mode::Compare, Mode::History, Mode::Walk][next]);
-            }
-            if ghost_icon(
-                ui,
-                marks,
-                Id::new("refresh"),
-                "Refresh repository",
-                Icon::RefreshCw,
-                false,
-            ) {
-                rv.refresh();
-            }
+        if rv.commit.is_none() && width >= COMPACT_HEADING {
+            modes(ui, styles, marks, rv);
         }
     });
+    if rv.commit.is_none() && width < COMPACT_HEADING {
+        ui.container(Id::new("compact-modes"), &bar(), |ui| {
+            modes(ui, styles, marks, rv);
+        });
+    }
     rule(ui, "heading-edge", false);
+}
+
+fn modes(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, review: &mut Review) {
+    let options = [Mode::Compare, Mode::History, Mode::Walk];
+    let selected = options
+        .iter()
+        .position(|mode| *mode == review.mode)
+        .unwrap_or_default();
+    if let Some(next) = segmented(
+        ui,
+        styles,
+        Id::new("view-mode"),
+        &["Compare", "History", "Commit walk"],
+        selected,
+    ) {
+        review.mode(options[next]);
+    }
+    if ghost_icon(
+        ui,
+        marks,
+        Id::new("refresh"),
+        "Refresh repository",
+        Icon::RefreshCw,
+        false,
+    ) {
+        review.refresh();
+    }
 }
 
 fn ref_label(name: &str) -> &str {
@@ -279,7 +317,7 @@ fn refs(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, wi
     rule(ui, "ref-edge", false);
 }
 
-fn field(ui: &mut Ui, styles: &Styles) -> TextFieldStyle {
+pub(super) fn field(ui: &mut Ui, styles: &Styles) -> TextFieldStyle {
     let mut field = TextFieldStyle::from_theme(ui.theme());
     field.text = typed(styles, Type::UI, role::TEXT);
     field.placeholder = typed(styles, Type::UI, role::TEXT_2);

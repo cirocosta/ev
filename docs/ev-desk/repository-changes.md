@@ -6,6 +6,12 @@ to review its checkout on the same machine. A subdirectory opens the
 whole Git worktree. The session's **Changes** tab still shows that
 session's Net and Steps.
 
+Click the repository name to switch checkouts on the same machine.
+The picker suggests repositories in the starting directory and directly
+inside it, including named Git inputs. Enter a path relative to the
+starting directory or an absolute path for a deeper checkout. Commit
+tabs keep their original repository when you switch.
+
 **Compare** defaults to `main` and `HEAD` when available. Choose Base and
 Head to compare their committed trees. The copy icon copies a command
 with their full commit IDs. Refresh resolves the selected refs again.

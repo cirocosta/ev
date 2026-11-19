@@ -269,6 +269,8 @@ pub enum ViewReference {
         machine: String,
         root: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         commit: Option<String>,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,

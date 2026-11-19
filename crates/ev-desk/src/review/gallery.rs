@@ -5,8 +5,8 @@ use std::sync::Arc;
 use ev_protocol::{
     DiffFacts, Hunk,
     git_review::{
-        Answer, Commit, File, FileStatus, History, HistoryScope, Operation, Patch, Reference,
-        Repository,
+        Answer, Checkouts, Commit, File, FileStatus, History, HistoryScope, Operation, Patch,
+        Query, Reference, Repository,
     },
 };
 use ev_ui::{Context, Edges, Id, PaintCx, Style, Ui};
@@ -94,7 +94,7 @@ impl Gallery {
                 if matches!(self.state, 0 | 2)
                     && let Some(query) = view.next(ui)
                 {
-                    let reply = answer(query.operation, self.state == 2);
+                    let reply = answer(query, self.state == 2);
                     view.answer(
                         view.ticket,
                         Ok(super::Received::from_shared(Arc::new(reply))),
@@ -136,7 +136,9 @@ impl Gallery {
 }
 
 fn synthetic(cx: &Context) -> Review {
-    Review::new(cx, Arc::from("Local"), "/work/ev".to_owned(), None)
+    let mut review = Review::new(cx, Arc::from("Local"), "/work/ev".to_owned(), None);
+    review.restore_workspace("/work");
+    review
 }
 
 fn id(at: usize) -> String {
@@ -173,14 +175,18 @@ fn commits() -> Vec<Commit> {
 }
 
 #[allow(clippy::too_many_lines)] // one fixture response per real operation
-fn answer(operation: Operation, empty: bool) -> Answer {
-    match operation {
-        Operation::Checkouts => Answer::Checkouts(Default::default()),
+fn answer(query: Query, empty: bool) -> Answer {
+    let docs = query.root == "/work/docs";
+    match query.operation {
+        Operation::Checkouts => Answer::Checkouts(Checkouts {
+            directories: vec!["/work/docs".to_owned(), "/work/ev".to_owned()],
+            truncated: false,
+        }),
         Operation::Discover => {
-            let head = if empty { id(1) } else { id(3) };
+            let head = if empty || docs { id(1) } else { id(3) };
             Answer::Repository(Repository {
                 machine: "Local".to_owned(),
-                root: "/work/ev".to_owned(),
+                root: query.root,
                 branch: Some("refs/heads/review-tabs".to_owned()),
                 head: Some(head.clone()),
                 refs: vec![
@@ -199,13 +205,14 @@ fn answer(operation: Operation, empty: bool) -> Answer {
             let commits = match scope {
                 HistoryScope::Tips { search, .. } => commits()
                     .into_iter()
+                    .filter(|commit| !docs || commit.id == id(1))
                     .filter(|commit| {
                         format!("{} {}", commit.subject, commit.message)
                             .to_lowercase()
                             .contains(&search.to_lowercase())
                     })
                     .collect::<Vec<_>>(),
-                HistoryScope::Range { .. } if empty => Vec::new(),
+                HistoryScope::Range { .. } if empty || docs => Vec::new(),
                 HistoryScope::Range { .. } => vec![commits()[1].clone(), commits()[0].clone()],
             };
             Answer::History(History {
