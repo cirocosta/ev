@@ -214,8 +214,38 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
         }
     );
 
-    let recovered = recover_again(&mut fast, &mut slow, &send, &session, fanout, capacity).await;
+    recover_again(&mut fast, &mut slow, &send, &session, fanout, capacity).await;
+    finish_while_retired(&mut fast, &mut slow, send, fanout, capacity).await;
+    drop((slow, fast));
+    app.sessions.shutdown().unwrap();
+}
 
+async fn fill_paused_viewer(fast: &mut Viewer, send: &mpsc::Sender<Progress>, capacity: usize) {
+    // exceed both the subscriber queue and the HTTP body's eight coalesced writes.
+    let wide = "é".repeat(512);
+    let current = fast.streamed.text.clone() + &wide.repeat(2 * capacity);
+    send_text(send, fast, 2 * capacity, &wide).await;
+    assert_eq!(fast.streamed.text, current);
+    assert!(!fast.streamed.gap);
+}
+
+async fn finish_while_retired(
+    fast: &mut Viewer,
+    slow: &mut Viewer,
+    send: mpsc::Sender<Progress>,
+    fanout: impl Fn() -> Fanout,
+    capacity: usize,
+) {
+    fill_paused_viewer(fast, &send, capacity).await;
+    let retired = Fanout {
+        dropped: 3,
+        removed: 3,
+        reattached: 2,
+    };
+    assert_eq!(fanout(), retired);
+
+    // while the old response is blocked, discard the failed attempt,
+    // stream a replacement, and finish the turn.
     send.send(Progress::Retry {
         attempt: 2,
         delay: Duration::ZERO,
@@ -224,28 +254,37 @@ async fn a_dropped_final_delta_recovers_on_the_same_response() {
     .unwrap();
     let expected = "repris ✓";
     send.send(Progress::Text(expected.into())).unwrap();
-    for view in [&mut fast, &mut slow] {
-        view.until(|view| view.streamed.text == expected).await;
-    }
+    fast.until(|view| view.streamed.text == expected).await;
     drop(send);
-    for view in [&mut fast, &mut slow] {
-        view.until(|view| view.count(TYPE_TURN_END) == 1).await;
+    fast.until(|view| view.count(TYPE_TURN_END) == 1).await;
+    assert_eq!(fanout(), retired);
+
+    slow.until(|view| view.count(TYPE_LIVE) == 4).await;
+    let replacement = slow.events.last().unwrap().live.as_deref().unwrap();
+    assert!(replacement.text.is_empty());
+    for view in [&*fast, &*slow] {
+        assert_eq!(view.count(TYPE_TURN_END), 1);
         assert_eq!(view.streamed, Streamed::default());
-        assert!(view.events.iter().any(|event| {
+        let replies = view.events.iter().filter(|event| {
             event
                 .message
                 .as_ref()
                 .is_some_and(|message| message.role == "assistant" && message.text == expected)
-        }));
+        });
+        assert_eq!(replies.count(), 1);
     }
     let durable = slow.durable();
     assert_eq!(durable, fast.durable());
     assert!(durable.iter().copied().eq(1..=durable.len() as u64));
     assert_eq!(fast.count(TYPE_LIVE), 2);
     assert_eq!(slow.count(TYPE_LIVE), 4);
-    assert_eq!(fanout(), recovered);
-    drop((slow, fast));
-    app.sessions.shutdown().unwrap();
+    assert_eq!(
+        fanout(),
+        Fanout {
+            reattached: 3,
+            ..retired
+        }
+    );
 }
 
 async fn recover_again(
@@ -255,13 +294,8 @@ async fn recover_again(
     session: &ev_session::Session,
     fanout: impl Fn() -> Fanout,
     capacity: usize,
-) -> Fanout {
-    // pause the same body again. these deltas exceed the subscriber
-    // queue and the eight coalesced writes the HTTP body can buffer.
-    let wide = "é".repeat(512);
-    let current = fast.streamed.text.clone() + &wide.repeat(2 * capacity);
-    send_text(send, fast, 2 * capacity, &wide).await;
-    assert_eq!(fast.streamed.text, current);
+) {
+    fill_paused_viewer(fast, send, capacity).await;
     assert_eq!(fast.count(TYPE_LIVE), 1);
     let stalled = Fanout {
         dropped: 2,
@@ -280,7 +314,8 @@ async fn recover_again(
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(fanout(), stalled);
 
-    slow.until(|view| view.streamed.text == current).await;
+    slow.until(|view| view.streamed.text == fast.streamed.text)
+        .await;
     assert!(!slow.streamed.gap);
     assert_eq!(slow.count(TYPE_LIVE), 3);
     assert_eq!(slow.durable(), fast.durable());
@@ -296,6 +331,4 @@ async fn recover_again(
         ..stalled
     };
     assert_eq!(fanout(), recovered);
-
-    recovered
 }
