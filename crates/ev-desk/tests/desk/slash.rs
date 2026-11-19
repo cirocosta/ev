@@ -490,6 +490,55 @@ fn duplicate_model_names_keep_the_actual_provider_when_switching() {
 }
 
 #[test]
+fn changing_codex_model_keeps_a_supported_effort() {
+    use std::sync::Arc;
+
+    let mut lines: Vec<serde_json::Value> = calm()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    lines[0]["session"]["settings"]
+        .as_object_mut()
+        .unwrap()
+        .extend([
+            ("provider".into(), "codex".into()),
+            ("model".into(), "gpt-6.2-astra".into()),
+            ("effort".into(), "max".into()),
+        ]);
+    let journal = lines
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    let models = serde_json::from_str(
+        r#"{"models":[],"efforts":["minimal","low","medium","high"],"providers":[{
+            "name":"codex","models":["gpt-6.2-astra","gpt-6.2-sol"],
+            "model_efforts":{"gpt-6.2-sol":["low","medium","high","xhigh","max"]}
+        }]}"#,
+    )
+    .unwrap();
+    composer(&mut rig).models = Some(Arc::new(models));
+    typed(&mut rig, "/model gpt-6.2-sol");
+    press(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(composer(&mut rig).staged.model, "gpt-6.2-sol");
+    assert!(composer(&mut rig).staged.effort.is_empty());
+
+    rig.type_text("/effort ");
+    let items = composer(&mut rig).slash_items().unwrap();
+    assert!(items.iter().any(|item| item.label == "xhigh"));
+    assert!(items.iter().any(|item| item.label == "max" && item.current));
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    rig.type_text("review this");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert!(
+        matches!(&bus.sent()[0], Command::Configure { model, effort, .. }
+        if model == "gpt-6.2-sol" && effort.is_empty())
+    );
+}
+
+#[test]
 fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
     use ev_host::{Event, KeyEvent, KeyState, TextEvent, Time};
     use std::sync::Arc;
