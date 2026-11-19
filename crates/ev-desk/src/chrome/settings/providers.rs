@@ -430,6 +430,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
         draft,
         roles,
         audit,
+        realtime_model,
         ..
     } = s;
     let assignment = draft.defaults.roles()[i];
@@ -569,7 +570,9 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                 );
             }
             if i == 3 {
-                note(ui, styles, "live-model", "Model: gpt-live-1-codex");
+                if !realtime_model.is_empty() {
+                    note(ui, styles, "live-model", realtime_model);
+                }
                 labeled(ui, styles, "voice", "Voice", |ui| {
                     options(
                         ui,

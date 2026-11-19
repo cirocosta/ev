@@ -23,13 +23,66 @@
 use std::sync::Arc;
 
 use ev_live::{ProviderError, Providers as Reply};
-use ev_protocol::providers::{AuthSource, Config, Connection, Defaults};
+use ev_protocol::providers::{
+    AuthSource, Config, Connection, Defaults, LEGACY_CODEX_REALTIME_MODEL,
+};
 use ev_ui::TextFieldState;
 
 #[cfg(test)]
 mod recovery_duplicate_tests;
 #[cfg(test)]
 mod recovery_tests;
+
+#[cfg(test)]
+#[test]
+fn selecting_realtime_keeps_the_servers_model_and_selected_voice() {
+    use ev_protocol::providers::{Assignment, CODEX_REALTIME_MODEL, Snapshot};
+
+    for model in [CODEX_REALTIME_MODEL, "gpt-live-1-codex"] {
+        let mut snapshot = Snapshot::default();
+        snapshot.config.defaults.realtime = Assignment {
+            connection: "codex".into(),
+            model: model.into(),
+            voice: "cove".into(),
+            enabled: true,
+            ..Assignment::default()
+        };
+        let expected = snapshot.config.defaults.realtime.clone();
+        let mut providers = Providers::default();
+        providers.accept(Arc::new(Reply {
+            local: true,
+            snapshot,
+        }));
+        providers.choose(3, "codex");
+        assert_eq!(providers.form().defaults.realtime, expected);
+        assert_eq!(providers.realtime_model, format!("Model: {model}"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn selecting_unassigned_realtime_uses_the_servers_model() {
+    use ev_protocol::providers::{CODEX_REALTIME_MODEL, Snapshot};
+
+    for (advertised, expected) in [
+        (CODEX_REALTIME_MODEL, CODEX_REALTIME_MODEL),
+        ("", LEGACY_CODEX_REALTIME_MODEL),
+    ] {
+        let mut providers = Providers::default();
+        providers.accept(Arc::new(Reply {
+            local: true,
+            snapshot: Snapshot {
+                codex_realtime_model: advertised.into(),
+                ..Snapshot::default()
+            },
+        }));
+        providers.choose(3, "codex");
+        let realtime = providers.form().defaults.realtime;
+        assert_eq!(realtime.connection, "codex");
+        assert_eq!(realtime.model, expected);
+        assert!(!realtime.enabled);
+    }
+}
 
 /// The roles of the Defaults tab: the name shown and the capability a
 /// connection needs to serve it.
@@ -167,6 +220,8 @@ pub struct Providers {
     pub adds: Vec<String>,
     /// "Audit model: ...".
     pub audit: String,
+    /// "Model: ..." for the realtime role.
+    pub realtime_model: String,
     /// "Environment overrides: ...".
     pub overrides: String,
     asked: bool,
@@ -563,6 +618,12 @@ impl Providers {
                 &decisions.model
             }
         );
+        let model = &self.draft.defaults.realtime.model;
+        self.realtime_model = if model.is_empty() {
+            String::new()
+        } else {
+            format!("Model: {model}")
+        };
         self.overrides = if snap.overrides.is_empty() {
             String::new()
         } else {
@@ -640,17 +701,29 @@ impl Providers {
         let claude = meta.is_some_and(|p| p.adapter == "claude");
         let a = &mut *self.draft.defaults.roles_mut()[role];
         id.clone_into(&mut a.connection);
-        a.model = match role {
-            3 => "gpt-live-1-codex".into(),
-            4 => String::new(),
-            _ => model,
-        };
+        match role {
+            3 if a.model.is_empty() => {
+                let advertised = &reply.snapshot.codex_realtime_model;
+                let model = if advertised.is_empty() {
+                    LEGACY_CODEX_REALTIME_MODEL
+                } else {
+                    advertised
+                };
+                model.clone_into(&mut a.model);
+            }
+            // Keep the model advertised by the connected server, which can be older.
+            3 => {}
+            4 => a.model.clear(),
+            _ => a.model = model,
+        }
         a.effort = if claude && role < 2 {
             "low".into()
         } else {
             String::new()
         };
-        a.voice.clear();
+        if role != 3 {
+            a.voice.clear();
+        }
         self.fill();
         self.relabel();
     }
