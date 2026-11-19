@@ -949,6 +949,13 @@ fn compare(
                         file_total(ui, styles, files.len(), rv.patch.totals);
                     });
                     rule(ui, "list-edge", false);
+                    if std::mem::take(&mut rv.patch.focus_file) {
+                        let scroll = Id::new("file-list");
+                        #[allow(clippy::cast_precision_loss)] // viewport positions are f32
+                        let target = rv.patch.selected as f32 * height::LIST;
+                        ui.set_scroll_offset(scroll, target);
+                        ui.scope(scroll, |ui| ui.focus(file_id(rv.patch.selected)));
+                    }
                     if let Some((index, _)) = file_list(
                         ui,
                         styles,
@@ -1005,16 +1012,10 @@ pub(super) fn compare_intro(
         &file.path,
         &bar(),
         |ui| {
-            if !wide
-                && button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("back"),
-                    Button::new(Kind::Ghost, "‹ Files"),
-                )
-            {
+            let back = Id::new("back");
+            if !wide && button(ui, styles, None, back, Button::new(Kind::Ghost, "‹ Files")) {
                 rv.patch.detail = false;
+                rv.patch.focus_file = ui.focused() == Some(ui.scoped(back));
                 ui.request_frame();
             }
             spacer(ui);

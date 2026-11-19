@@ -75,6 +75,7 @@ struct Patch {
     totals: (u64, u64),
     selected: usize,
     detail: bool,
+    focus_file: bool,
     answer: Option<diff::PreparedPatch>,
     patches: BTreeMap<usize, diff::PreparedPatch>,
     jump: Option<usize>,
