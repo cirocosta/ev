@@ -661,6 +661,46 @@ fn commit_walk_reads_the_selected_body_and_opens_that_commit() {
 }
 
 #[test]
+fn history_scrolls_the_body_and_file_rows_in_one_inspector() {
+    use ev_host::{Event, Scroll, ScrollUnit};
+
+    let (mut rig, _) = gallery();
+    rig.resize(1400.0, 420.0);
+    rig.click_label("Changes");
+    rig.click_label("History");
+    let short = "desk: compare two refs";
+    let list = rig.rect_of(short).unwrap();
+    rig.click_label("View more");
+    let toggle = rig.center_of("View less").unwrap();
+    let action = rig.rect_of("Open as tab").unwrap();
+    let scroll = |rig: &mut Rig, delta| {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position((toggle.x, toggle.y)),
+        ));
+        rig.pump();
+    };
+    scroll(&mut rig, -1200.0);
+    assert_ne!(rig.rect_of("Open as tab").unwrap(), action);
+    assert_eq!(rig.rect_of(short).unwrap(), list);
+    let file = "docs/ev-desk/changes.md";
+    assert!(
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| { node.label() == file && !node.clip().intersect(node.rect()).is_empty() })
+    );
+
+    rig.click_label(short);
+    assert!(rig.rect_of("View less").is_none());
+    assert!(rig.rect_of("View more").is_none());
+    assert!(rig.rect_of("  Preserve their object IDs.").is_some());
+    rig.click_label(file);
+    assert!(rig.rect_of("Back to Changes").is_some());
+    assert!(rig.rect_of("Copy full commit SHA 2b3f196").is_some());
+}
+
+#[test]
 fn keyboard_file_jump_keeps_the_commit_reader_navigable() {
     use ev_host::{Key, Modifiers};
 

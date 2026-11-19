@@ -7,9 +7,9 @@ use ev_draw::{
     geom::{Point, Rect},
     instance::Instance,
 };
-use ev_protocol::git_review::Commit;
 use ev_ui::{Id, PaintCx};
 
+use super::body::PreparedCommit;
 use crate::theme::role;
 
 const LANE: f32 = 14.0;
@@ -38,12 +38,13 @@ struct Lanes {
 }
 
 impl Graph {
-    pub(super) fn rebuild(&mut self, commits: &[Commit]) {
+    pub(super) fn rebuild(&mut self, commits: &[PreparedCommit]) {
         self.rows.clear();
         self.width = 1;
         let mut lanes: Vec<Option<(&str, u8)>> = Vec::new();
         let mut next_color = 0;
         for commit in commits {
+            let commit = &commit.meta;
             let above = occupied(&lanes);
             let at = lanes
                 .iter()

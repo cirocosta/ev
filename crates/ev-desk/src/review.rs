@@ -34,15 +34,15 @@ enum Mode {
     Walk,
 }
 
-struct History<C> {
-    commits: Vec<C>,
+struct History {
+    commits: Vec<body::PreparedCommit>,
     next: Option<usize>,
     total: Option<usize>,
     loaded: bool,
     selected: usize,
 }
 
-impl<C> Default for History<C> {
+impl Default for History {
     fn default() -> Self {
         Self {
             commits: Vec::new(),
@@ -54,8 +54,13 @@ impl<C> Default for History<C> {
     }
 }
 
-impl<C> History<C> {
-    fn append(&mut self, commits: Vec<C>, next: Option<usize>, total: Option<usize>) {
+impl History {
+    fn append(
+        &mut self,
+        commits: Vec<body::PreparedCommit>,
+        next: Option<usize>,
+        total: Option<usize>,
+    ) {
         self.commits.extend(commits);
         self.next = next;
         self.total = total;
@@ -91,7 +96,7 @@ impl Patch {
 pub enum Received {
     Answer(Answer),
     Commit(body::PreparedCommit),
-    Walk {
+    History {
         commits: Vec<body::PreparedCommit>,
         next: Option<usize>,
         total: Option<usize>,
@@ -100,23 +105,13 @@ pub enum Received {
 }
 
 impl Received {
-    fn prepares_walk(operation: &Operation) -> bool {
-        matches!(
-            operation,
-            Operation::History {
-                scope: HistoryScope::Range { .. },
-                ..
-            }
-        )
-    }
-
-    fn from_shared(answer: Arc<Answer>, walk: bool) -> Self {
+    fn from_shared(answer: Arc<Answer>) -> Self {
         if let Answer::Patch(patch) = &*answer {
             return Self::Patch(diff::PreparedPatch::new(patch));
         }
         match Arc::unwrap_or_clone(answer) {
             Answer::Commit(commit) => Self::Commit(body::PreparedCommit::new(commit)),
-            Answer::History(page) if walk => Self::Walk {
+            Answer::History(page) => Self::History {
                 commits: page
                     .commits
                     .into_iter()
@@ -152,8 +147,8 @@ pub struct Review {
     base: Option<String>,
     head: String,
     mode: Mode,
-    history: History<Commit>,
-    walk: History<body::PreparedCommit>,
+    history: History,
+    walk: History,
     search: TextFieldState,
     search_after: Option<ev_host::Time>,
     history_reset_scroll: bool,
@@ -256,7 +251,11 @@ impl Review {
         }
         match self.mode {
             Mode::Compare => None,
-            Mode::History => self.history.commits.get(self.history.selected),
+            Mode::History => self
+                .history
+                .commits
+                .get(self.history.selected)
+                .map(|commit| &commit.meta),
             Mode::Walk => self
                 .walk
                 .commits
@@ -452,28 +451,21 @@ impl Review {
                 self.accept_repository(repo, choosing);
             }
             (
-                Received::Answer(Answer::History(page)),
-                Operation::History {
-                    scope: HistoryScope::Tips { search, .. },
-                    ..
-                },
-            ) => {
-                self.history.append(page.commits, page.next, page.total);
-                if search.is_empty() {
-                    self.graph.rebuild(&self.history.commits);
-                }
-            }
-            (
-                Received::Walk {
+                Received::History {
                     commits,
                     next,
                     total,
                 },
-                Operation::History {
-                    scope: HistoryScope::Range { .. },
-                    ..
-                },
-            ) => self.walk.append(commits, next, total),
+                Operation::History { scope, .. },
+            ) => match scope {
+                HistoryScope::Tips { search, .. } => {
+                    self.history.append(commits, next, total);
+                    if search.is_empty() {
+                        self.graph.rebuild(&self.history.commits);
+                    }
+                }
+                HistoryScope::Range { .. } => self.walk.append(commits, next, total),
+            },
             (Received::Commit(commit), Operation::Commit { .. }) => {
                 self.label = format!("{} · {}", short_id(&commit.meta.id), commit.meta.subject);
                 self.pinned = Some(commit);
@@ -547,6 +539,7 @@ impl Review {
         self.search_after = (!submit).then(|| ui.input().time + Duration::from_millis(180));
         self.history = History::default();
         self.history_reset_scroll = true;
+        self.reader = None;
         self.invalidate();
         self.sync_patch();
         ui.request_frame();
@@ -738,18 +731,13 @@ impl Desk {
         });
         if ui.presentation_visible() {
             while let Some((ticket, query)) = review.next(ui) {
-                let walk = Received::prepares_walk(&query.operation);
                 let inbox = Arc::clone(&self.inbox);
                 let waker = self.cx.waker.clone();
                 self.wiring
                     .hub()
                     .git_review(Arc::clone(&review.machine), query, move |answer| {
                         inbox.push(
-                            Mail::Review(
-                                serial,
-                                ticket,
-                                answer.map(|answer| Received::from_shared(answer, walk)),
-                            ),
+                            Mail::Review(serial, ticket, answer.map(Received::from_shared)),
                             &waker,
                         );
                     });

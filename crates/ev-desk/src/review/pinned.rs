@@ -1,6 +1,6 @@
 //! A commit reader has one reading position for its chrome and surfaces.
 
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use ev_draw::geom::Rect;
 use ev_host::{Event, Key, KeyState, Scroll, ScrollPhase, ScrollUnit};
@@ -13,14 +13,16 @@ use super::{OpenCommit, Review, body, diff, page};
 use crate::{
     feed::copy::{FeedClipboard, FeedCopy},
     icons::Mark,
-    theme::Styles,
+    theme::{Styles, height::LIST},
 };
 
 pub(super) const KEYS: Id = Id::new("review-keys");
 const ROOT: Id = Id::new("commit-reader");
 const INTRO: Id = Id::new("commit-intro");
 const ACTIONS: Id = Id::new("commit-actions");
-const BLOCKS: [Id; 4] = [INTRO, body::VIEW, ACTIONS, diff::VIEW];
+const FILES: Id = Id::new("inspector-files");
+const INSPECTOR_WIDTH: f32 = 304.0;
+const BLOCKS: [Id; 5] = [INTRO, body::VIEW, ACTIONS, diff::VIEW, FILES];
 
 #[derive(Clone, Copy)]
 enum Reading {
@@ -44,6 +46,7 @@ pub(super) struct Reader {
     message: body::Body,
     show_message: bool,
     show_patch: bool,
+    inspector_rows: Option<(usize, Range<usize>)>,
     split: bool,
     sticky: diff::StickyHeader,
     reading: Option<Reading>,
@@ -64,6 +67,7 @@ impl Reader {
             message: body::Body::new(cx),
             show_message: false,
             show_patch: false,
+            inspector_rows: None,
             split: false,
             sticky: diff::StickyHeader::new(cx),
             reading: None,
@@ -83,6 +87,7 @@ impl Reader {
 
     pub(super) fn begin_frame(&mut self) {
         self.root = None;
+        self.inspector_rows = None;
     }
 
     pub(super) fn declared(&self) -> bool {
@@ -248,6 +253,81 @@ impl Reader {
         self.finish_navigation(review, height, if reset { None } else { focus_order });
     }
 
+    pub(super) fn show_inspector(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        review: &mut Review,
+        clipboard: &mut FeedClipboard,
+    ) -> Option<OpenCommit> {
+        let commit = review.history.commits.get(review.history.selected)?;
+        let scope = Id::new(&commit.meta.id);
+        let changed = self.message.retarget(Some(commit));
+        let mut open = None;
+        ui.scope(scope, |ui| {
+            let (_, height, focus_order) = self.inputs(ui);
+            if changed {
+                self.flow.set_offset(0.0);
+                self.navigation.clear();
+            }
+            self.order_navigation(if changed { None } else { focus_order });
+            let offset = self.navigation_offset(review, height);
+            let commit = &review.history.commits[review.history.selected];
+            let files = review.patch.files.as_deref();
+            let rows = files.map(|files| self.inspector_window(files.len(), offset, height));
+            let block = Style::column().size(Sizing::GROW, Sizing::FIT);
+            let viewport = Style::column().size(Sizing::Fixed(INSPECTOR_WIDTH), Sizing::GROW);
+            ui.logical_flow(ROOT, &mut self.flow, &viewport, |ui| {
+                ui.flow_block(INTRO, &block, |ui| {
+                    ui.container(Id::new("selection"), &page::column(), |ui| {
+                        open = page::inspector_heading(
+                            ui,
+                            styles,
+                            &commit.meta,
+                            &mut review.sha_copy,
+                            clipboard,
+                        );
+                        self.show_message =
+                            self.message.preview(ui, styles, commit, INSPECTOR_WIDTH);
+                    });
+                });
+                if self.show_message {
+                    self.message.declare(ui, commit, clipboard);
+                }
+                if let (Some(files), Some(rows)) = (files, rows) {
+                    ui.flow_block(ACTIONS, &block, |ui| {
+                        page::inspector_file_total(ui, styles, files, review.patch.totals);
+                    });
+                    ui.flow_block(FILES, &block, |ui| {
+                        if let Some(file) =
+                            page::inspector_files(ui, styles, &commit.meta.id, files, rows.clone())
+                        {
+                            open = Some(file);
+                        }
+                    });
+                    self.inspector_rows = Some((files.len(), rows));
+                }
+            });
+
+            self.read_at(review, offset);
+        });
+        open
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn inspector_window(&self, len: usize, offset: f64, height: f32) -> Range<usize> {
+        // fixed-height native rows use the presented body extent. Layout
+        // asks for one more frame if a newly prepared span changes it.
+        let Some(top) = self.flow.block_top(FILES) else {
+            return 0..0;
+        };
+        let height = f64::from(height);
+        let row = f64::from(LIST);
+        let start = ((offset - top).max(0.0) / row) as usize;
+        let end = ((offset + height - top).max(0.0) / row).ceil() as usize;
+        start.saturating_sub(4).min(len)..end.saturating_add(4).min(len)
+    }
+
     fn inputs(&mut self, ui: &Ui) -> (Id, f32, Option<usize>) {
         let root = ui.scoped(ROOT);
         self.root = Some(root);
@@ -260,17 +340,22 @@ impl Reader {
     }
 
     fn finish_navigation(&mut self, review: &mut Review, height: f32, focus_order: Option<usize>) {
+        self.order_navigation(focus_order);
+        let offset = self.navigation_offset(review, height);
+        self.read_at(review, offset);
+    }
+
+    fn order_navigation(&mut self, focus_order: Option<usize>) {
         self.navigation.sort_by_key(|(order, _)| *order);
         self.reveal_focus = (focus_order.is_some()
             && focus_order >= self.navigation.last().and_then(|(order, _)| *order))
         .then_some(self.focus)
         .flatten();
-        self.navigate(review, height);
     }
 
     // Navigation is replayed against the frame on which the events arrived.
     // Delayed rows are installed only after selecting that frame's anchor.
-    fn navigate(&mut self, review: &mut Review, height: f32) {
+    fn navigation_offset(&mut self, review: &Review, height: f32) -> f64 {
         let mut offset = self.flow.offset();
         let limit = (self.flow.extent() - f64::from(height)).max(0.0);
         for (_, input) in &self.navigation {
@@ -303,6 +388,10 @@ impl Reader {
             }
             offset = offset.clamp(0.0, limit);
         }
+        offset
+    }
+
+    fn read_at(&mut self, review: &mut Review, offset: f64) {
         self.reading = self
             .flow
             .anchor_at(offset)
@@ -516,6 +605,11 @@ impl Reader {
 
         let after = self.anchor(diff);
         cx.resolve(&mut self.flow, after);
+        if let Some((len, declared)) = &self.inspector_rows
+            && self.inspector_window(*len, self.flow.offset(), cx.viewport_height()) != *declared
+        {
+            cx.request_frame();
+        }
         if let Some(work) = message_work {
             self.message.view.place_in_flow(cx, work);
         }

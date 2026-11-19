@@ -92,7 +92,11 @@ pub(super) fn show(
                 .reader
                 .take()
                 .unwrap_or_else(|| Box::new(super::pinned::Reader::new(cx, keys)));
-            let open = reader.show(ui, styles, marks, review, width, clipboard);
+            let open = if review.commit.is_none() && review.mode == Mode::History {
+                reader.show_inspector(ui, styles, review, clipboard)
+            } else {
+                reader.show(ui, styles, marks, review, width, clipboard)
+            };
             review.reader = Some(reader);
             open
         };
@@ -119,7 +123,14 @@ pub(super) fn show(
         }
         match review.mode {
             Mode::History => {
-                open = history(ui, styles, review, width, clipboard);
+                open = history(
+                    ui,
+                    styles,
+                    review,
+                    width,
+                    clipboard,
+                    |ui, review, clipboard| show_reader(ui, marks, review, clipboard),
+                );
             }
             Mode::Compare | Mode::Walk => {
                 refs(ui, styles, marks, review, width, clipboard);
@@ -654,6 +665,7 @@ fn history(
     rv: &mut Review,
     width: f32,
     clipboard: &mut FeedClipboard,
+    inspector: impl FnOnce(&mut Ui, &mut Review, &mut FeedClipboard) -> Option<OpenCommit>,
 ) -> Option<OpenCommit> {
     let wide = width >= WIDE;
     let mut open = None;
@@ -688,7 +700,7 @@ fn history(
             ui.scroll(id, &list, |ui| {
                 skipped_rows(ui, "before", rows.start, HISTORY_ROW);
                 for index in rows.clone() {
-                    let commit = &rv.history.commits[index];
+                    let commit = &rv.history.commits[index].meta;
                     let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
                     let branch = repo.and_then(|repo| {
                         repo.refs
@@ -810,83 +822,9 @@ fn history(
                 }
             });
         });
-        if wide && let Some(commit) = rv.history.commits.get(rv.history.selected) {
+        if wide && !rv.history.commits.is_empty() {
             rule(ui, "inspector-edge", true);
-            let side = Style::column().size(Sizing::Fixed(304.0), Sizing::GROW);
-            ui.container(Id::new("inspector"), &side, |ui| {
-                let group = column();
-                ui.container(Id::new("selection"), &group, |ui| {
-                    text(
-                        ui,
-                        styles,
-                        "subject",
-                        &commit.subject,
-                        Type::TITLE,
-                        role::TEXT,
-                        true,
-                    );
-                    text(
-                        ui,
-                        styles,
-                        "meta",
-                        &commit_line(commit, ""),
-                        Type::LABEL,
-                        role::TEXT_2,
-                        true,
-                    );
-                    commit_shas(ui, styles, &mut rv.sha_copy, clipboard, commit);
-                    let message = commit.message.trim();
-                    if !message.is_empty() {
-                        if message.len() > 160 || message.contains('\n') {
-                            ui.scroll(
-                                Id::new("message-scroll"),
-                                &Style::column().size(Sizing::GROW, Sizing::Fixed(96.0)),
-                                |ui| {
-                                    text(
-                                        ui,
-                                        styles,
-                                        "message",
-                                        message,
-                                        Type::UI,
-                                        role::TEXT_2,
-                                        true,
-                                    );
-                                },
-                            );
-                        } else {
-                            text(ui, styles, "message", message, Type::UI, role::TEXT_2, true);
-                        }
-                    }
-                    if button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new("pin"),
-                        Button::new(Kind::Primary, "Open as tab"),
-                    ) {
-                        open = Some(OpenCommit {
-                            id: commit.id.clone(),
-                            file: None,
-                            split: false,
-                        });
-                    }
-                });
-                rule(ui, "inspector-files-edge", false);
-                if let Some(files) = &rv.patch.files {
-                    ui.container(Id::new("changed"), &bar(), |ui| {
-                        file_total(ui, styles, files.len(), rv.patch.totals);
-                    });
-                    if let Some((index, _)) =
-                        file_list(ui, styles, "inspector-files", files, None, Sizing::GROW)
-                    {
-                        open = Some(OpenCommit {
-                            id: commit.id.clone(),
-                            file: Some(files[index].path.clone()),
-                            split: false,
-                        });
-                    }
-                }
-            });
+            open = inspector(ui, rv, clipboard);
         }
     });
     if let Some(picked) = picked {
@@ -895,6 +833,72 @@ fn history(
         ui.request_frame();
     }
     open
+}
+
+pub(super) fn inspector_heading(
+    ui: &mut Ui,
+    styles: &Styles,
+    commit: &Commit,
+    sha_copy: &mut ShaCopy,
+    clipboard: &mut FeedClipboard,
+) -> Option<OpenCommit> {
+    text(
+        ui,
+        styles,
+        "subject",
+        &commit.subject,
+        Type::TITLE,
+        role::TEXT,
+        true,
+    );
+    text(
+        ui,
+        styles,
+        "meta",
+        &commit_line(commit, ""),
+        Type::LABEL,
+        role::TEXT_2,
+        true,
+    );
+    commit_shas(ui, styles, sha_copy, clipboard, commit);
+    button(
+        ui,
+        styles,
+        None,
+        Id::new("pin"),
+        Button::new(Kind::Primary, "Open as tab"),
+    )
+    .then(|| OpenCommit {
+        id: commit.id.clone(),
+        file: None,
+        split: false,
+    })
+}
+
+pub(super) fn inspector_file_total(
+    ui: &mut Ui,
+    styles: &Styles,
+    files: &[File],
+    totals: (u64, u64),
+) {
+    rule(ui, "inspector-files-edge", false);
+    ui.container(Id::new("changed"), &bar(), |ui| {
+        file_total(ui, styles, files.len(), totals);
+    });
+}
+
+pub(super) fn inspector_files(
+    ui: &mut Ui,
+    styles: &Styles,
+    commit: &str,
+    files: &[File],
+    rows: Range<usize>,
+) -> Option<OpenCommit> {
+    file_rows(ui, styles, files, None, rows).map(|(index, _)| OpenCommit {
+        id: commit.to_owned(),
+        file: Some(files[index].path.clone()),
+        split: false,
+    })
 }
 
 fn commit_line(commit: &Commit, suffix: &str) -> String {
@@ -1177,17 +1181,29 @@ fn file_list(
     let list = Style::column().size(Sizing::GROW, h);
     let mut pick = None;
     ui.scroll(id, &list, |ui| {
-        skipped_rows(ui, "before", rows.start, height::LIST);
-        for index in rows.clone() {
-            if file_row(ui, styles, &files[index], index, selected == Some(index))
-                && let Some(order) = ui.last_click_order(ui.scoped(file_id(index)))
-                && pick.is_none_or(|(_, previous)| order > previous)
-            {
-                pick = Some((index, order));
-            }
-        }
-        skipped_rows(ui, "after", files.len() - rows.end, height::LIST);
+        pick = file_rows(ui, styles, files, selected, rows);
     });
+    pick
+}
+
+fn file_rows(
+    ui: &mut Ui,
+    styles: &Styles,
+    files: &[File],
+    selected: Option<usize>,
+    rows: Range<usize>,
+) -> Option<(usize, usize)> {
+    let mut pick = None;
+    skipped_rows(ui, "before", rows.start, height::LIST);
+    for index in rows.clone() {
+        if file_row(ui, styles, &files[index], index, selected == Some(index))
+            && let Some(order) = ui.last_click_order(ui.scoped(file_id(index)))
+            && pick.is_none_or(|(_, previous)| order > previous)
+        {
+            pick = Some((index, order));
+        }
+    }
+    skipped_rows(ui, "after", files.len() - rows.end, height::LIST);
     pick
 }
 
