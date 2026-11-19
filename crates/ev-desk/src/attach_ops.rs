@@ -20,6 +20,7 @@ use ev_draw::image::ImageKey;
 use ev_host::Waker;
 use ev_live::{Image, SessionKey};
 use ev_raster::prepare::{self, Prepared};
+use ev_ui::{EventCx, Id};
 
 use crate::app::Desk;
 use crate::chrome::attach::{MAX_FILE, NOT_IMAGES, Source, Work};
@@ -186,7 +187,20 @@ impl Desk {
         self.again = true;
     }
 
-    pub(crate) fn home_files(&mut self, paths: &[PathBuf]) {
+    pub(crate) fn files_dropped(&mut self, cx: &EventCx, target: Option<Id>, paths: &[PathBuf]) {
+        if self.home_visible() {
+            self.home_files(paths);
+        } else if !self.covered()
+            && let Some(resource) = self.presented_resource(cx, target)
+            && let Some(index) = self
+                .resource_owner(resource)
+                .and_then(|key| self.tabs.find(key))
+        {
+            self.attach_files_at(index, paths);
+        }
+    }
+
+    fn home_files(&mut self, paths: &[PathBuf]) {
         if self.start.as_ref().is_some_and(crate::start::Start::busy) {
             return;
         }

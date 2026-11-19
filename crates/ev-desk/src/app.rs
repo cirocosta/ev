@@ -1978,16 +1978,7 @@ impl App for Desk {
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
             Event::FilesDropped { paths, .. } => {
-                if self.home_visible() {
-                    self.home_files(paths);
-                } else if !self.covered()
-                    && let Some(resource) = self.presented_resource(cx, target)
-                    && let Some(index) = self
-                        .resource_owner(resource)
-                        .and_then(|key| self.tabs.find(key))
-                {
-                    self.attach_files_at(index, paths);
-                }
+                self.files_dropped(cx, target, paths);
                 cx.request_frame();
             }
             _ => {}
