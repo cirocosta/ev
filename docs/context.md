@@ -277,7 +277,7 @@ configuration directory: `models.json` for the `codex` connection,
 
 | Field | Effect |
 | --- | --- |
-| `context_tokens` | Replaces the window. The Astra override above sets ev's threshold to 450000 tokens. |
+| `context_tokens` | Replaces ev's window estimate. The Astra override above sets ev's threshold to 450000 tokens. The provider enforces its own limit. |
 | `auto_compact_tokens` | Sets the threshold. A value above the threshold in the table is lowered to it, so you can compact earlier but not later. `0` or absent keeps the default. |
 
 [Model providers and settings](providers.md) describes the files and the
