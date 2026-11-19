@@ -12,7 +12,7 @@ Run `codex login` once on the machine that runs the ev server, then pick
 a model per session when you want a different one:
 
 ```sh
-ev --provider codex --model gpt-6.1-sol --effort medium "explain this repository"
+ev --provider codex --model gpt-6.2-sol --effort medium "explain this repository"
 ```
 
 ## Adapters, connections, and roles
@@ -64,7 +64,7 @@ of each.
 
 | ID | Adapter | Models, first is the default |
 | --- | --- | --- |
-| `codex` | `codex` | `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-luna` |
+| `codex` | `codex` | `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna` |
 | `claude` | `claude` | `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5` |
 | `ai-model-router` | `router` | `Smart`, `Fast`, `Heavy` |
 | `openrouter` | `openrouter` | `z-ai/glm-5.3-flash` and nine more; see [catalog.rs](../crates/ev-provider/src/catalog.rs) |

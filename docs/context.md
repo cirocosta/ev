@@ -259,7 +259,7 @@ it pauses a running [goal](goals.md). Over HTTP, `/compact` is
 
 | Model | Window | Threshold |
 | --- | --- | --- |
-| A Codex model in ev's built-in list | From the list, for example 500000 tokens for `gpt-6.1-sol` | 90% of the window |
+| A Codex model in ev's built-in list | From the list, for example 500000 tokens for `gpt-6.2-sol` | 90% of the window |
 | Any other model | From the built-in list, from OpenRouter's public model listing, or 128000 when unknown | 80% of the window after subtracting a reserve of 8192 tokens (a quarter of the window when that is less) |
 
 For a 128000-token window the threshold is 95846 tokens; for a
@@ -271,7 +271,7 @@ configuration directory: `models.json` for the `codex` connection,
 
 ```json
 [
-  {"id": "gpt-6.1-sol", "context_tokens": 400000, "auto_compact_tokens": 200000}
+  {"id": "gpt-6.2-sol", "context_tokens": 400000, "auto_compact_tokens": 200000}
 ]
 ```
 

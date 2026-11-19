@@ -772,7 +772,15 @@ mod tests {
         assert_eq!(store.defaults().unwrap().model, "gpt-6.1-terra");
         assert_eq!(config.defaults.background.model, "gpt-6-luna");
         let codex = config.connections.iter().find(|c| c.id == "codex").unwrap();
-        assert_eq!(codex.models, ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]);
+        assert_eq!(
+            codex.models,
+            [
+                "gpt-6.1-terra",
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6-luna"
+            ]
+        );
         assert_eq!(store.catalog().unwrap()["models"], json!(codex.models));
         assert!(!temp.path().join("providers.json").exists());
     }
