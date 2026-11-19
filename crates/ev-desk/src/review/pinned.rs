@@ -482,7 +482,7 @@ impl Reader {
         let clip = self.root.and_then(|id| cx.clip(id)).unwrap_or_default();
         let sticky = self
             .show_patch
-            .then(|| self.sticky.place(diff, cx.scale(), self.split))
+            .then(|| self.sticky.place(diff, cx.scale(), self.split, clip.y))
             .flatten();
         let code_clip = if let Some((rect, viewport)) = sticky {
             let top = rect.y + rect.h;

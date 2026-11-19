@@ -308,8 +308,14 @@ impl StickyHeader {
         }
     }
 
-    pub(super) fn place(&mut self, diff: &Diff, scale: Scale, split: bool) -> Option<(Rect, Rect)> {
-        let (item, rect, view) = diff.sticky_row()?;
+    pub(super) fn place(
+        &mut self,
+        diff: &Diff,
+        scale: Scale,
+        split: bool,
+        reader_top: f32,
+    ) -> Option<(Rect, Rect)> {
+        let (item, rect, view) = diff.sticky_row(reader_top)?;
         let Content::File(title) = &item.content else {
             return None;
         };
@@ -359,8 +365,12 @@ impl StickyHeader {
     }
 }
 
-fn sticky_rect(view: Rect, natural: f32, next: Option<f32>) -> Option<Rect> {
-    if view.is_empty() || natural > view.y || view.h <= FILE_HEIGHT + LINE_HEIGHT {
+fn sticky_rect(view: Rect, natural: f32, next: Option<f32>, reader_top: f32) -> Option<Rect> {
+    if view.is_empty()
+        || view.y > reader_top
+        || natural > view.y
+        || view.h <= FILE_HEIGHT + LINE_HEIGHT
+    {
         return None;
     }
     let y = next.map_or(view.y, |next| view.y.min(next - FILE_HEIGHT));
@@ -592,7 +602,7 @@ impl Diff {
             .find(|&group| self.groups.get(group).is_some_and(|group| !group.ready))
     }
 
-    fn sticky_row(&self) -> Option<(&Item, Rect, Rect)> {
+    fn sticky_row(&self, reader_top: f32) -> Option<(&Item, Rect, Rect)> {
         let group = self.leading_file()?;
         let item = self.groups.get(group)?.items.first()?;
         let surface = self.view.surface();
@@ -601,7 +611,7 @@ impl Diff {
         let next = self
             .heading_id(group + 1)
             .and_then(|id| surface.row_top(id));
-        let rect = sticky_rect(view, natural, next)?;
+        let rect = sticky_rect(view, natural, next, reader_top)?;
         Some((item, rect, view))
     }
 
@@ -735,13 +745,20 @@ mod sticky_tests {
     #[test]
     fn next_file_displaces_the_current_sticky_header() {
         let viewport = Rect::new(30.0, 20.0, 750.0, 260.0);
-        assert!(sticky_rect(viewport, viewport.y + 1.0, None).is_none());
-        let aligned = sticky_rect(viewport, viewport.y, None).unwrap();
+        assert!(sticky_rect(viewport, viewport.y, None, viewport.y - 40.0).is_none());
+        assert!(sticky_rect(viewport, viewport.y + 1.0, None, viewport.y).is_none());
+        let aligned = sticky_rect(viewport, viewport.y, None, viewport.y).unwrap();
         assert_eq!(aligned.y, viewport.y);
-        let top = sticky_rect(viewport, 4.0, Some(140.0)).unwrap();
+        let top = sticky_rect(viewport, 4.0, Some(140.0), viewport.y).unwrap();
         assert_eq!(top.y, viewport.y);
-        let leaving = sticky_rect(viewport, 4.0, Some(viewport.y + FILE_HEIGHT * 0.5)).unwrap();
+        let leaving = sticky_rect(
+            viewport,
+            4.0,
+            Some(viewport.y + FILE_HEIGHT * 0.5),
+            viewport.y,
+        )
+        .unwrap();
         assert_eq!(leaving.y + leaving.h, viewport.y + FILE_HEIGHT * 0.5);
-        assert!(sticky_rect(viewport, 4.0, Some(viewport.y)).is_none());
+        assert!(sticky_rect(viewport, 4.0, Some(viewport.y), viewport.y).is_none());
     }
 }
