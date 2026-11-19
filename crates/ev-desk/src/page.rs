@@ -807,7 +807,6 @@ impl Desk {
             self.composer_outcome_at(index, &out);
         }
         if self.canvas.is_none()
-            && !self.expansion.blocked()
             && let Some(tab) = self.tabs.get_mut(index).filter(|tab| tab.serial == serial)
             && tab
                 .data
