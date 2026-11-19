@@ -98,7 +98,7 @@ pub(super) fn show(
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("page"), &page, |ui| match review.mode {
         Mode::History => {
-            if repository_intro(ui, styles, marks, review, width, false, clipboard) {
+            if repository_intro(ui, keys, styles, marks, review, width, false, clipboard) {
                 open = history(
                     ui,
                     styles,
@@ -146,8 +146,10 @@ fn with_reader<T>(
     result
 }
 
+#[allow(clippy::too_many_arguments)] // the view identity is independent of layout
 pub(super) fn repository_intro(
     ui: &mut Ui,
+    keys: Id,
     styles: &Styles,
     marks: &mut Vec<Mark>,
     review: &mut Review,
@@ -155,36 +157,39 @@ pub(super) fn repository_intro(
     copy_command: bool,
     clipboard: &mut FeedClipboard,
 ) -> bool {
-    let generation = review.reader_generation;
-    heading(ui, styles, marks, review, width);
-    if generation != review.reader_generation {
-        ui.request_frame();
-        return false;
-    }
-    if review.picker.open {
-        super::repository_picker::show(ui, styles, review);
-        rule(ui, "repository-picker-edge", false);
-    }
-    error(ui, styles, review);
-    if review.repo.is_none() {
-        if review.error.is_none() && !review.picker.open {
-            state(ui, styles, "Opening Git repository…");
+    let mut ready = false;
+    ui.absolute_scope(Id::within(keys, Id::new("repository-controls")), |ui| {
+        let generation = review.reader_generation;
+        heading(ui, styles, marks, review, width);
+        if generation != review.reader_generation {
+            ui.request_frame();
+            return;
         }
-        return false;
-    }
-    if review.mode == Mode::History {
-        return true;
-    }
-    refs(ui, styles, marks, review, width, copy_command, clipboard);
-    if generation != review.reader_generation {
-        ui.request_frame();
-        return false;
-    }
-    if review.trees().is_none() {
-        state(ui, styles, "Choose two refs with commits to compare.");
-        return false;
-    }
-    true
+        if review.picker.open {
+            super::repository_picker::show(ui, styles, review);
+            rule(ui, "repository-picker-edge", false);
+        }
+        error(ui, styles, review);
+        if review.repo.is_none() {
+            if review.error.is_none() && !review.picker.open {
+                state(ui, styles, "Opening Git repository…");
+            }
+            return;
+        }
+        if review.mode != Mode::History {
+            refs(ui, styles, marks, review, width, copy_command, clipboard);
+            if generation != review.reader_generation {
+                ui.request_frame();
+                return;
+            }
+            if review.trees().is_none() {
+                state(ui, styles, "Choose two refs with commits to compare.");
+                return;
+            }
+        }
+        ready = true;
+    });
+    ready
 }
 
 pub(super) fn error(ui: &mut Ui, styles: &Styles, review: &mut Review) {
@@ -292,6 +297,7 @@ pub(super) fn heading(
     rv: &mut Review,
     width: f32,
 ) {
+    let modes_scope = ui.scoped(Id::new("repository-modes"));
     ui.container(Id::new("heading"), &bar(), |ui| {
         let picker = Id::new("repository");
         if rv.picker.focus == super::PickerFocus::Trigger {
@@ -341,12 +347,12 @@ pub(super) fn heading(
         }
         spacer(ui);
         if rv.commit.is_none() && width >= COMPACT_HEADING {
-            modes(ui, styles, marks, rv);
+            ui.absolute_scope(modes_scope, |ui| modes(ui, styles, marks, rv));
         }
     });
     if rv.commit.is_none() && width < COMPACT_HEADING {
         ui.container(Id::new("compact-modes"), &bar(), |ui| {
-            modes(ui, styles, marks, rv);
+            ui.absolute_scope(modes_scope, |ui| modes(ui, styles, marks, rv));
         });
     }
     rule(ui, "heading-edge", false);
@@ -964,7 +970,10 @@ fn compare(
     let wide = width >= WIDE;
     let show_list = wide || !rv.patch.detail;
     let generation = rv.reader_generation;
-    if !wide && show_list && !repository_intro(ui, styles, marks, rv, width, false, clipboard) {
+    if !wide
+        && show_list
+        && !repository_intro(ui, reader.keys, styles, marks, rv, width, false, clipboard)
+    {
         return;
     }
     let mut picked = None;
@@ -1025,7 +1034,7 @@ fn compare(
     {
         rv.pick_file(index);
         if !wide && row_focused {
-            reader.focus_keys(ui);
+            ui.focus_node(reader.keys);
         }
         ui.request_frame();
     }

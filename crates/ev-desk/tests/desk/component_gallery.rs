@@ -562,6 +562,22 @@ fn controls_fit_wide_and_stack_without_horizontal_overflow() {
 }
 
 #[test]
+fn focus_follows_the_review_mode_between_layouts() {
+    use ev_host::{Key, Modifiers};
+
+    let (mut rig, _) = gallery();
+    rig.resize(1240.0, 600.0);
+    rig.click_label("Changes");
+    rig.click_label("History");
+    assert!(rig.rect_of("desk: open commits as tabs").is_some());
+
+    rig.key(Key::Tab, Modifiers::SHIFT, code::TAB);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(rig.rect_of("Base").is_some(), "Shift-Tab reached Compare");
+    assert!(rig.rect_of("desk: open commits as tabs").is_none());
+}
+
+#[test]
 fn comparison_file_scroll_leaves_the_rail_in_place() {
     use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
 
