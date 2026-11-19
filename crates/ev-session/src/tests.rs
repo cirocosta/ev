@@ -39,7 +39,7 @@ pub(crate) struct Script {
     /// Cleared as a reply is about to return.
     pub(crate) disable: Option<Arc<AtomicBool>>,
     /// The error the next call returns in place of a reply, once.
-    pub(crate) failure: Arc<Mutex<Option<String>>>,
+    pub(crate) failure: Arc<Mutex<Option<Error>>>,
 }
 impl Default for Script {
     fn default() -> Self {
@@ -93,7 +93,7 @@ impl Provider for Script {
             disable.store(false, Ordering::Release);
         }
         if let Some(failure) = lock(&self.failure).take() {
-            return Err(Error::Transport(failure));
+            return Err(failure);
         }
         Ok(Response {
             message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {

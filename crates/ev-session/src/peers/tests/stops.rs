@@ -180,7 +180,9 @@ fn a_request_left_unread_by_a_turn_that_failed_starts_no_turn() {
     let id = id_of(&child);
     let worker = fixture.script("worker");
     // the call in flight fails, so the turn ends before it reads the request.
-    *lock(&worker.failure) = Some("provider disconnected".into());
+    *lock(&worker.failure) = Some(ev_provider::Error::Transport(
+        "provider disconnected".into(),
+    ));
     fixture
         .script("stopper")
         .reply(call("stop", "subagent", stop(&id)));

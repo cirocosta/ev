@@ -49,6 +49,62 @@ fn last_turn_end(session: &Session) -> Value {
 }
 
 #[test]
+fn a_turn_only_compacts_on_a_genuine_context_refusal() {
+    // the Codex loopback tests cover the wire classifications and the send cap.
+    for failure in [
+        Error::Provider {
+            status: 503,
+            code: "context_length_exceeded".into(),
+            message: "temporarily unavailable".into(),
+            retry_after: None,
+        },
+        Error::ContextLimit("prompt too long".into()),
+    ] {
+        let expected_error = failure.to_string();
+        let should_compact = matches!(failure, Error::ContextLimit(_));
+        let script = Script::new(vec![]);
+        let (root, manager, session) = fixture(&script);
+        converse(&session, 2);
+        *lock(&script.failure) = Some(failure);
+        if should_compact {
+            script.reply(Message {
+                role: "assistant".into(),
+                text: "checkpoint".into(),
+                ..Default::default()
+            });
+        }
+
+        converse_from(&session, 3, 3);
+        let end = last_turn_end(&session);
+        let requests = script.requests();
+        let rejected = &requests[2];
+        if should_compact {
+            assert_eq!(end["status"], "done");
+            assert_eq!(count(&session, "compact.attempt"), 2);
+            assert_eq!(count(&session, "compact"), 1);
+            assert_eq!(requests.len(), 5);
+            assert!(requests[3].instructions.starts_with("Summarize"));
+            assert!(requests[4].messages.len() < rejected.messages.len());
+            assert!(requests[4].messages[0].text.ends_with("\ncheckpoint"));
+        } else {
+            assert_eq!(end["status"], "error");
+            assert_eq!(end["error"], expected_error);
+            assert_eq!(count(&session, "compact.attempt"), 0);
+            assert_eq!(count(&session, "compact"), 0);
+            assert_eq!(requests.len(), 3);
+
+            converse_from(&session, 4, 4);
+            let requests = script.requests();
+            assert_eq!(requests.len(), 4);
+            assert!(requests[3].messages.starts_with(&rejected.messages));
+            assert!(requests[3].messages.iter().any(|m| m.text == "question 4"));
+        }
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn a_compaction_request_compacts_once_and_sends_no_message() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
