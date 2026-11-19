@@ -53,10 +53,10 @@
 //! clicks, hover and typing (`scripts/parity-input.swift`).
 //!
 //! Rendering: a window's `CAMetalLayer` has no device until the renderer
-//! sets one (see [`metal_layer`]). The frame clock delivers timing only;
-//! the renderer asks the layer for a drawable (`nextDrawable`) as late as
-//! it can, after its commands are encoded, and presents it. What a
-//! `FrameKind::Resize` frame must do differently is documented there.
+//! sets one (see [`metal_layer`]). A prefetching window keeps its layer
+//! private and acquires ordinary drawables off the UI thread. The frame
+//! clock still controls delivery. Resize draws use the active transaction
+//! once any outstanding acquisition has released the layer.
 #![allow(unsafe_code)]
 
 mod app;

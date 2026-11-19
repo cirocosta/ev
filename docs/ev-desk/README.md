@@ -331,6 +331,12 @@ after its callback, whatever its settings, so the host does not use it.
 With the layer's display sync off, the system reports about 3 ms; no one
 has checked that with a camera, so it is an option, not the default.
 
+Desk uses the 3 ms lead and three drawables with one ordinary acquisition
+in flight on a worker. Its UI thread still builds and captures frames while
+acquisition waits. The window defers layer changes while the worker holds
+it, discards a stale drawable on return, then resumes transactional resize
+at the latest size. Raw host windows retain the direct acquisition path.
+
 ## Measuring (`ev-gauge`)
 
 Each crate exports its cases behind a `perf` feature. `ev-view perf`

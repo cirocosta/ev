@@ -146,15 +146,16 @@ impl Acquisition {
             return None;
         };
         let reply = self.receive.try_recv().ok()?;
-        let pace_retry = reply.is_none();
-        self.slot = match (current, reply) {
-            (true, Some(Acquired(drawable)))
-                if geometry.is_some_and(|target| target.matches(&drawable)) =>
+        let (slot, pace_retry) = match reply {
+            Some(Acquired(drawable))
+                if current && geometry.is_some_and(|target| target.matches(&drawable)) =>
             {
-                Slot::Ready(drawable)
+                (Slot::Ready(drawable), false)
             }
-            _ => Slot::Idle,
+            Some(_) => (Slot::Idle, current),
+            None => (Slot::Idle, true),
         };
+        self.slot = slot;
         Some(pace_retry)
     }
 }
