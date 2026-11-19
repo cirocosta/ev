@@ -233,7 +233,7 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
 #[test]
 fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
     use ev_draw::geom::Point;
-    use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
+    use ev_host::{Button, Event, Pointer, PointerKind, Scroll, ScrollUnit};
     use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
 
     fn lines(path: &str, first: &str) -> Answer {
@@ -269,7 +269,28 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
         rig.pump();
     }
 
-    for (split, superseded) in [(false, false), (true, false), (false, true)] {
+    let files = || {
+        Answer::Files(
+            ["earlier.txt", "last.txt"]
+                .into_iter()
+                .map(|path| File {
+                    path: path.to_owned(),
+                    status: FileStatus::Modified,
+                    added: 1,
+                    removed: 1,
+                    binary: false,
+                    unreadable_path: false,
+                    mode: None,
+                })
+                .collect(),
+        )
+    };
+    for (split, superseded, late_above) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
         rig.resize(1300.0, 640.0);
         rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
@@ -309,8 +330,13 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             }),
         );
         wait_for(&mut rig, &bus, 4);
-        answer(&bus, 3, Answer::Files(Vec::new()));
-        rig.click_label("Open as tab");
+        if late_above {
+            draw_answer(&mut rig, &bus, 3, files());
+            rig.click_label("last.txt");
+        } else {
+            answer(&bus, 3, Answer::Files(Vec::new()));
+            rig.click_label("Open as tab");
+        }
         wait_for(&mut rig, &bus, 5);
         assert!(matches!(
             bus.git.lock().unwrap()[4].query.operation,
@@ -318,25 +344,60 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
         ));
         answer(&bus, 4, Answer::Commit(commit));
         wait_for(&mut rig, &bus, 6);
-        answer(
-            &bus,
-            5,
-            Answer::Files(
-                ["earlier.txt", "last.txt"]
-                    .into_iter()
-                    .map(|path| File {
-                        path: path.to_owned(),
-                        status: FileStatus::Modified,
-                        added: 1,
-                        removed: 1,
-                        binary: false,
-                        unreadable_path: false,
-                        mode: None,
-                    })
-                    .collect(),
-            ),
-        );
+        answer(&bus, 5, files());
         wait_for(&mut rig, &bus, 7);
+        if late_above {
+            assert!(matches!(
+                &bus.git.lock().unwrap()[6].query.operation,
+                Operation::Patch { path, .. } if path == "last.txt"
+            ));
+            draw_answer(&mut rig, &bus, 6, lines("last.txt", "Target"));
+            rig.send(Event::Scroll(
+                Scroll::new((0.0, 20_000.0), ScrollUnit::Pixels).with_position((1000.0, 300.0)),
+            ));
+            rig.pump();
+            wait_for(&mut rig, &bus, 8);
+            assert!(matches!(
+                &bus.git.lock().unwrap()[7].query.operation,
+                Operation::Patch { path, .. } if path == "earlier.txt"
+            ));
+            rig.click_label("Jump to file");
+            rig.click_label("last.txt");
+            let viewport = rig
+                .script
+                .handler()
+                .geometry()
+                .wheel_target(Point::new(1000.0, 300.0))
+                .expect("the reader owns the wheel")
+                .rect();
+            let at = |kind, x, y| {
+                Event::Pointer(
+                    Pointer::new(kind, (viewport.x + x, viewport.y + y)).with_button(Button::Left),
+                )
+            };
+            rig.send(at(PointerKind::Down, 110.0, 61.0));
+            rig.pump();
+            rig.send(at(PointerKind::Moved, 260.0, 83.0));
+            rig.pump();
+            rig.cmd('c', code::C);
+            let selected = rig
+                .script
+                .host()
+                .clipboard
+                .clone()
+                .expect("the held drag selects loaded code");
+            assert!(selected.contains("continuation 1"), "{selected:?}");
+            draw_answer(&mut rig, &bus, 7, lines("earlier.txt", "Earlier"));
+            rig.send(at(PointerKind::Up, 260.0, 83.0));
+            rig.pump();
+            rig.script.host_mut().clipboard = None;
+            rig.cmd('c', code::C);
+            assert_eq!(
+                rig.script.host().clipboard.as_deref(),
+                Some(selected.as_str())
+            );
+            continue;
+        }
         draw_answer(&mut rig, &bus, 6, lines("earlier.txt", "Earlier"));
         if split {
             rig.click_label("Split");
