@@ -197,6 +197,17 @@ fn recall_rows_keep_the_fact_count_and_exact_source_at_the_preview_boundary() {
 }
 
 #[test]
+fn recall_byte_limit_keeps_graphemes_that_fit() {
+    for (prefix, cluster) in [(1199, "e\u{301}"), (1194, "👩‍💻"), (1199, " \u{301}")] {
+        let source = format!("{}{cluster}z", "a".repeat(prefix));
+        assert_eq!(fact_piece_end(&source), prefix, "{cluster:?}");
+    }
+
+    let source = format!("e{}", "\u{301}".repeat(1000));
+    assert_eq!(fact_piece_end(&source), source.floor_char_boundary(1200));
+}
+
+#[test]
 fn recall_rows_compare_only_the_piece_they_display() {
     let piece = |source: &str| MemoryFact {
         level: "project".into(),

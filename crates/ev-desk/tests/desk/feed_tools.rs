@@ -546,6 +546,71 @@ fn visible_recalled_facts_copy_and_hidden_selection_cannot_be_reused() {
 }
 
 #[test]
+fn recall_drag_copy_keeps_a_grapheme_at_a_piece_boundary() {
+    let prefix = "a".repeat(1199);
+    let mut journal = Journal::new(json!({}));
+    journal.push(1, "turn.start", json!({"id": "t1"}));
+    journal.push(
+        2,
+        "message",
+        json!({
+            "role": "user",
+            "text": "[ev memory] Recorded synthetic fact.",
+            "memory": {"facts": [{
+                "id": "memory-1",
+                "level": "project",
+                "text": format!("{prefix}e\u{301}zthen"),
+            }]},
+        }),
+    );
+    journal.push(
+        3,
+        "message",
+        json!({"role": "user", "text": "Review the changes."}),
+    );
+
+    let mut rig = Rig::with_journal(&journal.text());
+    rig.resize(1400.0, 1200.0);
+    let pieces = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)));
+    assert_eq!(pieces.len(), 2);
+    rig.settle("both pieces are painted", |desk| {
+        let surface = desk.feed().unwrap().view().surface();
+        pieces.iter().all(|(_, id)| {
+            surface
+                .shown_rows()
+                .any(|row| row.id == *id && row.chunk.is_some())
+        })
+    });
+    let (left, right) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let piece = |index: usize, expected| {
+            let row = surface
+                .shown_rows()
+                .find(|row| row.id == pieces[index].1)
+                .unwrap();
+            let text = row
+                .chunk
+                .unwrap()
+                .texts()
+                .iter()
+                .find(|t| t.selection_start == Some(0))
+                .unwrap();
+            assert_eq!(text.shaped.source(), Some(expected));
+            row
+        };
+        (
+            common::text_point(piece(0, prefix.as_str()), 1197),
+            common::text_point(piece(1, "e\u{301}zthen"), 4),
+        )
+    };
+    for (start, end) in [(left, right), (right, left)] {
+        rig.drag_text(start, end);
+        rig.cmd('c', ev_host::code::C);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some("aae\u{301}z"));
+    }
+}
+
+#[test]
 fn an_open_recall_restores_by_its_recorded_row_id() {
     use ev_desk::staged_feed::{FeedWorld, journal};
 
