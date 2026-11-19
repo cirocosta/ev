@@ -720,8 +720,7 @@ impl Canvas {
         shaper: Arc<dyn Shaper>,
     ) -> impl FnOnce() -> Result<Exported, String> + use<> {
         let marks = self.marks.clone();
-        let thumbnail =
-            self.replacing().is_some() || matches!(self.destination, Destination::Home { .. });
+        let thumbnail = self.replacing().is_some();
         let source = self
             .photo
             .as_ref()
