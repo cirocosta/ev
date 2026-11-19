@@ -79,7 +79,11 @@ impl Session {
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let (cwd, environment) = {
-            let owner = lock(&self.inner);
+            let mut owner = lock(&self.inner);
+            if cancel.load(Ordering::Acquire) {
+                return (Usage::default(), None);
+            }
+            owner.reasoning_pin = None;
             (
                 PathBuf::from(text(&owner.state.session, "cwd")),
                 owner.environment.clone(),

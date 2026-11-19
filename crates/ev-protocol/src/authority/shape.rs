@@ -90,6 +90,7 @@ fn shapes_cover_every_field(
         tool_call_id: _,
         replay: _,
         attachments: _,
+        reasoning_effort: _,
     } = message;
     let model::ToolCall {
         id: _,

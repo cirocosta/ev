@@ -2,6 +2,17 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+/// A trusted Codex configuration update projected from the session journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Message {
@@ -43,6 +54,9 @@ pub struct Message {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub attachments: Vec<Attachment>,
+    /// A configuration update emitted immediately after this message.
+    #[serde(skip)]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

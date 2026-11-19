@@ -423,6 +423,7 @@ pub fn history(request: &Request) -> Result<Value, Error> {
                 tool_call_id: message.tool_call_id.clone(),
                 replay: None,
                 attachments: message.attachments.clone(),
+                reasoning_effort: None,
             };
             lines.push_str(&serde_json::to_string(&quoted)?);
             lines.push('\n');

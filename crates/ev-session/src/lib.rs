@@ -1318,6 +1318,8 @@ struct OpenThinking {
 struct Inner {
     state: AuthoritativeState,
     journal: Journal,
+    /// A live pin is invalid after loading the journal or changing model.
+    reasoning_pin: Option<ReasoningPin>,
     controller: String,
     subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
@@ -1351,6 +1353,12 @@ struct Inner {
     /// The manager dropped this session, so a load may own its journal
     /// again; it appends, publishes, and subscribes nothing.
     unloaded: bool,
+}
+struct ReasoningPin {
+    connection: String,
+    model: String,
+    base: ev_provider::ReasoningEffort,
+    last: ev_provider::ReasoningEffort,
 }
 impl Inner {
     /// Whether the session is closing, stopping or closed, and so refuses new work.
@@ -1576,6 +1584,7 @@ impl Session {
             inner: Mutex::new(Inner {
                 state: AuthoritativeState::default(),
                 journal,
+                reasoning_pin: None,
                 controller: String::new(),
                 subscribers: HashMap::new(),
                 next_subscriber: 0,

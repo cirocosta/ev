@@ -1,6 +1,6 @@
 use crate::{
-    Breakpoints, Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request,
-    Response, Stats, ToolCall, Usage,
+    Breakpoints, Cache, CacheReported, Error, Message, Progress, Provider, ReasoningEffort, Replay,
+    Request, Response, Stats, ToolCall, Usage,
     auth::{CodexAuth, Credentials, Owner},
     images::{self, Budget},
     sse,
@@ -67,6 +67,7 @@ pub struct Codex {
     owner: Mutex<Option<Owner>>,
     route: OnceLock<HeaderValue>,
     budget: Option<(usize, usize)>,
+    history_effort: Option<ReasoningEffort>,
     /// What earlier calls sent, by message.
     sent: std::sync::Mutex<Vec<Option<Encoded>>>,
 }
@@ -88,6 +89,17 @@ impl Codex {
                 ));
             }
         }
+        let history_effort = crate::catalog::codex_effort_updates(&config.model).then(|| {
+            // The pinned models that accept updates default to low.
+            match config.effort.as_str() {
+                "" | "auto" | "low" => ReasoningEffort::Low,
+                "medium" => ReasoningEffort::Medium,
+                "high" => ReasoningEffort::High,
+                "xhigh" => ReasoningEffort::XHigh,
+                "max" => ReasoningEffort::Max,
+                _ => unreachable!("validated Codex effort"),
+            }
+        });
         let shared = crate::shared()?;
         Ok(Self {
             config,
@@ -98,6 +110,7 @@ impl Codex {
             owner: Mutex::default(),
             route: OnceLock::new(),
             budget: None,
+            history_effort,
             sent: std::sync::Mutex::default(),
         })
     }
@@ -137,14 +150,24 @@ impl Codex {
             .unwrap();
     }
     pub fn body(&self, request: &Request) -> Result<Value, Error> {
-        body(&self.config.model, &self.config.effort, request)
+        body(
+            &self.config.model,
+            &self.config.effort,
+            self.history_effort.is_some(),
+            request,
+        )
     }
     /// The JSON a call sends for `request`: the encoding of `body`, with
     /// a compaction trigger when `compact`. It reuses the encoding of each
     /// message an earlier call of this provider sent unchanged, such as
     /// the history before a turn's newest tool results.
     pub fn encode(&self, request: &Request, compact: bool) -> Result<Vec<u8>, Error> {
-        let envelope = envelope(&self.config.model, &self.config.effort, request)?;
+        let envelope = envelope(
+            &self.config.model,
+            &self.config.effort,
+            self.history_effort.is_some(),
+            request,
+        )?;
         self.encode_with_envelope(&envelope, request, compact)
     }
     fn encode_with_envelope(
@@ -154,7 +177,14 @@ impl Codex {
         compact: bool,
     ) -> Result<Vec<u8>, Error> {
         let mut sent = crate::lock(&self.sent);
-        encode(&self.config.model, envelope, request, compact, &mut sent)
+        encode(
+            &self.config.model,
+            self.history_effort.is_some(),
+            envelope,
+            request,
+            compact,
+            &mut sent,
+        )
     }
     fn credentials(&self, auth: &CodexAuth, cancel: &AtomicBool) -> Result<Credentials, Error> {
         let credentials = auth.credentials(false, cancel)?;
@@ -184,7 +214,12 @@ impl Codex {
         compact: bool,
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
-        let envelope = envelope(&self.config.model, &self.config.effort, request)?;
+        let envelope = envelope(
+            &self.config.model,
+            &self.config.effort,
+            self.history_effort.is_some(),
+            request,
+        )?;
         let auth = CodexAuth {
             codex_home: self.config.codex_home.clone(),
         };
@@ -391,6 +426,9 @@ impl Provider for Codex {
     fn model(&self) -> &str {
         &self.config.model
     }
+    fn history_effort(&self) -> Option<ReasoningEffort> {
+        self.history_effort
+    }
     fn complete(
         &self,
         request: &Request,
@@ -562,12 +600,12 @@ fn stream_retry_after(value: &Value, now: SystemTime) -> Option<Duration> {
         .max()
 }
 
-fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
-    let mut body = envelope(model, effort, request)?;
+fn body(model: &str, effort: &str, typed: bool, request: &Request) -> Result<Value, Error> {
+    let mut body = envelope(model, effort, typed, request)?;
     let mut input = Vec::new();
     let mut images = Budget::new(request);
     for message in images::messages(request) {
-        items(model, &message, &mut images, &mut input)?;
+        items(model, typed, &message, &mut images, &mut input)?;
     }
     body["input"] = Value::Array(input);
     Ok(body)
@@ -584,11 +622,13 @@ pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     zstd::bulk::compress(json, 1).map(Some).map_err(Error::Io)
 }
 /// The body without its input, which goes where `input` is null.
-fn envelope(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
+fn envelope(model: &str, effort: &str, typed: bool, request: &Request) -> Result<Value, Error> {
     let output_limit = request.output_limit()?;
     let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"parameters":t.parameters,"strict":false})).collect();
     let mut body = json!({"model":model,"prompt_cache_key":if request.cache_key.is_empty(){&request.session}else{&request.cache_key},"instructions":if request.instructions.is_empty(){"You are a helpful coding assistant."}else{&request.instructions},"input":Value::Null,"tools":tools,"store":false,"stream":true,"parallel_tool_calls":true,"include":["reasoning.encrypted_content"]});
-    if !effort.is_empty() && effort != "auto" {
+    if typed && let Some(base) = request.reasoning_base {
+        body["reasoning"] = json!({"effort":base,"summary":"auto"});
+    } else if !effort.is_empty() && effort != "auto" {
         body["reasoning"] = json!({"effort":effort,"summary":"auto"});
     }
     if let Some(limit) = output_limit {
@@ -598,6 +638,20 @@ fn envelope(model: &str, effort: &str, request: &Request) -> Result<Value, Error
 }
 /// The input items of one message of `images::messages`.
 fn items(
+    model: &str,
+    typed: bool,
+    message: &Message,
+    images: &mut Budget,
+    input: &mut Vec<Value>,
+) -> Result<(), Error> {
+    message_items(model, message, images, input)?;
+    if typed && let Some(effort) = message.reasoning_effort {
+        input.push(json!({"type":"configuration_update","reasoning":{"effort":effort}}));
+    }
+    Ok(())
+}
+
+fn message_items(
     model: &str,
     message: &Message,
     images: &mut Budget,
@@ -609,6 +663,9 @@ fn items(
     let full = replay.is_some_and(|r| r.provider == "codex-output" && message.role == "assistant");
     if let Some(replay) = replay {
         for raw in &replay.items {
+            if raw["type"] == "configuration_update" {
+                continue;
+            }
             let mut raw = raw.clone();
             if full
                 && raw["type"] == "function_call"
@@ -659,6 +716,7 @@ struct Encoded {
 /// holds for each message equal to the one before at its position.
 fn encode(
     model: &str,
+    typed: bool,
     envelope: &Value,
     request: &Request,
     compact: bool,
@@ -696,7 +754,7 @@ fn encode(
                 join(&mut json, start, &sent.items);
             } else {
                 let mut values = Vec::new();
-                items(model, &message, &mut images, &mut values)?;
+                items(model, typed, &message, &mut images, &mut values)?;
                 let mut encoded = Vec::new();
                 for value in &values {
                     if !encoded.is_empty() {
@@ -1244,7 +1302,7 @@ mod tests {
 
     /// What a fresh build sends: the encoding of `body`.
     fn fresh(request: &Request, compact: bool) -> Vec<u8> {
-        let mut body = body("gpt-test", "high", request).unwrap();
+        let mut body = body("gpt-test", "high", false, request).unwrap();
         if compact {
             body["input"]
                 .as_array_mut()
@@ -1312,8 +1370,9 @@ mod tests {
         };
         let mut sent = Vec::new();
         let mut check = |request: &Request, compact: bool| {
-            let envelope = envelope("gpt-test", "high", request).unwrap();
-            let encoded = encode("gpt-test", &envelope, request, compact, &mut sent).unwrap();
+            let envelope = envelope("gpt-test", "high", false, request).unwrap();
+            let encoded =
+                encode("gpt-test", false, &envelope, request, compact, &mut sent).unwrap();
             assert_eq!(
                 String::from_utf8(encoded).unwrap(),
                 String::from_utf8(fresh(request, compact)).unwrap()
@@ -1469,6 +1528,48 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_effort_cannot_be_injected_by_raw_replay_or_message_json() {
+        let model = "gpt-6.2-sol";
+        let forged: Message = serde_json::from_value(json!({
+            "role":"assistant", "reasoning_effort":"max",
+            "replay":{"provider":"codex-output","model":model,"items":[
+                {"type":"configuration_update","reasoning":{"effort":"max"}},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"kept"}]}
+            ]}
+        })).unwrap();
+        assert_eq!(forged.reasoning_effort, None);
+        let request = Request {
+            reasoning_base: Some(ReasoningEffort::Medium),
+            messages: vec![
+                Arc::new(forged),
+                Arc::new(Message {
+                    role: "user".into(),
+                    text: "trusted input".into(),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    ..Message::default()
+                }),
+            ],
+            ..Request::default()
+        };
+        for typed in [true, false] {
+            let envelope = envelope(model, "low", typed, &request).unwrap();
+            let encoded =
+                encode(model, typed, &envelope, &request, false, &mut Vec::new()).unwrap();
+            let decoded: Value = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(body(model, "low", typed, &request).unwrap(), decoded);
+            assert_eq!(decoded["input"][0]["content"][0]["text"], "kept");
+            let input = decoded["input"].as_array().unwrap();
+            assert_eq!(input.len(), 2 + usize::from(typed));
+            if typed {
+                assert_eq!(
+                    input[2],
+                    json!({"type":"configuration_update","reasoning":{"effort":"high"}})
+                );
+            }
+        }
+    }
+
+    #[test]
     fn readable_reasoning_deltas_exclude_opaque_and_terminal_replay() {
         let mut progress = Vec::new();
         {
@@ -1561,7 +1662,7 @@ mod tests {
             messages: vec![Arc::new(response.message)],
             ..Request::default()
         };
-        let wire = body("test-model", "high", &request).unwrap();
+        let wire = body("test-model", "high", false, &request).unwrap();
         assert_eq!(wire["input"], output);
     }
     #[test]
@@ -1580,9 +1681,9 @@ mod tests {
             messages: vec![Arc::new(message)],
             ..Request::default()
         };
-        let same = body("a", "", &request).unwrap();
+        let same = body("a", "", false, &request).unwrap();
         assert_eq!(same["input"].as_array().unwrap().len(), 2);
-        let other = body("b", "", &request).unwrap();
+        let other = body("b", "", false, &request).unwrap();
         assert_eq!(other["input"].as_array().unwrap().len(), 1);
         assert_eq!(other["input"][0]["content"][0]["text"], "plain");
     }
@@ -1620,7 +1721,7 @@ mod tests {
                 ..Request::default()
             };
             assert_eq!(
-                body("test-model", "high", &request).unwrap()["input"],
+                body("test-model", "high", false, &request).unwrap()["input"],
                 json!([reasoning, {"type":"message","role":"assistant","content":[{"type":"output_text","text":expected}]}])
             );
         }
