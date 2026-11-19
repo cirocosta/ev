@@ -358,3 +358,109 @@ fn a_copied_focused_field_preserves_its_blink_timer_without_continuous_frames() 
     assert!(w.script.handler().app().drawn_caret.is_some());
     assert!(!w.script.frame(w.id));
 }
+
+// Siblings have the same local block IDs, but receive separate geometry and
+// navigation. A cached block must rejoin its own page in the next frame.
+#[test]
+fn sibling_flows_resolve_and_scroll_independently() {
+    use std::sync::Arc;
+
+    use ev_draw::{
+        arena::{Arena, HeapBlocks},
+        atlas::Atlas,
+        render::NullRenderer,
+        text::FixedShaper,
+    };
+    use ev_host::{Script, WindowOptions};
+    use ev_ui::{
+        App, Driver, LogicalFlow, LogicalLayoutCx, NullPresenter, Role, Sizing, SpanViewport,
+        Style, Theme, Ui,
+    };
+
+    const CONTAINER: Id = Id::new("sibling-pages");
+    const PAGES: [Id; 2] = [Id::new("left"), Id::new("right")];
+    const HEIGHT: f32 = 200.0;
+
+    struct Siblings {
+        widths: [f32; 2],
+        flows: [LogicalFlow; 2],
+        spans: [Option<SpanViewport>; 2],
+    }
+
+    impl App for Siblings {
+        fn build(&mut self, ui: &mut Ui) {
+            ui.container(CONTAINER, &Style::row().grow(), |ui| {
+                for (at, flow) in self.flows.iter_mut().enumerate() {
+                    ui.logical_flow(
+                        PAGES[at],
+                        flow,
+                        &Style::column().size(Sizing::Fixed(self.widths[at]), Sizing::GROW),
+                        |ui| {
+                            ui.cached(CACHE, 0, |ui| {
+                                ui.flow_block(
+                                    BEFORE,
+                                    &Style::column().size(Sizing::GROW, Sizing::Fixed(24.5)),
+                                    |_| {},
+                                );
+                            });
+                            ui.virtual_span(FIRST, 1000.0, Role::List);
+                        },
+                    );
+                }
+            });
+        }
+
+        fn logical_layout(&mut self, cx: &mut LogicalLayoutCx) {
+            let at = PAGES
+                .iter()
+                .position(|id| Id::within(CONTAINER, *id) == cx.id())
+                .expect("known page");
+            assert_eq!(cx.block_extent(BEFORE), Some(24.5));
+            cx.resolve(&mut self.flows[at], None);
+            assert_eq!(cx.block_extent(BEFORE), Some(24.5));
+            self.spans[at] = cx.span(FIRST);
+        }
+    }
+
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 14);
+    let atlas = Atlas::default();
+    let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+    let shaper = Arc::new(FixedShaper);
+    let app = Siblings {
+        widths: [159.5, 160.5],
+        flows: std::array::from_fn(|_| LogicalFlow::new(&[BEFORE, FIRST])),
+        spans: [None, None],
+    };
+    let mut script = Script::new(Driver::new(
+        app,
+        NullPresenter(renderer),
+        shaper.clone(),
+        atlas,
+        arena,
+        WindowOptions {
+            size: (320.0, HEIGHT),
+            ..WindowOptions::default()
+        },
+        Theme::dark(&*shaper),
+    ));
+    let window = script.windows()[0];
+    script.send(window, events::resized(320.0, HEIGHT, 2.0));
+    assert!(script.frame(window));
+    let [Some(left), Some(right)] = script.handler().app().spans else {
+        panic!("both sibling pages must resolve");
+    };
+    assert_eq!(left.clip, Rect::new(0.0, 24.5, 159.5, HEIGHT - 24.5));
+    assert_eq!(right.clip, Rect::new(159.5, 24.5, 160.5, HEIGHT - 24.5));
+
+    script.send(window, events::scroll(245.0, 80.0, 0.0, -64.0));
+    assert!(script.frame(window));
+    let app = script.handler().app();
+    assert_eq!(app.flows[0].offset(), 0.0);
+    assert_eq!(app.flows[1].offset(), 64.0);
+    assert_eq!(app.spans[0], Some(left));
+    let right = app.spans[1].expect("right span");
+    assert_eq!(right.clip, Rect::new(159.5, 0.0, 160.5, HEIGHT));
+    assert_eq!(right.content_offset, 39.5);
+    assert!(script.handler().stats().nodes_cached >= 2);
+}

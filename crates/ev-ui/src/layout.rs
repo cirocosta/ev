@@ -743,7 +743,7 @@ pub(crate) fn measure_flow(
     laid: &mut Laid,
 ) {
     let key = Some(([env.window.w, env.window.h], env.scale));
-    if laid.env == key && prev.flow.root != NONE && table.same_measure_inputs(prev) {
+    if laid.env == key && !prev.flows.active().is_empty() && table.same_measure_inputs(prev) {
         table.intrinsic.clone_from(&prev.intrinsic);
         table.min.clone_from(&prev.min);
         table.size.clone_from(&prev.xsize);
@@ -766,9 +766,11 @@ pub(crate) fn measure_flow(
     laid.env = key;
     // measurement reuse is not a promise about paint hashes or final clips
     laid.reusable = false;
-    for b in &table.flow.blocks {
-        if b.virtual_extent.is_some() {
-            table.size[b.node as usize][1] = 0.0;
+    for flow in table.flows.active() {
+        for b in &flow.blocks {
+            if b.virtual_extent.is_some() {
+                table.size[b.node as usize][1] = 0.0;
+            }
         }
     }
     table.pos[0] = [0.0, 0.0];
@@ -778,26 +780,29 @@ pub(crate) fn measure_flow(
 }
 
 fn measure_local_blocks(table: &mut Table, scale: f32) {
-    table.flow.local_pos.resize(table.len(), [0.0; 2]);
-    table.flow.local_clip.resize(table.len(), Rect::default());
-    for k in 0..table.flow.blocks.len() {
-        let block = table.flow.blocks[k];
-        if block.virtual_extent.is_some() {
-            continue;
+    let len = table.len();
+    table.flows.local_pos.resize(len, [0.0; 2]);
+    table.flows.local_clip.resize(len, Rect::default());
+    for index in 0..table.flows.active().len() {
+        for k in 0..table.flows.active()[index].blocks.len() {
+            let block = table.flows.active()[index].blocks[k];
+            if block.virtual_extent.is_some() {
+                continue;
+            }
+            let at = block.node as usize;
+            let [width, height] = table.size[at];
+            assert!(
+                width.is_finite() && height.is_finite() && width <= 1.0e7 && height <= 1.0e7,
+                "unbounded immediate flow block"
+            );
+            table.pos[at] = [0.0; 2];
+            // the page may later expose any part of this bounded local subtree
+            table.clip[at] = Rect::new(0.0, 0.0, width, height);
+            position_tree(table, at, scale);
+            let end = table.end(at);
+            table.flows.local_pos[at..end].copy_from_slice(&table.pos[at..end]);
+            table.flows.local_clip[at..end].copy_from_slice(&table.clip[at..end]);
         }
-        let at = block.node as usize;
-        let [width, height] = table.size[at];
-        assert!(
-            width.is_finite() && height.is_finite() && width <= 1.0e7 && height <= 1.0e7,
-            "unbounded immediate flow block"
-        );
-        table.pos[at] = [0.0; 2];
-        // the page may later expose any part of this bounded local subtree
-        table.clip[at] = Rect::new(0.0, 0.0, width, height);
-        position_tree(table, at, scale);
-        let end = table.end(at);
-        table.flow.local_pos[at..end].copy_from_slice(&table.pos[at..end]);
-        table.flow.local_clip[at..end].copy_from_slice(&table.clip[at..end]);
     }
 }
 
@@ -817,11 +822,11 @@ fn translated_clip(local: Rect, origin_x: f32, top: f64, page: Rect) -> Rect {
 }
 
 /// Translates retained local geometry; never positions children a second time.
-pub(crate) fn finalize_flow(table: &mut Table, prev: &Table, env: Env) {
-    let root = table.flow.root as usize;
+pub(crate) fn place_flow(table: &mut Table, index: usize) {
+    let root = table.flows.active()[index].root as usize;
     let clip = table.clip[root].intersect(table.rect(root));
-    for k in 0..table.flow.blocks.len() {
-        let b = table.flow.blocks[k];
+    for k in 0..table.flows.active()[index].blocks.len() {
+        let b = table.flows.active()[index].blocks[k];
         let at = b.node as usize;
         if let Some(extent) = b.virtual_extent {
             let rect = flow_span_rect(table.rect(root), clip, b.top, extent);
@@ -839,7 +844,7 @@ pub(crate) fn finalize_flow(table: &mut Table, prev: &Table, env: Env) {
                     node = table.end(node);
                     continue;
                 }
-                let local = table.flow.local_pos[node];
+                let local = table.flows.local_pos[node];
                 #[allow(clippy::cast_possible_truncation)]
                 // subtract document offset before casting bounded local positions
                 let y = if visible {
@@ -849,7 +854,12 @@ pub(crate) fn finalize_flow(table: &mut Table, prev: &Table, env: Env) {
                 };
                 table.pos[node] = [table.pos[root][0] + local[0], y];
                 table.clip[node] = if visible {
-                    translated_clip(table.flow.local_clip[node], table.pos[root][0], b.top, clip)
+                    translated_clip(
+                        table.flows.local_clip[node],
+                        table.pos[root][0],
+                        b.top,
+                        clip,
+                    )
                 } else {
                     Rect::default()
                 };
@@ -857,6 +867,10 @@ pub(crate) fn finalize_flow(table: &mut Table, prev: &Table, env: Env) {
             }
         }
     }
+}
+
+/// Finishes floats and retained units once after all logical pages are placed.
+pub(crate) fn finish_flows(table: &mut Table, prev: &Table, env: Env) {
     finish(table, prev, env);
     place_units(table);
 }
@@ -878,7 +892,9 @@ fn finish(table: &mut Table, prev: &Table, env: Env) -> bool {
         // where it was; a node of no frame there is nothing to anchor to
         let lookup = |id: Id| {
             let j = table.find(id)?;
-            if table.flow.contains(table, j) && (!placed(table, j) || table.clip[j].is_empty()) {
+            if table.flows.containing(table, j).is_some()
+                && (!placed(table, j) || table.clip[j].is_empty())
+            {
                 return None;
             }
             if placed(table, j) {

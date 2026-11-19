@@ -211,7 +211,7 @@ impl IdMap {
 pub(crate) struct Table {
     #[cfg(feature = "probe")]
     pub position_calls: Vec<u32>,
-    pub flow: crate::logical_flow::FrameFlow,
+    pub flows: crate::logical_flow::FrameFlows,
     pub text_claim: Option<crate::logical_flow::TextClaim>,
     pub flow_overlays: Vec<crate::text_field::FieldOverlay>,
     pub flow_overlay_rects: Vec<Rect>,
@@ -249,7 +249,7 @@ impl Table {
         Self {
             #[cfg(feature = "probe")]
             position_calls: Vec::new(),
-            flow: crate::logical_flow::FrameFlow::new(),
+            flows: crate::logical_flow::FrameFlows::default(),
             text_claim: None,
             flow_overlays: Vec::new(),
             flow_overlay_rects: Vec::new(),
@@ -277,7 +277,7 @@ impl Table {
     pub fn clear(&mut self) {
         #[cfg(feature = "probe")]
         self.position_calls.clear();
-        self.flow.clear();
+        self.flows.clear();
         self.text_claim = None;
         self.flow_overlays.clear();
         self.flow_overlay_rects.clear();
@@ -304,21 +304,31 @@ impl Table {
     /// scroll offsets of this table are what the other one applied.
     pub fn same_inputs(&self, other: &Table) -> bool {
         self.same_measure_inputs(other)
-            && self.flow.offset.to_bits() == other.flow.offset.to_bits()
             && self
-                .flow
-                .blocks
+                .flows
+                .active()
                 .iter()
-                .zip(&other.flow.blocks)
-                .all(|(a, b)| a.virtual_extent == b.virtual_extent)
+                .zip(other.flows.active())
+                .all(|(a, b)| {
+                    a.offset.to_bits() == b.offset.to_bits()
+                        && a.blocks
+                            .iter()
+                            .zip(&b.blocks)
+                            .all(|(l, r)| l.virtual_extent == r.virtual_extent)
+                })
     }
 
     pub fn same_measure_inputs(&self, other: &Table) -> bool {
+        let (left, right) = (self.flows.active(), other.flows.active());
         self.hot == other.hot
-            && self.flow.root == other.flow.root
-            && self.flow.blocks.len() == other.flow.blocks.len()
-            && self.flow.blocks.iter().zip(&other.flow.blocks)
-                .all(|(a, b)| (a.node, a.id, a.virtual_extent.is_some()) == (b.node, b.id, b.virtual_extent.is_some()))
+            && left.len() == right.len()
+            && left.iter().zip(right).all(|(a, b)| {
+                a.root == b.root
+                    && a.blocks.len() == b.blocks.len()
+                    && a.blocks.iter().zip(&b.blocks).all(|(l, r)| {
+                        (l.node, l.id, l.virtual_extent.is_some()) == (r.node, r.id, r.virtual_extent.is_some())
+                    })
+            })
             // ids matter (anchors, unit ids); the rest of a declaration
             // follows from the structure or does not reach layout or paint
             && self.decl.iter().zip(&other.decl).all(|(a, b)| a.id == b.id)

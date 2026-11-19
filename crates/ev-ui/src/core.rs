@@ -256,7 +256,11 @@ impl Core {
     }
 
     pub fn in_flow(&self) -> bool {
-        self.table.flow.root != NONE && self.open.iter().any(|o| o.index == self.table.flow.root)
+        self.table
+            .flows
+            .active()
+            .last()
+            .is_some_and(|flow| self.open.iter().any(|open| open.index == flow.root))
     }
 
     pub fn push_scope(&mut self, id: Id) -> Id {
@@ -417,7 +421,26 @@ impl Core {
         };
         let (ps, pe) = (rec.start as usize, rec.end as usize);
         // logical pages declare their frame metadata even when their blocks cache
-        if self.prev.flow.root != NONE && (ps..pe).contains(&(self.prev.flow.root as usize)) {
+        if self
+            .prev
+            .flows
+            .active()
+            .iter()
+            .any(|flow| (ps..pe).contains(&(flow.root as usize)))
+        {
+            return false;
+        }
+        if self
+            .prev
+            .flows
+            .containing(&self.prev, ps)
+            .is_some_and(|flow| {
+                flow.blocks
+                    .iter()
+                    .any(|block| (rec.start..rec.end).contains(&block.node))
+            })
+            && self.table.flows.active().last().map(|flow| flow.root) != Some(self.parent())
+        {
             return false;
         }
         let base = self.table.len();
@@ -500,20 +523,21 @@ impl Core {
         let prev = &self.prev;
         let (ps, pe) = (rec.start as usize, rec.end as usize);
         let shift = |i: u32| i - rec.start + u32::try_from(base).unwrap_or(0);
-        for block in &prev.flow.blocks {
-            if (rec.start..rec.end).contains(&block.node) {
-                assert_ne!(
-                    self.table.flow.root, NONE,
-                    "cached flow block needs its page"
-                );
-                self.table
-                    .flow
-                    .blocks
-                    .push(crate::logical_flow::FrameBlock {
+        if let Some(previous) = prev.flows.containing(prev, ps) {
+            for block in &previous.blocks {
+                if (rec.start..rec.end).contains(&block.node) {
+                    let flow = self
+                        .table
+                        .flows
+                        .active_mut()
+                        .last_mut()
+                        .expect("cached flow block needs its page");
+                    flow.blocks.push(crate::logical_flow::FrameBlock {
                         node: shift(block.node),
                         top: 0.0,
                         ..*block
                     });
+                }
             }
         }
         for f in &prev.floats {
