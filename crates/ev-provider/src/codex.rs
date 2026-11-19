@@ -139,7 +139,7 @@ impl Codex {
         } else {
             crate::MAX_ATTEMPTS
         };
-        let mut retries = crate::Retries::of(request, limit);
+        let mut retries = crate::Retries::of(request, limit).with_delay(retry_delay);
         let client = &self.client;
         let compressed = compress(&json)?.map(bytes::Bytes::from);
         loop {
@@ -292,6 +292,42 @@ impl Provider for Codex {
             })
     }
 }
+fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
+    match error {
+        // these capacity denials require server advice; a blind retry can keep hitting the same limit.
+        Error::Provider {
+            status: 0 | 503,
+            code,
+            retry_after,
+            ..
+        } if matches!(
+            code.as_str(),
+            "policy_capacity_unavailable" | "server_is_overloaded"
+        ) =>
+        {
+            *retry_after
+        }
+        _ => crate::retry_delay(attempt, error),
+    }
+}
+
+fn stream_retry_after(value: &Value) -> Option<Duration> {
+    let error = value.get("error").unwrap_or(value);
+    let seconds = error
+        .get("headers")?
+        .as_object()?
+        .iter()
+        .find_map(|(name, value)| {
+            if !name.eq_ignore_ascii_case("retry-after") {
+                return None;
+            }
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.trim().parse().ok())
+        })?;
+    Some(Duration::from_secs(seconds).min(crate::RATE_LIMIT_MAX_DELAY))
+}
+
 fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
     let mut body = envelope(model, effort, request)?;
     let mut input = Vec::new();
@@ -630,7 +666,7 @@ impl<'a> Stream<'a> {
                         value["response"]["incomplete_details"]["reason"]
                     )));
                 }
-                let mut error = crate::fault(0, fault, None);
+                let mut error = crate::fault(0, fault, stream_retry_after(fault));
                 error = crate::with_request_id(error, value["request_id"].as_str());
                 return Err(error);
             }
