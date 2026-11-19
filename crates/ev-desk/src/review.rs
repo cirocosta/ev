@@ -760,6 +760,9 @@ impl Desk {
             && let Some(reader) = &mut review.pinned_reader
         {
             reader.layout(cx, &mut review.diff);
+        } else {
+            // tab actions can close a view after declaration in this frame.
+            cx.discard();
         }
     }
 

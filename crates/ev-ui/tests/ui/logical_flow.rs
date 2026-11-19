@@ -385,6 +385,7 @@ fn sibling_flows_resolve_and_scroll_independently() {
         widths: [f32; 2],
         flows: [LogicalFlow; 2],
         spans: [Option<SpanViewport>; 2],
+        discard_left: bool,
     }
 
     impl App for Siblings {
@@ -415,6 +416,11 @@ fn sibling_flows_resolve_and_scroll_independently() {
                 .iter()
                 .position(|id| Id::within(CONTAINER, *id) == cx.id())
                 .expect("known page");
+            if at == 0 && self.discard_left {
+                cx.discard();
+                self.spans[at] = cx.span(FIRST);
+                return;
+            }
             assert_eq!(cx.block_extent(BEFORE), Some(24.5));
             cx.resolve(&mut self.flows[at], None);
             assert_eq!(cx.block_extent(BEFORE), Some(24.5));
@@ -431,6 +437,7 @@ fn sibling_flows_resolve_and_scroll_independently() {
         widths: [159.5, 160.5],
         flows: std::array::from_fn(|_| LogicalFlow::new(&[BEFORE, FIRST])),
         spans: [None, None],
+        discard_left: false,
     };
     let mut script = Script::new(Driver::new(
         app,
@@ -463,4 +470,19 @@ fn sibling_flows_resolve_and_scroll_independently() {
     assert_eq!(right.clip, Rect::new(159.5, 0.0, 160.5, HEIGHT));
     assert_eq!(right.content_offset, 39.5);
     assert!(script.handler().stats().nodes_cached >= 2);
+
+    // A page closed by an action after declaration has no matching owner
+    // at layout time. Its already declared sibling still presents the same
+    // reading position.
+    script.handler_mut().app_mut().discard_left = true;
+    script.send(window, ev_host::Event::Visibility(true));
+    assert!(script.frame(window));
+    let app = script.handler().app();
+    assert!(app.spans[0].is_none());
+    assert_eq!(app.spans[1], Some(right));
+    assert_eq!(app.flows[1].offset(), 64.0);
+    let geometry = script.handler().geometry();
+    let retired = geometry.get(Id::within(CONTAINER, PAGES[0])).unwrap();
+    assert!(retired.clip().is_empty());
+    assert!(!retired.interactive());
 }

@@ -457,6 +457,27 @@ impl LogicalLayoutCx<'_> {
         crate::layout::place_flow(self.table, self.index);
     }
 
+    /// Finishes a page whose owner was removed after it was declared.
+    /// Its measured nodes stay in the tree for this frame with empty clips.
+    ///
+    /// # Panics
+    /// Panics if the page has already been resolved or discarded.
+    pub fn discard(&mut self) {
+        assert!(!self.flow().resolved, "flow resolved twice");
+        let root = self.flow().root as usize;
+        let retired = root..self.table.end(root);
+        self.table.clip[retired.clone()].fill(Rect::default());
+        for node in &mut self.table.hot[retired.clone()] {
+            node.flags &= !(flag::HIT | flag::FOCUS);
+        }
+        self.table
+            .floats
+            .retain(|float| !retired.contains(&(float.node as usize)));
+        let frame = self.flow_mut();
+        frame.blocks.clear();
+        frame.resolved = true;
+    }
+
     /// Final snapped span intersection. None before resolution or for a block.
     pub fn span(&self, id: Id) -> Option<SpanViewport> {
         if !self.flow().resolved {
