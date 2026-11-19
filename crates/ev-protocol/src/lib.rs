@@ -20,6 +20,7 @@ pub fn is_lower_hex(value: &str, length: usize) -> bool {
 pub mod authority;
 pub mod command;
 pub mod coordination;
+pub mod git_review;
 mod jitter;
 pub use jitter::Jitter;
 pub mod machine;

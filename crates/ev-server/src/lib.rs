@@ -5,6 +5,7 @@ mod api;
 mod auth;
 mod error;
 mod files;
+mod git_review;
 mod gzip;
 mod host;
 mod identity;
