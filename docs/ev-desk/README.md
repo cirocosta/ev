@@ -486,7 +486,9 @@ Metal layer transaction flag both set, followed by a normal frame once
 the drag ends. The feed must continue following new output during the
 trial. The report matches the resize scheduling waits and presentation
 times to their draw serials. Callback-to-display timing starts at the
-host frame callback, and display gaps use pairs within a single gesture.
+host frame callback. Single-frame gestures verify the transaction
+path. Display gaps and feed progress within a gesture require multiple
+frames in that gesture.
 
 Use `EV_DESK_RESIZE_MEASURE=off` for frame timing without the detailed
 draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
