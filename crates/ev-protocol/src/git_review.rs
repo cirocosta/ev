@@ -22,3 +22,89 @@ pub struct Reference {
 pub fn valid_commit(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && crate::is_lower_hex(id, id.len())
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Query {
+    pub root: String,
+    pub operation: Operation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    Discover,
+    History { scope: HistoryScope, offset: usize },
+    Commit { id: String },
+    Files { trees: Trees },
+    Patch { trees: Trees, path: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HistoryScope {
+    /// The reachable history of refs captured when the tab opened.
+    Tips { commits: Vec<String> },
+    /// Reachable from head and not base, in review order.
+    Range { base: String, head: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trees {
+    /// Absent for a patch against the empty tree of a root commit.
+    pub base: Option<String>,
+    pub head: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum Answer {
+    Repository(Repository),
+    History(History),
+    Commit(Commit),
+    Files(Vec<File>),
+    Patch(crate::DiffFacts),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct History {
+    pub commits: Vec<Commit>,
+    pub next: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+    pub message: String,
+}
+
+impl Commit {
+    pub fn trees(&self) -> Trees {
+        Trees {
+            base: self.parents.first().cloned(),
+            head: self.id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub path: String,
+    pub status: FileStatus,
+    pub added: u64,
+    pub removed: u64,
+    pub binary: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    TypeChanged,
+}

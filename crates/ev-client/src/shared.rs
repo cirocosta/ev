@@ -508,6 +508,15 @@ impl Transport {
             .await
     }
 
+    /// Reads Git history or tree contents on this transport's host.
+    pub async fn git_review(
+        &self,
+        query: &ev_protocol::git_review::Query,
+    ) -> Result<ev_protocol::git_review::Answer, Error> {
+        self.send_json(reqwest::Method::POST, "/v1/git/review", query)
+            .await
+    }
+
     /// One directory of the session's workspace, as [`Client::files`]
     /// lists it: without git status when the server sends it separately
     /// (`git_deferred`: see [`Transport::file_status`]).

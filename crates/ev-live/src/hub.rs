@@ -1608,6 +1608,17 @@ impl Hub {
         });
     }
 
+    /// Reads the repository on the named machine under the file request bound.
+    pub fn git_review(
+        &self,
+        machine: Arc<str>,
+        query: ev_protocol::git_review::Query,
+        done: impl FnOnce(Result<Arc<ev_protocol::git_review::Answer>, RequestError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.git_review(machine, query);
+        self.files(future, done);
+    }
+
     /// One directory of `session`'s workspace for the Files tab: `path`
     /// is relative to the workspace, empty for its root. `done` runs on a
     /// runtime thread with the listing (shared, not copied) or why there
