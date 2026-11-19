@@ -157,6 +157,7 @@ impl Codex {
         } else {
             None
         };
+        let mut confirm_encoding_refusal = false;
         loop {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
             let request = |zstd: bool| {
@@ -187,8 +188,9 @@ impl Codex {
             };
             let mut request_id = None;
             let result = async {
-                let mut zstd = compressed.is_some() && COMPRESS.load(Ordering::Relaxed);
-                let mut confirm_encoding_refusal = false;
+                let mut zstd = compressed.is_some()
+                    && !confirm_encoding_refusal
+                    && COMPRESS.load(Ordering::Relaxed);
                 loop {
                     request_id = None;
                     let response = tokio::select! {
@@ -651,6 +653,10 @@ impl<'a> Stream<'a> {
             (self.progress)(Progress::Thinking);
         }
     }
+    fn note_output(&mut self) {
+        self.observed = true;
+        self.first.get_or_insert_with(|| self.start.elapsed());
+    }
     fn item(&mut self, index: usize, value: Value, complete: bool) -> Result<(), Error> {
         if index >= 256 {
             return Err(Error::Protocol("Codex output index exceeds limit".into()));
@@ -663,6 +669,20 @@ impl<'a> Stream<'a> {
             return Err(Error::Protocol(
                 "function arguments exceed byte limit".into(),
             ));
+        }
+        let output = match value["type"].as_str() {
+            Some("reasoning" | "function_call") => true,
+            Some("message") => value["content"].as_array().is_some_and(|parts| {
+                parts.iter().any(|part| {
+                    ["text", "refusal"]
+                        .iter()
+                        .any(|kind| part[*kind].as_str().is_some_and(|text| !text.is_empty()))
+                })
+            }),
+            _ => false,
+        };
+        if output {
+            self.note_output();
         }
         self.items.insert(
             index,
@@ -684,27 +704,16 @@ impl<'a> Stream<'a> {
         let kind = value["type"]
             .as_str()
             .ok_or_else(|| Error::Protocol("missing Codex event type".into()))?;
-        if ![
-            "response.created",
-            "response.queued",
-            "response.in_progress",
-            "response.failed",
-            "error",
-        ]
-        .contains(&kind)
-        {
-            self.observed = true;
-            if self.first.is_none() {
-                self.first = Some(self.start.elapsed());
-            }
-        }
         match kind {
             "response.output_text.delta" | "response.refusal.delta" => {
-                let delta = value["delta"].as_str().unwrap_or_default();
-                self.text.push_str(delta);
-                (self.progress)(Progress::Text(delta.into()));
+                if let Some(delta) = value["delta"].as_str().filter(|delta| !delta.is_empty()) {
+                    self.note_output();
+                    self.text.push_str(delta);
+                    (self.progress)(Progress::Text(delta.into()));
+                }
             }
             "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+                self.note_output();
                 self.thinking();
                 if let Some(delta) = value["delta"].as_str()
                     && !delta.is_empty()
@@ -717,11 +726,12 @@ impl<'a> Stream<'a> {
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or_else(|| Error::Protocol("missing Codex output index".into()))?;
-                if kind == "response.output_item.added" && value["item"]["type"] == "reasoning" {
+                let complete = kind == "response.output_item.done";
+                let reasoning_started = !complete && value["item"]["type"] == "reasoning";
+                self.item(index, value["item"].take(), complete)?;
+                if reasoning_started {
                     self.thinking();
                 }
-                let complete = kind == "response.output_item.done";
-                self.item(index, value["item"].take(), complete)?;
             }
             "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
                 self.record_arguments(&value, kind)?;
@@ -1137,6 +1147,22 @@ mod tests {
             .expect("the budget ends the stream");
         assert!(error.to_string().contains("exceeds limit"), "{error}");
     }
+    #[test]
+    fn metadata_does_not_count_toward_first_output() {
+        let mut progress = |_| {};
+        let mut stream = Stream::new("test-model", &mut progress, Instant::now(), false);
+        stream
+            .consume(br#"{"type":"response.metadata","metadata":{}}"#)
+            .unwrap();
+        assert!(stream.first.is_none());
+        assert!(!stream.observed);
+        stream
+            .consume(br#"{"type":"response.output_text.delta","delta":"actual output"}"#)
+            .unwrap();
+        assert!(stream.first.is_some());
+        assert!(stream.observed);
+    }
+
     #[test]
     fn readable_reasoning_deltas_exclude_opaque_and_terminal_replay() {
         let mut progress = Vec::new();
