@@ -124,7 +124,10 @@ impl MetalPresenter {
         } else {
             if time.kind != FrameKind::Resize && !window.is_visible() {
                 self.covered = true;
-                return RenderStats::default();
+                return RenderStats {
+                    skipped: true,
+                    ..RenderStats::default()
+                };
             }
             let Some(window_layer) = metal_layer(window) else {
                 return RenderStats::default();

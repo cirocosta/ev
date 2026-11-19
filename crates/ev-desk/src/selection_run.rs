@@ -770,7 +770,12 @@ fn coverage(
         .iter()
         .filter(|draw| draw.presented.is_some())
         .count();
-    let skipped = trace.draws.iter().filter(|draw| draw.skipped).count();
+    let covered = trace
+        .draws
+        .iter()
+        .filter(|draw| draw.skipped && draw.render_timing.is_none())
+        .count();
+    let skipped = trace.draws.iter().filter(|draw| draw.skipped).count() - covered;
     let no_serial = trace
         .draws
         .iter()
@@ -785,7 +790,7 @@ fn coverage(
         .filter(|draw| draw.presented.is_none())
         .count();
     println!(
-        "draws={} skipped={skipped} no serial={no_serial} submitted={submitted} reported={presented} missing={} evicted={} overflow={}",
+        "draws={} drawable misses={skipped} covered={covered} no serial={no_serial} submitted={submitted} reported={presented} missing={} evicted={} overflow={}",
         trace.draws.len(),
         submitted - presented,
         trace.evicted,
@@ -826,6 +831,9 @@ fn metal_report(
     ];
     let mut active = Vec::new();
     for draw in draws {
+        if draw.skipped && draw.serial.is_none() && draw.render_timing.is_none() {
+            continue;
+        }
         let Some(timing) = &draw.render_timing else {
             fail("native render timing missing from a draw attempt");
         };
