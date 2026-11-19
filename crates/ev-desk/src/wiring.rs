@@ -101,7 +101,10 @@ pub enum Mail {
     Prompt(SessionKey, u64, Result<Arc<ev_live::TurnPrompt>, String>),
     /// What a copy of a shell call puts on the clipboard, or why it
     /// cannot be made.
-    Copy(Result<String, String>),
+    ShellCopy(ev_ui::ClipboardRequest, Result<String, String>),
+    /// Ordinary mail interleaved with label hints in the mailbox fixture.
+    #[cfg(any(test, feature = "probe"))]
+    ProbeCopy(String),
     /// Where the session's journal file is, or why it cannot be said.
     Journal(Result<String, String>),
     /// How a change of a memory panel ended: the panel, the ticket of the

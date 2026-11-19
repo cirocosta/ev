@@ -439,38 +439,30 @@ impl Desk {
         self.again = true;
     }
 
-    /// Copies the shell call at row `index` the way the product does:
-    /// `$ ` and the whole command, then the whole recorded output, which
-    /// the rows cut. The data plane builds it; it reaches the clipboard
-    /// when it arrives. Returns whether the row is a shell call.
-    pub fn copy_shell(&mut self, index: usize) -> bool {
-        let Some(tab_index) = self.tabs.active() else {
-            return false;
-        };
-        self.copy_shell_at(tab_index, index)
-    }
-
-    pub(crate) fn copy_shell_at(&mut self, tab_index: usize, index: usize) -> bool {
-        let Some(tab) = self.tabs.get(tab_index) else {
-            return false;
-        };
-        let Some(row) = tab.data.row(index) else {
-            return false;
-        };
-        if !matches!(&*row.body, RowBody::Tool(line) if &*line.name == "shell") {
-            return false;
-        }
-        self.request_shell_copy(&tab.key, row.id);
-        true
-    }
-
-    pub(crate) fn request_shell_copy(&self, key: &SessionKey, row: ev_live::RowId) {
+    pub(crate) fn request_shell_copy(
+        &self,
+        key: &SessionKey,
+        row: ev_live::RowId,
+        request: ev_ui::ClipboardRequest,
+    ) {
         use std::sync::Arc;
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         self.wiring.hub().shell_transcript(key, row, move |answer| {
             let answer = answer.map(|t| t.transcript).map_err(|e| e.to_string());
-            inbox.push(crate::wiring::Mail::Copy(answer), &waker);
+            inbox.push(crate::wiring::Mail::ShellCopy(request, answer), &waker);
         });
+    }
+
+    pub(crate) fn finish_shell_copy(&mut self, ui: &mut ev_ui::Ui) {
+        // Input handled after the inbox can supersede a reply in this frame.
+        if let Some((request, answer)) = self.shell_copy_reply.take()
+            && ui.clipboard_request_current(request)
+        {
+            match answer {
+                Ok(text) => ui.clipboard_set(&text),
+                Err(why) => self.notify(format!("Could not copy: {why}")),
+            }
+        }
     }
 
     /// Whether the Prompt page has its blocks.

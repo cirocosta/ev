@@ -527,6 +527,10 @@ pub(crate) fn is_paste(key: &KeyEvent) -> bool {
         ) == Some(keys::Cmd::Paste)
 }
 
+/// Identifies a deferred copy in the window that requested it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardRequest(u64);
+
 impl Ui<'_> {
     /// The text of the system clipboard as of the newest paste shortcut
     /// (or copy) the driver saw, since the host cannot be reached while a
@@ -554,8 +558,20 @@ impl Ui<'_> {
     /// Puts `text` on the system clipboard. The driver hands it to the
     /// host at the end of the frame.
     pub fn clipboard_set(&mut self, text: &str) {
+        self.clipboard_request();
         self.core.clipboard.text = Some(text.to_owned());
         self.core.clipboard.pending = Some(text.to_owned());
+    }
+
+    /// Starts a copy whose text will arrive later.
+    pub fn clipboard_request(&mut self) -> ClipboardRequest {
+        self.core.clipboard.generation += 1;
+        ClipboardRequest(self.core.clipboard.generation)
+    }
+
+    /// Whether a newer copy has superseded this request.
+    pub fn clipboard_request_current(&self, request: ClipboardRequest) -> bool {
+        request.0 == self.core.clipboard.generation
     }
 
     /// An editable text field, a single line or several. See the module

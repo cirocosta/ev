@@ -8,7 +8,9 @@ use common::{Rig, png};
 use ev_desk::chrome::attach::State;
 use ev_desk::feed::hit::Hit;
 use ev_desk::pictures::{Pictures, Variant};
+use ev_desk::wiring::Mail;
 use ev_draw::image::ImageState;
+use ev_host::{Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 use ev_live::{RowBody, SessionKey};
 use ev_protocol::child_id;
 use ev_ui::Click;
@@ -311,22 +313,34 @@ fn settle_image(rig: &mut Rig, key: ev_draw::image::ImageKey) {
     }
 }
 
+const SHELL_JOURNAL: &str = include_str!("../../../ev-protocol/tests/fixtures/shell.jsonl");
+
+fn request_shell_copy(rig: &mut Rig) {
+    let id = common::screen::rows_where(
+        rig,
+        |body| matches!(body, RowBody::Tool(line) if &*line.name == "shell"),
+    )[0]
+    .1;
+    let rect = common::screen::painted(rig, id).rect;
+    rig.desk().focus_feed();
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+    )));
+    rig.pump();
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('c'))
+            .with_modifiers(Modifiers::META)
+            .with_code(code::C),
+    ));
+    // Deliver the activation without letting the next frame drain the reply.
+    assert!(rig.script.frame(rig.window));
+}
+
 #[test]
 fn copying_a_shell_call_puts_its_whole_transcript_on_the_clipboard() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
-    let journal = std::fs::read_to_string(format!("{dir}/shell.jsonl")).expect("fixture");
-    let mut rig = Rig::with_journal(&journal);
-    let index = {
-        let feed = rig.desk().feed().expect("feed");
-        let rows = feed.snapshot().rows.clone();
-        (0..rows.len())
-            .find(|&i| {
-                rows.get(i)
-                    .is_some_and(|r| matches!(&*r.body, RowBody::Tool(l) if &*l.name == "shell"))
-            })
-            .expect("a shell call")
-    };
-    assert!(rig.desk().copy_shell(index), "it is a shell call");
+    let mut rig = Rig::with_journal(SHELL_JOURNAL);
+    request_shell_copy(&mut rig);
     let started = std::time::Instant::now();
     while rig.script.host().clipboard.is_none() {
         assert!(
@@ -342,18 +356,33 @@ fn copying_a_shell_call_puts_its_whole_transcript_on_the_clipboard() {
         text.contains("23200") || text.contains(".agi.local"),
         "the output: {text:?}"
     );
-    // an answer is not a shell call
-    let answer = {
-        let feed = rig.desk().feed().expect("feed");
-        let rows = feed.snapshot().rows.clone();
-        (0..rows.len())
-            .find(|&i| {
-                rows.get(i)
-                    .is_some_and(|r| matches!(&*r.body, RowBody::Text(_)))
-            })
-            .expect("text")
+}
+
+#[test]
+fn a_held_shell_transcript_cannot_overwrite_a_newer_copy() {
+    let mut rig = Rig::with_journal(SHELL_JOURNAL);
+    let inbox = rig.desk().inbox().clone();
+    request_shell_copy(&mut rig);
+    let started = std::time::Instant::now();
+    let held = loop {
+        if let Some(mail) = inbox.pop() {
+            assert!(matches!(&mail, Mail::ShellCopy(_, Ok(text)) if text.starts_with("$ pwd")));
+            break mail;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(2));
     };
-    assert!(!rig.desk().copy_shell(answer));
+
+    rig.desk().focus_composer();
+    rig.nudge();
+    rig.type_text("newer copy");
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("newer copy"));
+
+    inbox.push(held, &rig.script.host().waker());
+    rig.pump();
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("newer copy"));
 }
 
 #[test]
