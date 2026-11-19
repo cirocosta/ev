@@ -534,6 +534,7 @@ pub(crate) struct Retries {
     sent: usize,
     unsent: usize,
     started: Option<Instant>,
+    delay: fn(usize, &Error) -> Option<Duration>,
 }
 impl Retries {
     /// At most `limit` sent attempts, or one if `request` asks for that.
@@ -543,7 +544,13 @@ impl Retries {
             sent: 0,
             unsent: 0,
             started: None,
+            delay: retry_delay,
         }
+    }
+    /// Uses the adapter's interpretation of its own failure codes.
+    pub(crate) fn with_delay(mut self, delay: fn(usize, &Error) -> Option<Duration>) -> Self {
+        self.delay = delay;
+        self
     }
     /// Show and wait out the delay before another attempt after `error`,
     /// or give `error` back to end the call.
@@ -562,7 +569,7 @@ impl Retries {
             // whether an error can be retried does not depend on the attempt,
             // and past an outage `attempts` is too large for its backoff.
             if attempts > 1
-                && retry_delay(1, &error).is_some()
+                && (self.delay)(1, &error).is_some()
                 && let Error::Provider { message, .. }
                 | Error::Transport(message)
                 | Error::Connect(message) = &mut error
@@ -587,7 +594,7 @@ impl Retries {
         }
         if let Error::Connect(_) = error {
             self.unsent += 1;
-            let delay = retry_delay(self.unsent, error)?;
+            let delay = (self.delay)(self.unsent, error)?;
             let started = *self.started.get_or_insert_with(Instant::now);
             return (started.elapsed() + delay < RETRY_BUDGET).then_some(delay);
         }
@@ -603,7 +610,7 @@ impl Retries {
         if self.sent >= limit {
             return None;
         }
-        retry_delay(self.sent, error)
+        (self.delay)(self.sent, error)
     }
 }
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {

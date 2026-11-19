@@ -1300,7 +1300,7 @@ fn codex_compaction_discards_partial_checkpoint_and_accumulates_usage() {
     let failed = event(
         json!({"type":"response.output_item.done","output_index":0,"item":{"type":"compaction","encrypted_content":"discard"}}),
     ) + &event(
-        json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy"},"usage":{"input_tokens":20,"output_tokens":3}}}),
+        json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy","headers":{"Retry-After":"0"}},"usage":{"input_tokens":20,"output_tokens":3}}}),
     );
     let (address, handle, _) = server(vec![(200, failed), (200, checkpoint())]);
     let response = codex_fixture(&temp, &address)
@@ -1355,7 +1355,7 @@ fn codex_streamed_context_error_redacts_credentials_and_keeps_request_id() {
     let token = auth["tokens"]["access_token"].as_str().unwrap();
     let body = event(json!({"type":"response.output_text.delta","delta":"partial"}))
         + &event(
-            json!({"type":"response.failed","request_id":"req-stream","response":{"error":{"code":"context_length_exceeded","message":format!("failed {token}")}}}),
+            json!({"type":"response.failed","request_id":"req-stream","response":{"error":{"code":"context_length_exceeded","message":format!("failed {token}"),"headers":{"Retry-After":"0"}}}}),
         );
     let (address, handle, _) = server(vec![(200, body)]);
     let error = provider
@@ -1446,6 +1446,104 @@ fn a_connection_that_sent_spends_an_attempt() {
         .unwrap_err();
     assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
     assert!(error.to_string().contains("after 3 attempts"), "{error}");
+}
+
+fn codex_capacity_failure(code: &str, hint: Option<&str>) -> String {
+    let mut error = json!({"code":code,"message":"capacity unavailable"});
+    if let Some(hint) = hint {
+        error["headers"] = json!({"rEtRy-AfTeR":hint});
+    }
+    event(json!({"type":"response.failed","response":{"error":error}}))
+}
+
+#[test]
+fn codex_stream_capacity_retries_only_on_server_advice() {
+    for code in ["policy_capacity_unavailable", "server_is_overloaded"] {
+        for hint in [Some("1"), None] {
+            let temp = tempfile::tempdir().unwrap();
+            let failed = event(json!({"type":"response.output_text.delta","delta":"discard"}))
+                + &codex_capacity_failure(code, hint);
+            let done = event(
+                json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+            );
+            let (address, handle, _) = server(vec![(200, failed), (200, done)]);
+            let mut progress = Vec::new();
+            let result = codex_fixture(&temp, &address).complete(
+                &Request::default(),
+                &AtomicBool::new(false),
+                &mut |event| progress.push(event),
+            );
+            if hint.is_some() {
+                let response = result.unwrap();
+                let second = Duration::from_secs(1);
+                assert_eq!(response.message.text, "done");
+                assert!(response.stats.retry_wait >= second);
+                assert!(matches!(
+                    progress[1],
+                    Progress::Retry { attempt: 2, delay, .. } if delay == second
+                ));
+                let requests = handle.join().unwrap();
+                assert_eq!(requests.len(), 2);
+                assert_eq!(requests[0], requests[1]);
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(error.cause(), Error::Provider { status: 0, code: got, .. } if got == code)
+                );
+                assert_eq!(progress.len(), 1);
+                assert_eq!(handle.join().unwrap().len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn codex_server_advice_wait_can_be_cancelled() {
+    let temp = tempfile::tempdir().unwrap();
+    let failed = codex_capacity_failure("policy_capacity_unavailable", Some("60"));
+    let (address, handle, _) = server(vec![(200, failed)]);
+    let cancel = AtomicBool::new(false);
+    let (waiting, ahead) = std::sync::mpsc::sync_channel(1);
+    let started = Instant::now();
+    let error = std::thread::scope(|scope| {
+        let cancel = &cancel;
+        scope.spawn(move || {
+            if ahead.recv_timeout(Duration::from_secs(2)).is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+                cancel.store(true, Ordering::Release);
+            }
+        });
+        codex_fixture(&temp, &address)
+            .complete(&Request::default(), cancel, &mut |event| {
+                if let Progress::Retry { delay, .. } = event {
+                    assert_eq!(delay, Duration::from_secs(60));
+                    waiting.send(()).unwrap();
+                }
+            })
+            .unwrap_err()
+    });
+    assert!(matches!(error.cause(), Error::Cancelled), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(handle.join().unwrap().len(), 1);
+}
+
+#[test]
+fn codex_server_advice_still_has_an_attempt_cap() {
+    let temp = tempfile::tempdir().unwrap();
+    let failed = codex_capacity_failure("server_is_overloaded", Some("0"));
+    let (address, handle, _) = server(vec![(200, failed); MAX_ATTEMPTS + 1]);
+    let mut retries = 0;
+    let error = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |event| {
+            if let Progress::Retry { delay, .. } = event {
+                assert!(delay.is_zero(), "{delay:?}");
+                retries += 1;
+            }
+        })
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::Provider { status: 0, .. }));
+    assert_eq!(retries, MAX_ATTEMPTS - 1);
+    assert_eq!(handle.join().unwrap().len(), MAX_ATTEMPTS);
 }
 
 #[test]
