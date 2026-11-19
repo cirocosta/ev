@@ -158,6 +158,7 @@ pub struct Credentials {
     pub token: String,
     pub account: String,
     user: Option<String>,
+    access_has_user: bool,
     login: Option<String>,
 }
 impl fmt::Debug for Credentials {
@@ -199,11 +200,9 @@ impl Credentials {
             account: self.account.clone(),
             user: self.user.clone(),
             login: self.login.clone(),
-            // a workspace can have several users. without an explicit
-            // user ID, an unchanged bearer can still prove continuity.
-            legacy_token: self
-                .user
-                .is_none()
+            // if the identity comes from separate login metadata, the
+            // same bearer can prove continuity when that metadata changes.
+            legacy_token: (!self.access_has_user)
                 .then(|| Sha256::digest(self.token.as_bytes()).into()),
         }
     }
@@ -235,10 +234,26 @@ impl CodexAuth {
                 "missing account ID in Codex CLI login".into(),
             ));
         }
+        // older logins can keep the stable user ID only in the ID token.
+        let identity = nonempty(&tokens["id_token"]).and_then(|token| jwt_claims(token).ok());
+        let id_user = identity
+            .as_ref()
+            .and_then(|claims| chatgpt_user(&claims[AUTH_NAMESPACE]));
+        if claims
+            .user
+            .as_deref()
+            .zip(id_user)
+            .is_some_and(|(access, identity)| access != identity)
+        {
+            return Err(Error::Credentials(
+                "conflicting user IDs in Codex CLI login; run codex login".into(),
+            ));
+        }
         Ok(Credentials {
             token: token.into(),
             account: account.into(),
-            user: claims.user,
+            access_has_user: claims.user.is_some(),
+            user: claims.user.or_else(|| id_user.map(str::to_owned)),
             login: nonempty(&tokens["login_owner_id"]).map(str::to_owned),
         })
     }
@@ -254,33 +269,38 @@ struct Claims {
 fn nonempty(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.is_empty())
 }
-fn claims(token: &str) -> Result<Claims, Error> {
-    let pieces: Vec<_> = token.split('.').collect();
-    if pieces.len() != 3 {
-        return Err(Error::Credentials(
-            "invalid JWT in Codex access token".into(),
-        ));
-    }
+const AUTH_NAMESPACE: &str = "https://api.openai.com/auth";
+fn chatgpt_user(auth: &Value) -> Option<&str> {
+    // the generic JWT subject is distinct from a ChatGPT user ID.
+    nonempty(&auth["chatgpt_user_id"]).or_else(|| nonempty(&auth["user_id"]))
+}
+fn jwt_claims(token: &str) -> Result<Value, Error> {
+    let payload = token
+        .split_once('.')
+        .and_then(|(_, rest)| rest.split_once('.'))
+        .filter(|(_, signature)| !signature.contains('.'))
+        .map(|(payload, _)| payload)
+        .ok_or_else(|| Error::Credentials("invalid JWT in Codex access token".into()))?;
     let bytes = URL_SAFE_NO_PAD
-        .decode(pieces[1])
+        .decode(payload)
         .map_err(|_| Error::Credentials("invalid Codex access-token claims".into()))?;
-    let v: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| Error::Credentials("invalid Codex access-token claims".into()))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| Error::Credentials("invalid Codex access-token claims".into()))
+}
+fn claims(token: &str) -> Result<Claims, Error> {
+    let v = jwt_claims(token)?;
     let expires = v["exp"]
         .as_i64()
         .filter(|v| *v > 0)
         .and_then(|n| DateTime::from_timestamp(n, 0))
         .ok_or_else(|| Error::Credentials("missing valid expiry in Codex access token".into()))?;
-    let auth = &v["https://api.openai.com/auth"];
+    let auth = &v[AUTH_NAMESPACE];
     Ok(Claims {
         expires,
         account: nonempty(&auth["chatgpt_account_id"])
             .unwrap_or_default()
             .into(),
-        // the generic JWT subject is distinct from a ChatGPT user ID.
-        user: nonempty(&auth["chatgpt_user_id"])
-            .or_else(|| nonempty(&auth["user_id"]))
-            .map(str::to_owned),
+        user: chatgpt_user(auth).map(str::to_owned),
     })
 }
 

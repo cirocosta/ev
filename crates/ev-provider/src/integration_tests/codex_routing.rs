@@ -11,6 +11,24 @@ fn login_with(
     owner: Option<&str>,
     generation: u32,
 ) -> String {
+    login_with_id_token(home, account, user, owner, generation, None)
+}
+
+fn fixture_jwt(claims: &Value) -> String {
+    format!(
+        "a.{}.c",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap())
+    )
+}
+
+fn login_with_id_token(
+    home: &Path,
+    account: &str,
+    user: Option<&str>,
+    owner: Option<&str>,
+    generation: u32,
+    id_token: Option<&str>,
+) -> String {
     let mut claims = json!({
         "exp": chrono::Utc::now().timestamp() + 3600,
         "generation": generation,
@@ -20,19 +38,26 @@ fn login_with(
     if let Some(user) = user {
         claims["https://api.openai.com/auth"]["chatgpt_user_id"] = json!(user);
     }
-    let token = format!(
-        "a.{}.c",
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
-    );
+    let token = fixture_jwt(&claims);
+    write_login(home, account, &token, owner, id_token);
+    token
+}
+
+fn write_login(
+    home: &Path,
+    account: &str,
+    token: &str,
+    owner: Option<&str>,
+    id_token: Option<&str>,
+) {
     auth::replace(
         &home.join("auth.json"),
         &serde_json::to_vec(
-            &json!({"tokens":{"access_token":token,"account_id":account,"login_owner_id":owner}}),
+            &json!({"tokens":{"access_token":token,"account_id":account,"login_owner_id":owner,"id_token":id_token}}),
         )
         .unwrap(),
     )
     .unwrap();
-    token
 }
 
 fn header<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
@@ -178,7 +203,7 @@ fn legacy_rotation_needs_more_than_a_workspace_and_generic_subject() {
     complete(&provider).unwrap();
     complete(&provider).unwrap();
 
-    login_with(home.path(), "one", None, None, 2);
+    login_with_id_token(home.path(), "one", None, None, 2, Some("malformed"));
     let error = complete(&provider).unwrap_err();
     assert!(matches!(error.cause(), Error::Credentials(_)), "{error}");
     assert_eq!(count.load(Ordering::Acquire), 2);
@@ -190,6 +215,59 @@ fn legacy_rotation_needs_more_than_a_workspace_and_generic_subject() {
             route,
         );
     }
+}
+
+#[test]
+fn legacy_id_token_proves_rotation_and_rejects_conflicting_users() {
+    let home = tempfile::tempdir().unwrap();
+    let (endpoint, worker, count) = server_with_headers(vec![
+        (200, "x-codex-turn-state: legacy-route\r\n", done()),
+        (200, "", done()),
+        (200, "", done()),
+        (200, "", done()),
+        (200, "", done()),
+    ]);
+    let active = codex_fixture(&home, &endpoint);
+    let next = codex_fixture(&home, &endpoint);
+    let complete = |provider: &codex::Codex| {
+        provider.complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+    };
+    let alice = fixture_jwt(&json!({
+        "https://api.openai.com/auth": {"chatgpt_user_id": "alice"}
+    }));
+    let bob = fixture_jwt(&json!({
+        "https://api.openai.com/auth": {"user_id": "bob"}
+    }));
+    let original = login_with(home.path(), "one", None, None, 1);
+    complete(&active).unwrap();
+    write_login(home.path(), "one", &original, None, Some(&alice));
+    complete(&active).unwrap();
+    let rotated = login_with_id_token(home.path(), "one", None, None, 2, Some(&alice));
+    complete(&active).unwrap();
+    write_login(home.path(), "one", &rotated, None, Some("malformed"));
+    complete(&active).unwrap();
+
+    login_with_id_token(home.path(), "one", None, None, 3, Some(&bob));
+    let error = complete(&active).unwrap_err();
+    assert!(matches!(error.cause(), Error::Credentials(_)), "{error}");
+    assert_eq!(count.load(Ordering::Acquire), 4);
+    login_with_id_token(home.path(), "one", Some("alice"), None, 4, Some(&bob));
+    let error = complete(&next).unwrap_err();
+    assert!(matches!(error.cause(), Error::Credentials(_)), "{error}");
+    assert_eq!(count.load(Ordering::Acquire), 4);
+
+    login_with_id_token(home.path(), "one", None, None, 5, Some(&bob));
+    complete(&next).unwrap();
+    let raw = worker.join().unwrap();
+    assert_eq!(raw.len(), 5);
+    let sent = std::str::from_utf8(&raw[2]).unwrap();
+    assert_eq!(header(sent, "x-codex-turn-state"), Some("legacy-route"));
+    assert_eq!(
+        header(sent, "authorization"),
+        Some(format!("Bearer {rotated}").as_str()),
+    );
+    let fresh = std::str::from_utf8(&raw[4]).unwrap();
+    assert_eq!(header(fresh, "x-codex-turn-state"), None);
 }
 
 #[test]
