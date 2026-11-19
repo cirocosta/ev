@@ -299,7 +299,7 @@ impl Review {
         }
         let files = self.patch.files.as_ref()?;
         let index = if self.stacked() {
-            let selected = self.patch.selected;
+            let selected = self.patch.jump.unwrap_or(self.patch.selected);
             if previewable(files.get(selected)?) && !self.patch.patches.contains_key(&selected) {
                 selected
             } else {

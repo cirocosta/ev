@@ -45,6 +45,8 @@ pub struct PlacedText {
     pub selection_start: Option<u32>,
     /// Text in distinct groups can be selected independently.
     pub selection_group: u8,
+    /// Optional left and right bounds in row-local coordinates.
+    pub selection_bounds: Option<[f32; 2]>,
 }
 
 /// What a [`Mark`] is.
@@ -398,19 +400,21 @@ impl ChunkBuilder {
             lines: Arc::clone(lines),
             selection_start: None,
             selection_group: 0,
+            selection_bounds: None,
         });
     }
 
     /// Gives the most recent text placement a position in the row's text.
     pub fn select_last_text(&mut self, start: u32) {
-        self.select_last_text_in(0, start);
+        self.select_last_text_in(0, start, None);
     }
 
     /// Sets the selection group and row-relative byte offset.
-    pub fn select_last_text_in(&mut self, group: u8, start: u32) {
+    pub fn select_last_text_in(&mut self, group: u8, start: u32, bounds: Option<[f32; 2]>) {
         if let Some(text) = self.texts.last_mut() {
             text.selection_start = Some(start);
             text.selection_group = group;
+            text.selection_bounds = bounds;
         }
     }
 
