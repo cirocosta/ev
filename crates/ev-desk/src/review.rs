@@ -191,6 +191,16 @@ impl Review {
         self.diff.view.presented_clip()
     }
 
+    /// The filename in the sticky header above the presented code.
+    #[cfg(feature = "probe")]
+    pub fn sticky_patch_path(&self) -> Option<&str> {
+        let view = &self.diff.view;
+        if view.presented_clip().y <= view.surface().shown_viewport().y {
+            return None;
+        }
+        self.reader.as_ref()?.sticky_path()
+    }
+
     pub(crate) fn new(
         cx: &Context,
         machine: Arc<str>,

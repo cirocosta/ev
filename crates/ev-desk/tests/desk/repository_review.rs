@@ -905,7 +905,7 @@ fn walk_ignores_late_patch_and_range_replies_after_retargeting() {
 
 #[test]
 fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
-    use ev_draw::geom::Point;
+    use ev_draw::geom::{Point, Rect};
     use ev_host::{Button, Event, Pointer, PointerKind, Scroll, ScrollUnit};
     use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
 
@@ -940,6 +940,28 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             rig.pump();
         }
         rig.pump();
+    }
+
+    fn visible_code(rig: &mut Rig) -> (u64, String, f32, Rect) {
+        let views = rig.desk().views();
+        let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+            panic!("commit reader");
+        };
+        assert_eq!(review.sticky_patch_path(), Some("last.txt"));
+        let clip = review.patch_clip();
+        for row in review.patch_rows().filter(|row| row.rect.y >= clip.y) {
+            if let Some(source) = row
+                .chunk
+                .into_iter()
+                .flat_map(|chunk| chunk.texts())
+                .filter_map(|text| text.shaped.source())
+                .find(|source| source.starts_with("continuation"))
+            {
+                assert!(row.rect.y < clip.y + clip.h);
+                return (row.id, source.to_owned(), row.rect.y, clip);
+            }
+        }
+        panic!("no visible code below the sticky header");
     }
 
     let files = || {
@@ -1036,21 +1058,17 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             ));
             rig.click_label("Jump to file");
             rig.click_label("last.txt");
-            let viewport = rig
-                .script
-                .handler()
-                .geometry()
-                .wheel_target(Point::new(1000.0, 300.0))
-                .expect("the reader owns the wheel")
-                .rect();
-            let at = |kind, x, y| {
-                Event::Pointer(
-                    Pointer::new(kind, (viewport.x + x, viewport.y + y)).with_button(Button::Left),
-                )
-            };
-            rig.send(at(PointerKind::Down, 110.0, 61.0));
+            rig.send(Event::Scroll(
+                Scroll::new((0.0, -100.0), ScrollUnit::Pixels).with_position((1000.0, 300.0)),
+            ));
             rig.pump();
-            rig.send(at(PointerKind::Moved, 260.0, 83.0));
+            let (row, source, top, clip) = visible_code(&mut rig);
+            let at = |kind, x, y| {
+                Event::Pointer(Pointer::new(kind, (clip.x + x, top + y)).with_button(Button::Left))
+            };
+            rig.send(at(PointerKind::Down, 110.0, 8.0));
+            rig.pump();
+            rig.send(at(PointerKind::Moved, 260.0, 30.0));
             rig.pump();
             rig.cmd('c', code::C);
             let selected = rig
@@ -1059,9 +1077,12 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 .clipboard
                 .clone()
                 .expect("the held drag selects loaded code");
-            assert!(selected.contains("continuation 1"), "{selected:?}");
+            assert!(selected.contains("continuation"), "{selected:?}");
             draw_answer(&mut rig, &bus, 7, lines("earlier.txt", "Earlier"));
-            rig.send(at(PointerKind::Up, 260.0, 83.0));
+            let (next_row, next_source, next_top, _) = visible_code(&mut rig);
+            assert_eq!((next_row, next_source), (row, source));
+            assert!((next_top - top).abs() < 0.5);
+            rig.send(at(PointerKind::Up, 260.0, 30.0));
             rig.pump();
             rig.script.host_mut().clipboard = None;
             rig.cmd('c', code::C);
@@ -1071,12 +1092,13 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             );
             continue;
         }
-        draw_answer(&mut rig, &bus, 6, lines("earlier.txt", "Earlier"));
         if split {
             rig.click_label("Split");
         }
         rig.click_label("Jump to file");
         rig.click_label("last.txt");
+        // The earlier file's reply cannot settle the jump to the unloaded last file.
+        draw_answer(&mut rig, &bus, 6, lines("earlier.txt", "Earlier"));
         wait_for(&mut rig, &bus, 8);
         assert!(matches!(
             &bus.git.lock().unwrap()[7].query.operation,

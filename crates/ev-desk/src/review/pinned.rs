@@ -61,6 +61,11 @@ pub(super) struct Reader {
 }
 
 impl Reader {
+    #[cfg(feature = "probe")]
+    pub(super) fn sticky_path(&self) -> Option<&str> {
+        self.sticky.path()
+    }
+
     pub(super) fn new(cx: &Context, keys: Id) -> Self {
         Self {
             root: None,

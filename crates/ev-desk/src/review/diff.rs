@@ -11,6 +11,7 @@ use ev_draw::{
     text::{ShapeCache, TextStyle},
 };
 use ev_edit::highlight::{Language, highlight_language};
+use ev_live::Tree;
 use ev_protocol::git_review::{File, FileStatus, Patch};
 use ev_ui::{
     Context, Id, PaintCx, SurfaceView,
@@ -84,7 +85,7 @@ impl Row for Item {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Rows(Arc<[Item]>);
+pub(super) struct Rows(Tree<Item>);
 
 impl RowList for Rows {
     type Row = Item;
@@ -322,6 +323,12 @@ impl StickyHeader {
         }
     }
 
+    #[cfg(feature = "probe")]
+    pub(super) fn path(&self) -> Option<&str> {
+        let (_, chunk) = self.prepared.as_ref()?;
+        chunk.texts().last()?.shaped.source()
+    }
+
     pub(super) fn place(
         &mut self,
         diff: &Diff,
@@ -453,7 +460,7 @@ impl PreparedPatch {
 }
 
 struct Group {
-    items: Vec<Item>,
+    heading: Item,
     ready: bool,
 }
 
@@ -490,25 +497,12 @@ impl Diff {
         }
     }
 
-    fn set(&mut self, rows: Rows) {
-        let old = &self.rows.0;
-        let new = &rows.0;
-        let prefix = old
-            .iter()
-            .zip(new.iter())
-            .take_while(|(a, b)| a.id == b.id)
-            .count();
-        let suffix = old[prefix..]
-            .iter()
-            .rev()
-            .zip(new[prefix..].iter().rev())
-            .take_while(|(a, b)| a.id == b.id)
-            .count();
+    fn replace_rows(&mut self, rows: Rows) {
         self.view.surface_mut().set_rows(
             rows.clone(),
             &[Change {
-                old: prefix..old.len() - suffix,
-                new: prefix..new.len() - suffix,
+                old: 0..self.rows.len(),
+                new: 0..rows.len(),
             }],
         );
         self.rows = rows;
@@ -559,21 +553,21 @@ impl Diff {
         let source = self.comparison_source.take();
         let previous = match anchor.map(|anchor| self.visible_anchor(anchor)) {
             Some(Anchor::Row { id, .. }) => self
-                .rows
-                .0
-                .binary_search_by_key(&id, |row| row.id)
-                .ok()
-                .map(|at| {
+                .view
+                .surface()
+                .row_index(id)
+                .and_then(|at| self.rows.0.get(at))
+                .map(|row| {
                     source
                         .filter(|(row, _)| *row == id)
-                        .map_or_else(|| self.rows.0[at].content.clone(), |(_, source)| source)
+                        .map_or_else(|| row.content.clone(), |(_, source)| source)
                 }),
             _ => None,
         };
         let heading = self.file_item(file, 0);
         self.groups.clear();
         self.groups.push(Group {
-            items: vec![heading.clone()],
+            heading: heading.clone(),
             ready: true,
         });
         let mut rows = Vec::with_capacity(patch.content(split).len() + 1);
@@ -599,7 +593,7 @@ impl Diff {
                 offset: 0.0,
             })
         });
-        self.set(Rows(rows.into()));
+        self.replace_rows(Rows(rows.into_iter().collect()));
         anchor
     }
 
@@ -611,66 +605,102 @@ impl Diff {
         reset: bool,
     ) {
         self.comparison_source = None;
-        if reset {
+        if reset || self.groups.len() != files.len() {
             self.groups.clear();
+            let mut rows = Vec::new();
+            for (index, file) in files.iter().enumerate() {
+                let heading = self.file_item(file, index);
+                let body = self.stack_body(index, file, patches.get(&index), split);
+                rows.push(heading.clone());
+                let ready = body.is_some();
+                rows.extend(body.into_iter().flatten());
+                self.groups.push(Group { heading, ready });
+            }
+            self.replace_rows(Rows(rows.into_iter().collect()));
+            if reset {
+                self.view.surface_mut().scroll_to_top();
+            }
+            return;
         }
-        for (index, file) in files.iter().enumerate() {
-            if index == self.groups.len() {
-                let item = self.file_item(file, index);
-                self.groups.push(Group {
-                    items: vec![item],
-                    ready: false,
-                });
-            }
-            if self.groups[index].ready {
+
+        let mut changes = Vec::new();
+        let mut inserted = 0;
+        for (&index, patch) in patches {
+            if self.patch_ready(index) {
                 continue;
             }
-            let mut items = Vec::new();
-            if let Some(mode) = &file.mode {
-                items.push(Content::Header(
-                    format!("File mode {} → {}", mode.before, mode.after).into(),
-                ));
-            }
-            if file.unreadable_path {
-                items.push(Content::Header(
-                    "The filename is not UTF-8. Preview unavailable.".into(),
-                ));
-            } else if file.binary {
-                items.push(Content::Header("Binary file changed.".into()));
-            } else if let Some(patch) = patches.get(&index) {
-                if patch.unreadable {
-                    items.push(Content::Header(
-                        "The file contents are not UTF-8. Preview unavailable.".into(),
-                    ));
-                } else {
-                    if patch.empty && file.mode.is_none() {
-                        items.push(Content::Header(empty_message(file).into()));
-                    }
-                    items.extend(patch.content(split).iter().cloned());
-                }
-            } else {
+            let Some(file) = files.get(index) else {
                 continue;
-            }
-            let rows: Vec<_> = items
-                .into_iter()
-                .map(|content| self.item(Some(index), content))
-                .collect();
-            self.groups[index].items.extend(rows);
+            };
+            let Some(body) = self.stack_body(index, file, Some(patch), split) else {
+                continue;
+            };
             self.groups[index].ready = true;
+            if body.is_empty() {
+                continue;
+            }
+            // file groups stay ordered even when their new rows get later IDs.
+            let at = self.rows.0.partition_point(|row| row.group <= Some(index));
+            let count = body.len();
+            self.rows.0.splice(at..at, body);
+            // Surface uses old coordinates for selection and new ones for
+            // applying the insertions in order.
+            let old_at = at - inserted;
+            changes.push(Change {
+                old: old_at..old_at,
+                new: at..at + count,
+            });
+            inserted += count;
         }
-        self.set(Rows(
-            self.groups
-                .iter()
-                .flat_map(|group| group.items.iter().cloned())
-                .collect(),
-        ));
-        if reset {
-            self.view.surface_mut().scroll_to_top();
+        if !changes.is_empty() {
+            self.view
+                .surface_mut()
+                .set_rows(self.rows.clone(), &changes);
         }
     }
 
+    fn stack_body(
+        &mut self,
+        index: usize,
+        file: &File,
+        patch: Option<&PreparedPatch>,
+        split: bool,
+    ) -> Option<Vec<Item>> {
+        let mut contents = Vec::new();
+        if let Some(mode) = &file.mode {
+            contents.push(Content::Header(
+                format!("File mode {} → {}", mode.before, mode.after).into(),
+            ));
+        }
+        if file.unreadable_path {
+            contents.push(Content::Header(
+                "The filename is not UTF-8. Preview unavailable.".into(),
+            ));
+        } else if file.binary {
+            contents.push(Content::Header("Binary file changed.".into()));
+        } else {
+            let patch = patch?;
+            if patch.unreadable {
+                contents.push(Content::Header(
+                    "The file contents are not UTF-8. Preview unavailable.".into(),
+                ));
+            } else {
+                if patch.empty && file.mode.is_none() {
+                    contents.push(Content::Header(empty_message(file).into()));
+                }
+                contents.extend(patch.content(split).iter().cloned());
+            }
+        }
+        Some(
+            contents
+                .into_iter()
+                .map(|content| self.item(Some(index), content))
+                .collect(),
+        )
+    }
+
     pub(super) fn heading_id(&self, index: usize) -> Option<u64> {
-        Some(self.groups.get(index)?.items.first()?.id)
+        Some(self.groups.get(index)?.heading.id)
     }
 
     pub(super) fn patch_ready(&self, index: usize) -> bool {
@@ -679,17 +709,19 @@ impl Diff {
 
     pub fn waiting(&self) -> Option<usize> {
         let range = self.view.layout()?.rows_in_view.clone();
+        if range.end > self.rows.len() {
+            return None;
+        }
         self.rows
             .0
-            .get(range)?
-            .iter()
+            .range(range)
             .filter_map(|item| item.group)
             .find(|&group| self.groups.get(group).is_some_and(|group| !group.ready))
     }
 
     fn sticky_row(&self, reader_top: f32) -> Option<(&Item, Rect, Rect)> {
         let group = self.leading_file()?;
-        let item = self.groups.get(group)?.items.first()?;
+        let item = &self.groups.get(group)?.heading;
         let surface = self.view.surface();
         let view = surface.shown_viewport();
         let natural = surface.row_top(item.id)?;
