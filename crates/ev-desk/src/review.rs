@@ -145,6 +145,7 @@ pub struct Review {
     initialized: bool,
     pinned: Option<body::PreparedCommit>,
     reader: Option<Box<pinned::Reader>>,
+    reader_generation: u64,
     base: Option<String>,
     head: String,
     mode: Mode,
@@ -201,6 +202,7 @@ impl Review {
             machine,
             root,
             reader: None,
+            reader_generation: 0,
             commit,
             initial_file: None,
             repo: None,
@@ -548,11 +550,16 @@ impl Review {
         self.repo = Some(repo);
     }
 
+    fn reset_reader(&mut self) {
+        self.reader = None;
+        self.reader_generation = self.reader_generation.wrapping_add(1);
+    }
+
     fn search_changed(&mut self, ui: &mut Ui, submit: bool) {
         self.search_after = (!submit).then(|| ui.input().time + Duration::from_millis(180));
         self.history = History::default();
         self.history_reset_scroll = true;
-        self.reader = None;
+        self.reset_reader();
         self.invalidate();
         self.sync_patch();
         ui.request_frame();
@@ -561,7 +568,7 @@ impl Review {
     fn mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
-            self.reader = None;
+            self.reset_reader();
             self.ref_picker = None;
             // a stack and a single-file diff use separate prepared state
             // even when the selected commit has the comparison's endpoints
@@ -580,7 +587,7 @@ impl Review {
             self.head = name;
         }
         self.ref_picker = None;
-        self.reader = None;
+        self.reset_reader();
         self.walk = History::default();
         self.invalidate();
         self.sync_patch();
@@ -606,7 +613,7 @@ impl Review {
         self.history = History::default();
         self.history_reset_scroll = true;
         if self.commit.is_none() {
-            self.reader = None;
+            self.reset_reader();
         }
         self.walk = History::default();
         self.sync_patch();

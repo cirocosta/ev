@@ -568,18 +568,20 @@ fn comparison_file_scroll_leaves_the_rail_in_place() {
     let (mut rig, _) = gallery();
     rig.click_label("Changes");
     rig.resize(1260.0, 410.0);
-    let control_clip = |rig: &Rig| {
+    let control_clip = |rig: &Rig, label| {
         let geometry = rig.script.handler().geometry();
         let node = geometry
             .iter()
-            .find(|node| node.label() == "Unified" && node.role() == Role::Button)
+            .find(|node| node.label() == label)
             .expect("comparison controls");
         node.rect().intersect(node.clip())
     };
     let file = "docs/ev-desk/changes.md";
     let rail = rig.rect_of(file).expect("changed file in the rail");
-    let control = control_clip(&rig);
+    let control = control_clip(&rig, "Unified");
+    let context = [control_clip(&rig, "History"), control_clip(&rig, "Base")];
     assert!(!control.is_empty());
+    assert!(context.iter().all(|rect| !rect.is_empty()));
 
     let scroll = |rig: &mut Rig, distance| {
         rig.send(Event::Scroll(
@@ -590,12 +592,19 @@ fn comparison_file_scroll_leaves_the_rail_in_place() {
     };
     scroll(&mut rig, -2000.0);
     assert!(
-        control_clip(&rig).is_empty(),
+        control_clip(&rig, "Unified").is_empty(),
         "controls scrolled out of the code area"
     );
     assert_eq!(rig.rect_of(file), Some(rail));
+    for label in ["History", "Base"] {
+        assert!(control_clip(&rig, label).is_empty());
+    }
     scroll(&mut rig, 2000.0);
-    assert_eq!(control_clip(&rig), control);
+    assert_eq!(control_clip(&rig, "Unified"), control);
+    assert_eq!(
+        [control_clip(&rig, "History"), control_clip(&rig, "Base")],
+        context
+    );
 
     let source = "crates/ev-desk/src/review.rs";
     for label in [file, source] {
