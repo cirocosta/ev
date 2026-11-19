@@ -18,6 +18,7 @@ impl Tool {
             Self::Draw(Shape::Line) => Icon::Minus,
             Self::Draw(Shape::Rectangle) => Icon::Square,
             Self::Draw(Shape::Ellipse) => Icon::Ellipse,
+            Self::Freehand => Icon::Pencil,
         }
     }
 
@@ -28,6 +29,7 @@ impl Tool {
             Self::Draw(Shape::Line) => "Line · L",
             Self::Draw(Shape::Rectangle) => "Rectangle · R",
             Self::Draw(Shape::Ellipse) => "Ellipse · E",
+            Self::Freehand => "Freehand · P",
         }
     }
 }

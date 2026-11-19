@@ -2,6 +2,7 @@
 //! image-space mark geometry.
 
 mod export;
+mod freehand;
 mod settled;
 mod toolbar;
 
@@ -16,7 +17,7 @@ use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState, ImageStore};
 use ev_draw::instance::Instance;
 use ev_draw::text::TextStyle;
-use ev_host::{Cursor, Pointer, PointerKind};
+use ev_host::{Button as MouseButton, Cursor, Pointer, PointerKind};
 use ev_live::{Image, SessionKey};
 use ev_raster::Raster;
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
@@ -30,11 +31,13 @@ use crate::pictures::Pictures;
 use crate::preview::Preview;
 use crate::theme::{Styles, height, role, space};
 
+use freehand::Stroke;
 use toolbar::Toolbar;
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 640;
 const MAX_MARKS: usize = 256;
+const MAX_SEGMENTS: usize = 24_000;
 // 256 maximally tessellated ellipses stay below 24,000 segments.
 const MAX_ELLIPSE_STEPS: u16 = 92;
 const MIN_DRAG: f32 = 5.0;
@@ -54,6 +57,7 @@ pub(crate) enum Shape {
 pub(crate) enum Tool {
     Select,
     Draw(Shape),
+    Freehand,
 }
 
 impl Default for Tool {
@@ -63,12 +67,13 @@ impl Default for Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Select,
         Self::Draw(Shape::Arrow),
         Self::Draw(Shape::Line),
         Self::Draw(Shape::Rectangle),
         Self::Draw(Shape::Ellipse),
+        Self::Freehand,
     ];
 
     pub(crate) fn from_key(key: char) -> Option<Self> {
@@ -78,6 +83,7 @@ impl Tool {
             'l' => Some(Self::Draw(Shape::Line)),
             'r' => Some(Self::Draw(Shape::Rectangle)),
             'e' => Some(Self::Draw(Shape::Ellipse)),
+            'p' => Some(Self::Freehand),
             _ => None,
         }
     }
@@ -89,6 +95,7 @@ impl Tool {
             Self::Draw(Shape::Line) => "Line",
             Self::Draw(Shape::Rectangle) => "Rectangle",
             Self::Draw(Shape::Ellipse) => "Ellipse",
+            Self::Freehand => "Freehand",
         }
     }
 
@@ -98,19 +105,23 @@ impl Tool {
             Self::Draw(Shape::Arrow) => "Drag to draw an arrow",
             Self::Draw(Shape::Line) => "Drag to draw a line",
             Self::Draw(Shape::Rectangle | Shape::Ellipse) => "Drag between opposite corners",
+            Self::Freehand => "Drag to draw freehand",
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Mark {
-    tool: Shape,
+    geometry: Geometry,
     brush: Brush,
-    from: Point,
-    to: Point,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+enum Geometry {
+    Shape { tool: Shape, from: Point, to: Point },
+    Freehand(Arc<Stroke>),
+}
+
 enum Edit {
     Insert(usize, Mark),
     Remove(usize),
@@ -204,16 +215,49 @@ impl Mark {
         self.width() * scale.w.min(scale.h)
     }
 
-    fn straight_segments(self) -> impl Iterator<Item = (Point, Point)> {
-        let dx = self.to.x - self.from.x;
-        let dy = self.to.y - self.from.y;
-        let mut edges = [(self.from, self.to); 4];
-        let count = match self.tool {
+    fn shape(tool: Shape, brush: Brush, from: Point, to: Point) -> Self {
+        Self {
+            geometry: Geometry::Shape { tool, from, to },
+            brush,
+        }
+    }
+
+    fn freehand(brush: Brush, from: Point, limit: usize) -> Self {
+        Self {
+            geometry: Geometry::Freehand(Arc::new(Stroke::new(from, limit))),
+            brush,
+        }
+    }
+
+    fn advance(&mut self, point: Point, finishing: bool) -> bool {
+        match &mut self.geometry {
+            Geometry::Shape { to, .. } => std::mem::replace(to, point) != point,
+            Geometry::Freehand(stroke) => Arc::make_mut(stroke).advance(point, finishing),
+        }
+    }
+
+    fn stroke(&self) -> Option<&Stroke> {
+        match &self.geometry {
+            Geometry::Freehand(stroke) => Some(stroke),
+            Geometry::Shape { .. } => None,
+        }
+    }
+
+    fn straight_segments(&self) -> impl Iterator<Item = (Point, Point)> {
+        let Geometry::Shape { tool, from, to } = self.geometry else {
+            return [(Point::default(), Point::default()); 4]
+                .into_iter()
+                .take(0);
+        };
+        let dx = to.x - from.x;
+        let dy = to.y - from.y;
+        let mut edges = [(from, to); 4];
+        let count = match tool {
             Shape::Rectangle => {
                 if dx.is_finite() && dy.is_finite() && dx.abs() >= 1.0 && dy.abs() >= 1.0 {
-                    let a = Point::new(self.to.x, self.from.y);
-                    let b = Point::new(self.from.x, self.to.y);
-                    edges = [(self.from, a), (a, self.to), (self.to, b), (b, self.from)];
+                    let a = Point::new(to.x, from.y);
+                    let b = Point::new(from.x, to.y);
+                    edges = [(from, a), (a, to), (to, b), (b, from)];
                     4
                 } else {
                     0
@@ -223,18 +267,18 @@ impl Mark {
                 let length = dx.hypot(dy);
                 if length < MIN_DRAG || !length.is_finite() {
                     0
-                } else if self.tool == Shape::Arrow {
+                } else if tool == Shape::Arrow {
                     let (ux, uy) = (dx / length, dy / length);
                     let head = (length * 0.35).min(self.width() * 4.0);
                     let (back, side) = (head * 0.866_025_4, head * 0.5);
                     let wing = |sign| {
                         Point::new(
-                            self.to.x - ux * back - sign * uy * side,
-                            self.to.y - uy * back + sign * ux * side,
+                            to.x - ux * back - sign * uy * side,
+                            to.y - uy * back + sign * ux * side,
                         )
                     };
-                    edges[1] = (self.to, wing(1.0));
-                    edges[2] = (self.to, wing(-1.0));
+                    edges[1] = (to, wing(1.0));
+                    edges[2] = (to, wing(-1.0));
                     3
                 } else {
                     1
@@ -245,26 +289,33 @@ impl Mark {
         edges.into_iter().take(count)
     }
 
-    fn ellipse_radii(self) -> Option<Size> {
-        if self.tool != Shape::Ellipse {
+    fn ellipse(&self) -> Option<(Point, Size)> {
+        let Geometry::Shape {
+            tool: Shape::Ellipse,
+            from,
+            to,
+        } = self.geometry
+        else {
             return None;
-        }
-        let w = (self.to.x - self.from.x).abs();
-        let h = (self.to.y - self.from.y).abs();
-        (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0)
-            .then_some(Size::new(w / 2.0, h / 2.0))
+        };
+        let w = (to.x - from.x).abs();
+        let h = (to.y - from.y).abs();
+        (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0).then_some((
+            Point::new(from.x.midpoint(to.x), from.y.midpoint(to.y)),
+            Size::new(w / 2.0, h / 2.0),
+        ))
     }
 
-    fn ellipse_segments(self, radii: Size) -> impl Iterator<Item = (Point, Point)> {
-        let center = Point::new(
-            self.from.x.midpoint(self.to.x),
-            self.from.y.midpoint(self.to.y),
-        );
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn ellipse_steps(radii: Size) -> u16 {
         // round to a multiple of four to keep the cardinal points.
         // r * pi² / (2 * steps²) bounds the chord error in source pixels.
         let quarters = (std::f32::consts::PI * (radii.w.max(radii.h) / 1.25).sqrt() / 4.0).ceil();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let steps = quarters.clamp(4.0, f32::from(MAX_ELLIPSE_STEPS / 4)) as u16 * 4;
+        quarters.clamp(4.0, f32::from(MAX_ELLIPSE_STEPS / 4)) as u16 * 4
+    }
+
+    fn ellipse_segments(center: Point, radii: Size) -> impl Iterator<Item = (Point, Point)> {
+        let steps = Self::ellipse_steps(radii);
         let (sin, cos) = (std::f32::consts::TAU / f32::from(steps)).sin_cos();
         let first = Point::new(center.x + radii.w, center.y);
         let mut previous = first;
@@ -282,24 +333,33 @@ impl Mark {
         })
     }
 
-    fn has_segments(self) -> bool {
-        self.ellipse_radii().is_some() || self.straight_segments().next().is_some()
+    fn freehand_segments(&self) -> usize {
+        self.stroke().map_or(0, Stroke::segment_count)
     }
 
-    fn segments(self) -> impl Iterator<Item = (Point, Point)> {
-        self.straight_segments().chain(
-            self.ellipse_radii()
-                .into_iter()
-                .flat_map(move |radii| self.ellipse_segments(radii)),
+    fn segment_count(&self) -> usize {
+        self.ellipse().map_or_else(
+            || self.straight_segments().count() + self.freehand_segments(),
+            |(_, radii)| usize::from(Self::ellipse_steps(radii)),
         )
     }
 
-    fn scaled_segments(self, scale: Size) -> impl Iterator<Item = (Point, Point)> {
+    fn segments(&self) -> impl Iterator<Item = (Point, Point)> + '_ {
+        self.straight_segments()
+            .chain(
+                self.ellipse()
+                    .into_iter()
+                    .flat_map(|(center, radii)| Self::ellipse_segments(center, radii)),
+            )
+            .chain(self.stroke().into_iter().flat_map(Stroke::segments))
+    }
+
+    fn scaled_segments(&self, scale: Size) -> impl Iterator<Item = (Point, Point)> + '_ {
         let scaled = move |p: Point| Point::new(p.x * scale.w, p.y * scale.h);
         self.segments().map(move |(a, b)| (scaled(a), scaled(b)))
     }
 
-    fn hit(self, point: Point, scale: Size) -> bool {
+    fn hit(&self, point: Point, scale: Size) -> bool {
         let reach = self.width_at(scale) / 2.0 + 4.0;
         self.scaled_segments(scale).any(|(a, b)| {
             let dx = b.x - a.x;
@@ -313,7 +373,7 @@ impl Mark {
         })
     }
 
-    fn selection_bounds(self, scale: Size) -> Option<Rect> {
+    fn selection_bounds(&self, scale: Size) -> Option<Rect> {
         let mut points = self.scaled_segments(scale).flat_map(|(a, b)| [a, b]);
         let first = points.next()?;
         let (lo, hi) = points.fold((first, first), |(lo, hi), p| {
@@ -331,7 +391,7 @@ impl Mark {
         ))
     }
 
-    fn instances(self, scale: Size) -> impl Iterator<Item = Instance> {
+    fn instances(&self, scale: Size) -> impl Iterator<Item = Instance> + '_ {
         let stroke = self.width_at(scale);
         let color = Paint::Literal(self.brush.ink.color());
         self.scaled_segments(scale)
@@ -430,6 +490,8 @@ pub(crate) struct Canvas {
     pub cancel: bool,
     toolbar: Toolbar,
     marks: Vec<Mark>,
+    segments: usize,
+    freehand_segments: usize,
     selected: Option<usize>,
     undo: VecDeque<Edit>,
     redo: Vec<Edit>,
@@ -457,6 +519,8 @@ impl Canvas {
             save: Save::Idle,
             toolbar: Toolbar::default(),
             marks: Vec::new(),
+            segments: 0,
+            freehand_segments: 0,
             selected: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -693,14 +757,38 @@ impl Canvas {
     fn apply_edit(&mut self, edit: Edit) -> Edit {
         let inverse = match edit {
             Edit::Insert(at, mark) => {
+                self.segments += mark.segment_count();
+                self.freehand_segments += mark.freehand_segments();
                 self.marks.insert(at, mark);
                 Edit::Remove(at)
             }
-            Edit::Remove(at) => Edit::Insert(at, self.marks.remove(at)),
+            Edit::Remove(at) => {
+                let mark = self.marks.remove(at);
+                self.segments -= mark.segment_count();
+                self.freehand_segments -= mark.freehand_segments();
+                Edit::Insert(at, mark)
+            }
         };
         self.clear_selection();
         self.changed();
         inverse
+    }
+
+    fn freehand_budget(&self) -> usize {
+        (MAX_SEGMENTS - self.segments).min(freehand::MAX_SEGMENTS - self.freehand_segments)
+    }
+
+    fn can_draw(&self) -> bool {
+        let remaining = MAX_SEGMENTS - self.segments;
+        self.marks.len() < MAX_MARKS
+            && match self.toolbar.tool {
+                Tool::Select => false,
+                Tool::Draw(Shape::Arrow) => remaining >= 3,
+                Tool::Draw(Shape::Line) => remaining >= 1,
+                Tool::Draw(Shape::Rectangle) => remaining >= 4,
+                Tool::Draw(Shape::Ellipse) => remaining >= usize::from(MAX_ELLIPSE_STEPS),
+                Tool::Freehand => self.freehand_budget() >= freehand::MIN_STROKE_SEGMENTS,
+            }
     }
 
     pub(crate) fn can_apply(&self) -> bool {
@@ -729,13 +817,29 @@ impl Canvas {
         {
             return true;
         }
+        let lost_capture = p.kind == PointerKind::Left
+            || (p.kind == PointerKind::Moved && p.button != Some(MouseButton::Left));
+        if lost_capture
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|mark| mark.stroke().is_some())
+        {
+            return self.cancel_stroke();
+        }
         let Some(rect) = self.shown else { return false };
         let local = Point::new(p.position.0, p.position.1);
         let pixels = self.pixels();
-        let to = Point::new(
-            ((local.x - rect.x) / rect.w).clamp(0.0, 1.0) * pixels.w,
-            ((local.y - rect.y) / rect.h).clamp(0.0, 1.0) * pixels.h,
+        let mut to = Point::new(
+            (local.x - rect.x) / rect.w * pixels.w,
+            (local.y - rect.y) / rect.h * pixels.h,
         );
+        // keep freehand's actual trajectory and clip its ink at paint time.
+        // clamping each sample would bend a diagonal or trace the border.
+        if self.toolbar.tool != Tool::Freehand {
+            to.x = to.x.clamp(0.0, pixels.w);
+            to.y = to.y.clamp(0.0, pixels.h);
+        }
         match p.kind {
             PointerKind::Down => {
                 self.cancel_stroke();
@@ -749,15 +853,17 @@ impl Canvas {
                             let scale = Size::new(rect.w / pixels.w, rect.h / pixels.h);
                             self.selected = self.marks.iter().rposition(|mark| mark.hit(at, scale));
                         }
-                        Tool::Draw(shape) if self.marks.len() < MAX_MARKS => {
-                            self.live = Some(Mark {
-                                tool: shape,
-                                brush: self.toolbar.brush,
-                                from: to,
-                                to,
-                            });
+                        Tool::Draw(shape) if self.can_draw() => {
+                            self.live = Some(Mark::shape(shape, self.toolbar.brush, to, to));
                         }
-                        Tool::Draw(_) => {}
+                        Tool::Freehand if self.can_draw() => {
+                            self.live = Some(Mark::freehand(
+                                self.toolbar.brush,
+                                to,
+                                self.freehand_budget(),
+                            ));
+                        }
+                        Tool::Draw(_) | Tool::Freehand => {}
                     }
                 }
             }
@@ -765,16 +871,15 @@ impl Canvas {
                 let Some(mark) = &mut self.live else {
                     return false;
                 };
-                self.motion_pending |= mark.to != to;
-                mark.to = to;
+                self.motion_pending |= mark.advance(to, false);
             }
             PointerKind::Up => {
                 self.motion_pending = false;
                 let Some(mut mark) = self.live.take() else {
                     return false;
                 };
-                mark.to = to;
-                if mark.has_segments() {
+                mark.advance(to, true);
+                if mark.segment_count() != 0 {
                     self.edit(Edit::Insert(self.marks.len(), mark));
                 }
             }
@@ -858,11 +963,7 @@ impl Canvas {
                         .align(Align::Center, Align::Center)
                         .fill(backdrop)
                         .border(1.0, Paint::indexed(role::LINE));
-                    if self.editable()
-                        && !self.save.busy()
-                        && self.marks.len() < MAX_MARKS
-                        && self.toolbar.tool != Tool::Select
-                    {
+                    if self.editable() && !self.save.busy() && self.can_draw() {
                         sheet = sheet.cursor(Cursor::Crosshair);
                     }
                     self.sheet = Some(
@@ -909,7 +1010,10 @@ impl Canvas {
             Save::Exporting => Some(("Preparing drawing…", role::TEXT_2)),
             Save::Uploading(_) => Some(("Uploading drawing…", role::TEXT_2)),
             Save::Failed { why, .. } => Some((why, role::DANGER)),
-            Save::Idle if self.marks.len() == MAX_MARKS => {
+            Save::Idle
+                if self.marks.len() == MAX_MARKS
+                    || (self.toolbar.tool != Tool::Select && !self.can_draw()) =>
+            {
                 Some(("Delete or undo a mark to draw another", role::TEXT_2))
             }
             Save::Idle => None,
@@ -1072,7 +1176,7 @@ impl Canvas {
                 slot,
             );
         }
-        if let Some(mark) = self.live {
+        if let Some(mark) = &self.live {
             for instance in mark.instances(scale) {
                 cx.frame().over(instance, slot);
             }
@@ -1082,5 +1186,35 @@ impl Canvas {
                 cx.request_frame();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freehand_scene_budget_returns_on_undo_and_is_used_again_on_redo() {
+        let pane = crate::panes::Arrangement::default().command();
+        let mut canvas = Canvas::new((pane, None), SessionKey::new("local", "test"), 1);
+        canvas.toolbar.tool = Tool::Freehand;
+        while canvas.can_draw() {
+            let mut mark =
+                Mark::freehand(Brush::default(), Point::default(), canvas.freehand_budget());
+            for at in 1_u16..1_024 {
+                mark.advance(Point::new(f32::from(at) * 2.0, 0.0), false);
+            }
+            canvas.edit(Edit::Insert(canvas.marks.len(), mark));
+        }
+        assert!(canvas.freehand_segments > freehand::MAX_SEGMENTS - freehand::MIN_STROKE_SEGMENTS);
+        assert!(canvas.freehand_segments <= freehand::MAX_SEGMENTS);
+        let full = canvas.freehand_segments;
+        assert_eq!(canvas.segments, full);
+        assert!(canvas.undo());
+        assert!(canvas.can_draw());
+        assert!(canvas.redo());
+        assert_eq!(canvas.segments, full);
+        assert_eq!(canvas.freehand_segments, full);
+        assert!(!canvas.can_draw());
     }
 }

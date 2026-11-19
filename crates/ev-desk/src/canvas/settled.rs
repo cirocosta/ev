@@ -10,6 +10,7 @@ use tiny_skia::Pixmap;
 use super::{Mark, export::stroke_marks};
 
 const MAX_PIXELS: f32 = 3_000_000.0;
+const RASTER_FREEHAND_SEGMENTS: usize = 512;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 pub(super) struct Raster {
@@ -37,12 +38,13 @@ impl Raster {
         let coverage: f32 = marks
             .iter()
             .filter_map(|mark| {
-                let r = mark.ellipse_radii()?;
+                let (_, r) = mark.ellipse()?;
                 Some((r.w * scale.w).max(r.h * scale.h) * width(mark))
             })
             .sum();
         // four long radii bound each ellipse's perimeter from below.
-        if 4.0 * coverage <= 2.0 * w * h {
+        let paths: usize = marks.iter().map(Mark::freehand_segments).sum();
+        if paths < RASTER_FREEHAND_SEGMENTS && 4.0 * coverage <= 2.0 * w * h {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
