@@ -444,6 +444,35 @@ fn command_v_hands_over_the_clipboard_and_a_copy_without_selection_is_not_taken(
 }
 
 #[test]
+fn a_newer_host_copy_does_not_change_an_earlier_grid_paste() {
+    let mut g = Grid::new(Lines::texts(&["first", "second"]));
+    g.focus();
+    g.drag((0, 0), (4, 0));
+    let build = &mut g.rig.app().build;
+    let mut grid = std::mem::replace(build, Box::new(|_| {}));
+    *build = Box::new(move |ui| {
+        let later = ui.events().find_map(|event| match &event.event {
+            Event::Key(key) if key.key.base_char() == Some('b') => Some(event.order),
+            _ => None,
+        });
+        if let Some(order) = later {
+            ui.clipboard_set_at("later widget", order);
+        }
+        grid(ui);
+    });
+
+    for key in ['c', 'v', 'b'] {
+        g.rig.send(key_char(key, Modifiers::META));
+    }
+    g.rig.settle();
+    assert_eq!(g.events(), [GridEvent::Paste("first".into())]);
+    assert_eq!(
+        g.rig.script.host().clipboard.as_deref(),
+        Some("later widget")
+    );
+}
+
+#[test]
 fn a_steady_frame_builds_nothing_and_a_changed_line_builds_one_chunk() {
     let mut g = Grid::new(Lines::numbered(30));
     let fills = g.lines.borrow().fills.get();
