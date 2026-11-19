@@ -1,11 +1,11 @@
 use super::*;
 use std::time::SystemTime;
 
-fn capacity(hint: Value) -> String {
-    capacity_with_headers(json!({"rEtRy-AfTeR": hint}))
+fn capacity(hint: &Value) -> String {
+    capacity_with_headers(&json!({"rEtRy-AfTeR": hint}))
 }
 
-fn capacity_with_headers(headers: Value) -> String {
+fn capacity_with_headers(headers: &Value) -> String {
     event(json!({
         "type": "response.failed",
         "response": {"error": {
@@ -32,14 +32,14 @@ fn expired_date_and_zero_are_valid_codex_retry_advice() {
     let http =
         r#"{"error":{"code":"policy_capacity_unavailable","message":"capacity unavailable"}}"#;
     for failure in [
-        (200, "", capacity(json!("Sun, 06 Nov 1994 08:49:37 GMT"))),
+        (200, "", capacity(&json!("Sun, 06 Nov 1994 08:49:37 GMT"))),
         (
             503,
             "Retry-After: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
             http.into(),
         ),
-        (200, "", capacity(json!(0))),
-        (200, "", capacity(json!("\t 0 \t"))),
+        (200, "", capacity(&json!(0))),
+        (200, "", capacity(&json!("\t 0 \t"))),
         (503, "Retry-After: 0\r\n", http.into()),
     ] {
         let temp = tempfile::tempdir().unwrap();
@@ -72,7 +72,7 @@ fn date_advice_reaches_both_schedulers_and_delays_wire_resend() {
     let http =
         r#"{"error":{"code":"policy_capacity_unavailable","message":"capacity unavailable"}}"#;
     for failure in [
-        (200, "", capacity(json!("Sun, 06 Nov 1994 08:49:37 GMT"))),
+        (200, "", capacity(&json!("Sun, 06 Nov 1994 08:49:37 GMT"))),
         (
             503,
             "Retry-After: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
@@ -114,7 +114,7 @@ fn above_policy_codex_advice_never_schedules_an_early_resend() {
     let special = r#"{"error":{"code":"policy_capacity_unavailable","message":"try later"}}"#;
     for (response, status, hint) in [
         (
-            (200, "", capacity(json!("120"))),
+            (200, "", capacity(&json!("120"))),
             0,
             Some(Duration::from_secs(120)),
         ),
@@ -142,12 +142,12 @@ fn above_policy_codex_advice_never_schedules_an_early_resend() {
             (
                 200,
                 "",
-                capacity(serde_json::from_str("18446744073709551616").unwrap()),
+                capacity(&serde_json::from_str("18446744073709551616").unwrap()),
             ),
             0,
             Some(Duration::MAX),
         ),
-        ((200, "", capacity(json!("malformed"))), 0, None),
+        ((200, "", capacity(&json!("malformed"))), 0, None),
         (
             (503, "Retry-After: malformed\r\n", special.into()),
             503,
@@ -176,7 +176,7 @@ fn http_duplicate_retry_advice_uses_the_longest_valid_delay() {
 
 #[test]
 fn sse_case_variant_retry_advice_uses_the_longest_valid_delay() {
-    let response = capacity_with_headers(json!({
+    let response = capacity_with_headers(&json!({
         "Retry-After": "0",
         "rEtRy-AfTeR": "malformed",
         "retry-after": 120,
@@ -187,7 +187,7 @@ fn sse_case_variant_retry_advice_uses_the_longest_valid_delay() {
 #[test]
 fn sse_retry_advice_rejects_invalid_header_characters() {
     for hint in ["\n0\n", "\r0", "\u{000b}0", "\u{00a0}0"] {
-        expect_no_retry((200, "", capacity(json!(hint))), 0, None);
+        expect_no_retry((200, "", capacity(&json!(hint))), 0, None);
     }
 }
 
