@@ -784,11 +784,11 @@ impl Ui<'_> {
         if self.core.presentation_visible {
             self.overlay(state, style, viewport, wrap_to, active, height);
         }
+        if ended_composition && state.composition.is_none() {
+            self.core.text_input_end = Some(full);
+        }
         // response suppression does not hand the actual input-method owner away.
         if focused {
-            if ended_composition && state.composition.is_none() {
-                self.core.text_input_end = Some(full);
-            }
             self.core.secret_focus |= state.secret;
             if style.wants_tabs {
                 self.core.inter.tabs_in = Some(full);
