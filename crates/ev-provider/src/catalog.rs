@@ -7,6 +7,32 @@ use std::{
     sync::{Mutex, OnceLock, atomic::AtomicBool},
     time::{Duration, Instant},
 };
+
+// Codex catalog snapshot 29eb79e9866b3262a777fdf8195c1b9e63684c91.
+const CODEX_MODELS: [&str; 5] = [
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6-luna",
+];
+const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+pub(crate) fn codex_efforts(model: &str) -> Option<&'static [&'static str]> {
+    CODEX_MODELS.contains(&model).then_some(CODEX_EFFORTS)
+}
+
+pub(crate) fn model_efforts(adapter: &str) -> BTreeMap<&'static str, &'static [&'static str]> {
+    if adapter == "codex" {
+        CODEX_MODELS
+            .into_iter()
+            .map(|id| (id, CODEX_EFFORTS))
+            .collect()
+    } else {
+        BTreeMap::new()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Model {
@@ -102,7 +128,7 @@ fn overlay(mut value: Model, local: &Model) -> Model {
 }
 
 fn clamp_context_window(adapter: &str, model: &str, window: usize) -> usize {
-    if adapter == "codex" && matches!(model, "gpt-6.2-sol" | "gpt-6.2-astra") {
+    if adapter == "codex" && codex_efforts(model).is_some() {
         window.min(872_000)
     } else {
         window

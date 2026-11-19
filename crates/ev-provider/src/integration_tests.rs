@@ -1136,6 +1136,15 @@ fn provider_errors_preserve_operator_recovery_hints_without_echoing_keys() {
 }
 
 fn codex_fixture(temp: &tempfile::TempDir, address: &str) -> codex::Codex {
+    codex_fixture_with_model(temp, address, "m", "low")
+}
+
+fn codex_fixture_with_model(
+    temp: &tempfile::TempDir,
+    address: &str,
+    model: &str,
+    effort: &str,
+) -> codex::Codex {
     let token = format!(
         "a.{}.c",
         URL_SAFE_NO_PAD.encode(
@@ -1148,17 +1157,77 @@ fn codex_fixture(temp: &tempfile::TempDir, address: &str) -> codex::Codex {
             .unwrap(),
     )
     .unwrap();
-    codex::Codex::new(codex::Config {
-        model: "m".into(),
-        effort: "low".into(),
+    codex::Codex::new(codex_config(temp, model, effort))
+        .unwrap()
+        .with_test_endpoint(address)
+        .unwrap()
+}
+
+fn codex_config(temp: &tempfile::TempDir, model: &str, effort: &str) -> codex::Config {
+    codex::Config {
+        model: model.into(),
+        effort: effort.into(),
         home: temp.path().join("ev"),
         codex_home: temp.path().to_path_buf(),
         version: "fixture".into(),
-    })
-    .unwrap()
-    .with_test_endpoint(address)
-    .unwrap()
+    }
 }
+
+#[test]
+fn codex_supported_efforts_round_trip_from_settings_to_requests() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = config::Store::new(
+        temp.path().to_path_buf(),
+        temp.path().to_path_buf(),
+        BTreeMap::new(),
+    );
+    let done = event(
+        json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}]}}),
+    );
+    let (address, requests, _) = server(vec![(200, done.clone()), (200, done)]);
+    let cases = [("gpt-6.2-sol", "xhigh"), ("gpt-6.2-astra", "max")];
+    let supported = json!(["low", "medium", "high", "xhigh", "max"]);
+    for (model, effort) in cases {
+        let (mut config, revision) = store.config().unwrap();
+        config.defaults.work.model = model.into();
+        config.defaults.work.effort = effort.into();
+        store.save_defaults(&revision, config.defaults).unwrap();
+        let assignment = store.config().unwrap().0.defaults.work;
+        assert_eq!(assignment.effort, effort);
+        assert_eq!(
+            store.catalog().unwrap()["providers"][0]["model_efforts"][model],
+            supported
+        );
+        assert_eq!(
+            store.read().unwrap()["providers"][0]["model_efforts"][model],
+            supported
+        );
+        let codex =
+            codex_fixture_with_model(&temp, &address, &assignment.model, &assignment.effort);
+        codex
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+    }
+    let requests = requests.join().unwrap();
+    assert_eq!(requests.len(), cases.len());
+    for (request, (model, effort)) in requests.iter().zip(cases) {
+        let request = String::from_utf8_lossy(request);
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body["reasoning"]["effort"], effort);
+    }
+    let (mut config, revision) = store.config().unwrap();
+    config.defaults.work.effort = "ultra".into();
+    assert!(store.save_defaults(&revision, config.defaults).is_err());
+
+    let known = codex_fixture_with_model(&temp, &address, "gpt-6.2-sol", "minimal");
+    let body = known.body(&Request::default()).unwrap();
+    assert_eq!(body["reasoning"]["effort"], "low");
+    let unsupported = codex_config(&temp, "gpt-6.2-sol", "ultra");
+    assert!(codex::Codex::new(unsupported).is_err());
+}
+
 #[test]
 fn codex_keeps_streamed_final_text_after_reopening_the_journal() {
     for content_index in [Some(0), None] {

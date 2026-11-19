@@ -1,5 +1,6 @@
 //! Machine-owned provider configuration shared by server and clients.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The realtime model for Codex subscription calls.
 pub const CODEX_REALTIME_MODEL: &str = "gpt-live-1.1-codex";
@@ -85,6 +86,8 @@ pub struct ProviderInfo {
     pub adapter: String,
     pub capabilities: Vec<String>,
     pub models: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_efforts: BTreeMap<String, Vec<String>>,
     pub auth_configured: bool,
     pub auth_source: String,
     pub problem: String,

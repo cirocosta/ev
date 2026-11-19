@@ -391,7 +391,7 @@ file must spell out every role it wants enabled.
 | --- | --- | --- | --- |
 | `connection` | string | Connection ID. Its adapter must be able to serve the role. | `""` |
 | `model` | string | Model ID. A `chat` connection requires one; `decisions` accepts only `jev-1.14.0`; `realtime` requires `gpt-live-1.1-codex`; `dictation` takes none. | `""` |
-| `effort` | string | `minimal`, `low`, `medium`, `high`, or empty | `""` |
+| `effort` | string | Model-specific. Codex lists supported choices for each known model. Saved `minimal` still works and sends `low` on those models. | `""` |
 | `enabled` | boolean | Whether the role is on. `work` must be `true`. | `false` |
 | `budget` | integer | Runs per hour. Must be positive when `background` or `decisions` is enabled. | `0` |
 | `voice` | string | `realtime` only: `arbor`, `breeze`, `cove`, `ember`, `juniper`, `maple`, `sol`, `spruce`, or `vale` | `""` |
@@ -434,8 +434,8 @@ any other connection) each hold a JSON array of objects with `id`,
 `context_tokens`, `vision`, and `auto_compact_tokens`. They override
 or supply a model's context window, vision support, and automatic
 compaction threshold. Compaction is the step that replaces the old part
-of a long conversation with a summary. ev caps Codex context overrides
-for `gpt-6.2-sol` and `gpt-6.2-astra` at 872,000 tokens. A file that is
+of a long conversation with a summary. ev caps context overrides for
+known Codex models at 872,000 tokens. A file that is
 not valid JSON is ignored without an error.
 [catalog.rs](../crates/ev-provider/src/catalog.rs) has the built-in
 values and the rules that combine them.
