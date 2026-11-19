@@ -2,6 +2,7 @@
 //! loop, and the frame clock and live feeds drive the window as usual.
 
 mod mail;
+mod persistence;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -44,6 +45,7 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     params.summary_changes_per_sec = 0.0;
     let (mut setup, hose) = crate::showcase::setup(params, 1);
     let mail = mail::Trial::configure(&mut setup, &hose);
+    let persistence = persistence::Trial::configure(&mut setup);
     let script = SelectionRun {
         capture,
         right: hose.key(1).expect("two sessions").clone(),
@@ -56,6 +58,7 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
         previous: None,
         frames: Vec::with_capacity(FRAMES),
         mail,
+        persistence,
     };
     crate::window::run(setup, Some(Box::new(script)), None)
 }
@@ -72,6 +75,7 @@ struct SelectionRun {
     previous: Option<FrameTime>,
     frames: Vec<Frame>,
     mail: Option<mail::Trial>,
+    persistence: Option<persistence::Trial>,
 }
 
 enum Setup {
@@ -160,6 +164,9 @@ impl Script for SelectionRun {
                 frame.sample = *sample;
                 self.frames.push(frame);
             }
+            if let Some(persistence) = &mut self.persistence {
+                persistence.pulse(desk);
+            }
         } else if self.target.is_none() {
             let observed = observe(desk, *ui.frame_time(), right, None);
             if observed.tail.is_some() && observed.follow {
@@ -203,6 +210,9 @@ impl Script for SelectionRun {
             selection_measure::start(cx.window(), target.feed);
         }
         let release = self.mail.as_mut().and_then(mail::Trial::release);
+        if let Some(persistence) = &mut self.persistence {
+            persistence.start();
+        }
         self.burst = Some(produce(injector, target.points, release));
     }
 
@@ -239,6 +249,7 @@ impl Script for SelectionRun {
             &target,
             trace.as_ref(),
             self.mail.as_ref(),
+            self.persistence.as_ref(),
         );
         println!("quiet before report (ns)={}", quiet.as_nanos());
         self.setup = Setup::Finished;
@@ -389,6 +400,7 @@ fn report(
     target: &Target,
     trace: Option<&selection_measure::Report>,
     mail: Option<&mail::Trial>,
+    persistence: Option<&persistence::Trial>,
 ) {
     let receipts: Vec<_> = burst
         .receipts
@@ -481,6 +493,9 @@ fn report(
     }
     if let Some(mail) = mail {
         mail.report(&receipts, trace);
+    }
+    if let Some(persistence) = persistence {
+        persistence.report(&receipts, trace);
     }
 }
 

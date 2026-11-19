@@ -457,6 +457,13 @@ hidden text tab. The pressure run releases a synthetic 1 MB file through the
 usual Desk inbox halfway through input. The report verifies the version, byte
 count, and adoption during the drag, and shows costs for the adopting frame.
 
+From the checkout, set `EV_DESK_SELECTION_PERSIST=hold` or `write` to add a
+private seeded workbench. Both modes use fresh records under
+`.agi.local/selection-persist`. The write case changes a hidden draft twice and
+verifies successful background enqueues during the drag. The report checks
+the final draft on disk before quit flushes any records. Combine this option
+with the file reply options to exercise both workloads in one window.
+
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
