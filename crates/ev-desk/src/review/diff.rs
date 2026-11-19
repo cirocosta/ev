@@ -379,12 +379,16 @@ impl StickyHeader {
     }
 }
 
+pub(super) fn sticky_inset(viewport_height: f32) -> f32 {
+    if viewport_height > FILE_HEIGHT + LINE_HEIGHT {
+        FILE_HEIGHT
+    } else {
+        0.0
+    }
+}
+
 fn sticky_rect(view: Rect, natural: f32, next: Option<f32>, reader_top: f32) -> Option<Rect> {
-    if view.is_empty()
-        || view.y > reader_top
-        || natural > view.y
-        || view.h <= FILE_HEIGHT + LINE_HEIGHT
-    {
+    if view.is_empty() || view.y > reader_top || natural > view.y || sticky_inset(view.h) == 0.0 {
         return None;
     }
     let y = next.map_or(view.y, |next| view.y.min(next - FILE_HEIGHT));
@@ -525,6 +529,25 @@ impl Diff {
         )
     }
 
+    fn visible_anchor(&mut self, anchor: Anchor) -> Anchor {
+        let clip = self.view.presented_clip();
+        let viewport = self.view.surface().shown_viewport();
+        let inset = clip.y - viewport.y;
+        if !clip.is_empty()
+            && inset > 0.0
+            && let Anchor::Row { id, offset } = anchor
+            && let Some(top) = self.view.surface().row_content_top(id)
+        {
+            // navigation first addresses the old layout. Move that position
+            // past the same strip that clipped its painted code.
+            let surface = self.view.surface_mut();
+            surface.set_external_offset(top + f64::from(inset - offset));
+            surface.anchor()
+        } else {
+            anchor
+        }
+    }
+
     /// The comparison rail owns file selection. Only index the selected patch.
     pub(super) fn show_selected(
         &mut self,
@@ -534,17 +557,16 @@ impl Diff {
         anchor: Option<Anchor>,
     ) -> Option<Anchor> {
         let source = self.comparison_source.take();
-        let previous = match anchor {
-            Some(Anchor::Row { id, offset }) => self
+        let previous = match anchor.map(|anchor| self.visible_anchor(anchor)) {
+            Some(Anchor::Row { id, .. }) => self
                 .rows
                 .0
                 .binary_search_by_key(&id, |row| row.id)
                 .ok()
                 .map(|at| {
-                    let content = source
+                    source
                         .filter(|(row, _)| *row == id)
-                        .map_or_else(|| self.rows.0[at].content.clone(), |(_, source)| source);
-                    (content, offset)
+                        .map_or_else(|| self.rows.0[at].content.clone(), |(_, source)| source)
                 }),
             _ => None,
         };
@@ -563,7 +585,7 @@ impl Diff {
                 .cloned()
                 .map(|content| self.item(Some(0), content)),
         );
-        let anchor = previous.and_then(|(content, offset)| {
+        let anchor = previous.and_then(|content| {
             let row = rows.iter().find(|row| content.same_source(&row.content))?;
             // a replacement's Split row names two source lines. Keep the
             // Unified side while the reader still anchors that same row.
@@ -572,8 +594,9 @@ impl Diff {
             }
             Some(Anchor::Row {
                 id: row.id,
-                // a formerly wrapped row can be shorter after conversion.
-                offset: offset.max(1.0 - LINE_HEIGHT),
+                // a newly wrapped row can be much shorter. Put the source
+                // at the start of a readable line in the destination.
+                offset: 0.0,
             })
         });
         self.set(Rows(rows.into()));

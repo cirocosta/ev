@@ -182,6 +182,12 @@ impl Review {
         self.diff.view.surface().shown_rows()
     }
 
+    /// The patch clip after its sticky file header covered the top.
+    #[cfg(feature = "probe")]
+    pub fn patch_clip(&self) -> ev_draw::geom::Rect {
+        self.diff.view.presented_clip()
+    }
+
     pub(crate) fn new(
         cx: &Context,
         machine: Arc<str>,
