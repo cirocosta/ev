@@ -71,6 +71,11 @@ impl Reader {
         }
     }
 
+    #[cfg(feature = "probe")]
+    pub(super) fn body_rows(&self) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
+        self.message.view.surface().shown_rows()
+    }
+
     pub(super) fn owns(&self, id: Id) -> bool {
         self.root == Some(id)
     }
@@ -118,7 +123,7 @@ impl Reader {
             if self.show_message
                 && let Some(commit) = &review.pinned
             {
-                self.message.declare(ui, commit);
+                self.message.declare(ui, commit, clipboard);
             }
             if review.pinned.is_some() {
                 ui.flow_block(ACTIONS, &block, |ui| match &review.patch.files {
@@ -341,29 +346,43 @@ impl Reader {
             }
         }
 
-        if self.show_patch
-            && let Some(delta) = diff.view.flow_edge_delta(cx)
+        let message_edge = self
+            .show_message
+            .then(|| self.message.view.flow_edge_delta(cx))
+            .flatten()
+            .map(|delta| (body::VIEW, delta));
+        let edge = message_edge.or_else(|| {
+            self.show_patch
+                .then(|| diff.view.flow_edge_delta(cx))
+                .flatten()
+                .map(|delta| (diff::VIEW, delta))
+        });
+        if let Some((block, delta)) = edge
             && let Some(anchor) = before
         {
-            let surface = diff.view.surface_mut();
-            let patch_top = block_top(cx, diff::VIEW);
+            let top = block_top(cx, block);
+            let extent = cx.block_extent(block).unwrap_or_default();
             let offset = flow_offset(cx, anchor);
             // downward motion can start while the introduction still leads.
-            // upward motion stops at the first selectable patch row.
-            let start = patch_top.min(offset);
-            let end = (patch_top + surface.content_extent() - f64::from(cx.viewport_height()))
-                .max(offset);
+            // stop at the boundaries of the text the reader is selecting.
+            let start = top.min(offset);
+            let end = (top + extent - f64::from(cx.viewport_height())).max(offset);
             let next = (offset + f64::from(delta)).clamp(start, end);
             if (next - offset).abs() > 0.01 {
                 self.file_jump = None;
-                self.reading = if next >= patch_top {
-                    surface.set_external_offset(next - patch_top);
-                    Some(Reading::Patch(surface.anchor()))
-                } else {
+                self.reading = if next < top {
                     Some(Reading::Block(FlowAnchor {
-                        within: anchor.within + next - offset,
+                        within: anchor.within + (next - offset),
                         ..anchor
                     }))
+                } else if block == body::VIEW {
+                    let surface = self.message.view.surface_mut();
+                    surface.set_external_offset(next - top);
+                    Some(Reading::Message(surface.anchor()))
+                } else {
+                    let surface = diff.view.surface_mut();
+                    surface.set_external_offset(next - top);
+                    Some(Reading::Patch(surface.anchor()))
                 };
                 before = self.anchor(diff);
                 cx.request_frame();

@@ -131,6 +131,14 @@ pub struct Review {
 }
 
 impl Review {
+    /// Rows presented by the expanded pinned commit message.
+    #[cfg(feature = "probe")]
+    pub fn commit_body_rows(&self) -> impl Iterator<Item = ev_ui::surface::ShownRow<'_>> {
+        self.pinned_reader
+            .iter()
+            .flat_map(|reader| reader.body_rows())
+    }
+
     pub(crate) fn new(
         cx: &Context,
         machine: Arc<str>,
