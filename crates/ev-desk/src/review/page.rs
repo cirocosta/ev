@@ -2,7 +2,7 @@
 
 use ev_draw::color::Paint;
 use ev_protocol::git_review::{Commit, File, FileStatus};
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 use std::{ops::Range, time::Duration};
 
 use super::{Mode, OpenCommit, Review, short_id};
@@ -10,6 +10,7 @@ use crate::{
     chrome::{
         controls::{Button, Kind, button, button_styled, field_edge, ghost_icon, segmented},
         page_shell::typed,
+        popup::Popup,
     },
     feed::copy::{FeedClipboard, FeedCopy},
     icons::{Icon, Mark},
@@ -1086,7 +1087,7 @@ fn patch(
 
 fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &mut FeedClipboard) {
     let can_split = width >= SPLIT;
-    let picked = stack_controls(ui, styles, rv, can_split);
+    let picked = stack_controls(ui, styles, rv, can_split, None);
     let Some(files) = &rv.patch.files else { return };
     let split = can_split && rv.patch.split;
     if rv.diff_dirty || rv.drawn_split != split {
@@ -1121,15 +1122,18 @@ pub(super) fn stack_controls(
     styles: &Styles,
     rv: &mut Review,
     can_split: bool,
+    picker_width: Option<f32>,
 ) -> Option<(usize, usize)> {
     let files = rv.patch.files.as_ref()?;
+    let mut picked = None;
     ui.container(Id::new("stack-actions"), &bar(), |ui| {
         file_total(ui, styles, files.len(), rv.patch.totals);
+        let trigger = Id::new("jump-to-file");
         if button(
             ui,
             styles,
             None,
-            Id::new("jump-to-file"),
+            trigger,
             Button::new(Kind::Ghost, "Jump to file")
                 .on(rv.patch.file_picker)
                 .enabled(files.len() > 1),
@@ -1138,10 +1142,25 @@ pub(super) fn stack_controls(
         }
         spacer(ui);
         diff_format(ui, styles, &mut rv.patch.split, can_split);
+        if let Some(width) = picker_width
+            && rv.patch.file_picker
+        {
+            let panel = Popup::MENU.panel().width(Sizing::Fixed(width.min(360.0)));
+            let height = height::LIST * f32::from(u8::try_from(files.len().min(5)).unwrap_or(5));
+            ui.floating(Id::new("jump-menu"), Anchor::below(trigger), &panel, |ui| {
+                picked = file_list(
+                    ui,
+                    styles,
+                    "jump-files",
+                    files,
+                    Some(rv.patch.selected),
+                    Sizing::Fixed(height),
+                );
+            });
+        }
     });
     rule(ui, "stack-edge", false);
-    let mut picked = None;
-    if rv.patch.file_picker {
+    if picker_width.is_none() && rv.patch.file_picker {
         picked = file_list(
             ui,
             styles,

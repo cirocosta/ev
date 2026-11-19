@@ -127,7 +127,7 @@ impl Reader {
                         page::state(ui, styles, "No files changed.");
                     }
                     Some(_) => {
-                        selected = page::stack_controls(ui, styles, review, can_split);
+                        selected = page::stack_controls(ui, styles, review, can_split, Some(width));
                         page::split_labels(ui, styles, can_split && review.patch.split);
                         self.show_patch = true;
                     }
