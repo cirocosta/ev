@@ -521,18 +521,21 @@ impl<L: RowList> TextSelection<L> {
                     &mut self.rects,
                 );
                 for rect in &self.rects {
-                    if rect.is_empty() {
-                        continue;
-                    }
-                    let slot = *slot.get_or_insert_with(|| {
-                        frame.slot(Slot::new(Point::new(row.rect.x, row.rect.y), clip, 1.0))
-                    });
                     let rect = Rect::new(
                         text.origin.x + rect.x,
                         text.origin.y + rect.y,
                         rect.w,
                         rect.h,
                     );
+                    let rect = text.selection_bounds.map_or(rect, |[left, right]| {
+                        rect.intersect(Rect::new(left, rect.y, right - left, rect.h))
+                    });
+                    if rect.is_empty() {
+                        continue;
+                    }
+                    let slot = *slot.get_or_insert_with(|| {
+                        frame.slot(Slot::new(Point::new(row.rect.x, row.rect.y), clip, 1.0))
+                    });
                     #[cfg(feature = "native-measure")]
                     if let Some(visible) = visible.as_deref_mut()
                         && !*visible
@@ -610,6 +613,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 };
                 let x = row.rect.x + text.origin.x;
                 let y = row.rect.y + text.origin.y;
+                let text_clip = text.selection_bounds.map_or(clip, |[left, right]| {
+                    clip.intersect(Rect::new(
+                        row.rect.x + left,
+                        row.rect.y,
+                        right - left,
+                        row.rect.h,
+                    ))
+                });
                 for line in &text.lines.lines {
                     let bounds = Rect::new(
                         x + line.left,
@@ -617,7 +628,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                         line.width.max(1.0),
                         line.height,
                     )
-                    .intersect(clip);
+                    .intersect(text_clip);
                     if bounds.is_empty() || !nearest && !bounds.contains(point) {
                         continue;
                     }

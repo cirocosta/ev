@@ -115,7 +115,8 @@ impl Draw {
             Point::new(x + space::S12, space::S2),
             Some((width - space::S24).max(space::S8)),
         ) + space::S4;
-        cx.builder.select_last_text_in(group, 0);
+        cx.builder
+            .select_last_text_in(group, 0, Some([x, x + width]));
         height
     }
 }
