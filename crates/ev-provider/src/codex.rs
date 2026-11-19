@@ -669,9 +669,19 @@ impl Item {
         !self.parts.is_empty() || self.unindexed_part.is_some()
     }
     fn append_text(&self, text: &mut String) -> Result<(), Error> {
+        let content = self
+            .value
+            .as_ref()
+            .and_then(|item| item["content"].as_array());
         if let Some(part) = &self.unindexed_part {
-            // without part indices, deltas can only be ordered within their own stream.
-            if !self.parts.is_empty() {
+            let has_positional_text = content.is_some_and(|parts| {
+                parts.iter().any(|part| {
+                    ["text", "refusal"]
+                        .iter()
+                        .any(|key| part[key].as_str().is_some_and(|text| !text.is_empty()))
+                })
+            });
+            if !self.parts.is_empty() || has_positional_text {
                 return Err(Error::Protocol(
                     "Codex text deltas mix indexed and unindexed parts".into(),
                 ));
@@ -680,11 +690,7 @@ impl Item {
             return Ok(());
         }
         let mut deltas = self.parts.iter().peekable();
-        if let Some(parts) = self
-            .value
-            .as_ref()
-            .and_then(|item| item["content"].as_array())
-        {
+        if let Some(parts) = content {
             for (index, part) in parts.iter().enumerate() {
                 if let Some((_, delta)) =
                     deltas.next_if(|(part_index, _)| **part_index == index as u64)
@@ -1508,6 +1514,30 @@ mod tests {
             Err(Error::Protocol(message)) if message == "Codex text deltas mix indexed and unindexed parts"
         ));
     }
+    #[test]
+    fn unindexed_part_cannot_replace_a_nonempty_positional_snapshot() {
+        let item = json!({"type":"message","role":"assistant","content":[
+            {"type":"output_text","text":"prefix "},{"type":"output_text","text":""}
+        ]});
+        let first = [
+            json!({"type":"response.output_item.added","output_index":0,"item":item}),
+            json!({"type":"response.output_text.delta","output_index":0,"delta":"answer"}),
+        ];
+        let terminal = json!({"type":"response.completed","response":{}});
+        let unfinished = run(
+            [first.as_slice(), std::slice::from_ref(&terminal)].concat(),
+            false,
+        );
+        assert!(
+            matches!(unfinished, Err(Error::Protocol(message)) if message.contains("unindexed"))
+        );
+        let done = json!({"type":"response.output_item.done","output_index":0,"item":{
+            "type":"message","role":"assistant","content":[{"type":"output_text","text":"prefix answer"}]
+        }});
+        let completed = run([first.as_slice(), &[done, terminal]].concat(), false).unwrap();
+        assert_eq!(completed.message.text, "prefix answer");
+    }
+
     #[test]
     fn text_deltas_reject_invalid_output_indices_even_without_a_part_index() {
         for output_index in [json!(256), json!(-1), json!("0"), Value::Null] {
