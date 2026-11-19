@@ -208,6 +208,7 @@ fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     });
     assert_eq!(rig.desk().home_chips()[0].id, id);
     assert_eq!(rig.desk().home_chips()[0].state, State::Local);
+    assert!(rig.desk().home_chips()[0].icon);
     local_only(&ledger);
     rig.enter(false);
     rig.settle("annotated image uploaded", |_| {
