@@ -13,7 +13,7 @@ use ev_draw::{
 use ev_edit::highlight::{Language, highlight_language};
 use ev_protocol::git_review::{File, FileStatus, Patch};
 use ev_ui::{
-    Context, Id, PaintCx, SurfaceView, Ui,
+    Context, Id, PaintCx, SurfaceView,
     surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
@@ -494,18 +494,39 @@ impl Diff {
         self.rows = rows;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, patch: &PreparedPatch, split: bool) {
+    fn file_item(&mut self, file: &File, group: usize) -> Item {
+        let counts = if file.added == 0 && file.removed == 0 {
+            String::new()
+        } else {
+            format!("+{} −{}", file.added, file.removed)
+        };
+        self.item(
+            Some(group),
+            Content::File(FileTitle {
+                path: file.path.as_str().into(),
+                counts,
+            }),
+        )
+    }
+
+    /// The comparison rail owns file selection. Only index the selected patch.
+    pub(super) fn show_selected(&mut self, file: &File, patch: &PreparedPatch, split: bool) {
+        let heading = self.file_item(file, 0);
         self.groups.clear();
-        let rows = Rows(
+        self.groups.push(Group {
+            items: vec![heading.clone()],
+            ready: true,
+        });
+        let mut rows = Vec::with_capacity(patch.content(split).len() + 1);
+        rows.push(heading);
+        rows.extend(
             patch
                 .content(split)
                 .iter()
                 .cloned()
-                .map(|content| self.item(None, content))
-                .collect(),
+                .map(|content| self.item(Some(0), content)),
         );
-        self.set(rows);
-        self.view.scroll_to_top(ui);
+        self.set(Rows(rows.into()));
     }
 
     pub fn show_stack(
@@ -520,18 +541,7 @@ impl Diff {
         }
         for (index, file) in files.iter().enumerate() {
             if index == self.groups.len() {
-                let counts = if file.added == 0 && file.removed == 0 {
-                    String::new()
-                } else {
-                    format!("+{} −{}", file.added, file.removed)
-                };
-                let item = self.item(
-                    Some(index),
-                    Content::File(FileTitle {
-                        path: file.path.as_str().into(),
-                        counts,
-                    }),
-                );
+                let item = self.file_item(file, index);
                 self.groups.push(Group {
                     items: vec![item],
                     ready: false,

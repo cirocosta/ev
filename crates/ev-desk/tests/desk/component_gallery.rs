@@ -562,6 +562,67 @@ fn controls_fit_wide_and_stack_without_horizontal_overflow() {
 }
 
 #[test]
+fn comparison_file_scroll_leaves_the_rail_in_place() {
+    use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
+
+    let (mut rig, _) = gallery();
+    rig.click_label("Changes");
+    rig.resize(1260.0, 410.0);
+    let control_clip = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        let node = geometry
+            .iter()
+            .find(|node| node.label() == "Unified" && node.role() == Role::Button)
+            .expect("comparison controls");
+        node.rect().intersect(node.clip())
+    };
+    let file = "docs/ev-desk/changes.md";
+    let rail = rig.rect_of(file).expect("changed file in the rail");
+    let control = control_clip(&rig);
+    assert!(!control.is_empty());
+
+    let scroll = |rig: &mut Rig, distance| {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, distance), ScrollUnit::Pixels)
+                .with_position((1050.0, control.y + control.h + 30.0)),
+        ));
+        rig.pump();
+    };
+    scroll(&mut rig, -2000.0);
+    assert!(
+        control_clip(&rig).is_empty(),
+        "controls scrolled out of the code area"
+    );
+    assert_eq!(rig.rect_of(file), Some(rail));
+    scroll(&mut rig, 2000.0);
+    assert_eq!(control_clip(&rig), control);
+
+    let source = "crates/ev-desk/src/review.rs";
+    for label in [file, source] {
+        let point = rig.center_of(label).expect("file in the rail");
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(Pointer::new(kind, (point.x, point.y))));
+        }
+    }
+    rig.pump();
+    assert!(
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.role() == Role::Group && node.label() == source),
+        "the last click selects its file even when that row is declared first"
+    );
+
+    rig.resize(710.0, 490.0);
+    rig.click_label(file);
+    assert!(rig.rect_of("‹ Files").is_some());
+    rig.click_label("‹ Files");
+    assert!(rig.rect_of("‹ Files").is_none());
+    assert!(rig.rect_of(file).is_some());
+}
+
+#[test]
 fn commit_walk_reads_the_selected_body_and_opens_that_commit() {
     let (mut rig, bus) = gallery();
     rig.click_label("Changes");
