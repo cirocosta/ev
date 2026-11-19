@@ -65,6 +65,26 @@ pub struct Shell<'a> {
     pub notice: Option<&'a str>,
 }
 
+impl Shell<'_> {
+    fn gutter(&self) -> f32 {
+        if self.side.is_some() || roomy(self.width, 0.0) {
+            page::GUTTER
+        } else {
+            page::GUTTER_NARROW
+        }
+    }
+
+    fn side_gap(&self) -> f32 {
+        if self.side.is_some() { page::GAP } else { 0.0 }
+    }
+
+    /// The width inside the reading column before the body is laid out.
+    pub(super) fn content_width(&self) -> f32 {
+        (self.width - 2.0 * self.gutter() - self.side.unwrap_or(0.0) - self.side_gap())
+            .clamp(0.0, column_width(self.bleed))
+    }
+}
+
 /// What the reader did in the shell, and what it was laid out from.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Out {
@@ -325,11 +345,7 @@ fn page_flow<C>(
     let mut out = Out::default();
     let scroll_id = Id::new("page-scroll").with(shell.key);
     let content_id = Id::new("page-body").with(shell.key);
-    let gutter = if shell.side.is_some() || roomy(shell.width, 0.0) {
-        page::GUTTER
-    } else {
-        page::GUTTER_NARROW
-    };
+    let gutter = shell.gutter();
     let style = Style::row()
         .grow()
         .fill(Paint::indexed(role::BG))
@@ -349,7 +365,7 @@ fn page_flow<C>(
         }
         // the gap beside the side column belongs to the scroll, so the
         // wheel turns the page over it too
-        let gap = if shell.side.is_some() { page::GAP } else { 0.0 };
+        let gap = shell.side_gap();
         let main = Style::column().size(
             Sizing::grow_between(0.0, gap + column_width(shell.bleed)),
             Sizing::GROW,
