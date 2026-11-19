@@ -781,7 +781,7 @@ mod tests {
 
         let snapshot: ev_protocol::providers::Snapshot =
             serde_json::from_value(store.read().unwrap()).unwrap();
-        assert!(snapshot.config.defaults.work.model.is_empty());
+        assert_eq!(snapshot.config.defaults.work.model, "");
         assert_eq!(snapshot.config.defaults.work.effort, "max");
         let settings = store.defaults().unwrap();
         assert_eq!(settings.model, "gpt-6.1-terra");
