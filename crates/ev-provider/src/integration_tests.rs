@@ -2,6 +2,7 @@ use super::*;
 
 mod calls;
 mod chat_handoff;
+mod codex_routing;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
@@ -41,15 +42,25 @@ fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     bytes
 }
 fn reply(stream: &mut TcpStream, status: u16, body: &str) {
-    write!(stream,"HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+    reply_with_headers(stream, status, "", body);
 }
-fn server(
-    responses: Vec<(u16, String)>,
-) -> (
+fn reply_with_headers(stream: &mut TcpStream, status: u16, headers: &str, body: &str) {
+    write!(stream,"HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",body.len()).unwrap();
+}
+type CapturedRequests = (
     String,
     std::thread::JoinHandle<Vec<Vec<u8>>>,
     Arc<AtomicUsize>,
-) {
+);
+fn server(responses: Vec<(u16, String)>) -> CapturedRequests {
+    server_with_headers(
+        responses
+            .into_iter()
+            .map(|(status, body)| (status, "", body))
+            .collect(),
+    )
+}
+fn server_with_headers(responses: Vec<(u16, &'static str, String)>) -> CapturedRequests {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = format!(
@@ -60,14 +71,14 @@ fn server(
     let server_count = Arc::clone(&count);
     let handle = std::thread::spawn(move || {
         let mut requests = Vec::new();
-        for (status, body) in responses {
+        for (status, headers, body) in responses {
             let start = Instant::now();
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         requests.push(read_request(&mut stream));
                         server_count.fetch_add(1, Ordering::Release);
-                        reply(&mut stream, status, &body);
+                        reply_with_headers(&mut stream, status, headers, &body);
                         break;
                     }
                     Err(e)
