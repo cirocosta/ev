@@ -418,6 +418,11 @@ impl Review {
         if self.mode != mode {
             self.mode = mode;
             self.ref_picker = None;
+            // a stack and a single-file diff use separate prepared state
+            // even when the selected commit has the comparison's endpoints
+            self.patch.clear(None);
+            self.diff_dirty = true;
+            self.reset_diff = true;
             self.invalidate();
             self.sync_patch();
         }
@@ -524,6 +529,9 @@ impl Desk {
         width: f32,
         clipboard: &mut FeedClipboard,
     ) {
+        let grab = ui.presentation_visible()
+            && self.command_resource() == Some(Resource::View(serial))
+            && std::mem::take(&mut self.focus_view);
         let Some(view) = self
             .views
             .list
@@ -538,6 +546,17 @@ impl Desk {
         review.sync_patch();
         let mut open = None;
         ui.scope(Id::new("review").with(serial), |ui| {
+            let focus = Id::new("review-keys");
+            if grab {
+                ui.focus(focus);
+            }
+            ui.reserve_with(
+                focus,
+                ev_ui::Role::List,
+                ev_ui::Sizing::Fixed(0.0),
+                ev_ui::Sizing::Fixed(0.0),
+                ev_ui::NO_RING,
+            );
             open = page::show(ui, &self.styles, &mut self.marks, review, width, clipboard);
         });
         if ui.presentation_visible()
