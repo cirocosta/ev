@@ -273,7 +273,7 @@ fn comparison_resize_preserves_the_visible_source_line() {
     use ev_host::{Event, Scroll, ScrollUnit};
     use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
 
-    fn first_old_line(desk: &Desk) -> Option<&str> {
+    fn first_source_line(desk: &Desk) -> Option<&str> {
         let body = &desk.views().get(desk.views().shown?)?.body;
         let Body::Review(review) = body else {
             return None;
@@ -283,9 +283,9 @@ fn comparison_resize_preserves_the_visible_source_line() {
             .filter_map(|row| row.chunk)
             .find_map(|chunk| {
                 chunk.texts().iter().find_map(|text| {
-                    text.shaped
-                        .source()
-                        .filter(|source| source.starts_with("old line "))
+                    text.shaped.source().filter(|source| {
+                        source.starts_with("old line ") || source.starts_with("new line ")
+                    })
                 })
             })
     }
@@ -347,7 +347,7 @@ fn comparison_resize_preserves_the_visible_source_line() {
         }),
     );
     rig.settle("the comparison patch is presented", |desk| {
-        first_old_line(desk).is_some()
+        first_source_line(desk).is_some()
     });
     // selecting the file keeps it open when the rail becomes a separate list.
     rig.click_label(file);
@@ -357,7 +357,7 @@ fn comparison_resize_preserves_the_visible_source_line() {
         Scroll::new((0.0, -2250.0), ScrollUnit::Pixels).with_position((legend.x, legend.y + 100.0)),
     ));
     rig.pump();
-    let line = first_old_line(rig.desk())
+    let line = first_source_line(rig.desk())
         .expect("deep Split source line")
         .to_owned();
     assert!(
@@ -367,11 +367,28 @@ fn comparison_resize_preserves_the_visible_source_line() {
 
     rig.resize(500.0, 500.0);
     assert!(rig.rect_of("Before").is_none() && rig.rect_of("After").is_none());
-    assert_eq!(first_old_line(rig.desk()), Some(line.as_str()));
+    assert_eq!(first_source_line(rig.desk()), Some(line.as_str()));
 
     rig.resize(1440.0, 500.0);
     assert!(rig.rect_of("Before").is_some() && rig.rect_of("After").is_some());
-    assert_eq!(first_old_line(rig.desk()), Some(line.as_str()));
+    assert_eq!(first_source_line(rig.desk()), Some(line.as_str()));
+
+    // A paired Split row can represent two distant Unified rows.
+    rig.resize(500.0, 500.0);
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -2300.0), ScrollUnit::Pixels).with_position((430.0, 300.0)),
+    ));
+    rig.pump();
+    let added = first_source_line(rig.desk())
+        .expect("added source")
+        .to_owned();
+    assert!(
+        added.starts_with("new line "),
+        "fixture reached the new side: {added}"
+    );
+    rig.resize(1440.0, 500.0);
+    rig.resize(500.0, 500.0);
+    assert_eq!(first_source_line(rig.desk()), Some(added.as_str()));
     assert_eq!(bus.git.lock().unwrap().len(), 3);
 }
 
