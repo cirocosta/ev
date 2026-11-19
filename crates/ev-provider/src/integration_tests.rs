@@ -1159,6 +1159,76 @@ fn codex_fixture(temp: &tempfile::TempDir, address: &str) -> codex::Codex {
     .unwrap()
 }
 #[test]
+fn codex_keeps_streamed_final_text_after_reopening_the_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let streamed = [
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"checking"}]}}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message","phase":"final_answer","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"answer"}),
+        json!({"type":"response.completed","response":{}}),
+    ]
+    .into_iter()
+    .map(event)
+    .collect::<String>();
+    let next = event(json!({"type":"response.completed","response":{"output":[]}}));
+    let (address, handle, _) = server(vec![(200, streamed), (200, next)]);
+    let provider = codex_fixture(&temp, &address);
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+    let response = provider
+        .complete(&Request::default(), &cancel, &mut |p| progress.push(p))
+        .unwrap();
+    assert_eq!(progress, [Progress::Text("answer".into())]);
+    assert_eq!(response.message.text, "checkinganswer");
+    assert_eq!(response.message.phase, "final_answer");
+
+    let mut recorded = serde_json::to_value(&response.message).unwrap();
+    recorded["call"] = json!({"start":"2026-10-23T12:00:00Z","model":"m","record_end":0});
+    let journal = temp.path().join("journal.jsonl");
+    fs::write(
+        &journal,
+        [
+            json!({"seq":1,"time":"2026-10-23T12:00:00Z","type":"session","session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}}),
+            json!({"seq":2,"time":"2026-10-23T12:00:00Z","type":"turn.start","turn_start":{"id":"turn"}}),
+            json!({"seq":3,"time":"2026-10-23T12:00:00Z","type":"message","message":recorded}),
+            json!({"seq":4,"time":"2026-10-23T12:00:00Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+        ]
+        .into_iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>(),
+    )
+    .unwrap();
+    let mut reopened = ev_protocol::authority::AuthoritativeState::default();
+    for line in fs::read_to_string(journal).unwrap().lines() {
+        let line = bytes::Bytes::copy_from_slice(line.as_bytes());
+        let raw = serde_json::from_slice(&line).unwrap();
+        reopened.apply_line(&raw, &line).unwrap();
+    }
+    assert_eq!(reopened.final_answer, 3);
+    let messages = reopened.conversation("codex", "m");
+    assert_eq!(*messages[0], response.message);
+    codex_fixture(&temp, &address)
+        .complete(
+            &Request {
+                messages,
+                ..Request::default()
+            },
+            &cancel,
+            &mut |_| {},
+        )
+        .unwrap();
+
+    let requests = handle.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    let next = std::str::from_utf8(&requests[1]).unwrap();
+    let (_, next) = next.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(next).unwrap();
+    assert_eq!(
+        body["input"],
+        json!([{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"checkinganswer"}]}])
+    );
+}
+#[test]
 fn codex_retries_a_503_context_code_without_compacting() {
     let failed =
         json!({"error":{"code":"context_length_exceeded","message":"temporarily unavailable"}});
