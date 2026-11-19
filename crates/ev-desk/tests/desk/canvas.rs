@@ -39,6 +39,11 @@ fn queue_stroke(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
     }
 }
 
+fn pick_mark(rig: &mut Rig, u: f32, v: f32) {
+    let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
+    rig.click(x + w * u, y + h * v);
+}
+
 fn segments(rig: &Rig) -> usize {
     rig.script
         .handler()
@@ -323,6 +328,8 @@ fn cancellation_wins_over_a_queued_upload_acknowledgment() {
         rig.type_text("/draw");
         rig.enter(false);
         draw_arrow(&mut rig);
+        rig.key(Key::char('v'), Modifiers::NONE, code::V);
+        pick_mark(&mut rig, 0.5, 0.5);
         bus.hold_uploads(true);
         rig.click_label("Attach drawing");
         rig.settle("upload waits for the source", |_| {
@@ -360,6 +367,30 @@ fn cancellation_wins_over_a_queued_upload_acknowledgment() {
             "canceled with Escape={escape}"
         );
     }
+}
+
+#[test]
+fn apply_keeps_a_selected_mark_when_a_later_delete_is_batched() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    draw_arrow(&mut rig);
+    rig.key(Key::char('v'), Modifiers::NONE, code::V);
+    pick_mark(&mut rig, 0.5, 0.5);
+
+    let at = rig.center_of("Attach drawing").unwrap();
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+        ));
+    }
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    rig.settle("Attach processes its mark before the later key", |desk| {
+        desk.feed()
+            .is_some_and(|feed| !feed.composer.attach.is_empty())
+    });
+    assert_eq!(bus.uploads_entered(), 1);
 }
 
 #[test]
@@ -471,10 +502,6 @@ fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
     rig.click_label("Green ink");
     rig.key(Key::char('l'), Modifiers::NONE, code::L);
     draw_between(&mut rig, (0.125, 0.875), (0.875, 0.875));
-    let pick = |rig: &mut Rig, u: f32, v: f32| {
-        let (x, y, w, h) = rig.rect_of("Drawing surface").unwrap();
-        rig.click(x + w * u, y + h * v);
-    };
     let ink = |rig: &Rig| {
         rig.script
             .handler()
@@ -492,7 +519,7 @@ fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
     assert_eq!(ink(&rig), original);
 
     rig.key(Key::char('v'), Modifiers::NONE, code::V);
-    pick(&mut rig, 0.5, 0.5);
+    pick_mark(&mut rig, 0.5, 0.5);
     rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
     let remaining = [blue, blue, blue, blue, green];
     assert_eq!(
@@ -509,14 +536,14 @@ fn selecting_ink_deletes_a_mark_and_undo_restores_its_order() {
     rig.click_label("Redo");
     assert_eq!(ink(&rig), remaining);
 
-    pick(&mut rig, 0.25, 0.25);
+    pick_mark(&mut rig, 0.25, 0.25);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(rig.rect_of("Drawing surface").is_some());
     rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
     assert_eq!(ink(&rig), remaining, "Escape cleared the selected mark");
-    pick(&mut rig, 0.25, 0.25);
+    pick_mark(&mut rig, 0.25, 0.25);
     rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
-    pick(&mut rig, 0.5, 0.875);
+    pick_mark(&mut rig, 0.5, 0.875);
     rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
     assert_eq!(segments(&rig), 0);
     rig.click_label("Undo");

@@ -105,6 +105,7 @@ struct Mark {
     to: Point,
 }
 
+#[derive(Clone, Copy)]
 enum Edit {
     Insert(usize, Mark),
     Remove(usize),
@@ -457,6 +458,7 @@ pub(crate) struct Canvas {
     undo_button: Option<Id>,
     redo_button: Option<Id>,
     cancel_button: Option<Id>,
+    apply_button: Option<Id>,
     live: Option<Mark>,
     motion_pending: bool,
     sheet: Option<Id>,
@@ -485,6 +487,7 @@ impl Canvas {
             undo_button: None,
             redo_button: None,
             cancel_button: None,
+            apply_button: None,
             live: None,
             motion_pending: false,
             sheet: None,
@@ -608,6 +611,10 @@ impl Canvas {
 
     /// Takes an editing click in input order and says whether it changed the canvas.
     pub(crate) fn edit_click(&mut self, id: Id) -> Option<bool> {
+        if self.cancel_button == Some(id) {
+            self.cancel = true;
+            return Some(true);
+        }
         if self.undo_button == Some(id) {
             return Some(self.undo());
         }
@@ -626,6 +633,10 @@ impl Canvas {
             .iter()
             .position(|button| *button == Some(id))?;
         Some(self.choose_brush(BrushChoice::ALL[choice]))
+    }
+
+    pub(crate) fn apply_click(&self, id: Id) -> bool {
+        self.apply_button == Some(id) && self.can_apply()
     }
 
     pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
@@ -715,7 +726,7 @@ impl Canvas {
     }
 
     fn can_change_marks(&self) -> bool {
-        self.editable() && !self.save.busy() && self.live.is_none()
+        !self.cancel && self.editable() && !self.save.busy() && self.live.is_none()
     }
 
     fn changed(&mut self) {
@@ -956,6 +967,7 @@ impl Canvas {
         let mut action = None;
         ui.container(Id::new("actions"), &row, |ui| {
             let can_edit = self.can_apply();
+            self.apply_button = Some(ui.scoped(Id::new("attach")));
             let undo = Id::new("undo");
             self.undo_button = Some(ui.scoped(undo));
             if button(
@@ -1106,6 +1118,8 @@ impl Canvas {
         if let Some(outline) = self
             .selected
             .and_then(|index| self.marks[index].selection_bounds(scale))
+            .map(|bounds| bounds.intersect(Rect::new(0.0, 0.0, rect.w, rect.h)))
+            .filter(|bounds| !bounds.is_empty())
         {
             cx.frame().over(
                 Instance::quad(outline, Rgba::TRANSPARENT.into())

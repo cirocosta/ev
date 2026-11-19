@@ -145,13 +145,32 @@ impl Desk {
         if matches!(event, Event::Focus(false)) && canvas.cancel_stroke() {
             cx.request_frame();
         }
-        // a drag or tool shortcut may follow this release before a build.
-        if let Some(changed) = cx.primary_click().and_then(|id| canvas.edit_click(id)) {
-            if changed {
-                cx.request_frame();
+        // a stroke or editing key can follow the activation before a build.
+        let activation = cx.primary_click().or_else(|| match event {
+            Event::Key(key)
+                if key.state == KeyState::Down
+                    && !key.repeat
+                    && matches!(key.key, Key::Enter | Key::Space)
+                    && !(key.modifiers.ctrl() || key.modifiers.alt() || key.modifiers.meta()) =>
+            {
+                target
             }
-            cx.handled();
-            return true;
+            _ => None,
+        });
+        if let Some(id) = activation {
+            if canvas.apply_click(id) {
+                self.apply_canvas();
+                cx.handled();
+                cx.request_frame();
+                return true;
+            }
+            if let Some(changed) = canvas.edit_click(id) {
+                if changed {
+                    cx.request_frame();
+                }
+                cx.handled();
+                return true;
+            }
         }
         match event {
             Event::Pointer(p) if p.button.is_none_or(|button| button == Button::Left) => {
@@ -244,6 +263,7 @@ impl Desk {
         if !canvas.can_apply() {
             return;
         }
+        canvas.clear_selection();
         if let Save::Failed {
             retry: Some(export),
             ..
