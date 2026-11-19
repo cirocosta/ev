@@ -90,6 +90,7 @@ impl Source for Server {
             name: name.into(),
             models: models.iter().map(|m| (*m).to_owned()).collect(),
             efforts: None,
+            model_efforts: Default::default(),
         };
         let models = Models {
             models: Vec::new(),

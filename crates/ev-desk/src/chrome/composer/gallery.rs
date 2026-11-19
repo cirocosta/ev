@@ -231,6 +231,7 @@ impl Atlas {
                                                     name: name.into(),
                                                     models: vec!["gpt-6.1-sol".into()],
                                                     efforts: None,
+                                                    model_efforts: Default::default(),
                                                 })
                                                 .to_vec();
                                             composer.models = Some(Arc::new(catalog));

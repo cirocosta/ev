@@ -1004,11 +1004,13 @@ pub fn models() -> ev_live::Models {
                 name: "codex".into(),
                 models: list(&["gpt-a", "gpt-b"]),
                 efforts: None,
+                model_efforts: Default::default(),
             },
             ev_live::Provider {
                 name: "claude".into(),
                 models: list(&["opus"]),
                 efforts: Some(list(&["low", "medium", "high"])),
+                model_efforts: Default::default(),
             },
         ],
     }
