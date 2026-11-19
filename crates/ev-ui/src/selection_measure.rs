@@ -82,7 +82,7 @@ impl Report {
 
 struct Probe {
     window: WindowId,
-    surface: Id,
+    surface: Option<Id>,
     report: Report,
     pending: [Option<usize>; PENDING],
     effective: Option<(Extent, Source, Option<Time>)>,
@@ -97,15 +97,25 @@ thread_local! {
 
 /// Starts recording one surface of one window on the current UI thread.
 pub fn start(window: WindowId, surface: Id) {
+    start_probe(window, Some(surface));
+}
+
+/// Starts recording one window's draws and reported presentations.
+pub fn start_draws(window: WindowId) {
+    start_probe(window, None);
+}
+
+fn start_probe(window: WindowId, surface: Option<Id>) {
     ACTIVE.with(|active| {
         let mut active = active.borrow_mut();
-        assert!(active.is_none(), "one selection can be measured at a time");
+        assert!(active.is_none(), "one window can be measured at a time");
+        let inputs = surface.map_or(0, |_| RECORDS);
         *active = Some(Probe {
             window,
             surface,
             report: Report {
-                received: Vec::with_capacity(RECORDS),
-                applied: Vec::with_capacity(RECORDS),
+                received: Vec::with_capacity(inputs),
+                applied: Vec::with_capacity(inputs),
                 edge_changes: 0,
                 draws: Vec::with_capacity(RECORDS),
                 evicted: 0,
@@ -136,7 +146,7 @@ fn with_probe(window: WindowId, f: impl FnOnce(&mut Probe)) {
 pub(crate) fn observing(window: WindowId, surface: Option<Id>) -> bool {
     ACTIVE.with(|active| {
         active.borrow().as_ref().is_some_and(|probe| {
-            probe.window == window && surface.is_none_or(|surface| probe.surface == surface)
+            probe.window == window && surface.is_none_or(|surface| probe.surface == Some(surface))
         })
     })
 }
@@ -159,6 +169,9 @@ fn push<T>(buffer: &mut Vec<T>, record: T, overflow: &mut usize) {
 
 pub(crate) fn received(window: WindowId, pointer: Pointer, now: impl FnOnce() -> Time) {
     with_probe(window, |probe| {
+        if probe.surface.is_none() {
+            return;
+        }
         let record = Input {
             pointer,
             at: Some(now()),
