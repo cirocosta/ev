@@ -36,6 +36,7 @@ use crate::showcase;
 
 mod preview_expand;
 mod sidebar_catalog;
+use sidebar_catalog::snapshot::{self, Query as CatalogQuery, Stage as CatalogStage};
 
 /// The window's cases, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[
@@ -66,6 +67,30 @@ pub const CASES: &[Case] = &[
         0,
         sidebar_catalog::run::<50_000, true>,
     )
+    .report_only(),
+    Case::new("desk.sidebar_snapshot_directory_empty", 0, |run| {
+        snapshot::run(run, CatalogQuery::Empty, CatalogStage::Directory);
+    })
+    .report_only(),
+    Case::new("desk.sidebar_snapshot_adoption_empty", 0, |run| {
+        snapshot::run(run, CatalogQuery::Empty, CatalogStage::Sidebar);
+    })
+    .report_only(),
+    Case::new("desk.sidebar_snapshot_directory_stable", 0, |run| {
+        snapshot::run(run, CatalogQuery::Stable, CatalogStage::Directory);
+    })
+    .report_only(),
+    Case::new("desk.sidebar_snapshot_adoption_stable", 0, |run| {
+        snapshot::run(run, CatalogQuery::Stable, CatalogStage::Sidebar);
+    })
+    .report_only(),
+    Case::new("desk.sidebar_snapshot_directory_drops_match", 0, |run| {
+        snapshot::run(run, CatalogQuery::DropsMatch, CatalogStage::Directory);
+    })
+    .report_only(),
+    Case::new("desk.sidebar_snapshot_adoption_drops_match", 0, |run| {
+        snapshot::run(run, CatalogQuery::DropsMatch, CatalogStage::Sidebar);
+    })
     .report_only(),
     Case::new("desk.open_300k", 8000, open_300k),
     Case::new("desk.tab_switch", 400, tab_switch),
