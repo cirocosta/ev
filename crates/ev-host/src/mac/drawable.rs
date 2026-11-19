@@ -95,15 +95,31 @@ pub(super) enum Reveal {
     Initial,
     Idle,
     AwaitingDrawable,
-    Watching(u64),
+    Watching { token: u64, cold: bool },
 }
 
 impl Reveal {
+    fn is_cold(self) -> bool {
+        matches!(self, Self::Initial | Self::Watching { cold: true, .. })
+    }
+
+    fn watches(self, token: u64) -> bool {
+        matches!(self, Self::Watching { token: current, .. } if current == token)
+    }
+
     fn invalidate(self) -> Self {
         match self {
             Self::Initial => Self::Initial,
             _ => Self::Idle,
         }
+    }
+
+    fn needs_retry(reveal: &Cell<Self>, token: u64, presented: bool) -> bool {
+        if !reveal.get().watches(token) {
+            return false;
+        }
+        reveal.set(Self::Idle);
+        !presented
     }
 }
 
@@ -121,12 +137,15 @@ impl RevealDraw {
         if before == Reveal::Idle {
             return None;
         }
-        let token = if !resize && matches!(before, Reveal::Initial | Reveal::AwaitingDrawable) {
-            let token = NEXT_REVEAL.fetch_add(1, Ordering::Relaxed);
-            reveal.set(Reveal::Watching(token));
-            Some(token)
-        } else {
+        let token = if resize {
             None
+        } else {
+            let token = NEXT_REVEAL.fetch_add(1, Ordering::Relaxed);
+            reveal.set(Reveal::Watching {
+                token,
+                cold: before.is_cold(),
+            });
+            Some(token)
         };
         Some(Self {
             window,
@@ -136,25 +155,31 @@ impl RevealDraw {
     }
 
     /// A callback that can run on Metal's own presentation thread.
-    pub fn on_drop(&self, refresh: Duration) -> Option<impl Fn() + Send + Sync + 'static + use<>> {
+    pub fn on_presented(
+        &self,
+        refresh: Duration,
+    ) -> Option<impl Fn(bool) + Send + Sync + 'static + use<>> {
         let token = self.token?;
         let window = self.window;
-        let cold = self.before == Reveal::Initial;
-        Some(move || {
-            let retry = move || post(Queued::RetryReveal(window, token));
+        let cold = self.before.is_cold();
+        Some(move |presented| {
+            let notify = move || post(Queued::RevealResult(window, token, presented));
             let queue = DispatchQueue::main();
-            if cold && let Ok(when) = DispatchTime::try_from(refresh) {
+            if cold
+                && !presented
+                && let Ok(when) = DispatchTime::try_from(refresh)
+            {
                 // A new layer may still be joining the display on its first drop.
-                let _ = queue.after(when, retry);
+                let _ = queue.after(when, notify);
             } else {
-                queue.exec_async(retry);
+                queue.exec_async(notify);
             }
         })
     }
 
     fn finish(self, reveal: &Cell<Reveal>, submitted: bool) {
         match self.token {
-            Some(token) if !submitted && reveal.get() == Reveal::Watching(token) => {
+            Some(token) if !submitted && reveal.get().watches(token) => {
                 reveal.set(self.before);
             }
             None if submitted && reveal.get() == self.before => reveal.set(Reveal::Idle),
@@ -455,12 +480,11 @@ impl WindowShared {
         }
     }
 
-    pub(super) fn retry_reveal(&self, token: u64) {
+    pub(super) fn reveal_result(&self, token: u64, presented: bool) {
         if self.is_visible()
             && !self.transaction.get()
-            && self.reveal.get() == Reveal::Watching(token)
+            && Reveal::needs_retry(&self.reveal, token, presented)
         {
-            self.reveal.set(Reveal::Idle);
             self.request_frame(|| false);
         }
     }
@@ -471,23 +495,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cold_start_and_reveal_watch_one_submitted_ordinary_draw() {
+    fn only_the_latest_submission_can_resolve_a_reveal() {
+        for presented in [false, true] {
+            let reveal = Cell::new(Reveal::AwaitingDrawable);
+            let first = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+            let first_token = first.token.unwrap();
+            first.finish(&reveal, true);
+
+            let last = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
+            let last_token = last
+                .token
+                .expect("the final submission must have an observer");
+            assert_ne!(first_token, last_token);
+            last.finish(&reveal, true);
+
+            assert!(!Reveal::needs_retry(&reveal, first_token, true));
+            assert!(!Reveal::needs_retry(&reveal, first_token, false));
+            assert_eq!(
+                Reveal::needs_retry(&reveal, last_token, presented),
+                !presented
+            );
+            assert!(!Reveal::needs_retry(&reveal, last_token, false));
+            assert!(RevealDraw::start(WindowId(1), &reveal, false).is_none());
+        }
+    }
+
+    #[test]
+    fn failed_follower_keeps_the_last_submission_armed() {
         for state in [Reveal::Initial, Reveal::AwaitingDrawable] {
             let reveal = Cell::new(state);
             let first = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
-            assert!(first.token.is_some());
+            let token = first.token.unwrap();
             first.finish(&reveal, true);
             let watching = reveal.get();
 
             let failed = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
-            assert!(failed.token.is_none());
+            assert_ne!(failed.token, Some(token));
             failed.finish(&reveal, false);
             assert!(reveal.get() == watching);
-
-            let newer = RevealDraw::start(WindowId(1), &reveal, false).unwrap();
-            assert!(newer.token.is_none());
-            newer.finish(&reveal, true);
-            assert!(reveal.get() == Reveal::Idle);
         }
     }
 

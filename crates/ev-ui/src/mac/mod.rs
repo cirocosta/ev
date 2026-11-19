@@ -160,8 +160,8 @@ impl MetalPresenter {
                 }
             };
             if let Some(draw) = native.observe_reveal(resize) {
-                if let Some(retry) = draw.on_drop(Duration::from_nanos(time.interval)) {
-                    self.renderer.notify_if_dropped(retry);
+                if let Some(observe) = draw.on_presented(Duration::from_nanos(time.interval)) {
+                    self.renderer.observe_latest_presentation(observe);
                 }
                 reveal = Some((native, draw, self.renderer.submitted_serial()));
             }

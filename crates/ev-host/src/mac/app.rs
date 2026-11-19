@@ -41,7 +41,7 @@ pub(super) enum Queued {
     Start,
     DrawableReady(WindowId),
     RetryDrawable(WindowId, Instant),
-    RetryReveal(WindowId, u64),
+    RevealResult(WindowId, u64, bool),
     Event(WindowId, Event),
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
@@ -149,9 +149,9 @@ impl Core {
                             w.shared().retry_drawable(due);
                         }
                     }
-                    Queued::RetryReveal(window, token) => {
+                    Queued::RevealResult(window, token, presented) => {
                         if let Some(w) = host.windows.get(&window) {
-                            w.shared().retry_reveal(token);
+                            w.shared().reveal_result(token, presented);
                         }
                     }
                     Queued::Event(window, Event::Frame(frame)) => {

@@ -197,6 +197,8 @@ struct Completion {
     presented: AtomicU64,
     /// The presented times of the latest frames.
     ring: Presented,
+    /// The most recent submitted drawable with a presentation observer.
+    observed_serial: AtomicU64,
 }
 
 /// The bytes of atlas pixels a frame uploads beyond what it draws, unless
@@ -249,7 +251,7 @@ pub struct MetalRenderer {
     completion: Arc<Completion>,
     serial: u64,
     track_presented: bool,
-    on_dropped: Option<Box<dyn Fn() + Send + Sync>>,
+    on_presented: Option<Box<dyn Fn(bool) + Send + Sync>>,
     text_contrast: f32,
     error: Option<MetalError>,
 }
@@ -396,7 +398,7 @@ impl MetalRenderer {
             completion: Arc::new(Completion::default()),
             serial: 0,
             track_presented: false,
-            on_dropped: None,
+            on_presented: None,
             text_contrast: DEFAULT_TEXT_CONTRAST,
             error: None,
             device,
@@ -522,10 +524,11 @@ impl MetalRenderer {
         self.arena.collect_after_discard(Completed::new(completed));
     }
 
-    /// Calls the observer on a Metal thread if the next render attempt
-    /// submits a drawable and Metal reports no presentation for it.
-    pub fn notify_if_dropped(&mut self, observer: impl Fn() + Send + Sync + 'static) {
-        self.on_dropped = Some(Box::new(observer));
+    /// Observes the next render attempt on a Metal thread if it submits a drawable.
+    /// A newer observed submission supersedes an older observer. The observer
+    /// gets false if Metal reports that it skipped the frame.
+    pub fn observe_latest_presentation(&mut self, observer: impl Fn(bool) + Send + Sync + 'static) {
+        self.on_presented = Some(Box::new(observer));
     }
 
     /// Draws `frame` into `target`. Never waits for the GPU, except for
@@ -593,7 +596,7 @@ impl MetalRenderer {
                 }
             }
         });
-        self.on_dropped = None;
+        self.on_presented = None;
         stats
     }
 
@@ -921,10 +924,13 @@ impl MetalRenderer {
         // SAFETY: the block lives until Metal copies it; the handler only
         // touches the `Arc` it owns.
         unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&handler)) };
-        let on_dropped = self.on_dropped.take();
+        let on_presented = self.on_presented.take();
         let track = self.track_presented;
-        if let (true, Some(drawable)) = (track || on_dropped.is_some(), drawable) {
+        if let (true, Some(drawable)) = (track || on_presented.is_some(), drawable) {
             let completion = Arc::clone(&self.completion);
+            if on_presented.is_some() {
+                completion.observed_serial.store(serial, Ordering::Release);
+            }
             let presented =
                 RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
                     // SAFETY: Metal passes the presented drawable, alive for
@@ -936,10 +942,10 @@ impl MetalRenderer {
                             .store(seconds.to_bits(), Ordering::Release);
                         completion.ring.publish(serial, seconds);
                     }
-                    if seconds == 0.0
-                        && let Some(notify) = &on_dropped
+                    if let Some(notify) = &on_presented
+                        && completion.observed_serial.load(Ordering::Acquire) == serial
                     {
-                        notify();
+                        notify(seconds > 0.0);
                     }
                 });
             // SAFETY: Metal copies the block, which only captures thread-safe state.
