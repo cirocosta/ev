@@ -18,7 +18,7 @@ use crate::{
 
 const RAIL: f32 = 252.0;
 const WIDE: f32 = 820.0;
-const SPLIT: f32 = 540.0;
+pub(super) const SPLIT: f32 = 540.0;
 const COMPACT_HEADING: f32 = 560.0;
 const HISTORY_ROW: f32 = 44.0;
 
@@ -83,6 +83,11 @@ pub(super) fn show(
     review.sha_copy.expire(ui);
     review.graph.marks.clear();
     review.graph.clip = None;
+    if let Some(mut reader) = review.pinned_reader.take() {
+        reader.show(ui, styles, marks, review, width, clipboard);
+        review.pinned_reader = Some(reader);
+        return None;
+    }
     let mut open = None;
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("page"), &page, |ui| {
@@ -91,44 +96,10 @@ pub(super) fn show(
             super::repository_picker::show(ui, styles, review);
             rule(ui, "repository-picker-edge", false);
         }
-        if let Some(error) = review.error.clone()
-            && !(review.picker.open && review.repo.is_none())
-        {
-            ui.container(Id::new("failure"), &bar(), |ui| {
-                text(ui, styles, "error", &error, Type::UI, role::DANGER, true);
-                if button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("retry"),
-                    Button::new(Kind::Secondary, "Retry"),
-                ) {
-                    review.error = None;
-                    review.picker.auto_prompt = !review.initialized;
-                    ui.request_frame();
-                }
-            });
-        }
+        error(ui, styles, review);
         if review.commit.is_none() && review.repo.is_none() {
             if review.error.is_none() && !review.picker.open {
                 state(ui, styles, "Opening Git repository…");
-            }
-            return;
-        }
-        if review.commit.is_some() {
-            if let Some(commit) = &review.pinned {
-                metadata(
-                    ui,
-                    styles,
-                    marks,
-                    commit,
-                    &mut review.message_open,
-                    &mut review.sha_copy,
-                    clipboard,
-                );
-                patch(ui, styles, review, width, false, clipboard);
-            } else if review.error.is_none() {
-                state(ui, styles, "Loading commit…");
             }
             return;
         }
@@ -154,6 +125,27 @@ pub(super) fn show(
     open
 }
 
+pub(super) fn error(ui: &mut Ui, styles: &Styles, review: &mut Review) {
+    if let Some(error) = review.error.clone()
+        && !(review.picker.open && review.repo.is_none())
+    {
+        ui.container(Id::new("failure"), &bar(), |ui| {
+            text(ui, styles, "error", &error, Type::UI, role::DANGER, true);
+            if button(
+                ui,
+                styles,
+                None,
+                Id::new("retry"),
+                Button::new(Kind::Secondary, "Retry"),
+            ) {
+                review.error = None;
+                review.picker.auto_prompt = !review.initialized;
+                ui.request_frame();
+            }
+        });
+    }
+}
+
 pub(super) fn bar() -> Style {
     Style::row()
         .size(Sizing::GROW, Sizing::FIT)
@@ -173,7 +165,7 @@ fn spacer(ui: &mut Ui) {
     ui.container(Id::new("spacer"), &Style::row().grow(), |_| {});
 }
 
-fn rule(ui: &mut Ui, id: &str, vertical: bool) {
+pub(super) fn rule(ui: &mut Ui, id: &str, vertical: bool) {
     let (w, h) = if vertical {
         (Sizing::Fixed(1.0), Sizing::GROW)
     } else {
@@ -225,13 +217,19 @@ fn skipped_rows(ui: &mut Ui, id: &str, rows: usize, height: f32) {
     }
 }
 
-fn state(ui: &mut Ui, styles: &Styles, message: &str) {
+pub(super) fn state(ui: &mut Ui, styles: &Styles, message: &str) {
     ui.container(Id::new("state"), &column(), |ui| {
         text(ui, styles, "label", message, Type::UI, role::TEXT_2, true);
     });
 }
 
-fn heading(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, rv: &mut Review, width: f32) {
+pub(super) fn heading(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    rv: &mut Review,
+    width: f32,
+) {
     ui.container(Id::new("heading"), &bar(), |ui| {
         let picker = Id::new("repository");
         if rv.picker.focus == super::PickerFocus::Trigger {
@@ -473,33 +471,7 @@ fn metadata(
     clipboard: &mut FeedClipboard,
 ) {
     ui.container(Id::new("commit-info"), &column(), |ui| {
-        text(
-            ui,
-            styles,
-            "subject",
-            &commit.subject,
-            Type::TITLE,
-            role::TEXT,
-            true,
-        );
-        ui.container(
-            Id::new("commit-meta"),
-            &Style::row()
-                .gap(space::S8)
-                .align(Align::Start, Align::Center),
-            |ui| {
-                commit_shas(ui, styles, sha_copy, clipboard, commit);
-                text(
-                    ui,
-                    styles,
-                    "author",
-                    &commit_line(commit, ""),
-                    Type::LABEL,
-                    role::TEXT_2,
-                    false,
-                );
-            },
-        );
+        commit_heading(ui, styles, commit, sha_copy, clipboard);
         let message = commit.message.trim();
         if !message.is_empty() {
             if message.len() <= 140 && !message.contains('\n') {
@@ -527,6 +499,42 @@ fn metadata(
         }
     });
     rule(ui, "metadata-edge", false);
+}
+
+pub(super) fn commit_heading(
+    ui: &mut Ui,
+    styles: &Styles,
+    commit: &Commit,
+    sha_copy: &mut ShaCopy,
+    clipboard: &mut FeedClipboard,
+) {
+    text(
+        ui,
+        styles,
+        "subject",
+        &commit.subject,
+        Type::TITLE,
+        role::TEXT,
+        true,
+    );
+    ui.container(
+        Id::new("commit-meta"),
+        &Style::row()
+            .gap(space::S8)
+            .align(Align::Start, Align::Center),
+        |ui| {
+            commit_shas(ui, styles, sha_copy, clipboard, commit);
+            text(
+                ui,
+                styles,
+                "author",
+                &commit_line(commit, ""),
+                Type::LABEL,
+                role::TEXT_2,
+                false,
+            );
+        },
+    );
 }
 
 fn commit_shas(
@@ -899,7 +907,7 @@ fn history(
                     ui.container(Id::new("changed"), &bar(), |ui| {
                         file_total(ui, styles, files.len(), rv.patch.totals);
                     });
-                    if let Some(index) =
+                    if let Some((index, _)) =
                         file_list(ui, styles, "inspector-files", files, None, Sizing::GROW)
                     {
                         open = Some(OpenCommit {
@@ -971,7 +979,7 @@ fn patch(
                         file_total(ui, styles, files.len(), rv.patch.totals);
                     });
                     rule(ui, "list-edge", false);
-                    if let Some(index) = file_list(
+                    if let Some((index, _)) = file_list(
                         ui,
                         styles,
                         "file-list",
@@ -1077,8 +1085,44 @@ fn patch(
 }
 
 fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &mut FeedClipboard) {
-    let Some(files) = &rv.patch.files else { return };
     let can_split = width >= SPLIT;
+    let picked = stack_controls(ui, styles, rv, can_split);
+    let Some(files) = &rv.patch.files else { return };
+    let split = can_split && rv.patch.split;
+    if rv.diff_dirty || rv.drawn_split != split {
+        let reset = std::mem::take(&mut rv.reset_diff);
+        let changed_format = rv.drawn_split != split;
+        if changed_format && !reset && rv.patch.jump.is_none() {
+            rv.patch.jump = rv.diff.leading_file();
+        }
+        rv.diff
+            .show_stack(files, &rv.patch.patches, split, reset || changed_format);
+        if reset || changed_format {
+            ui.request_frame();
+        }
+        rv.diff_dirty = false;
+        rv.drawn_split = split;
+    }
+    if let Some((index, _)) = picked {
+        rv.patch.file_picker = false;
+        rv.pick_file(index);
+        ui.request_frame();
+    }
+    if let Some(index) = rv.patch.jump
+        && rv.diff.reveal(ui, index)
+    {
+        rv.patch.jump = None;
+    }
+    diff_body(ui, styles, &mut rv.diff, split, clipboard);
+}
+
+pub(super) fn stack_controls(
+    ui: &mut Ui,
+    styles: &Styles,
+    rv: &mut Review,
+    can_split: bool,
+) -> Option<(usize, usize)> {
+    let files = rv.patch.files.as_ref()?;
     ui.container(Id::new("stack-actions"), &bar(), |ui| {
         file_total(ui, styles, files.len(), rv.patch.totals);
         if button(
@@ -1096,7 +1140,6 @@ fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &
         diff_format(ui, styles, &mut rv.patch.split, can_split);
     });
     rule(ui, "stack-edge", false);
-    let Some(files) = &rv.patch.files else { return };
     let mut picked = None;
     if rv.patch.file_picker {
         picked = file_list(
@@ -1109,29 +1152,7 @@ fn stack(ui: &mut Ui, styles: &Styles, rv: &mut Review, width: f32, clipboard: &
         );
         rule(ui, "jump-edge", false);
     }
-    let split = can_split && rv.patch.split;
-    if rv.diff_dirty || rv.drawn_split != split {
-        let reset = std::mem::take(&mut rv.reset_diff);
-        let changed_format = rv.drawn_split != split;
-        if changed_format && !reset && rv.patch.jump.is_none() {
-            rv.patch.jump = rv.diff.leading_file();
-        }
-        rv.diff
-            .show_stack(ui, files, &rv.patch.patches, split, reset || changed_format);
-        rv.diff_dirty = false;
-        rv.drawn_split = split;
-    }
-    if let Some(index) = picked {
-        rv.patch.file_picker = false;
-        rv.pick_file(index);
-        ui.request_frame();
-    }
-    if let Some(index) = rv.patch.jump
-        && rv.diff.reveal(ui, index)
-    {
-        rv.patch.jump = None;
-    }
-    diff_body(ui, styles, &mut rv.diff, split, clipboard);
+    picked
 }
 
 fn diff_format(ui: &mut Ui, styles: &Styles, split: &mut bool, can_split: bool) {
@@ -1155,6 +1176,14 @@ fn diff_body(
     split: bool,
     clipboard: &mut FeedClipboard,
 ) {
+    split_labels(ui, styles, split);
+    let response = diff.view.declare(ui);
+    if let Some((order, text)) = response.selection_copy {
+        clipboard.offer(order, FeedCopy::Text(text));
+    }
+}
+
+pub(super) fn split_labels(ui: &mut Ui, styles: &Styles, split: bool) {
     if split {
         ui.container(Id::new("split-labels"), &bar(), |ui| {
             for label in ["Before", "After"] {
@@ -1172,10 +1201,6 @@ fn diff_body(
             }
         });
         rule(ui, "split-edge", false);
-    }
-    let response = diff.view.declare(ui);
-    if let Some((order, text)) = response.selection_copy {
-        clipboard.offer(order, FeedCopy::Text(text));
     }
 }
 
@@ -1196,7 +1221,7 @@ fn file_list(
     files: &[File],
     selected: Option<usize>,
     h: Sizing,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     let id = Id::new(id);
     let rows = visible_rows(ui, id, files.len(), height::LIST);
     let list = Style::column().size(Sizing::GROW, h);
@@ -1204,13 +1229,19 @@ fn file_list(
     ui.scroll(id, &list, |ui| {
         skipped_rows(ui, "before", rows.start, height::LIST);
         for index in rows.clone() {
-            if file_row(ui, styles, &files[index], index, selected == Some(index)) {
-                pick = Some(index);
+            if file_row(ui, styles, &files[index], index, selected == Some(index))
+                && let Some(order) = ui.last_click_order(ui.scoped(file_id(index)))
+            {
+                pick = Some((index, order));
             }
         }
         skipped_rows(ui, "after", files.len() - rows.end, height::LIST);
     });
     pick
+}
+
+fn file_id(index: usize) -> Id {
+    Id::new("file").with(index as u64)
 }
 
 fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: bool) -> bool {
@@ -1221,7 +1252,7 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
         FileStatus::TypeChanged => ("T", role::TEXT_2),
         FileStatus::Modified => ("M", role::TEXT_2),
     };
-    let id = Id::new("file").with(index as u64);
+    let id = file_id(index);
     let row = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::LIST))
         .padding(Edges::xy(space::S12, 0.0))

@@ -1,0 +1,442 @@
+//! The pinned commit tab has one reading position for its chrome and surfaces.
+
+use std::time::Duration;
+
+use ev_host::{Event, Key, KeyState, Scroll, ScrollPhase, ScrollUnit};
+use ev_ui::surface::Anchor;
+use ev_ui::{
+    Context, FlowAnchor, FrameRequest, Id, LogicalFlow, LogicalLayoutCx, PaintCx, Sizing, Style, Ui,
+};
+
+use super::{Review, body, diff, page};
+use crate::{
+    feed::copy::{FeedClipboard, FeedCopy},
+    icons::Mark,
+    theme::Styles,
+};
+
+const ROOT: Id = Id::new("commit-reader");
+const INTRO: Id = Id::new("commit-intro");
+const ACTIONS: Id = Id::new("commit-actions");
+
+#[derive(Clone, Copy)]
+enum Reading {
+    Block(FlowAnchor),
+    Message(Anchor),
+    Patch(Anchor),
+}
+
+#[derive(Clone, Copy)]
+enum Navigation {
+    Step(f64),
+    Start,
+    End,
+    File(usize),
+}
+
+pub(super) struct Reader {
+    root: Option<Id>,
+    flow: LogicalFlow,
+    message: body::Body,
+    show_message: bool,
+    show_patch: bool,
+    reading: Option<Reading>,
+    focus: Option<Id>,
+    reveal_focus: Option<Id>,
+    cancelled: bool,
+    navigation: Vec<(Option<usize>, Navigation)>,
+}
+
+impl Reader {
+    pub(super) fn new(cx: &Context) -> Self {
+        Self {
+            root: None,
+            flow: LogicalFlow::new(&[INTRO, body::VIEW, ACTIONS, diff::VIEW]),
+            message: body::Body::new(cx),
+            show_message: false,
+            show_patch: false,
+            reading: None,
+            focus: None,
+            reveal_focus: None,
+            cancelled: false,
+            navigation: Vec::new(),
+        }
+    }
+
+    pub(super) fn owns(&self, id: Id) -> bool {
+        self.root == Some(id)
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        marks: &mut Vec<Mark>,
+        review: &mut Review,
+        width: f32,
+        clipboard: &mut FeedClipboard,
+    ) {
+        let root = ui.scoped(ROOT);
+        self.root = Some(root);
+        let height = ui.rect(ROOT).map_or(0.0, |rect| rect.h);
+        self.navigation.clear();
+        let focus_order = self.read_input(ui, root, height);
+        let block = Style::column().size(Sizing::GROW, Sizing::FIT);
+        self.show_message = false;
+        self.show_patch = false;
+
+        let mut selected = None;
+        let can_split = width >= page::SPLIT;
+        ui.logical_flow(ROOT, &mut self.flow, &Style::column().grow(), |ui| {
+            ui.flow_block(INTRO, &block, |ui| {
+                page::heading(ui, styles, marks, review, width);
+                page::error(ui, styles, review);
+                if let Some(commit) = &review.pinned {
+                    ui.container(Id::new("commit-info"), &page::column(), |ui| {
+                        page::commit_heading(
+                            ui,
+                            styles,
+                            &commit.meta,
+                            &mut review.sha_copy,
+                            clipboard,
+                        );
+                        self.show_message = self.message.preview(ui, styles, commit, width);
+                    });
+                    page::rule(ui, "metadata-edge", false);
+                } else if review.error.is_none() {
+                    page::state(ui, styles, "Loading commit…");
+                }
+            });
+            if self.show_message
+                && let Some(commit) = &review.pinned
+            {
+                self.message.declare(ui, commit);
+            }
+            if review.pinned.is_some() {
+                ui.flow_block(ACTIONS, &block, |ui| match &review.patch.files {
+                    None if review.error.is_none() => {
+                        page::state(ui, styles, "Loading changed files…");
+                    }
+                    Some(files) if files.is_empty() => {
+                        page::state(ui, styles, "No files changed.");
+                    }
+                    Some(_) => {
+                        selected = page::stack_controls(ui, styles, review, can_split);
+                        page::split_labels(ui, styles, can_split && review.patch.split);
+                        self.show_patch = true;
+                    }
+                    None => {}
+                });
+            }
+            if self.show_patch {
+                let response = review.diff.view.declare_in_flow(ui);
+                if let Some((order, text)) = response.selection_copy {
+                    clipboard.offer(order, FeedCopy::Text(text));
+                }
+            }
+        });
+
+        if let Some((index, order)) = selected {
+            review.patch.file_picker = false;
+            review.pick_file(index);
+            self.navigation.push((Some(order), Navigation::File(index)));
+            ui.request_frame();
+        } else if let Some(index) = review.patch.jump {
+            // An initial file target precedes new input from the visible frame.
+            self.navigation.push((None, Navigation::File(index)));
+        }
+        review.patch.jump = None;
+
+        self.navigation.sort_by_key(|(order, _)| *order);
+        self.reveal_focus = (focus_order.is_some()
+            && focus_order >= self.navigation.last().and_then(|(order, _)| *order))
+        .then_some(self.focus)
+        .flatten();
+        let unplaced_file = self.navigate(review, height);
+        self.prepare_patch(review, can_split, unplaced_file);
+    }
+
+    // Navigation is replayed against the frame on which the events arrived.
+    // Delayed rows are installed only after selecting that frame's anchor.
+    fn navigate(&mut self, review: &mut Review, height: f32) -> Option<usize> {
+        let mut offset = self.flow.offset();
+        let limit = (self.flow.extent() - f64::from(height)).max(0.0);
+        let mut unplaced = None;
+        for (_, input) in &self.navigation {
+            match *input {
+                Navigation::Step(delta) => {
+                    offset += delta;
+                    unplaced = None;
+                }
+                Navigation::Start => {
+                    offset = 0.0;
+                    unplaced = None;
+                }
+                Navigation::End => {
+                    offset = limit;
+                    unplaced = None;
+                }
+                Navigation::File(index) => {
+                    let surface = review.diff.view.surface();
+                    let top = self.flow.block_top(diff::VIEW).and_then(|prefix| {
+                        let id = review.diff.heading_id(index)?;
+                        Some(prefix + surface.row_content_top(id)?)
+                    });
+                    if let Some(top) = top {
+                        offset = top;
+                        unplaced = None;
+                    } else {
+                        unplaced = Some(index);
+                    }
+                }
+            }
+            offset = offset.clamp(0.0, limit);
+        }
+        self.reading = self
+            .flow
+            .anchor_at(offset)
+            .map(|anchor| match anchor.block {
+                body::VIEW if self.show_message => {
+                    let surface = self.message.view.surface_mut();
+                    surface.set_external_offset(anchor.within);
+                    Reading::Message(surface.anchor())
+                }
+                body::VIEW => Reading::Block(FlowAnchor {
+                    block: INTRO,
+                    within: 0.0,
+                    viewport_y: 0.0,
+                }),
+                diff::VIEW if self.show_patch => {
+                    let surface = review.diff.view.surface_mut();
+                    surface.set_external_offset(anchor.within);
+                    Reading::Patch(surface.anchor())
+                }
+                _ => Reading::Block(anchor),
+            });
+        unplaced
+    }
+
+    fn prepare_patch(&mut self, review: &mut Review, can_split: bool, unplaced: Option<usize>) {
+        if !self.show_patch {
+            return;
+        }
+        let split = can_split && review.patch.split;
+        let changed_format = review.drawn_split != split;
+        let mut jump = unplaced;
+        if review.diff_dirty || changed_format {
+            let reset = std::mem::take(&mut review.reset_diff);
+            if changed_format
+                && !reset
+                && jump.is_none()
+                && matches!(self.reading, Some(Reading::Patch(_)))
+            {
+                jump = review.diff.leading_file();
+            }
+            let files = review.patch.files.as_deref().expect("declared patch");
+            review
+                .diff
+                .show_stack(files, &review.patch.patches, split, reset || changed_format);
+            if matches!(self.reading, Some(Reading::Patch(_))) {
+                self.reading = Some(Reading::Patch(review.diff.view.surface().anchor()));
+            }
+            review.diff_dirty = false;
+            review.drawn_split = split;
+        }
+        if let Some(index) = jump
+            && let Some(id) = review.diff.heading_id(index)
+        {
+            self.reading = Some(Reading::Patch(Anchor::Row { id, offset: 0.0 }));
+        }
+    }
+
+    fn read_input(&mut self, ui: &Ui, root: Id, height: f32) -> Option<usize> {
+        if !ui.presentation_visible() {
+            return None;
+        }
+        let review_keys = ui.scoped(Id::new("review-keys"));
+        let geometry = ui.geometry();
+        let in_reader = |target| {
+            target == review_keys
+                || std::iter::successors(geometry.get(target), |node| geometry.node(node.parent()?))
+                    .any(|node| node.id() == root)
+        };
+        let focus = ui.focused();
+        let changed_focus = focus != self.focus;
+        self.focus = focus;
+        let mut focus_order = None;
+        for event in ui.events() {
+            let input = match &event.event {
+                Event::Key(key)
+                    if key.state == KeyState::Down && key.key == Key::Tab && changed_focus =>
+                {
+                    focus_order = Some(event.order);
+                    continue;
+                }
+                _ if event.consumed() => continue,
+                Event::Scroll(scroll) if event.target == Some(root) => {
+                    event.consume();
+                    wheel(&mut self.cancelled, *scroll, ui.theme().scroll_line)
+                        .map(Navigation::Step)
+                }
+                Event::Key(key)
+                    if key.state == KeyState::Down && event.target.is_some_and(in_reader) =>
+                {
+                    let input = match key.key {
+                        Key::Up => Navigation::Step(-f64::from(diff::LINE_HEIGHT)),
+                        Key::Down => Navigation::Step(f64::from(diff::LINE_HEIGHT)),
+                        Key::PageUp => Navigation::Step(-0.9 * f64::from(height)),
+                        Key::PageDown => Navigation::Step(0.9 * f64::from(height)),
+                        Key::Home => Navigation::Start,
+                        Key::End => Navigation::End,
+                        _ => continue,
+                    };
+                    event.consume();
+                    Some(input)
+                }
+                _ => continue,
+            };
+            if let Some(input) = input {
+                self.navigation.push((Some(event.order), input));
+            }
+        }
+        focus_order
+    }
+
+    pub(super) fn layout(&mut self, cx: &mut LogicalLayoutCx<'_>, diff: &mut diff::Diff) {
+        if self.show_message {
+            cx.set_span_extent(body::VIEW, self.message.view.surface().content_extent());
+        }
+        if self.show_patch {
+            cx.set_span_extent(diff::VIEW, diff.view.surface().content_extent());
+        }
+
+        let mut before = self.anchor(diff);
+        if let Some((block, top)) = self.reveal_focus.take().and_then(|id| cx.local_top(id))
+            && let Some(prefix) = self.flow.block_top(block)
+        {
+            let y = prefix + f64::from(top) - self.flow.offset();
+            if y < 0.0 || y >= f64::from(cx.viewport_height()) {
+                let anchor = FlowAnchor {
+                    block,
+                    within: f64::from(top),
+                    viewport_y: 0.0,
+                };
+                self.reading = Some(Reading::Block(anchor));
+                before = Some(anchor);
+            }
+        }
+
+        if self.show_patch
+            && let Some(delta) = diff.view.flow_edge_delta(cx)
+            && let Some(anchor) = before.filter(|anchor| anchor.block == diff::VIEW)
+        {
+            let surface = diff.view.surface_mut();
+            let limit = (surface.content_extent() - f64::from(cx.viewport_height())).max(0.0);
+            let offset = (anchor.within + f64::from(delta)).clamp(0.0, limit);
+            if (offset - anchor.within).abs() > 0.01 {
+                surface.set_external_offset(offset);
+                self.reading = Some(Reading::Patch(surface.anchor()));
+                before = self.anchor(diff);
+                cx.request_frame();
+            } else if delta == 0.0 {
+                // the first edge sample starts the clock. Its signed zero
+                // carries the drag direction so an already clamped edge sleeps.
+                let can_scroll = if delta.is_sign_negative() {
+                    anchor.within > 0.0
+                } else {
+                    anchor.within < limit
+                };
+                if can_scroll {
+                    cx.request_frame();
+                }
+            }
+        }
+
+        let message_work = cx.work_area(&self.flow, body::VIEW, before).map(|area| {
+            let surface = self.message.view.surface_mut();
+            let work = surface.work_external(&area, Duration::ZERO);
+            cx.set_span_extent(body::VIEW, surface.content_extent());
+            work
+        });
+        let before = self.anchor(diff);
+        let patch_work = cx.work_area(&self.flow, diff::VIEW, before).map(|area| {
+            let budget = ev_ui::inline_budget(
+                Duration::from_millis(1),
+                cx.remaining(),
+                Duration::from_millis(2),
+            );
+            let surface = diff.view.surface_mut();
+            let work = surface.work_external(&area, budget);
+            cx.set_span_extent(diff::VIEW, surface.content_extent());
+            work
+        });
+
+        let after = self.anchor(diff);
+        cx.resolve(&mut self.flow, after);
+        if let Some(work) = message_work {
+            self.message.view.place_in_flow(cx, work);
+        }
+        if let Some(work) = patch_work {
+            diff.view.place_in_flow(cx, work);
+        }
+    }
+
+    fn anchor(&self, diff: &diff::Diff) -> Option<FlowAnchor> {
+        match self.reading? {
+            Reading::Block(anchor) => Some(anchor),
+            Reading::Message(anchor) => {
+                let surface = self.message.view.surface();
+                row_anchor(body::VIEW, anchor, |id| surface.row_content_top(id))
+            }
+            Reading::Patch(anchor) => {
+                let surface = diff.view.surface();
+                row_anchor(diff::VIEW, anchor, |id| surface.row_content_top(id))
+            }
+        }
+    }
+
+    pub(super) fn paint(&mut self, cx: &mut PaintCx, diff: &mut diff::Diff) {
+        let clip = self.root.and_then(|id| cx.clip(id)).unwrap_or_default();
+        self.message.view.paint_in_flow(cx, clip);
+        diff.view.paint_in_flow(cx, clip);
+    }
+}
+
+fn row_anchor(
+    block: Id,
+    anchor: Anchor,
+    top: impl FnOnce(u64) -> Option<f64>,
+) -> Option<FlowAnchor> {
+    let Anchor::Row { id, offset } = anchor else {
+        return None;
+    };
+    Some(FlowAnchor {
+        block,
+        within: top(id)? - f64::from(offset),
+        viewport_y: 0.0,
+    })
+}
+
+fn wheel(cancelled: &mut bool, scroll: Scroll, line: f32) -> Option<f64> {
+    match scroll.phase {
+        ScrollPhase::MayBegin => return None,
+        ScrollPhase::Began | ScrollPhase::None => *cancelled = false,
+        ScrollPhase::Cancelled => {
+            *cancelled = true;
+            return None;
+        }
+        ScrollPhase::MomentumBegan | ScrollPhase::Momentum | ScrollPhase::MomentumEnded
+            if *cancelled =>
+        {
+            return None;
+        }
+        _ => {}
+    }
+    let unit = if scroll.unit == ScrollUnit::Lines {
+        line
+    } else {
+        1.0
+    };
+    let delta = -scroll.delta.1 * unit;
+    delta.is_finite().then_some(f64::from(delta))
+}

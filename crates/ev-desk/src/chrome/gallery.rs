@@ -3,8 +3,8 @@
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::text::TextStyle;
 use ev_ui::{
-    Align, Context, Direction, Edges, Id, PaintCx, Sizing, Style, TextFieldState, TextFieldStyle,
-    Ui,
+    Align, Context, Direction, Edges, Id, LogicalLayoutCx, PaintCx, Sizing, Style, TextFieldState,
+    TextFieldStyle, Ui,
 };
 
 use super::controls::{
@@ -43,6 +43,11 @@ impl Gallery {
             choice: 0,
             review: None,
         }
+    }
+
+    pub(crate) fn logical_layout(&mut self, cx: &mut LogicalLayoutCx<'_>) -> bool {
+        self.section == Section::Changes
+            && self.review.as_mut().is_some_and(|review| review.layout(cx))
     }
 
     pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
