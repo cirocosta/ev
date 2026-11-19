@@ -225,8 +225,12 @@ impl Presenter for MetalPresenter {
             self.scratch = Some(self.renderer.create_offscreen(w, h).ok()?);
         }
         let target = self.scratch.as_mut()?;
+        let before = self.renderer.submitted_serial();
         self.renderer
             .render_to(frame, palette, Target::Offscreen(target), Present::Now);
+        if self.renderer.submitted_serial() == before {
+            return None;
+        }
         // the target waits for its own frame
         let bgra = target.read().ok()?;
         Some(Capture {
