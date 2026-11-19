@@ -226,7 +226,7 @@ pub(crate) fn home(
                     false,
                 );
             });
-            out.images = super::chips::show(ui, facts.images, &[], thumbs, marks);
+            out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
             message_box(ui, styles, facts, message, focus, marks, &mut out);
             if let Some(view) = &facts.picker {
                 let picked = mentions::picker(ui, styles, Id::new("message"), view);
@@ -494,7 +494,7 @@ fn message_box(
     }
     ui.group(id, Role::Group, "New session message", &style, |ui| {
         out.remove = mentions::chips(ui, styles, facts.mentions, marks);
-        if std::mem::take(focus) {
+        if ui.focus_requests_allowed() && std::mem::take(focus) {
             ui.focus(Id::new("message-field"));
         }
         let at_start = message.selection() == (0, 0);
@@ -516,7 +516,9 @@ fn message_box(
         // while the picker shows a row, Tab takes it instead of moving
         // focus; with none, Tab moves on (to a failed catalog's Retry)
         inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| !p.entries.is_empty());
-        ui.accept_pasted_image(full);
+        if !facts.locked {
+            ui.accept_pasted_image(full);
+        }
         let response = ui.text_field(Id::new("message-field"), message, PLACEHOLDER, &inner);
         out.pasted = ui.take_pasted_image();
         out.submitted =

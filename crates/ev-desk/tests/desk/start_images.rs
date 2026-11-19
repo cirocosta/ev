@@ -6,7 +6,7 @@ use crate::common::{Rig, calm, png};
 use ev_desk::app::Setup;
 use ev_desk::chrome::attach::State;
 use ev_desk::wiring::{Asked, Mail};
-use ev_host::{Host, code};
+use ev_host::{Event, Host, code};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Image, Params, RequestError, SessionKey, Source,
     UploadError,
@@ -178,6 +178,20 @@ fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     assert_eq!(rig.desk().home_chips()[0].id, id);
     assert_eq!(rig.desk().home_chips()[0].state, State::Local);
     local_only(&ledger);
+    rig.enter(false);
+    rig.settle("annotated image uploaded", |_| {
+        ledger.uploads.lock().unwrap().len() == 1
+    });
+    let uploads = ledger.uploads.lock().unwrap();
+    assert_eq!(uploads[0].1.name, "Screenshot 1.png");
+    let pixels = |bytes: &[u8]| {
+        ev_raster::decode::decode_still(bytes, &Default::default(), Default::default(), |_, _| {})
+            .unwrap()
+    };
+    let original = pixels(&png(320, 160));
+    let annotated = pixels(&uploads[0].1.bytes);
+    assert_eq!((annotated.width, annotated.height), (320, 160));
+    assert_ne!(annotated.rgba, original.rgba);
 }
 #[test]
 fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
@@ -190,6 +204,11 @@ fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
     rig.settle("creation entered", |_| {
         ledger.creates.lock().unwrap().len() == 1
     });
+    assert!(rig.center_of("Annotate").is_none());
+    assert!(rig.center_of("Remove").is_none());
+    rig.script.host_mut().clipboard_image = Some(png(160, 80));
+    rig.cmd('v', code::V);
+    assert_eq!(rig.desk().home_chips().len(), 1);
     assert!(ledger.uploads.lock().unwrap().is_empty());
     ledger.create_hold.store(false, Ordering::SeqCst);
     rig.settle("upload entered", |_| {
@@ -364,6 +383,42 @@ fn home_images_and_text_survive_close_reopen_without_network_work() {
     assert_eq!(rig.desk().start_message(), Some("draft"));
     assert_eq!(rig.desk().home_chips()[0].id, id);
     assert_eq!(rig.desk().home_chips()[0].state, State::Local);
+    local_only(&ledger);
+}
+
+#[test]
+fn a_drop_on_settings_leaves_the_hidden_home_draft_alone() {
+    let (mut rig, ledger) = rig();
+    paste(&mut rig);
+    let id = rig.desk().home_chips()[0].id;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shot.png");
+    std::fs::write(&path, png(160, 80)).unwrap();
+    rig.cmd(',', code::COMMA);
+    assert!(rig.desk().settings_open());
+    rig.send(Event::FilesDropped {
+        position: (600.0, 500.0),
+        paths: vec![path],
+    });
+    rig.pump();
+    rig.key(ev_host::Key::Escape, ev_host::Modifiers::NONE, code::ESCAPE);
+    assert!(!rig.desk().settings_open());
+    assert_eq!(rig.desk().home_chips().len(), 1);
+    assert_eq!(rig.desk().home_chips()[0].id, id);
+    local_only(&ledger);
+}
+
+#[test]
+fn editing_home_dismisses_an_earlier_drop_notice() {
+    let (mut rig, ledger) = rig();
+    rig.send(Event::FilesDropped {
+        position: (600.0, 500.0),
+        paths: vec!["notes.txt".into()],
+    });
+    rig.pump();
+    assert!(rig.center_of("Only images can be attached").is_some());
+    rig.type_text("draft");
+    assert!(rig.center_of("Only images can be attached").is_none());
     local_only(&ledger);
 }
 

@@ -137,7 +137,12 @@ impl Desk {
             return;
         };
         canvas.drop_photo(&self.pictures);
-        if self.panes.command() == canvas.origin.0
+        if matches!(&canvas.destination, Destination::Home { owner, .. } if *owner == self.home_owner)
+            && self.home_visible()
+            && let Some(start) = &mut self.start
+        {
+            start.focus = true;
+        } else if self.panes.command() == canvas.origin.0
             && self.origin_live(canvas.origin)
             && let Some(at) = canvas.key().and_then(|key| self.tabs.find(key))
             && let Some(tab) = self.tabs.get_mut(at)
@@ -375,6 +380,7 @@ impl Desk {
                 match result {
                     Ok(prepared) => {
                         let reply = self.home_images.replace_local(original, prepared);
+                        self.home_image_notice = None;
                         self.home_reply(reply);
                         self.close_canvas();
                     }

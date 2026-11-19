@@ -57,7 +57,7 @@ pub struct Out {
 pub fn show(
     ui: &mut Ui,
     chips: &Attachments,
-    locked: &[u64],
+    editable: impl Fn(u64) -> bool,
     thumbs: &mut Vec<Thumb>,
     marks: &mut Vec<Mark>,
 ) -> Out {
@@ -146,7 +146,7 @@ pub fn show(
                 ui.label(Id::new("detail"), &chip.detail, style, false);
                 // a chip of a send in flight stays as it is; one whose file
                 // is gone has nothing to try again
-                let free = !locked.contains(&chip.id);
+                let free = editable(chip.id);
                 if bad && chip.can_retry() && free {
                     ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
                     if button(ui, marks, "retry", "Retry", Icon::RotateCw) {

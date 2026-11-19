@@ -152,9 +152,11 @@ fn spawn_worker() -> Option<mpsc::Sender<Job>> {
 
 impl Desk {
     pub(crate) fn home_visible(&self) -> bool {
-        self.start
-            .as_ref()
-            .is_some_and(|s| s.kind == crate::start::Kind::Home)
+        !self.settings_open
+            && self
+                .start
+                .as_ref()
+                .is_some_and(|s| s.kind == crate::start::Kind::Home)
     }
 
     pub(crate) fn home_work(&mut self, work: Work) {
@@ -185,6 +187,9 @@ impl Desk {
     }
 
     pub(crate) fn home_files(&mut self, paths: &[PathBuf]) {
+        if self.start.as_ref().is_some_and(crate::start::Start::busy) {
+            return;
+        }
         let (work, skipped) = self.home_images.drop_files(paths);
         self.home_image_notice = skipped.then(|| NOT_IMAGES.to_owned());
         for work in work {

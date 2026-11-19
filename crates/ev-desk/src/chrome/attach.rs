@@ -212,6 +212,12 @@ impl Attachments {
             return Reply::default();
         }
         let chip = self.chip_mut(original.id);
+        chip.name = std::path::Path::new(&chip.name)
+            .with_extension("png")
+            .to_string_lossy()
+            .into_owned();
+        // after a restart the original file cannot restore the annotated pixels
+        chip.source = Source::Lost;
         chip.ticket = ticket();
         chip.state = State::Preparing;
         let ticket = chip.ticket;
