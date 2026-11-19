@@ -252,6 +252,9 @@ impl Desk {
         let Some(canvas) = &self.canvas else {
             return;
         };
+        if !canvas.can_apply() {
+            return;
+        }
         if !self.canvas_is_live(canvas) {
             self.close_canvas();
             return;
@@ -260,9 +263,6 @@ impl Desk {
             return;
         }
         let canvas = self.canvas.as_mut().expect("current drawing");
-        if !canvas.can_apply() {
-            return;
-        }
         canvas.clear_selection();
         if let Save::Failed {
             retry: Some(export),
