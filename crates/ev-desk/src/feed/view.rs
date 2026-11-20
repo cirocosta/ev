@@ -46,7 +46,9 @@ use crate::theme::Styles;
 mod catch_up;
 mod cuts;
 mod finding;
+mod pan;
 mod pictures;
+pub(crate) use pan::Scene as PanScene;
 
 pub use catch_up::CATCH_UP_ROWS;
 #[cfg(feature = "probe")]
@@ -84,6 +86,7 @@ pub struct FeedTab {
     /// is closed already never gets.
     live_seen: bool,
     view: SurfaceView<FeedList, FeedPrepare>,
+    pub(crate) presented_node: Option<Id>,
     changes: Vec<Change>,
     live: Vec<ev_live::Change>,
     /// A recorded anchor whose row has not arrived yet.
@@ -127,6 +130,13 @@ pub struct FeedTab {
     /// The code headers whose chunks the visible surface presented.
     code_headers: copy::CodeHeaders,
     recall_controls: RecallControls,
+    pans: FxHashMap<u64, pan::Pose>,
+    active_pans: Vec<u64>,
+    pan_controls: Vec<(u64, ev_draw::geom::Rect)>,
+    presented_tiles: Vec<(
+        ev_draw::image::ImageKey,
+        crate::md_preview::expanded::observe::Status,
+    )>,
     /// The reader sent a message and has not scrolled away since: the
     /// surface stays on its `Tail` anchor.
     following: bool,
@@ -253,6 +263,7 @@ impl FeedTab {
             list,
             live_seen,
             view,
+            presented_node: None,
             changes: Vec::with_capacity(16),
             live: Vec::with_capacity(16),
             restore: restore
@@ -270,8 +281,12 @@ impl FeedTab {
             place_reads: 0,
             reveal: None,
             end_below: false,
+            pan_controls: Vec::new(),
             code_headers: copy::CodeHeaders::default(),
             recall_controls: RecallControls::default(),
+            pans: FxHashMap::default(),
+            active_pans: Vec::new(),
+            presented_tiles: Vec::new(),
             following: false,
             hovered: None,
             search: None,
@@ -661,7 +676,8 @@ impl FeedTab {
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface());
         let recall_changed = self.recall_controls.track(self.view.surface());
-        self.judge_answers(view.w) || changed || headers_changed || recall_changed
+        let pan_changed = self.track_pan_controls();
+        self.judge_answers(view.w) || changed || headers_changed || recall_changed || pan_changed
     }
 
     /// Declares code headers and returns the latest block copy request.

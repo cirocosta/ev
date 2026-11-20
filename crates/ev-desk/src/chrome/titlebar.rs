@@ -219,6 +219,7 @@ fn one_of<'a>(
                 | Body::Details
                 | Body::Prompt(_)
                 | Body::Review(_)
+                | Body::Browser(_)
                 | Body::Timeline(_) => One {
                     id: Id::new("view-tab").with(serial),
                     label: view.label(),
@@ -227,6 +228,7 @@ fn one_of<'a>(
                         Body::Details => Icon::Info,
                         Body::Review(_) => Icon::FilePen,
                         Body::Timeline(_) => Icon::ChartGantt,
+                        Body::Browser(_) => Icon::Globe,
                         _ => Icon::MessageSquareText,
                     }),
                     selected,

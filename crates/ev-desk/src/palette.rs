@@ -22,7 +22,7 @@ use std::sync::atomic::AtomicBool;
 
 use ev_host::Waker;
 use ev_live::{Change, DirectorySnap, MachineSnap, SessionKey, SessionStatus, Summary, Tree};
-use ev_ui::TextFieldState;
+use ev_ui::{Id, TextFieldState};
 use rustc_hash::FxHashMap;
 
 use crate::keys::Action;
@@ -367,6 +367,8 @@ pub enum Return {
     Feed,
     /// The sidebar's list.
     Sidebar,
+    /// An ordinary Desk control.
+    Control(Id),
     /// Nowhere in particular.
     Nowhere,
 }

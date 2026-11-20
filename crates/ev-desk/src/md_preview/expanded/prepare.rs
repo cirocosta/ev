@@ -19,9 +19,9 @@ pub(super) struct Scene {
     pub key: ImageKey,
     pub diagram: Arc<Diagram>,
     #[cfg(any(target_os = "macos", feature = "perf"))]
-    pub document: Arc<Document>,
+    pub document: Option<Arc<Document>>,
     #[cfg(not(any(target_os = "macos", feature = "perf")))]
-    pub _doc: Arc<Document>,
+    pub _doc: Option<Arc<Document>>,
     pub pictures: Arc<Pictures>,
     pub observer: Arc<Observer>,
 }
@@ -95,7 +95,7 @@ impl Prepare for CanvasPrepare {
                 };
                 scene
                     .pictures
-                    .register_tile(scene.key, key, row.dark, per_unit, (x, y, w, h));
+                    .register_overview(scene.key, key, row.dark, per_unit, (x, y, w, h));
                 match status(scene.pictures.store(), key) {
                     Status::Ready => ready += 1,
                     Status::Failed | Status::Missing => failed = true,

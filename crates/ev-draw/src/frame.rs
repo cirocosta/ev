@@ -300,6 +300,11 @@ impl Frame {
     /// Appends the chunk's back and fore ranges to the current layer,
     /// skipping empty ones.
     pub fn draw(&mut self, chunk: &Chunk, slot: SlotId) {
+        self.draw_spans(chunk, slot);
+        self.images(chunk.images(), slot);
+    }
+
+    pub fn draw_spans(&mut self, chunk: &Chunk, slot: SlotId) {
         let (back, fore) = (chunk.back(), chunk.fore());
         self.slot_limit = self.slot_limit.max(chunk.atlas_slot_limit());
         #[cfg(all(target_os = "linux", feature = "linux-egl"))]
@@ -312,8 +317,10 @@ impl Frame {
             self.fore.push(Span { range: fore, slot });
             self.signature = fold(self.signature, 2, fore, slot);
         }
-        self.images
-            .extend(chunk.images().iter().map(|draw| (*draw, slot)));
+    }
+
+    pub fn images(&mut self, draws: &[ImageDraw], slot: SlotId) {
+        self.images.extend(draws.iter().map(|draw| (*draw, slot)));
     }
 
     /// An image draw of the current layer, between its backs and its
@@ -435,6 +442,37 @@ mod tests {
         (0..back).for_each(|_| b.back(quad));
         (0..fore).for_each(|_| b.fore(quad));
         b.finish(Size::new(1.0, 1.0), arena)
+    }
+
+    #[test]
+    fn custom_image_append_keeps_retained_draws_unchanged() {
+        use crate::image::ImageKey;
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 64);
+        let draw = ImageDraw::new(Rect::new(2.0, 3.0, 4.0, 5.0), ImageKey(7));
+        let mut builder = ChunkBuilder::new();
+        builder.image(draw);
+        let chunk = builder.finish(Size::new(10.0, 10.0), &arena);
+        let mut frame = Frame::new();
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        frame.draw(&chunk, slot);
+        let clipped = frame.slot(Slot::new(
+            Point::default(),
+            Rect::new(1.0, 2.0, 10.0, 20.0),
+            1.0,
+        ));
+        frame.draw_spans(&chunk, slot);
+        let mut image = chunk.images()[0];
+        image.rect.w *= 2.0;
+        frame.images(&[image], clipped);
+        assert_eq!(frame.image_draws().len(), 2);
+        assert_eq!(chunk.images(), &[draw], "retained data never changes");
+        assert_eq!(frame.image_draws()[0], (draw, slot));
+        let (image, mapped) = frame.image_draws()[1];
+        assert_eq!(image.rect.w, 8.0);
+        assert_eq!(
+            frame.slots()[mapped.0 as usize].clip,
+            [1.0, 2.0, 10.0, 20.0]
+        );
     }
 
     #[test]

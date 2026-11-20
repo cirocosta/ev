@@ -4,7 +4,7 @@ use cap_std::fs::OpenOptionsExt;
 use ev_protocol::authority::McpSelection;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read;
@@ -20,6 +20,31 @@ pub struct BrowserTools {
     browser: ev_browser::Browser,
     blobs: BlobStore,
 }
+
+fn browser_request(arguments: &Value) -> Result<ev_browser::Request> {
+    let parse = |value: &Value| {
+        ev_browser::Request::parse(value).map_err(|error| ToolError(error.to_string()))
+    };
+    match arguments.get("backend").map(Value::as_str) {
+        None => parse(arguments),
+        Some(Some("execution_host")) => {
+            if serde_json::to_vec(arguments)?.len() > 16 << 10 {
+                return Err(ToolError("browser arguments exceed 16 KiB".into()));
+            }
+            let mut arguments = arguments.clone();
+            arguments
+                .as_object_mut()
+                .expect("backend is an object field")
+                .remove("backend");
+            parse(&arguments)
+        }
+        Some(Some("viewer")) => Err(ToolError(
+            "viewer browser action not dispatched: the viewer backend has been removed".into(),
+        )),
+        Some(_) => Err(ToolError("browser backend must be execution_host".into())),
+    }
+}
+
 impl BrowserTools {
     pub fn new(config: ev_browser::Config, blobs: BlobStore) -> Self {
         Self {
@@ -28,6 +53,7 @@ impl BrowserTools {
         }
     }
 }
+
 impl ToolExtension for BrowserTools {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![spec(
@@ -38,11 +64,7 @@ impl ToolExtension for BrowserTools {
         )]
     }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
-        (call.name == "browser").then(|| {
-            ev_browser::Request::parse(&call.arguments)
-                .map(|r| r.effect())
-                .map_err(|e| ToolError(e.to_string()))
-        })
+        (call.name == "browser").then(|| Ok(browser_request(&call.arguments)?.effect()))
     }
     fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> Option<ToolResult> {
         if call.name != "browser" {
@@ -50,8 +72,7 @@ impl ToolExtension for BrowserTools {
         }
         Some(
             (|| -> Result<ToolResult> {
-                let request = ev_browser::Request::parse(&call.arguments)
-                    .map_err(|e| ToolError(e.to_string()))?;
+                let request = browser_request(&call.arguments)?;
                 let observation = self
                     .browser
                     .execute(request, cancelled)

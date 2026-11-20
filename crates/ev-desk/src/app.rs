@@ -100,6 +100,9 @@ pub struct Setup {
     /// The files the Settings page reads and writes. None by default: a
     /// window keeps no settings unless its owner names the files.
     pub files: crate::settings::Files,
+    /// Open an ordinary Browser alongside the first showcase session.
+    #[cfg(all(target_os = "macos", feature = "native-browser"))]
+    pub browser_url: Option<String>,
     /// The synthetic component page, when requested by showcase.
     pub gallery: Option<crate::chrome::gallery::Section>,
     /// The process service; synthetic and automated windows leave this absent.
@@ -125,6 +128,8 @@ impl Setup {
             images: None,
             terminals: None,
             files: crate::settings::Files::default(),
+            #[cfg(all(target_os = "macos", feature = "native-browser"))]
+            browser_url: None,
             gallery: None,
             dictation: None,
         }
@@ -185,8 +190,13 @@ pub struct Desk {
     pub(crate) tabs: Tabs<FeedTab>,
     pub(crate) panes: crate::panes::Arrangement,
     pub(crate) restoring: bool,
+    #[cfg(feature = "native-browser")]
+    pub(crate) native_browsers: crate::browser::native::NativeBrowsers,
     pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
     pub(crate) workbench: crate::workbench::Workbench,
+    refinement_owners: Vec<u64>,
+    #[cfg(feature = "probe")]
+    refinement_work: [usize; 3],
     /// The terminal tabs, listed after the session tabs.
     /// Where the hub gets terminals, kept for a restarted data plane.
     pub(crate) terminal_source: Option<Arc<dyn ev_live::TerminalSource>>,
@@ -388,6 +398,7 @@ pub struct Desk {
     pub(crate) md_previews_consumed: u64,
     /// The active modal and release fence; neither owns a document.
     pub(crate) expansion: crate::expand_ops::Input,
+    pub(crate) feed_pan: crate::feed_pan_ops::Input,
     pub(crate) canvas: Option<crate::canvas::Canvas>,
     /// A drawing owned the input batch, even if it closed during build.
     pub(crate) canvas_owned: bool,
@@ -430,6 +441,7 @@ impl Drop for Desk {
         }
         // also cover a host that tears down without a quit callback;
         // the hub and prepare pool still live while these are handed off
+        self.dismiss_expansion(false);
         self.retire_file_previews();
         if let Some(canvas) = &self.canvas {
             canvas.drop_photo(&self.pictures);
@@ -445,15 +457,98 @@ impl Desk {
     fn pictures_changed(&mut self) -> bool {
         let redraw = self.pictures.take_svg_redraw();
         let changed = self.pictures.changed();
-        if changed.is_empty() {
-            return redraw;
-        }
         let mut any = redraw;
-        for tab in self.tabs.iter_mut() {
-            any |= tab.data.pictures_changed(&changed);
+        if !self.covered() {
+            for i in 0..self.refinement_owners.len() {
+                let serial = self.refinement_owners[i];
+                if let Some(index) = self.refinement_tab(serial) {
+                    #[cfg(feature = "probe")]
+                    {
+                        self.refinement_work[0] += 1;
+                    }
+                    any |= self.tabs.get_mut(index).unwrap().data.refinement_changed();
+                }
+            }
         }
-        any |= self.previews_pictures_changed(&changed);
+        if !changed.is_empty() {
+            for tab in self.tabs.iter_mut() {
+                any |= tab.data.pictures_changed(&changed);
+            }
+            any |= self.previews_pictures_changed(&changed);
+        }
         any
+    }
+
+    pub(crate) fn reconcile_refinement_owners(&mut self) {
+        use crate::panes::Resource;
+        let covered = self.covered();
+        let mut at = 0;
+        while at < self.refinement_owners.len() {
+            let serial = self.refinement_owners[at];
+            if !covered && self.workbench.visible.contains(&Resource::Session(serial)) {
+                at += 1;
+                continue;
+            }
+            self.refinement_owners.swap_remove(at);
+            if let Some(index) = self.refinement_tab(serial) {
+                #[cfg(feature = "probe")]
+                {
+                    self.refinement_work[1] += 1;
+                }
+                self.tabs.get_mut(index).unwrap().data.retire_refinement();
+            }
+        }
+        if !covered {
+            for &resource in &self.workbench.visible {
+                if let Resource::Session(serial) = resource
+                    && !self.refinement_owners.contains(&serial)
+                {
+                    self.refinement_owners.push(serial);
+                }
+            }
+        }
+    }
+
+    fn refinement_tab(&mut self, serial: u64) -> Option<usize> {
+        let index = self.tabs.find_serial(serial);
+        #[cfg(feature = "probe")]
+        {
+            self.refinement_work[2] += index.map_or_else(|| self.tabs.iter().count(), |at| at + 1);
+        }
+        index
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn sample_idle_refinement(&mut self) {
+        assert!(self.pictures.changed().is_empty());
+        assert!(!self.pictures_changed());
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn refinement_work(&self) -> [usize; 3] {
+        self.refinement_work
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn hold_refinement_admissions(&self) -> impl FnOnce() + 'static {
+        self.pictures.refinement.hold_all(&self.cx.waker)
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn overview_gate(&self) -> crate::md_preview::Gate {
+        self.pictures.overview_gate.clone()
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn refinement_gate(&self) -> crate::md_preview::Gate {
+        self.pictures.refinement.gate.clone()
+    }
+
+    /// Locks the Mermaid layout cache while a probe exercises the UI try-lock path.
+    #[cfg(feature = "probe")]
+    pub fn hold_diagram_layout_cache(&self) -> impl FnOnce(&mut dyn FnMut()) + use<> {
+        let pictures = Arc::clone(&self.pictures);
+        move |paint| pictures.with_layout_cache_held(paint)
     }
 
     /// How many images the store is loading now: a screenshot waits for
@@ -562,6 +657,8 @@ impl Desk {
             files,
             dictation,
             gallery,
+            #[cfg(all(target_os = "macos", feature = "native-browser"))]
+            browser_url,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -584,8 +681,13 @@ impl Desk {
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
             restoring: true,
+            #[cfg(feature = "native-browser")]
+            native_browsers: crate::browser::native::NativeBrowsers::default(),
             tab_drag: None,
             workbench: crate::workbench::Workbench::default(),
+            refinement_owners: Vec::new(),
+            #[cfg(feature = "probe")]
+            refinement_work: [0; 3],
             terminal_source: terminals,
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
@@ -697,6 +799,7 @@ impl Desk {
             pending_jump: None,
             md_previews_consumed: 0,
             expansion: crate::expand_ops::Input::default(),
+            feed_pan: crate::feed_pan_ops::Input::default(),
             canvas: None,
             canvas_owned: false,
             md_retirement: crate::md_preview::Retirement::default(),
@@ -715,6 +818,10 @@ impl Desk {
         };
         desk.apply_seen();
         desk.restore(launch, &open);
+        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        if let (Some(url), Some(owner)) = (browser_url, open.first()) {
+            desk.open_browser_in(desk.panes.command(), owner, &url);
+        }
         if gallery.is_some() {
             desk.set_sidebar_open(false);
         }
@@ -911,12 +1018,12 @@ impl Desk {
         }
     }
 
-    /// Shows or hides the page of every button kind and state.
     #[cfg(all(target_os = "linux", feature = "linux-capture"))]
     pub fn toggle_linux_hit_probe(&mut self) -> bool {
         self.gallery.as_mut().is_some_and(|g| g.hit_probe())
     }
 
+    /// Shows or hides the page of every button kind and state.
     pub fn set_buttons_gallery(&mut self, open: bool) {
         self.gallery = open.then(|| {
             Box::new(crate::chrome::gallery::Gallery::new(
@@ -1681,6 +1788,11 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 }
 
 impl App for Desk {
+    #[cfg(feature = "native-browser")]
+    fn place_native_browsers(&mut self, cx: &mut EventCx) {
+        self.place_browser_views(cx);
+    }
+
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
@@ -1891,7 +2003,14 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
-        if self.canvas_input(cx, target, event) {
+        if self.canvas_input(cx, target, event) || self.expansion_modal_input(cx, target, event) {
+            return;
+        }
+        if self.feed_pan_input(cx, target, event) {
+            return;
+        }
+        #[cfg(feature = "native-browser")]
+        if self.browser_address_shortcut(cx, target, event) || self.browser_tab_input(cx, event) {
             return;
         }
         self.pane_drag_input(cx, target, event);
@@ -1903,7 +2022,7 @@ impl App for Desk {
 
     #[cfg(feature = "linux-sdl-capture")]
     fn pointer_gesture_canceled(&mut self, cx: &mut EventCx) {
-        let expansion = self.expansion.cancel_primary();
+        let expansion = self.cancel_expansion_primary();
         let tab_drag = self.tab_drag.take().is_some();
         let canvas = self
             .canvas
@@ -1921,6 +2040,8 @@ impl App for Desk {
         }
         self.reach_host(cx);
         match event {
+            #[cfg(feature = "native-browser")]
+            Event::Browser(event) => self.browser_event(cx, event),
             Event::Appearance(appearance) => {
                 let dark = *appearance == ev_host::Appearance::Dark;
                 if self.forced.is_none() && dark != self.dark {

@@ -89,6 +89,11 @@ pub trait App {
     /// The default schedules no additional frame.
     fn after_build(&mut self, _cx: &mut EventCx) {}
 
+    /// Synchronizes native browser placement with the committed geometry.
+    /// Include every visible browser and omit any covered by app chrome.
+    #[cfg(feature = "native-browser")]
+    fn place_native_browsers(&mut self, _cx: &mut EventCx) {}
+
     /// observes pointer, scroll, magnify, key and text input before routing,
     /// clipboard reads or queuing; also notifies of `Focus(false)`.
     /// `target` names the presented node at the event's position, or the
@@ -182,9 +187,17 @@ pub struct EventCx<'a> {
     request_at: Option<(Time, &'static Location<'static>)>,
     disposition: InputDisposition,
     theme: Option<Theme>,
-    focus: Option<Id>,
+    focus: Option<FocusRequest>,
     geometry: Geometry<'a>,
     primary_click: Option<Id>,
+    #[cfg(feature = "native-browser")]
+    tab_destination: Option<Id>,
+}
+
+enum FocusRequest {
+    NextFrame(Id),
+    #[cfg(feature = "native-browser")]
+    Presented(Id),
 }
 
 impl EventCx<'_> {
@@ -212,6 +225,26 @@ impl EventCx<'_> {
         self.host.window(self.window)
     }
 
+    /// Sends a command to the window's native browser.
+    #[cfg(feature = "native-browser")]
+    pub fn browser_command(
+        &mut self,
+        id: ev_host::BrowserId,
+        command: ev_host::BrowserCommand,
+    ) -> Result<(), ev_host::BrowserError> {
+        self.native_window()
+            .ok_or(ev_host::BrowserError::Missing)?
+            .browser_command(id, command)
+    }
+
+    /// Applies the browser rectangles from the just-committed layout.
+    #[cfg(feature = "native-browser")]
+    pub fn place_browsers(&mut self, placements: &[ev_host::BrowserPlacement]) {
+        if let Some(window) = self.native_window() {
+            window.place_browsers(placements);
+        }
+    }
+
     /// The host's current time.
     pub fn now(&self) -> Time {
         self.host.now()
@@ -235,7 +268,23 @@ impl EventCx<'_> {
     /// Moves keyboard focus to a node; it takes effect when the next
     /// frame commits, which finds a node declared in that frame too.
     pub fn focus(&mut self, id: Id) {
-        self.focus = Some(id);
+        self.focus = Some(FocusRequest::NextFrame(id));
+    }
+
+    /// The destination of the current Tab key in the committed focus order.
+    #[cfg(feature = "native-browser")]
+    pub fn tab_destination(&self) -> Option<Id> {
+        self.tab_destination
+    }
+
+    /// Transfers focus at a native keyboard boundary without waiting for a
+    /// frame. The following key must already see the new focus owner.
+    #[cfg(feature = "native-browser")]
+    pub fn focus_presented(&mut self, id: Id) {
+        if self.geometry.get(id).is_some_and(|node| node.focusable()) {
+            self.focus = Some(FocusRequest::Presented(id));
+            self.request_frame();
+        }
     }
 
     /// Replaces the theme before the next frame: appearance changes are
@@ -614,6 +663,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             focus: None,
             geometry: Geometry::new(&self.core.prev),
             primary_click: None,
+            #[cfg(feature = "native-browser")]
+            tab_destination: None,
         };
         call(&mut self.app, &mut cx);
         let EventCx {
@@ -627,8 +678,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if let Some(theme) = theme {
             self.core.theme = theme;
         }
-        if let Some(id) = focus {
-            self.core.inter.pending_focus = Some((id, 1));
+        match focus {
+            Some(FocusRequest::NextFrame(id)) => {
+                self.core.inter.pending_focus = Some((id, 1));
+            }
+            #[cfg(feature = "native-browser")]
+            Some(FocusRequest::Presented(id)) => {
+                self.core.inter.focus = Some(id);
+                self.core.inter.focus_visible = true;
+                self.core.inter.pending_focus = None;
+            }
+            None => {}
         }
         if let Some(at) = request_at {
             self.schedule(host, at);
@@ -917,8 +977,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
             }
             _ => None,
         };
+        #[cfg(feature = "native-browser")]
+        let tab_destination = match event {
+            Event::Key(key) => self.core.inter.tab_destination(&self.core.prev, key),
+            _ => None,
+        };
         let handled = self.with_cx(host, (window, "pre_input"), false, |app, cx| {
             cx.primary_click = primary_click;
+            #[cfg(feature = "native-browser")]
+            {
+                cx.tab_destination = tab_destination;
+            }
             app.pre_input(cx, target, event);
             disposition = cx.disposition;
             requested = cx.request || cx.request_at.is_some_and(|(at, _)| at <= cx.now());
@@ -1174,6 +1243,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
             phases,
         );
         phases.render = nanos(t);
+        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        let placement = crate::selection_measure::observing(window, None).then(Instant::now);
+        #[cfg(feature = "native-browser")]
+        self.with_cx(
+            host,
+            (window, "native browser placement"),
+            false,
+            A::place_native_browsers,
+        );
+        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        let placement = placement.map(nanos);
         self.stats.frames += 1;
         self.stats.phases = phases;
         self.stats.oldest_input = oldest;
@@ -1192,6 +1272,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
         };
         self.capture_requested();
         self.after_frame(host, again, paint_at);
+        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        if let Some(placement) = placement {
+            crate::selection_measure::frame_finished(window, now, placement, nanos(frame_start));
+        }
     }
 
     /// Hands the frame to the presenter and does the latency accounting;
@@ -1245,6 +1329,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     render_timing,
                     highlight: None,
                     presented: None,
+                    browser_placement_ns: None,
+                    driver_ns: None,
                 },
             );
         }
@@ -1463,6 +1549,12 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             }
             Event::Visibility(true) => self.want(host, Cause::of("visible")),
             Event::Visibility(false) => {}
+            #[cfg(feature = "native-browser")]
+            Event::Browser(_) => {
+                self.with_cx(host, (window, "native browser"), false, |app, cx| {
+                    app.event(cx, None, &event);
+                });
+            }
             Event::FilesDropped { position, .. } | Event::FilesHover { position } => {
                 let target = self.target_at(*position);
                 self.queue(&event, target, false);

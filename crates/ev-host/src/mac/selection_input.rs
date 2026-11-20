@@ -53,7 +53,7 @@ impl PointerInjector {
     fn deliver(self, kind: DragEvent, point: (f32, f32), seconds: f64) -> Option<PointerReceipt> {
         let mtm = MainThreadMarker::new()?;
         let window = NSApplication::sharedApplication(mtm).windowWithWindowNumber(self.0)?;
-        let view = window.contentView()?;
+        let view = super::window::view_for_window(&window)?;
         let location =
             view.convertPoint_toView(NSPoint::new(f64::from(point.0), f64::from(point.1)), None);
         let ty = match kind {

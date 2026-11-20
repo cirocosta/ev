@@ -39,7 +39,7 @@ use super::{Image, ImageKey, ImageState, Live, Pixels};
 mod isolated;
 mod scoped;
 use isolated::Class;
-pub use scoped::ImageRegistration;
+pub use scoped::{ImageRegistration, RetiredImage};
 
 /// Makes the GPU texture of an image; a renderer attaches one.
 pub trait TextureFactory: Send + Sync {
@@ -235,10 +235,15 @@ impl Table {
     }
 
     fn remove(&mut self, key: ImageKey) -> Option<Entry> {
-        self.drop_image(key);
-        self.drop_decoded(key);
+        let entry = self.map.remove(&key)?;
+        if let Some(image) = &entry.image {
+            self.texture_bytes -= image.bytes();
+        }
+        if let Some(decoded) = &entry.decoded {
+            self.decoded_bytes -= decoded.bytes();
+        }
         self.rearm();
-        self.map.remove(&key)
+        Some(entry)
     }
 }
 
@@ -261,6 +266,8 @@ impl Job {
 #[derive(Default)]
 struct Queue {
     jobs: Vec<Job>,
+    #[cfg(test)]
+    scoped_retire_visits: usize,
     isolated: VecDeque<Job>,
     isolated_started: bool,
     running: usize,

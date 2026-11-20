@@ -394,7 +394,7 @@ impl Session {
             .clone()
     }
     /// Stores what browser and computer tools capture as session blobs.
-    fn blob_store(self: &Arc<Self>) -> ev_tools::integrations::BlobStore {
+    pub(super) fn blob_store(self: &Arc<Self>) -> ev_tools::integrations::BlobStore {
         let weak = Arc::downgrade(self);
         Arc::new(move |bytes| {
             let session = weak

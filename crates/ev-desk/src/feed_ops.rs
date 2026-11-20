@@ -108,6 +108,7 @@ impl Desk {
                     self.open_preview_in(preview, origin);
                 }
             }
+            Hit::Fit => tab.data.fit_diagram(index),
             Hit::Source => tab.data.toggle_source(index),
             Hit::Pan(right) => tab
                 .data

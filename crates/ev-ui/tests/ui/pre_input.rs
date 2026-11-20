@@ -28,6 +28,73 @@ fn button(ui: &mut Ui, id: Id) -> Response {
     )
 }
 
+#[cfg(feature = "native-browser")]
+#[test]
+fn browser_stop_can_handoff_before_the_next_key() {
+    use common::events::key_down_with;
+
+    const PAGE: Id = Id::new("native-page");
+    let enabled = Rc::new(Cell::new(true));
+    let page_input = Rc::clone(&enabled);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&log);
+    let mut rig = Rig::new(
+        move |ui| {
+            button(ui, BUTTON);
+            ui.native_browser_viewport(
+                PAGE,
+                &Style::column().size(Sizing::Fixed(100.0), Sizing::Fixed(100.0)),
+                page_input.get(),
+            );
+            button(ui, AFTER);
+        },
+        Box::new(move |cx, target, _| {
+            let next = cx.tab_destination();
+            observed.borrow_mut().push((target, next));
+            if next == Some(PAGE) {
+                cx.focus_presented(PAGE);
+                cx.handled();
+            }
+        }),
+    );
+    let geometry = rig.script.handler().geometry();
+    assert!(!geometry.get(PAGE).unwrap().interactive());
+    assert_eq!(geometry.focus_step(PAGE, true), Some(AFTER));
+    assert_eq!(geometry.focus_step(PAGE, false), Some(BUTTON));
+
+    // no frame between these keys: the following key must see the handoff
+    // in both directions, just like an ordinary toolkit Tab.
+    rig.send(key_down(Key::Tab));
+    rig.send(key_down(Key::Tab));
+    rig.send(key_down(Key::Tab));
+    rig.send(key_down_with(Key::Tab, Modifiers::SHIFT));
+    rig.send(key_down_with(Key::Tab, Modifiers::SHIFT));
+    assert_eq!(
+        *log.borrow(),
+        [
+            (None, Some(BUTTON)),
+            (Some(BUTTON), Some(PAGE)),
+            (Some(PAGE), Some(AFTER)),
+            (Some(AFTER), Some(PAGE)),
+            (Some(PAGE), Some(BUTTON)),
+        ]
+    );
+
+    enabled.set(false);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert!(
+        !rig.script
+            .handler()
+            .geometry()
+            .get(PAGE)
+            .unwrap()
+            .focusable()
+    );
+    rig.send(key_down(Key::Tab));
+    assert_eq!(log.borrow().last(), Some(&(Some(BUTTON), Some(AFTER))));
+}
+
 #[test]
 fn an_opening_down_uses_its_raw_target_and_blocks_later_wheel_before_build() {
     let opened = Rc::new(Cell::new(false));

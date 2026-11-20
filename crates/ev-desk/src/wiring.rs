@@ -88,6 +88,9 @@ pub struct Asked {
 /// What waits for the UI thread besides slots.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mail {
+    /// A bounded per-tab control channel has an event for the window.
+    #[cfg(feature = "native-browser")]
+    BrowserWake,
     /// A second launch asked for something.
     Request(Request),
     /// A search of the directory (made off the UI thread) found these

@@ -5,7 +5,65 @@ use ev_desk::feed::hit::Hit;
 use ev_draw::geom::Point;
 use ev_host::{Button, Event, Pointer, PointerKind};
 
+pub const COLD_SOURCE: &str =
+    "```mermaid\nflowchart LR\nA-->B-->C-->D-->E-->F-->G-->H-->I-->J-->K-->L\n```\n";
+
 const SOURCE: &str = "```mermaid\nflowchart LR\nA-->B\n```\n\nAfter the diagram.\n";
+
+pub fn wide_source() -> String {
+    let mut source = String::from("```mermaid\nflowchart LR\n");
+    for n in 0..25 {
+        source.push_str(&format!("A{n}-->A{};\n", n + 1));
+    }
+    source.push_str("```\n");
+    source
+}
+
+pub fn cold_right_edge(rig: &mut TimelineRig, point: Point) {
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let gate = rig.desk().overview_gate();
+    let refinement = rig.desk().refinement_gate();
+    gate.hold(true);
+    refinement.hold(true);
+    let entered = gate.entered();
+    pointer(rig, PointerKind::Down, Button::Left, point);
+    pointer(rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    gate.wait_entered(entered);
+    let modal: Vec<_> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .filter_map(|draw| match draw {
+            ev_draw::render::Drawn::Image(image, slot, _) if slot.clip[0] == 48.0 => {
+                Some((image, slot))
+            }
+            _ => None,
+        })
+        .collect();
+    // release held jobs before assertions can tear down the fixture.
+    gate.hold(false);
+    refinement.hold(false);
+    assert!(
+        !modal.is_empty(),
+        "retained inline pixels in the cold modal"
+    );
+    let right = modal
+        .iter()
+        .map(|(image, _)| image.rect.x + image.rect.w)
+        .fold(0.0f32, f32::max);
+    let width = modal[0].1.clip[2];
+    assert_eq!(width, 1104.0, "wide diagram fits the modal canvas");
+    assert!(
+        (right - width).abs() <= 1.0,
+        "fallback right edge {right} instead of {width}"
+    );
+}
 
 pub fn source_hit(desk: &ev_desk::app::Desk) -> Option<Point> {
     hit(desk, Hit::Source)
@@ -69,6 +127,82 @@ pub fn pointer(rig: &mut Rig, kind: PointerKind, button: Button, point: Point) {
             .with_button(button)
             .with_clicks(1),
     ));
+}
+
+/// Opens through the actual hit path with the independently fitted overview held.
+pub fn cold_open(rig: &mut TimelineRig, point: Point) {
+    use ev_draw::render::Drawn;
+    use ev_host::Magnify;
+    use std::time::Duration;
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let inline: Vec<_> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .filter_map(|draw| match draw {
+            Drawn::Image(image, _, _) => Some(image),
+            _ => None,
+        })
+        .collect();
+    assert!(!inline.is_empty(), "ready inline pixels before opening");
+    let gate = rig.desk().overview_gate();
+    gate.hold(true);
+    let refinement = rig.desk().refinement_gate();
+    refinement.hold(true);
+    let entered = gate.entered();
+    pointer(rig, PointerKind::Down, Button::Left, point);
+    pointer(rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    gate.wait_entered(entered);
+    let modal = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved_all()
+            .into_iter()
+            .filter_map(|draw| match draw {
+                Drawn::Image(image, slot, _) if slot.clip[0] == 48.0 => Some((image, slot)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = modal(rig);
+    let panel = rig.rect_of("Expanded diagram").unwrap();
+    rig.send(Event::Magnify(Magnify::new(1.0, (300.0, 300.0))));
+    rig.pump();
+    let zoomed = modal(rig);
+    // always release workers before a failed assertion tears down the fixture.
+    gate.hold(false);
+    refinement.hold(false);
+    assert!(
+        !before.is_empty(),
+        "inline pixels survive a held cold overview"
+    );
+    assert!(!zoomed.is_empty());
+    for (new, next_clip) in &zoomed {
+        let (old, clip) = before
+            .iter()
+            .find(|(old, _)| old.key == new.key)
+            .expect("zoom uses retained inline pixels");
+        assert!(
+            inline
+                .iter()
+                .any(|image| image.key == old.key && image.src == old.src)
+        );
+        assert_eq!(new.key, old.key);
+        assert_eq!(new.src, old.src);
+        assert!((new.rect.w - old.rect.w * 2.0).abs() < 0.01);
+        assert_eq!(next_clip.clip, clip.clip);
+    }
+    assert_eq!(rig.rect_of("Expanded diagram").unwrap(), panel);
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.wait("fit overview finishes", |desk| desk.pictures_pending() == 0);
 }
 
 /// The app still owns its normal store, while this renderer has none. This is

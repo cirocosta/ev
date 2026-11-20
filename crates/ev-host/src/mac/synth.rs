@@ -65,7 +65,8 @@ impl ScrollInjector {
             let view = NSApplication::sharedApplication(mtm)
                 .windows()
                 .firstObject()
-                .and_then(|w| w.contentView());
+                .as_deref()
+                .and_then(super::window::view_for_window);
             if let (Some(view), Some(event)) = (view, NSEvent::eventWithCGEvent(&event)) {
                 view.scrollWheel(&event);
             }

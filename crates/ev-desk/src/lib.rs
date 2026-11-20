@@ -19,6 +19,13 @@ pub use attach_ops::Step;
 pub use attach_ops::checked_on;
 #[cfg(target_os = "macos")]
 pub mod auto;
+pub mod browser;
+#[cfg(all(
+    target_os = "macos",
+    feature = "native-browser",
+    feature = "native-measure"
+))]
+mod browser_run;
 mod canvas;
 mod canvas_ops;
 pub mod chrome;
@@ -33,6 +40,7 @@ pub mod entry;
 mod expand_ops;
 pub mod feed;
 mod feed_ops;
+mod feed_pan_ops;
 pub mod file_doc;
 pub mod file_tabs;
 mod files_ops;

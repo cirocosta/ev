@@ -156,6 +156,7 @@ impl Desk {
             | Body::Details
             | Body::Prompt(_)
             | Body::Review(_)
+            | Body::Browser(_)
             | Body::Timeline(_) => {}
         }
         self.set_settings_open(false);
@@ -247,7 +248,7 @@ impl Desk {
             .filter(|view| {
                 matches!(
                     view.body,
-                    Body::Details | Body::Prompt(_) | Body::Timeline(_)
+                    Body::Details | Body::Prompt(_) | Body::Timeline(_) | Body::Browser(_)
                 )
             })
             .map(|view| view.serial)
@@ -265,6 +266,7 @@ impl Desk {
             Some(Body::Details) => self.details_page(ui, serial),
             Some(Body::Prompt(_)) => self.prompt_page(ui, serial),
             Some(Body::Timeline(_)) => self.timeline_page(ui, serial),
+            Some(Body::Browser(_)) => self.browser_page(ui, serial),
             _ => {}
         }
     }
@@ -436,6 +438,16 @@ impl Desk {
                 enabled,
             },
         ]);
+        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        if ev_host::native_browser_available()
+            && let Some(items) = &mut self.view_menu
+        {
+            items.push(Item {
+                label: "Browser",
+                key: String::new(),
+                enabled,
+            });
+        }
     }
 
     /// What the reader did in the view menu this frame.
@@ -483,6 +495,36 @@ impl Desk {
         self.open_view(origin, owner, 1, false);
     }
 
+    #[cfg(all(target_os = "macos", feature = "native-browser"))]
+    pub(crate) fn open_browser_in(
+        &mut self,
+        origin: crate::panes::PaneId,
+        owner: &SessionKey,
+        url: &str,
+    ) {
+        if !ev_host::native_browser_available() {
+            return;
+        }
+        let existing = self
+            .views
+            .of(owner)
+            .find(|view| matches!(&view.body, Body::Browser(_)))
+            .map(|view| view.serial);
+        let serial = if let Some(serial) = existing {
+            serial
+        } else {
+            if self.native_browsers.open.len() >= ev_host::MAX_BROWSER_TABS {
+                self.notify("Close a browser tab to open another.".to_owned());
+                return;
+            }
+            let body = Body::Browser(Box::new(crate::browser::BrowserTab::at(url)));
+            let serial = self.push_companion_view(origin, owner, body);
+            self.native_browsers.open.push(ev_host::BrowserId(serial));
+            serial
+        };
+        self.show_view(serial);
+    }
+
     fn open_view(
         &mut self,
         origin: crate::panes::PaneId,
@@ -497,8 +539,16 @@ impl Desk {
             self.open_repository_review(origin, owner);
             return;
         }
-        if choice >= 4 {
+        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        if choice == 5 && ev_host::native_browser_available() {
+            self.open_browser_in(origin, owner, ev_host::BROWSER_BLANK_URL);
+            return;
+        }
+        if choice == 4 {
             self.open_terminal_in(origin, owner, false);
+            return;
+        }
+        if choice > 3 {
             return;
         }
         let root = self.session_root(owner);

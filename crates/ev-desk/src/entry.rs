@@ -50,7 +50,7 @@ pub fn run(args: &[String]) -> u8 {
         Command::Dump { source, full } => dump_command(&paths, &source, full),
         Command::Perf(rest) => perf(&rest),
         Command::DumpHelp => 0,
-        Command::Showcase(args) => showcase_command(&args),
+        Command::Showcase(args) => showcase_command(&args, env.theme),
         Command::AutoReal { screenshot } => auto_real(&env, &paths, &screenshot),
         Command::DictationPreview => dictation_preview(),
         Command::SoundTest => not_built("this window"),
@@ -198,7 +198,11 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
 
 /// `showcase`: the window on the firehose, or its scripted run.
 #[cfg(target_os = "macos")]
-fn showcase_command(args: &cli::Showcase) -> u8 {
+fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) -> u8 {
+    #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+    if let Ok(mode) = std::env::var("EV_DESK_BROWSER_MEASURE") {
+        return crate::browser_run::run(args, &mode);
+    }
     #[cfg(feature = "native-measure")]
     if let Ok(capture) = std::env::var("EV_DESK_RESIZE_MEASURE") {
         return match capture.as_str() {
@@ -231,12 +235,17 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
         params.events_per_sec = 0.0;
     }
     let (mut setup, _firehose) = crate::showcase::setup(params, args.follows);
+    setup.forced_dark = theme.map(|theme| theme == crate::paths::Theme::Dark);
     setup.gallery = args.gallery;
+    #[cfg(feature = "native-browser")]
+    {
+        setup.browser_url = args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned());
+    }
     crate::window::run(setup, None, None)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn showcase_command(_: &cli::Showcase) -> u8 {
+fn showcase_command(_: &cli::Showcase, _: Option<crate::paths::Theme>) -> u8 {
     eprintln!("ev-view: the window needs macOS");
     2
 }

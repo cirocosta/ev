@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | review [DIRECTORY] | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -44,6 +44,8 @@ pub enum Source {
 pub struct Showcase {
     /// A component page instead of the streaming feed.
     pub gallery: Option<crate::chrome::gallery::Section>,
+    /// Show the Browser next to the synthetic feed.
+    pub browser: bool,
     /// Sessions in the directory.
     pub sessions: usize,
     /// Summary changes a second, over all sessions.
@@ -64,6 +66,7 @@ impl Default for Showcase {
     fn default() -> Self {
         Self {
             gallery: None,
+            browser: false,
             sessions: 5_000,
             summary_changes: 2_000.0,
             follows: 4,
@@ -172,6 +175,13 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             Some((flag, value)) => (flag, Some(value)),
             None => (word, None),
         };
+        if flag == "--browser"
+            && inline.is_none()
+            && cfg!(all(target_os = "macos", feature = "native-browser"))
+        {
+            out.browser = true;
+            continue;
+        }
         if flag == "--auto" && inline.is_none() {
             out.auto = true;
             continue;
@@ -195,7 +205,11 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             _ => return Err(Error::Usage),
         }
     }
-    if (out.screenshot.is_some() && !out.auto) || (out.gallery.is_some() && out.auto) {
+    if (out.screenshot.is_some() && !out.auto)
+        || (out.gallery.is_some() && out.auto)
+        || (out.browser
+            && (out.gallery.is_some() || out.auto || out.sessions == 0 || out.follows == 0))
+    {
         return Err(Error::Usage);
     }
     Ok(Command::Showcase(out))

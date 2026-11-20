@@ -74,10 +74,18 @@ pub enum Variant {
     Full,
 }
 
+#[cfg(feature = "probe")]
+thread_local! {
+    static LAYOUT_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The pictures of every feed of the window.
 pub struct Pictures {
     store: ImageStore,
     expanded: Mutex<Weak<crate::md_preview::expanded::observe::Observer>>,
+    pub(crate) refinement: crate::md_preview::expanded::refine::Admissions,
+    #[cfg(feature = "probe")]
+    pub(crate) overview_gate: crate::md_preview::Gate,
     fetch: Mutex<Fetch>,
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
@@ -130,6 +138,9 @@ impl Pictures {
         Self {
             store,
             expanded: Mutex::default(),
+            refinement: crate::md_preview::expanded::refine::Admissions::default(),
+            #[cfg(feature = "probe")]
+            overview_gate: crate::md_preview::Gate::default(),
             fetch: Mutex::new(fetch),
             rows: Mutex::new(FxHashMap::default()),
             svg_ready_seen,
@@ -311,8 +322,15 @@ impl Pictures {
         self.document_rows.lock().remove(&key);
     }
 
+    #[cfg(feature = "probe")]
+    pub fn layout_hashes_on_current_thread() -> usize {
+        LAYOUT_HASHES.get()
+    }
+
     // previews cache the same source identity on their document worker.
     pub(crate) fn layout_key(source: &str) -> ImageKey {
+        #[cfg(feature = "probe")]
+        LAYOUT_HASHES.set(LAYOUT_HASHES.get() + 1);
         ImageKey::of(source.as_bytes()).derive(&[3])
     }
 
@@ -348,6 +366,12 @@ impl Pictures {
     }
 
     // no source hashing, layout, or destruction under a UI lookup guard.
+    #[cfg(feature = "probe")]
+    pub(crate) fn with_layout_cache_held(&self, f: impl FnOnce()) {
+        let _held = self.layouts.lock();
+        f();
+    }
+
     pub(crate) fn ready_layout(&self, key: ImageKey) -> Option<Arc<Diagram>> {
         let layouts = self.layouts.try_lock()?;
         layouts.get(&key)?.as_ref().ok().map(Arc::clone)
@@ -443,6 +467,29 @@ impl Pictures {
             let themed = pictures.themed(layout, dark)?;
             pixels_of(themed.tile(per_unit, col, row)?)
         });
+    }
+
+    pub(crate) fn register_overview(
+        self: &Arc<Self>,
+        layout: ImageKey,
+        key: ImageKey,
+        dark: bool,
+        per_unit: f32,
+        at: (u32, u32, u32, u32),
+    ) {
+        #[cfg(not(feature = "probe"))]
+        self.register_tile(layout, key, dark, per_unit, at);
+        #[cfg(feature = "probe")]
+        {
+            let pictures = Arc::downgrade(self);
+            let gate = self.overview_gate.clone();
+            let (col, row) = (at.0 / diagram::TILE, at.1 / diagram::TILE);
+            self.store.register(key, Some((at.2, at.3)), move |_| {
+                gate.wait();
+                let pictures = pictures.upgrade().ok_or("the diagrams are gone")?;
+                pixels_of(pictures.themed(layout, dark)?.tile(per_unit, col, row)?)
+            });
+        }
     }
 
     /// Registers the raster of the SVG `source` at `size` pixels. A

@@ -81,6 +81,37 @@ fn browser_and_computer_validate_effects_before_execution() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 #[test]
+fn browser_accepts_only_the_execution_host_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let browser = BrowserTools::new(
+        ev_browser::Config {
+            directory: dir.path().into(),
+            environment: std::collections::BTreeMap::new(),
+        },
+        blobs(),
+    );
+    let implicit = call("browser", json!({"action":"close"}));
+    let explicit = call(
+        "browser",
+        json!({"backend":"execution_host","action":"close"}),
+    );
+    let retired = call("browser", json!({"backend":"viewer","action":"close"}));
+    assert_eq!(
+        browser.effect(&explicit).unwrap().unwrap(),
+        browser.effect(&implicit).unwrap().unwrap(),
+    );
+    assert!(browser.effect(&retired).unwrap().is_err());
+
+    let cancelled = AtomicBool::new(false);
+    for request in [implicit, explicit] {
+        assert!(!browser.execute(&request, &cancelled).unwrap().failed);
+    }
+    let result = browser.execute(&retired, &cancelled).unwrap();
+    assert!(result.failed);
+    assert!(result.text.contains("viewer backend has been removed"));
+}
+
+#[test]
 fn mcp_selection_becomes_callable_after_next_catalog_and_lasts_for_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("server.sh");

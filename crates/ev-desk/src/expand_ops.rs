@@ -9,14 +9,29 @@ use ev_ui::{EventCx, Id, PaintCx, Ui};
 
 use crate::app::Desk;
 use crate::md_preview::expanded::Expanded;
+use crate::panes::Resource;
+
+struct FeedExpansion {
+    serial: u64,
+    row: u64,
+    source: Arc<str>,
+    view: Box<Expanded>,
+}
 
 #[derive(Default)]
 pub(crate) struct Input {
-    owner: Option<u64>,
+    owner: Option<Resource>,
+    feed: Option<FeedExpansion>,
     release: bool,
     barrier: bool,
-    restore: Option<u64>,
+    restore: Option<Resource>,
+    prior_focus: Option<Id>,
+    capture_focus: bool,
     events_owned: bool,
+    scroll_tail: bool,
+    pinch_tail: bool,
+    scroll_cancelled: bool,
+    pinch_cancelled: bool,
 }
 
 impl Input {
@@ -45,6 +60,13 @@ impl Input {
 }
 
 impl Desk {
+    #[cfg(feature = "linux-sdl-capture")]
+    pub(crate) fn cancel_expansion_primary(&mut self) -> bool {
+        let release = self.expansion.cancel_primary();
+        let fit = self.expanded_mut().is_some_and(Expanded::cancel_primary);
+        release || fit
+    }
+
     pub(crate) fn expansion_owns_event(&self, event: &Event) -> bool {
         self.expansion.owns_queued_events()
             && matches!(
@@ -59,50 +81,127 @@ impl Desk {
     }
 
     pub(crate) fn dismiss_expansion(&mut self, restore: bool) {
-        let Some(serial) = self.expansion.owner.take() else {
+        let Some(owner) = self.expansion.owner.take() else {
             return;
         };
-        if let Some(view) = self
-            .views
-            .file_mut(serial)
-            .and_then(|tab| tab.preview.as_mut())
-            .and_then(|preview| preview.expanded.take())
+        if let Some(feed) = self.expansion.feed.take() {
+            self.md_retirement.expanded(self.wiring.hub(), feed.view);
+        }
+        if let Resource::View(serial) = owner
+            && let Some(view) = self
+                .views
+                .file_mut(serial)
+                .and_then(|tab| tab.preview.as_mut())
+                .and_then(|preview| preview.expanded.take())
         {
             self.md_retirement.expanded(self.wiring.hub(), view);
         }
+        self.expansion.scroll_cancelled |= self.expansion.scroll_tail;
+        self.expansion.pinch_cancelled |= self.expansion.pinch_tail;
         self.expansion.barrier = true;
-        self.expansion.restore = restore.then_some(serial);
+        self.expansion.restore = restore.then_some(owner);
         self.again = true;
     }
 
     pub(crate) fn reconcile_expansion(&mut self) {
         if let Some(owner) = self.expansion.owner
             && (self.covered()
-                || !self.resource_visible(crate::panes::Resource::View(owner))
-                || !self.views.file(owner).is_some_and(|tab| {
-                    tab.serial == owner
-                        && tab.mode.shows_preview()
-                        && tab.preview.as_ref().is_some_and(|p| p.expanded.is_some())
-                }))
+                || !self.resource_visible(owner)
+                || !match owner {
+                    Resource::View(serial) => self.views.file(serial).is_some_and(|tab| {
+                        tab.mode.shows_preview()
+                            && tab.preview.as_ref().is_some_and(|p| p.expanded.is_some())
+                    }),
+                    Resource::Session(serial) => self
+                        .expansion
+                        .feed
+                        .as_ref()
+                        .map(|feed| (feed.serial, feed.row, Arc::clone(&feed.source)))
+                        .is_some_and(|(owner, row, source)| {
+                            let Some(current) = self.feed_expansion_source(serial, row) else {
+                                return false;
+                            };
+                            if owner != serial
+                                || (!Arc::ptr_eq(&source, &current) && source != current)
+                            {
+                                return false;
+                            }
+                            // compare payloads only once when a snapshot replaces the text owner.
+                            self.expansion.feed.as_mut().expect("feed owner").source = current;
+                            true
+                        }),
+                })
         {
             self.dismiss_expansion(false);
         }
     }
 
-    pub(crate) fn expansion_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+    pub(crate) fn expansion_modal_input(
+        &mut self,
+        cx: &mut EventCx,
+        target: Option<Id>,
+        event: &Event,
+    ) -> bool {
         if matches!(event, Event::Focus(false)) {
             self.expansion.release = false;
-            return; // lifecycle still reaches driver cancellation and ordinary App::event
+            self.expansion.scroll_cancelled |= self.expansion.scroll_tail;
+            self.expansion.pinch_cancelled |= self.expansion.pinch_tail;
+            if let Some(view) = self.expanded_mut() {
+                view.input(event);
+            }
+            return false; // lifecycle still reaches driver cancellation and ordinary App::event
         }
         self.reconcile_expansion();
-        if self.expansion.blocked() {
-            self.owned_expansion_input(cx, event);
-            return;
+        if self.gesture_tail(event) {
+            self.expansion.events_owned = true;
+            cx.handled();
+            return true;
         }
+        if self.expansion.blocked() {
+            // only the presented modal may use toolkit focus and button activation.
+            // still skip every downstream pre-input handler for these keys.
+            if let Event::Key(key) = event
+                && self
+                    .expanded_mut()
+                    .is_some_and(|view| view.routes_key(target, key.key))
+            {
+                self.expansion.events_owned = true;
+                return true;
+            }
+            self.owned_expansion_input(cx, event);
+            return self.expansion_owns_event(event);
+        }
+        false
+    }
+
+    pub(crate) fn expansion_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
         let Event::Pointer(pointer) = event else {
             return;
         };
         if pointer.kind != PointerKind::Down || !primary(pointer.button) || self.covered() {
+            return;
+        }
+        let feed = self.tabs.iter_mut().find_map(|tab| {
+            if target.is_none() || target != tab.data.presented_node {
+                return None;
+            }
+            let surface = tab.data.view().surface();
+            let hit = surface.hit(Point::new(pointer.position.0, pointer.position.1))?;
+            (hit.present
+                && surface.hit_is_current(&hit)
+                && matches!(
+                    hit.hit,
+                    Some(crate::feed::hit::EXPAND | crate::feed::hit::EXPAND_CONTROL)
+                ))
+            .then_some((tab.serial, hit.id))
+        });
+        if let Some((serial, row)) = feed
+            && self.resource_visible(Resource::Session(serial))
+            && self.open_ready_feed_expansion(serial, row)
+        {
+            self.expansion.release = true;
+            cx.handled();
+            cx.request_frame();
             return;
         }
         let serial = self.views.iter().find_map(|view| {
@@ -156,7 +255,10 @@ impl Desk {
         else {
             return false;
         };
-        if preview.expanded.is_some() || preview.list().feed().sources().contains(&row) {
+        if self.expansion.owner.is_some()
+            || preview.expanded.is_some()
+            || preview.list().feed().sources().contains(&row)
+        {
             return false;
         }
         let Some(key) = preview.expansion_key(row) else {
@@ -169,7 +271,25 @@ impl Desk {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return false;
         }
-        preview.expanded = Some(Box::new(Expanded::new(
+        let inline = inline_images(
+            preview
+                .view
+                .surface()
+                .shown_rows()
+                .find(|shown| shown.id == row),
+            preview
+                .view
+                .surface()
+                .row_index(row)
+                .and_then(|index| preview.view.surface().row_at(index))
+                .map_or(0.0, |row| match row {
+                    crate::md_preview::PreviewRow::Feed(row, _) => row.pan(),
+                    _ => 0.0,
+                }),
+            (width, height),
+            &self.pictures,
+        );
+        let mut expanded = Expanded::new(
             &self.cx,
             &self.styles,
             &self.pictures,
@@ -177,10 +297,93 @@ impl Desk {
             key,
             diagram,
             Arc::clone(preview.document()),
-        )));
-        self.expansion.owner = Some(serial);
+        );
+        expanded.retain_inline(inline);
+        preview.expanded = Some(Box::new(expanded));
+        self.expansion.capture_focus = true;
+        self.expansion.owner = Some(Resource::View(serial));
         self.expansion.barrier = true;
         true
+    }
+
+    fn feed_expansion_source(&mut self, serial: u64, row: u64) -> Option<Arc<str>> {
+        let tab = self.tabs.get_mut(self.tabs.find_serial(serial)?)?;
+        let surface = tab.data.view().surface();
+        let index = surface.row_index(row)?;
+        let row = surface.row_at(index)?;
+        if row.source() {
+            return None;
+        }
+        match row.body() {
+            ev_live::RowBody::Text(block) if matches!(&block.kind, ev_live::row::model::BlockKind::Diagram { lang } if &**lang == "mermaid") => {
+                Some(Arc::clone(&block.text))
+            }
+            _ => None,
+        }
+    }
+
+    fn open_ready_feed_expansion(&mut self, serial: u64, row: u64) -> bool {
+        if self.expansion.owner.is_some() {
+            return false;
+        }
+        let Some(source) = self.feed_expansion_source(serial, row) else {
+            return false;
+        };
+        let key = crate::pictures::Pictures::layout_key(&source);
+        let Some(diagram) = self.pictures.ready_layout(key) else {
+            return false;
+        };
+        let (w, h) = diagram.size();
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            return false;
+        }
+        let inline = self
+            .tabs
+            .find_serial(serial)
+            .and_then(|index| self.tabs.get_mut(index))
+            .map(|tab| {
+                let surface = tab.data.view().surface();
+                inline_images(
+                    surface.shown_rows().find(|shown| shown.id == row),
+                    0.0, // feed tiles retain their full, unpanned geometry
+                    (w, h),
+                    &self.pictures,
+                )
+            })
+            .unwrap_or_default();
+        let mut view = Box::new(Expanded::new(
+            &self.cx,
+            &self.styles,
+            &self.pictures,
+            serial,
+            key,
+            diagram,
+            None,
+        ));
+        view.retain_inline(inline);
+        self.expansion.capture_focus = true;
+        self.expansion.feed = Some(FeedExpansion {
+            serial,
+            row,
+            source,
+            view,
+        });
+        self.expansion.owner = Some(Resource::Session(serial));
+        self.expansion.barrier = true;
+        true
+    }
+
+    fn expanded_mut(&mut self) -> Option<&mut Expanded> {
+        match self.expansion.owner? {
+            Resource::Session(_) => Some(&mut self.expansion.feed.as_mut()?.view),
+            Resource::View(serial) => self
+                .views
+                .file_mut(serial)?
+                .preview
+                .as_mut()?
+                .expanded
+                .as_deref_mut(),
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -192,10 +395,42 @@ impl Desk {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn expansion_pose_owned(&self, serial: u64) -> bool {
-        self.expansion.owner == Some(serial) && !self.expansion.release
+        self.expansion.owner == Some(Resource::View(serial)) && !self.expansion.release
+    }
+
+    fn gesture_tail(&mut self, event: &Event) -> bool {
+        use ev_host::ScrollPhase as Phase;
+        let (tail, cancelled, phase, fresh, end) = match event {
+            Event::Scroll(s) => (
+                &mut self.expansion.scroll_tail,
+                &mut self.expansion.scroll_cancelled,
+                s.phase,
+                matches!(s.phase, Phase::None | Phase::Began | Phase::MayBegin),
+                matches!(s.phase, Phase::Cancelled | Phase::MomentumEnded),
+            ),
+            Event::Magnify(m) => (
+                &mut self.expansion.pinch_tail,
+                &mut self.expansion.pinch_cancelled,
+                m.phase,
+                m.phase == Phase::Began,
+                matches!(m.phase, Phase::Ended | Phase::Cancelled),
+            ),
+            _ => return false,
+        };
+        let suppress = *cancelled && !fresh;
+        if fresh || end {
+            *cancelled = false;
+            *tail = fresh && self.expansion.owner.is_some() && phase != Phase::None;
+        } else if self.expansion.owner.is_some() && phase != Phase::None {
+            *tail = true;
+        }
+        suppress
     }
 
     fn owned_expansion_input(&mut self, cx: &mut EventCx, event: &Event) {
+        if self.expanded_mut().is_some_and(|view| view.input(event)) {
+            cx.request_frame();
+        }
         match event {
             Event::Key(key) if key.key == Key::Escape && key.state == KeyState::Down => {
                 self.dismiss_expansion(true);
@@ -204,16 +439,12 @@ impl Desk {
             Event::Pointer(pointer) if primary(pointer.button) => match pointer.kind {
                 PointerKind::Down => {
                     self.expansion.release = true;
-                    let inside = self
-                        .expansion
-                        .owner
-                        .and_then(|serial| self.views.file(serial))
-                        .and_then(|tab| tab.preview.as_ref())
-                        .and_then(|p| p.expanded.as_ref())
-                        .and_then(|view| view.drawn)
-                        .is_some_and(|panel| {
-                            panel.contains(Point::new(pointer.position.0, pointer.position.1))
-                        });
+                    let inside =
+                        self.expanded_mut()
+                            .and_then(|view| view.drawn)
+                            .is_some_and(|panel| {
+                                panel.contains(Point::new(pointer.position.0, pointer.position.1))
+                            });
                     if !inside {
                         self.dismiss_expansion(true);
                     }
@@ -243,24 +474,49 @@ impl Desk {
 
     pub(crate) fn declare_expansion(&mut self, ui: &mut Ui) {
         self.reconcile_expansion();
-        if let Some(serial) = self.expansion.owner
+        if std::mem::take(&mut self.expansion.capture_focus) {
+            self.expansion.prior_focus = ui.focused();
+        }
+        if let Some(feed) = &mut self.expansion.feed {
+            feed.view.declare(
+                ui,
+                u64::from(self.pictures.dark()),
+                self.wiring.hub(),
+                &self.md_retirement,
+            );
+        } else if let Some(Resource::View(serial)) = self.expansion.owner
             && let Some(preview) = self
                 .views
                 .file_mut(serial)
                 .and_then(|tab| tab.preview.as_mut())
         {
             preview.declare_expansion(ui, self.wiring.hub(), &self.md_retirement);
-        } else if let Some(serial) = self.expansion.restore.take()
-            && let Some(preview) = self
-                .views
-                .file(serial)
-                .filter(|tab| tab.mode.shows_preview())
-                .and_then(|tab| tab.preview.as_ref())
-            && let Some(id) = preview.presented_node
+        } else if let Some(owner) = self.expansion.restore.take()
+            && self.resource_visible(owner)
         {
-            // this declaration omits the old modal, so pending focus wins
-            // over the toolkit's ordinary modal-close fallback.
-            ui.focus(id);
+            let node = match owner {
+                Resource::View(serial) => self
+                    .views
+                    .file(serial)
+                    .filter(|tab| tab.mode.shows_preview())
+                    .and_then(|tab| tab.preview.as_ref())
+                    .and_then(|preview| preview.presented_node),
+                Resource::Session(serial) => self
+                    .tabs
+                    .find_serial(serial)
+                    .and_then(|index| self.tabs.get(index))
+                    .and_then(|tab| tab.data.presented_node),
+            };
+            // a field or Find keeps its keyboard ownership when it still exists.
+            if !self
+                .expansion
+                .prior_focus
+                .take()
+                .is_some_and(|id| ui.focus_node(id))
+                && let Some(id) = node
+            {
+                ui.focus_node(id);
+            }
         }
         self.expansion.barrier = false;
     }
@@ -269,26 +525,24 @@ impl Desk {
         if self.expansion.owner.is_none() {
             return false;
         }
-        let Some(serial) = self.pictures.sample_expanded(&self.cx.waker) else {
+        let overview = self.pictures.sample_expanded(&self.cx.waker);
+        let overview_changed = matches!(self.expansion.owner,
+            Some(Resource::Session(owner) | Resource::View(owner)) if Some(owner) == overview);
+        let Some(view) = self.expanded_mut() else {
             return false;
         };
-        if self.expansion.owner != Some(serial) {
-            return false;
-        }
-        if let Some(view) = self
-            .views
-            .file_mut(serial)
-            .and_then(|tab| tab.preview.as_mut())
-            .and_then(|preview| preview.expanded.as_mut())
-        {
+        if overview_changed {
             view.changed();
-            return true;
         }
-        false
+        overview_changed || view.admission_changed()
     }
 
     pub(crate) fn paint_expansion(&mut self, cx: &mut PaintCx, float: Id) {
-        let Some(serial) = self.expansion.owner else {
+        if let Some(feed) = &mut self.expansion.feed {
+            feed.view.paint(cx, float);
+            return;
+        }
+        let Some(Resource::View(serial)) = self.expansion.owner else {
             return;
         };
         let Some(preview) = self
@@ -312,20 +566,78 @@ impl Desk {
             .and_then(|tab| tab.preview.as_ref())
             .is_none_or(|p| p.expanded.is_none())
         {
-            self.expansion.owner = None;
-            self.expansion.restore = Some(serial);
-            self.expansion.barrier = true;
+            // adoption retired the view; the outgoing gesture is still ours.
+            self.dismiss_expansion(true);
         }
     }
 
     pub(crate) fn expansion_waiting(&self) -> bool {
+        if let Some(feed) = &self.expansion.feed {
+            return feed.view.waiting();
+        }
         self.expansion
             .owner
-            .and_then(|serial| self.views.file(serial))
+            .and_then(|owner| match owner {
+                Resource::View(serial) => self.views.file(serial),
+                Resource::Session(_) => None,
+            })
             .and_then(|tab| tab.preview.as_ref())
             .and_then(|p| p.expanded.as_ref())
             .is_some_and(|v| v.waiting())
     }
+}
+
+// preserve clipped source fractions, but put inline destinations in diagram units.
+fn inline_images(
+    shown: Option<ev_ui::surface::ShownRow<'_>>,
+    pan: f32,
+    (width, height): (f32, f32),
+    pictures: &crate::pictures::Pictures,
+) -> Vec<ev_draw::image::ImageDraw> {
+    let Some(chunk) = shown.and_then(|row| row.chunk) else {
+        return Vec::new();
+    };
+    let Some(area) = chunk.hit_rect(crate::feed::hit::EXPAND) else {
+        return Vec::new();
+    };
+    let fit = area.h / height;
+    if !fit.is_finite() || fit <= 0.0 {
+        return Vec::new();
+    }
+    // row pan can overshoot; undo only the offset the presented canvas painted.
+    let overflow = width * fit - area.w;
+    let pan = if overflow > 0.5 {
+        pan.clamp(0.0, overflow)
+    } else {
+        0.0
+    };
+    chunk
+        .images()
+        .iter()
+        .filter_map(|image| {
+            let mut draw = *image;
+            if !matches!(
+                pictures.store().peek(draw.key),
+                ev_draw::image::ImageState::Ready(_)
+            ) {
+                if !matches!(
+                    pictures.store().peek(draw.fallback),
+                    ev_draw::image::ImageState::Ready(_)
+                ) {
+                    return None;
+                }
+                draw.key = draw.fallback;
+            }
+            draw.fallback = ev_draw::image::ImageKey::NONE;
+            draw.rect = ev_draw::geom::Rect::new(
+                (draw.rect.x - area.x + pan) / fit,
+                (draw.rect.y - area.y) / fit,
+                draw.rect.w / fit,
+                draw.rect.h / fit,
+            );
+            draw.is_valid().then_some(draw)
+        })
+        .collect()
 }
 
 fn primary(button: Option<Button>) -> bool {
@@ -334,7 +646,7 @@ fn primary(button: Option<Button>) -> bool {
 
 #[cfg(all(test, feature = "linux-sdl-capture"))]
 mod async_tests {
-    use super::Input;
+    use super::{Input, Resource};
 
     #[test]
     fn canceled_primary_gesture_retires_release_without_skipping_the_barrier() {
@@ -352,7 +664,7 @@ mod async_tests {
             "the reader gets input after the transition"
         );
         assert!(!input.cancel_primary(), "no second cancellation edge");
-        input.owner = Some(42);
+        input.owner = Some(Resource::Session(42));
         assert!(input.blocked(), "an open modal retains ownership");
     }
 }

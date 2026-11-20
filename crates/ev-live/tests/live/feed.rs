@@ -270,6 +270,12 @@ fn every_tools_verbs_follow_the_outcome() {
         ("browser", json!({"action": "open"}), "Opening", "Opened"),
         (
             "browser",
+            json!({"action": "scroll"}),
+            "Requesting scroll",
+            "Requested scroll",
+        ),
+        (
+            "browser",
             json!({"action": "snapshot"}),
             "Inspecting page",
             "Inspected page",

@@ -177,10 +177,7 @@ define_class!(
                 let object = n.object();
                 let window = object.and_then(|o| o.downcast::<NSWindow>().ok());
                 self.with(|shared| shared.screen_changed(window.as_deref()));
-                if let Some(view) = window
-                    .and_then(|window| window.contentView())
-                    .and_then(|view| view.downcast::<EvView>().ok())
-                {
+                if let Some(view) = window.as_deref().and_then(view_for_window) {
                     view.sync_layer();
                 }
             });
@@ -245,7 +242,15 @@ impl WindowDelegate {
         let Some(window) = object.and_then(|o| o.downcast::<NSWindow>().ok()) else {
             return;
         };
-        self.with(|shared| shared.set_visible(window_visible(&window)));
+        self.with(|shared| {
+            #[cfg(feature = "native-browser")]
+            if !window.isVisible() || window.isMiniaturized() {
+                // minimization may follow an occlusion event that already
+                // set the portable visibility flag to false.
+                post(Queued::BrowserHidden(shared.id));
+            }
+            shared.set_visible(window_visible(&window));
+        });
     }
 }
 
@@ -293,6 +298,8 @@ pub struct MacWindow {
     shared: Rc<WindowShared>,
     window: Retained<NSWindow>,
     view: Retained<EvView>,
+    #[cfg(feature = "native-browser")]
+    browsers: Option<super::browser::Tabs>,
     // the window holds its delegate weakly.
     _delegate: Retained<WindowDelegate>,
 }
@@ -360,12 +367,16 @@ impl MacWindow {
             shared,
             window,
             view,
+            #[cfg(feature = "native-browser")]
+            browsers: None,
             _delegate: delegate,
         }
     }
 
     /// Closes the window and stops its frame clock.
     pub(super) fn close(&mut self) {
+        #[cfg(feature = "native-browser")]
+        drop(self.browsers.take());
         self.shared.teardown();
         self.window.setDelegate(None);
         self.window.close();
@@ -381,6 +392,13 @@ impl MacWindow {
 
     pub(super) fn shared(&self) -> &Rc<WindowShared> {
         &self.shared
+    }
+
+    #[cfg(feature = "native-browser")]
+    pub(super) fn suspend_browsers(&self) {
+        if let Some(tabs) = &self.browsers {
+            tabs.suspend();
+        }
     }
 
     /// The window's Metal layer. The renderer sets its device before it
@@ -401,6 +419,20 @@ impl MacWindow {
     #[cfg(feature = "native-measure")]
     pub(super) fn window_number(&self) -> isize {
         self.window.windowNumber()
+    }
+}
+
+/// Gets the Metal canvas from either supported `AppKit` content roots.
+pub(super) fn view_for_window(window: &NSWindow) -> Option<Retained<EvView>> {
+    match window.contentView()?.downcast::<EvView>() {
+        Ok(canvas) => Some(canvas),
+        #[cfg(feature = "native-browser")]
+        Err(content) => content
+            .downcast::<super::browser::BrowserRoot>()
+            .ok()
+            .map(|root| root.canvas()),
+        #[cfg(not(feature = "native-browser"))]
+        Err(_) => None,
     }
 }
 
@@ -489,6 +521,8 @@ impl Window for MacWindow {
 
     fn hide(&mut self) {
         self.window.orderOut(None);
+        #[cfg(feature = "native-browser")]
+        self.suspend_browsers();
         self.shared.set_visible(false);
     }
 
@@ -534,6 +568,53 @@ impl Window for MacWindow {
         };
         self.window
             .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    }
+
+    #[cfg(feature = "native-browser")]
+    fn browser_command(
+        &mut self,
+        id: crate::BrowserId,
+        command: crate::BrowserCommand,
+    ) -> Result<(), crate::BrowserError> {
+        use crate::{BrowserCommand, BrowserError, native_browser_available};
+
+        if id.0 == 0 {
+            return Err(BrowserError::InvalidId);
+        }
+        match command {
+            BrowserCommand::Open { url } => {
+                if !native_browser_available() {
+                    return Err(BrowserError::Unsupported);
+                }
+                let url = super::browser::address(&url)?;
+                let tabs = self
+                    .browsers
+                    .get_or_insert_with(|| super::browser::Tabs::new(&self.window, &self.view));
+                tabs.open(self.shared.id, id, &url)
+            }
+            BrowserCommand::Close => self
+                .browsers
+                .as_mut()
+                .ok_or(BrowserError::Missing)?
+                .close(id, &self.window),
+            BrowserCommand::Focus(direction) => self
+                .browsers
+                .as_ref()
+                .ok_or(BrowserError::Missing)?
+                .focus(id, &self.window, direction),
+            command => self
+                .browsers
+                .as_ref()
+                .ok_or(BrowserError::Missing)?
+                .command(id, command, &self.window),
+        }
+    }
+
+    #[cfg(feature = "native-browser")]
+    fn place_browsers(&mut self, placements: &[crate::BrowserPlacement]) {
+        if let Some(tabs) = &mut self.browsers {
+            tabs.place(placements, &self.window);
+        }
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

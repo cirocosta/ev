@@ -9,10 +9,17 @@ use super::Expanded;
 
 impl Expanded {
     pub(crate) fn pose_ready(&self, key: ImageKey, document: &Arc<Document>) -> bool {
-        if self.closed || self.scene.key != key || !Arc::ptr_eq(&self.scene.document, document) {
+        if self.closed
+            || self.scene.key != key
+            || !self
+                .scene
+                .document
+                .as_ref()
+                .is_some_and(|doc| Arc::ptr_eq(doc, document))
+        {
             return false;
         }
-        let Some(layout) = self.view.layout() else {
+        let Some(layout) = self.layout.as_ref() else {
             return false;
         };
         if layout.needs_frame || layout.placeholders != 0 || self.drawn.is_none() {
@@ -45,7 +52,7 @@ impl Expanded {
     pub(crate) fn check_pose(&self) -> Result<(), String> {
         let panel = self.drawn.ok_or("expanded panel has not been painted")?;
         let view = self.view.surface().shown_viewport();
-        let (width, height, fit) = super::fitted(self.scene.diagram.size(), (640.0, 800.0));
+        let (width, height, fit) = super::fitted(self.scene.diagram.size(), (640.0, 768.0));
         let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
         if self.window.w.to_bits() != 640.0f32.to_bits()
             || self.window.h.to_bits() != 800.0f32.to_bits()
@@ -54,12 +61,12 @@ impl Expanded {
                 .is_none_or(|(_, _, scale, _)| scale != 2.0f32.to_bits())
             || !near(panel.x, 32.0)
             || !near(panel.w, 576.0)
-            || !near(panel.h, height + 32.0)
+            || !near(panel.h, 736.0)
             || !near(panel.y, (800.0 - panel.h) / 2.0)
             || !near(view.x, 48.0)
             || !near(view.w, 544.0)
-            || !near(view.y, panel.y + 16.0)
-            || !near(view.h, height)
+            || !near(view.y, panel.y + 48.0)
+            || !near(view.h, 672.0)
             || !(fit > 0.0 && fit <= 1.0 && width <= 544.5 && height <= 704.5)
         {
             return Err(format!(

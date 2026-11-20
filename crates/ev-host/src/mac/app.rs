@@ -39,6 +39,8 @@ use crate::{Command, Event, Handler, WindowId};
 pub(super) enum Queued {
     Start,
     Event(WindowId, Event),
+    #[cfg(feature = "native-browser")]
+    BrowserHidden(WindowId),
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
     /// A timer fired; stale if the token moved since `generation`.
@@ -150,6 +152,12 @@ impl Core {
                         // a frame or resize can arrive after the window closed.
                         if host.windows.contains_key(&window) {
                             handler.event(host, window, event);
+                        }
+                    }
+                    #[cfg(feature = "native-browser")]
+                    Queued::BrowserHidden(window) => {
+                        if let Some(window) = host.windows.get(&window) {
+                            window.suspend_browsers();
                         }
                     }
                     Queued::Command(command) => {

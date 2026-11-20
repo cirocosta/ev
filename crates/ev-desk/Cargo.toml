@@ -16,6 +16,7 @@ name = "ev-view"
 path = "src/main.rs"
 
 [features]
+default = ["native-browser"]
 linux-capture = ["ev-draw/linux-fonts"]
 linux-egl-capture = ["linux-capture", "ev-draw/linux-egl"]
 linux-sdl-capture = ["linux-egl-capture", "ev-draw/linux-sdl", "ev-ui/async-pointer-scene", "ev-ui/input-trace"]
@@ -25,6 +26,7 @@ perf = ["probe", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
 # frame or per item: row fetches, items built, rows the search touched.
 # The crate's own tests enable it through the dev-dependency below.
 probe = ["ev-live/probe", "ev-ui/probe"]
+native-browser = ["ev-ui/native-browser"]
 native-measure = ["ev-host/native-measure", "ev-ui/native-measure"]
 
 [dependencies]
@@ -63,7 +65,7 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWorkspace", "NSRunningApplication"] }
 
 [dev-dependencies]
-ev-desk = { path = ".", features = ["probe"] }
+ev-desk = { path = ".", default-features = false, features = ["probe"] }
 # the real server, started in process on a socket of a temp directory, so
 # the follow path is run against its own router and not a fake one.
 ev-server = { path = "../ev-server" }

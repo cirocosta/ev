@@ -398,6 +398,11 @@ Chrome with a new temporary profile, a 1280x720 window, the session's
 working directory, and the session's environment. `close` ends the
 browser and removes its state; the next `open` starts a fresh one.
 
+On macOS 15.6 or later, a standard Desk install offers **+ > Browser**
+beside a session. Enter an HTTP or HTTPS address in the tab's address bar.
+In Desk's Browser tab, `localhost` refers to your Mac. The tab keeps its
+browsing data until you close it.
+
 ev looks for the Chrome binary in this order:
 
 1. `EV_BROWSER_CHROME` in the session's environment, which must be an

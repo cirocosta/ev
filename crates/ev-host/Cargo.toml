@@ -10,6 +10,11 @@ doctest = false
 
 [features]
 native-measure = []
+native-browser = [
+    "dep:objc2-web-kit",
+    "objc2-foundation/NSURLResponse",
+    "objc2-foundation/NSUndoManager",
+]
 perf = ["dep:ev-gauge"]
 
 [dependencies]
@@ -99,6 +104,12 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "CADisplayLink",
     "CAMetalLayer",
     "CATransaction",
+] }
+objc2-web-kit = { version = "0.3.2", optional = true, default-features = false, features = [
+    "std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation",
+    "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters",
+    "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration",
+    "WKWebsiteDataStore", "WKWindowFeatures",
 ] }
 
 # the example clears a drawable with a render pass: it needs more of

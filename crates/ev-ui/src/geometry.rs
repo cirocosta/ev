@@ -117,6 +117,44 @@ impl<'a> Geometry<'a> {
         self.table.rect_of(id)
     }
 
+    /// Finds the adjacent keyboard stop after a native browser hands
+    /// focus back to its chrome.
+    #[cfg(feature = "native-browser")]
+    pub fn focus_step(&self, from: Id, forward: bool) -> Option<Id> {
+        self.table.focus_step(Some(from), forward)
+    }
+
+    /// Visible rectangle for a native sibling under the canvas's floating UI.
+    /// Vertical edge strips reserve space for pane resize handles. A menu
+    /// intersecting the page or a window modal takes precedence over it.
+    #[cfg(feature = "native-browser")]
+    pub fn native_browser_clip(&self, mut area: Rect) -> Option<Rect> {
+        for float in &self.table.floats {
+            if float.modal {
+                return None;
+            }
+            let index = float.node as usize;
+            let cover = self.table.rect(index).intersect(self.table.clip[index]);
+            if cover.intersect(area).is_empty() {
+                continue;
+            }
+            let end = area.max();
+            let cover_end = cover.max();
+            if cover.y > area.y || cover_end.y < end.y {
+                return None;
+            }
+            if cover.x <= area.x {
+                area.x = cover_end.x;
+                area.w = end.x - area.x;
+            } else if cover_end.x >= end.x {
+                area.w = cover.x - area.x;
+            } else {
+                return None;
+            }
+        }
+        (!area.is_empty()).then_some(area)
+    }
+
     /// Every node, in declaration order.
     pub fn iter(&self) -> impl Iterator<Item = GeoNode<'a>> + '_ {
         (0..self.len()).filter_map(|i| self.node(i))

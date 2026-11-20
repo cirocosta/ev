@@ -9,7 +9,11 @@
 //! switch rasterizes the tiles again and the other theme's tiles stay
 //! until the new ones are ready. A diagram wider than the column is
 //! scaled down to no less than 75 percent; past that, the panel clips it
-//! and two arrows in its header scroll it sideways. A diagram that does
+//! and conventional pan controls below the drawing scroll it sideways.
+//! Ready feed bodies also
+//! accept horizontal gestures and pointer-anchored pinch; retained full tiles
+//! move under a fixed body clip without preparing the row again. Fit restores
+//! the overview, and bounded visible detail overlays it when ready. A diagram that does
 //! not parse shows its source with the reason under it, `mermaid:
 //! <error>`.
 //!
@@ -33,7 +37,7 @@ use super::{Canvas, lined, tint};
 use crate::feed::copy::CODE_HEADER;
 use crate::feed::hit::Hit;
 use crate::pictures::{Layout, Pictures};
-use crate::theme::{MONO_LINE, slots};
+use crate::theme::{MONO_LINE, height, role, slots, space};
 
 /// The most lines of source a panel shows.
 pub const SOURCE_LINES: usize = 400;
@@ -208,27 +212,40 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             let fit = (inner / dw).clamp(LEAST_FIT, 1.0);
             let shown = dw * fit;
             let wide = shown > inner + 0.5;
-            let pan = if wide {
+            let pan = if wide && c.document {
                 c.row.pan().clamp(0.0, shown - inner)
             } else {
                 0.0
             };
-            let height = HEADER + dh * fit + PAD;
+            // wrap controls before the label competes with their full hit targets.
+            let header = if !c.document && inner < 280.0 {
+                2.0 * HEADER
+            } else {
+                HEADER
+            };
+            let footer = if wide && !c.document {
+                height::SMALL
+            } else {
+                0.0
+            };
+            let height = header + dh * fit + PAD + footer;
             let panel = Rect::new(x, top, w, height);
-            chrome(c, panel, "mermaid", Some("Source"), slot::BORDER);
-            if wide {
+            if c.document {
+                chrome(c, panel, "mermaid", Some("Source"), slot::BORDER);
+            } else {
+                inline_chrome(c, panel, header, dh * fit, wide);
+            }
+            if wide && c.document {
                 arrows(c, panel, (pan > 0.5, pan < shown - inner - 0.5));
             }
-            if c.document {
-                c.cx.builder.hit(
-                    Rect::new(x + PAD, top + HEADER, inner, dh * fit),
-                    crate::feed::hit::EXPAND,
-                );
-            }
+            c.cx.builder.hit(
+                Rect::new(x + PAD, top + header, inner, dh * fit),
+                crate::feed::hit::EXPAND,
+            );
             tiles(
                 c,
                 (layout_key, &diagram),
-                (Rect::new(x + PAD, top + HEADER, inner, dh * fit), fit, pan),
+                (Rect::new(x + PAD, top + header, inner, dh * fit), fit, pan),
                 row,
             );
             TOP + height
@@ -236,7 +253,37 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
     }
 }
 
-/// The two arrows in a wide diagram's header; a dim one cannot scroll.
+/// Ready feed drawings use whitespace, not the source panel's filled frame.
+fn inline_chrome(c: &mut Canvas, panel: Rect, header: f32, body_height: f32, wide: bool) {
+    let style = tint(c.st.small, role::TEXT_2);
+    c.label("mermaid", style, panel.x + PAD, panel.y + space::S4);
+    let actions_y = panel.y + header - HEADER;
+    let mut right = panel.x + panel.w - PAD;
+    for (words, id) in [
+        ("Expand", crate::feed::hit::EXPAND_CONTROL),
+        ("Source", Hit::Source.id()),
+        ("Fit", Hit::Fit.id()),
+    ] {
+        let width = c.label_right(words, style, right - space::S4, actions_y + space::S4);
+        let target = (width + space::S8).max(height::SMALL);
+        c.cx.builder.hit(
+            Rect::new(right - target, actions_y, target, height::SMALL),
+            id,
+        );
+        right -= target + space::S4;
+    }
+    if wide {
+        let y = panel.y + header + body_height + space::S4;
+        c.label("Scroll sideways", style, panel.x + PAD, y + space::S4);
+        // real focusable buttons occupy these retained geometry markers.
+        for (n, hit) in [Hit::Pan(false), Hit::Pan(true)].into_iter().enumerate() {
+            let x = panel.x + panel.w - PAD - 2.0 * height::SMALL + n as f32 * height::SMALL;
+            c.hit(Rect::new(x, y, height::SMALL, height::SMALL), hit);
+        }
+    }
+}
+
+/// The two arrows in a Markdown diagram's header; a dim one cannot scroll.
 fn arrows(c: &mut Canvas, panel: Rect, (left, right): (bool, bool)) {
     let st = c.st;
     // left of the switch, which sits at the right edge
@@ -273,6 +320,18 @@ fn tiles(
     let factor = c.cx.scale.0;
     let per_unit = fit * factor;
     let grid = diagram.grid(per_unit);
+    if !c.document {
+        let first = c.cx.builder.image_count();
+        let (w, h) = diagram.size();
+        c.cx.builder
+            .set_image_content(ev_draw::chunk::ImageContent {
+                key: layout_key,
+                size: ev_draw::geom::Size::new(w * fit, h * fit),
+                raster: [grid.width, grid.height, grid.cols, grid.rows],
+                factor,
+                first,
+            });
+    }
     for tile_row in 0..grid.rows {
         for col in 0..grid.cols {
             let Some((px, py, pw, ph)) = grid.tile(col, tile_row) else {
@@ -282,8 +341,13 @@ fn tiles(
                 crate::pictures::Pictures::tile_key(layout_key, dark, per_unit, (col, tile_row));
             let other =
                 crate::pictures::Pictures::tile_key(layout_key, !dark, per_unit, (col, tile_row));
-            c.pictures
-                .register_tile(layout_key, key, dark, per_unit, (px, py, pw, ph));
+            if c.document {
+                c.pictures
+                    .register_tile(layout_key, key, dark, per_unit, (px, py, pw, ph));
+            } else {
+                c.pictures
+                    .register_overview(layout_key, key, dark, per_unit, (px, py, pw, ph));
+            }
             // the other theme's tile, until this one is made: it may
             // never have been asked for, and then it is nothing
             let full = Rect::new(
@@ -292,6 +356,13 @@ fn tiles(
                 pw as f32 / factor,
                 ph as f32 / factor,
             );
+            // feed presentation moves full tiles under a fixed clip; cropping here
+            // would permanently discard the pixels a gesture later reveals.
+            if !c.document {
+                c.cx.builder
+                    .image(ImageDraw::new(full, key).fallback(other));
+                continue;
+            }
             let visible = full.intersect(area);
             if visible.w <= 0.0 || visible.h <= 0.0 {
                 continue;

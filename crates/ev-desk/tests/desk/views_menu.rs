@@ -167,3 +167,25 @@ fn a_queued_tab_menu_close_keeps_its_resource_after_an_earlier_tab_vanishes() {
     assert!(rig.desk().tabs().find(&keys[1]).is_none());
     assert!(rig.desk().tabs().find(&keys[2]).is_some());
 }
+
+#[cfg(all(target_os = "macos", feature = "native-browser"))]
+#[test]
+fn browser_opens_beside_its_session_and_closes_with_it() {
+    let mut rig = rig();
+    rig.click_label("Open view");
+    rig.pump();
+    rig.click_label("Browser");
+    rig.pump();
+    let desk = rig.desk();
+    let serial = desk.views().shown.expect("Browser is selected");
+    assert!(matches!(
+        desk.views().get(serial).unwrap().body,
+        ev_desk::views::Body::Browser(_)
+    ));
+    assert_eq!(desk.panes().panes().len(), 2);
+
+    let owner = desk.views().get(serial).unwrap().owner.clone();
+    let index = desk.tabs().find(&owner).unwrap();
+    desk.close_tab(index);
+    assert!(desk.views().get(serial).is_none());
+}

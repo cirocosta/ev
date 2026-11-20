@@ -408,21 +408,11 @@ impl Interaction {
         }
         let plain = !(k.modifiers.ctrl() || k.modifiers.alt() || k.modifiers.meta());
         let modal = table.modal_root();
-        // a modal confines keys to its subtree, whatever has focus
-        let focus = self.focus.filter(|&id| {
-            modal.is_none_or(|m| {
-                table
-                    .find(id)
-                    .is_some_and(|i| (m..table.end(m)).contains(&i))
-            })
-        });
+        let focus = self.focus_in_modal(table, modal);
         let focused = focus.and_then(|id| table.find(id));
         match k.key {
-            Key::Tab if plain && focus.is_some() && focus == self.tabs_in => {
-                return Routed::ToApp { target: focus };
-            }
             Key::Tab if plain => {
-                let next = table.focus_step(self.focus, !k.modifiers.shift());
+                let next = self.tab_focus(table, focus, !k.modifiers.shift());
                 if next.is_none() {
                     return Routed::ToApp { target: focus };
                 }
@@ -456,6 +446,38 @@ impl Interaction {
         Routed::Consumed {
             changed: before != self.snapshot(),
         }
+    }
+
+    // a modal confines keys to its subtree, whatever has focus.
+    fn focus_in_modal(&self, table: &Table, modal: Option<usize>) -> Option<Id> {
+        self.focus.filter(|&id| {
+            modal.is_none_or(|m| {
+                table
+                    .find(id)
+                    .is_some_and(|i| (m..table.end(m)).contains(&i))
+            })
+        })
+    }
+
+    fn tab_focus(&self, table: &Table, focus: Option<Id>, forward: bool) -> Option<Id> {
+        if focus.is_some() && focus == self.tabs_in {
+            return None;
+        }
+        table.focus_step(self.focus, forward)
+    }
+
+    #[cfg(feature = "native-browser")]
+    pub fn tab_destination(&self, table: &Table, key: &KeyEvent) -> Option<Id> {
+        if key.state != KeyState::Down
+            || key.key != Key::Tab
+            || key.modifiers.ctrl()
+            || key.modifiers.alt()
+            || key.modifiers.meta()
+        {
+            return None;
+        }
+        let focus = self.focus_in_modal(table, table.modal_root());
+        self.tab_focus(table, focus, !key.modifiers.shift())
     }
 
     /// A wheel or trackpad delta.

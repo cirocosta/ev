@@ -5,6 +5,7 @@ use crate::common::{
     preview_expand::{body, fixture, pointer, source_hit},
     rest::assert_rests,
 };
+use ev_draw::geom::Point;
 use ev_host::{Button, Event, Key, KeyEvent, KeyState, PointerKind};
 
 #[test]
@@ -23,6 +24,287 @@ fn ready_canvas_opens_on_primary_down_and_escape_returns_to_preview() {
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_none());
     assert_rests(&mut rig, "dismissed diagram");
+}
+
+fn modal_images(
+    rig: &crate::common::Rig,
+) -> Vec<(ev_draw::image::ImageDraw, ev_draw::frame::Slot)> {
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .filter_map(|draw| {
+            if let ev_draw::render::Drawn::Image(image, slot, _) = draw {
+                // the modal's fixed clip has a 48px left inset, unlike the reader.
+                (slot.clip[0] == 48.0).then_some((image, slot))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn cold_markdown_open_keeps_ready_inline_pixels_while_overview_is_held() {
+    let mut rig =
+        crate::common::preview_expand::fixture_source(crate::common::preview_expand::COLD_SOURCE);
+    let point = body(&mut rig);
+    crate::common::preview_expand::cold_open(&mut rig, point);
+}
+
+#[test]
+fn cold_markdown_fallback_uses_painted_pan_at_right_edge() {
+    use ev_desk::feed::hit::Hit;
+    let source = crate::common::preview_expand::wide_source();
+    let mut rig = crate::common::preview_expand::fixture_source(&source);
+    for _ in 0..100 {
+        let Some(point) = crate::common::preview_expand::hit(rig.desk(), Hit::Pan(true)) else {
+            break;
+        };
+        rig.click(point.x, point.y);
+        rig.pump();
+    }
+    assert!(crate::common::preview_expand::hit(rig.desk(), Hit::Pan(false)).is_some());
+    assert!(crate::common::preview_expand::hit(rig.desk(), Hit::Pan(true)).is_none());
+    let point = body(&mut rig);
+    crate::common::preview_expand::cold_right_edge(&mut rig, point);
+}
+
+#[test]
+fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
+    use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
+    let mut rig = fixture();
+    let before = open_settled(&mut rig);
+    let clip = before[0].1.clip;
+    let panel = rig.rect_of("Expanded diagram").unwrap();
+    let anchor = (clip[0] + clip[2] * 0.4, clip[1] + clip[3] * 0.45);
+    let stats = rig.images.stats();
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    rig.send(Event::Magnify(Magnify::new(15.0, anchor)));
+    rig.pump();
+    let zoomed = modal_images(&rig);
+    assert!(!zoomed.is_empty());
+    assert_eq!(zoomed[0].0.key, before[0].0.key);
+    assert_eq!(zoomed[0].0.src, before[0].0.src);
+    assert!((zoomed[0].0.rect.w - before[0].0.rect.w * 16.0).abs() < 0.01);
+    assert_eq!(zoomed[0].1.clip, clip);
+    assert_eq!(rig.rect_of("Expanded diagram").unwrap(), panel);
+    rig.send(Event::Scroll(
+        Scroll::new((-50.0, -30.0), ScrollUnit::Pixels).with_position(anchor),
+    ));
+    rig.pump();
+    let panned = modal_images(&rig);
+    assert!(!panned.is_empty());
+    assert_eq!(panned[0].1.clip, clip);
+    assert!((panned[0].0.rect.x - zoomed[0].0.rect.x + 50.0).abs() < 0.01);
+    assert!((panned[0].0.rect.y - zoomed[0].0.rect.y + 30.0).abs() < 0.01);
+    let (x, y, w, h) = rig.rect_of("Fit").unwrap();
+    let header = (x + w / 2.0, y + h / 2.0);
+    for (start, tail, owned) in [(anchor, header, true), (header, anchor, false)] {
+        let x = modal_images(&rig)[0].0.rect.x;
+        let mut requesting_packets = 0;
+        let mut frames = 0;
+        for (phase, position, dx) in [
+            (ScrollPhase::Began, start, 0.0),
+            (ScrollPhase::Changed, tail, -10.0),
+            (ScrollPhase::Ended, tail, 0.0),
+            (ScrollPhase::MomentumBegan, tail, -10.0),
+            (ScrollPhase::Momentum, tail, -10.0),
+            (ScrollPhase::MomentumEnded, tail, 0.0),
+        ] {
+            rig.send(Event::Scroll(
+                Scroll::new((dx, 0.0), ScrollUnit::Pixels)
+                    .with_position(position)
+                    .with_phase(phase),
+            ));
+            requesting_packets +=
+                usize::from(rig.script.window(rig.window).unwrap().frame_requested());
+            frames += rig.pump();
+            rig.script.advance(std::time::Duration::from_millis(17));
+        }
+        if owned {
+            assert!(
+                requesting_packets > 0 && frames > 0,
+                "canvas motion must paint"
+            );
+        } else {
+            assert_eq!(
+                (requesting_packets, frames),
+                (0, 0),
+                "header momentum is stationary"
+            );
+        }
+        let expected = if owned { x - 30.0 } else { x };
+        assert!(
+            (modal_images(&rig)[0].0.rect.x - expected).abs() < 0.01,
+            "scroll from {start:?} to {tail:?} must retain its starting owner"
+        );
+    }
+    rig.send(Event::Magnify(Magnify::new(-0.5, anchor)));
+    rig.pump();
+    assert!((modal_images(&rig)[0].0.rect.w - before[0].0.rect.w * 8.0).abs() < 0.01);
+    let zoomed = modal_images(&rig);
+    let header = Point::new(header.0, header.1);
+    let anchor = Point::new(anchor.0, anchor.1);
+    pointer(&mut rig, PointerKind::Down, Button::Left, header);
+    rig.pump();
+    assert_eq!(modal_images(&rig), zoomed, "Fit must not activate on press");
+    pointer(&mut rig, PointerKind::Moved, Button::Left, anchor);
+    pointer(&mut rig, PointerKind::Up, Button::Left, anchor);
+    rig.pump();
+    assert_eq!(modal_images(&rig), zoomed, "release outside cancels Fit");
+    pointer(&mut rig, PointerKind::Down, Button::Left, header);
+    rig.send(Event::Focus(false));
+    rig.send(Event::Focus(true));
+    pointer(&mut rig, PointerKind::Up, Button::Left, header);
+    rig.pump();
+    assert_eq!(modal_images(&rig), zoomed, "blur cancels the Fit press");
+    rig.click_label("Fit");
+    rig.pump();
+    assert_eq!(modal_images(&rig), before);
+    let home = Event::Key(KeyEvent::new(KeyState::Down, Key::Home));
+    rig.send(home.clone());
+    assert!(!rig.script.window(rig.window).unwrap().frame_requested());
+    assert_eq!(rig.pump(), 0, "already fitted Home is idle");
+    let mut fresh = Magnify::new(3.0, (anchor.x, anchor.y));
+    fresh.phase = ScrollPhase::Began;
+    rig.send(Event::Magnify(fresh));
+    rig.pump();
+    assert_ne!(modal_images(&rig), before);
+    rig.send(home);
+    assert!(rig.pump() > 0, "Home fits a zoomed canvas");
+    assert_eq!(modal_images(&rig), before);
+    assert_eq!(rig.images.stats().entries, stats.entries);
+    gate.hold(false);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    assert_eq!(rig.images.stats().entries, stats.entries);
+    assert_rests(&mut rig, "fit overview");
+}
+
+#[test]
+fn blur_cancels_expanded_scroll_and_pinch_tails() {
+    use ev_host::{Magnify, Scroll, ScrollPhase as Phase, ScrollUnit};
+    let mut rig = fixture();
+    let clip = open_settled(&mut rig)[0].1.clip;
+    let at = (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0);
+    let scroll = |dx, phase| {
+        Event::Scroll(
+            Scroll::new((dx, 0.0), ScrollUnit::Pixels)
+                .with_position(at)
+                .with_phase(phase),
+        )
+    };
+    let pinch = |amount, phase| {
+        let mut packet = Magnify::new(amount, at);
+        packet.phase = phase;
+        Event::Magnify(packet)
+    };
+    rig.send(pinch(7.0, Phase::Began));
+    rig.send(pinch(0.0, Phase::Ended));
+    for (dx, amount) in [(0.0, 0.0), (-15.0, 0.25)] {
+        rig.send(scroll(dx, Phase::Began));
+        rig.send(pinch(amount, Phase::Began));
+        rig.pump();
+        assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+        rig.pump();
+        rig.send(Event::Focus(false));
+        rig.send(Event::Focus(true));
+        rig.pump();
+        let before = modal_images(&rig);
+        assert!(!before.is_empty());
+        for phase in [
+            Phase::Changed,
+            Phase::Ended,
+            Phase::MomentumBegan,
+            Phase::Momentum,
+            Phase::MomentumEnded,
+        ] {
+            rig.send(scroll(-15.0, phase));
+            rig.pump();
+            assert_eq!(modal_images(&rig), before, "blur cancels scroll {phase:?}");
+        }
+        for phase in [Phase::Changed, Phase::Ended] {
+            rig.send(pinch(0.25, phase));
+            rig.pump();
+            assert_eq!(modal_images(&rig), before, "blur cancels pinch {phase:?}");
+        }
+        rig.send(scroll(-15.0, Phase::Began));
+        assert!(rig.pump() > 0);
+        let panned = modal_images(&rig);
+        assert_ne!(panned, before, "fresh scroll moves");
+        rig.send(pinch(0.25, Phase::Began));
+        assert!(rig.pump() > 0);
+        assert_ne!(modal_images(&rig), panned, "fresh pinch zooms");
+    }
+}
+
+#[test]
+fn dismissed_gesture_tails_are_owned_across_frames_and_reopening() {
+    use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    let scroll = |phase| {
+        Event::Scroll(
+            Scroll::new((0.0, -500.0), ScrollUnit::Pixels)
+                .with_position((200.0, 300.0))
+                .with_phase(phase),
+        )
+    };
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    rig.send(scroll(ScrollPhase::Began));
+    let mut pinch = Magnify::new(1.0, (200.0, 300.0));
+    pinch.phase = ScrollPhase::Began;
+    rig.send(Event::Magnify(pinch));
+    rig.pump();
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    let anchor = rig.desk().shown_preview().unwrap().view.surface().anchor();
+    for phase in [
+        ScrollPhase::Changed,
+        ScrollPhase::Ended,
+        ScrollPhase::MomentumBegan,
+        ScrollPhase::Momentum,
+    ] {
+        rig.send(scroll(phase));
+        pinch.phase = ScrollPhase::Changed;
+        rig.send(Event::Magnify(pinch));
+        rig.pump();
+        assert_eq!(
+            rig.desk().shown_preview().unwrap().view.surface().anchor(),
+            anchor
+        );
+        assert!(rig.rect_of("Expanded diagram").is_none());
+    }
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    gate.hold(false);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let before = modal_images(&rig);
+    rig.send(scroll(ScrollPhase::Momentum));
+    rig.send(Event::Magnify(pinch));
+    rig.pump();
+    assert_eq!(
+        modal_images(&rig),
+        before,
+        "old tails cannot move a new modal"
+    );
+    rig.send(scroll(ScrollPhase::MomentumEnded));
+    pinch.phase = ScrollPhase::Ended;
+    rig.send(Event::Magnify(pinch));
+    rig.pump();
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert_rests(&mut rig, "gesture tails ended");
 }
 
 #[test]
@@ -572,6 +854,7 @@ fn modal_paint_float_covers_the_underlying_find_float() {
     let search = rig
         .rect_of("Find in preview")
         .expect("Find remains declared");
+    let find_focus = focused(&mut rig).expect("Find field focused");
     let point = body(&mut rig);
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
     pointer(&mut rig, PointerKind::Up, Button::Left, point);
@@ -595,6 +878,13 @@ fn modal_paint_float_covers_the_underlying_find_float() {
     assert!(
         find_glyph.expect("Find's text actually painted") < scrim,
         "modal paints above Find"
+    );
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert_eq!(
+        focused(&mut rig),
+        Some(find_focus),
+        "Find regains its exact focus"
     );
 }
 
@@ -680,6 +970,146 @@ fn no_store_open_resize_close_churn_stays_idle_without_demanding_any_modal_tiles
         assert_eq!(rig.images.stats().loads, loads);
         assert_rests(&mut rig, "closed no-store epoch");
     }
+}
+
+fn open_settled(
+    rig: &mut crate::common::Rig,
+) -> Vec<(ev_draw::image::ImageDraw, ev_draw::frame::Slot)> {
+    let point = body(rig);
+    pointer(rig, PointerKind::Down, Button::Left, point);
+    pointer(rig, PointerKind::Up, Button::Left, point);
+    let started = std::time::Instant::now();
+    loop {
+        rig.pump();
+        let images = modal_images(rig);
+        if !images.is_empty() && rig.desk().pictures_pending() == 0 {
+            return images;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "no presented modal overview"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn warmed_detail_stays_registered_until_retirement_worker() {
+    use ev_draw::image::ImageState;
+    let mut rig = fixture();
+    let overview = open_settled(&mut rig);
+    let clip = overview[0].1.clip;
+    rig.send(Event::Magnify(ev_host::Magnify::new(
+        7.0,
+        (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0),
+    )));
+    rig.pump();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let keys: Vec<_> = modal_images(&rig)
+        .into_iter()
+        .map(|(draw, _)| draw.key)
+        .filter(|key| !overview.iter().any(|(draw, _)| draw.key == *key))
+        .collect();
+    assert!(keys.len() > 1, "expected multiple ready detail tiles");
+    rig.desk().hold_preview_retirement(true);
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert!(
+        keys.iter()
+            .all(|key| matches!(rig.images.peek(*key), ImageState::Ready(_))),
+        "ready registrations dropped before retirement"
+    );
+    let before = rig.desk().preview_retirement_stats();
+    rig.desk().hold_preview_retirement(false);
+    rig.settle("worker drops warmed modal", |desk| {
+        desk.preview_retirement_stats().worker_drops > before.worker_drops
+    });
+    assert!(
+        keys.iter()
+            .all(|key| !matches!(rig.images.peek(*key), ImageState::Ready(_)))
+    );
+}
+
+#[test]
+fn permit_release_only_redraws_a_reopened_modal_with_denied_demand() {
+    let mut rig = fixture();
+    open_settled(&mut rig);
+    let release = rig.desk().hold_refinement_admissions();
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    let overview = open_settled(&mut rig);
+    assert_rests(&mut rig, "unrelated reopened modal");
+    let frames = rig.frames();
+    release();
+    rig.pump();
+    assert_eq!(
+        rig.frames(),
+        frames,
+        "release woke a modal with no denied demand"
+    );
+
+    let release = rig.desk().hold_refinement_admissions();
+    let clip = overview[0].1.clip;
+    rig.send(Event::Magnify(ev_host::Magnify::new(
+        7.0,
+        (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0),
+    )));
+    rig.pump();
+    assert!(
+        modal_images(&rig)
+            .iter()
+            .all(|(draw, _)| overview.iter().any(|(old, _)| old.key == draw.key))
+    );
+    assert_rests(&mut rig, "denied modal");
+    let frames = rig.frames();
+    release();
+    rig.pump();
+    assert!(rig.frames() > frames, "denied modal did not retry");
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    assert!(
+        modal_images(&rig)
+            .iter()
+            .any(|(draw, _)| !overview.iter().any(|(old, _)| old.key == draw.key))
+    );
+    assert_rests(&mut rig, "retried modal");
+}
+
+#[test]
+fn held_visible_refinement_finishing_after_close_stays_idle() {
+    use ev_host::Magnify;
+    use std::time::Duration;
+    let mut rig = fixture();
+    open_settled(&mut rig);
+    let entries = rig.images.stats().entries;
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    let entered = gate.entered();
+    rig.send(Event::Magnify(Magnify::new(7.0, (400.0, 400.0))));
+    rig.pump();
+    gate.wait_entered(entered);
+    assert!(
+        !modal_images(&rig).is_empty(),
+        "overview survives held refinement"
+    );
+    assert!(rig.images.stats().entries > entries);
+    rig.desk().hold_preview_retirement(true);
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert!(
+        rig.images.stats().entries <= entries,
+        "pending owners retire synchronously"
+    );
+    let frames = rig.frames();
+    gate.hold(false);
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.pump();
+    assert_eq!(rig.frames(), frames, "closed detail must stay idle");
+    rig.desk().hold_preview_retirement(false);
+    assert_rests(&mut rig, "closed refinement");
 }
 
 #[test]
@@ -862,6 +1292,56 @@ fn accepted_document_replacement_retains_the_primary_release_fence() {
     rig.desk().run(Action::ToggleSidebar);
     assert_ne!(rig.desk().sidebar_open(), sidebar);
     gate.hold(false);
+}
+
+#[test]
+fn accepted_document_replacement_fences_old_scroll_momentum() {
+    use ev_host::{Scroll, ScrollPhase, ScrollUnit};
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    let scroll = |phase| {
+        Event::Scroll(
+            Scroll::new((0.0, -500.0), ScrollUnit::Pixels)
+                .with_position((point.x, 300.0))
+                .with_phase(phase),
+        )
+    };
+    rig.send(scroll(ScrollPhase::Began));
+    rig.pump();
+    let gate = rig.desk().md_gate().clone();
+    gate.hold(true);
+    let replacement: String = (0..100).map(|n| format!("Paragraph {n}.\n\n")).collect();
+    replace(&mut rig, &replacement);
+    rig.send(Event::Visibility(true));
+    frame(&mut rig);
+    let posted = gate.posted();
+    gate.pass(1);
+    gate.wait_posted(posted);
+    rig.pump();
+    gate.hold(false);
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    let anchor =
+        |rig: &mut crate::common::Rig| rig.desk().shown_preview().unwrap().view.surface().anchor();
+    let before = anchor(&mut rig);
+    for phase in [
+        ScrollPhase::MomentumBegan,
+        ScrollPhase::Momentum,
+        ScrollPhase::MomentumEnded,
+    ] {
+        rig.send(scroll(phase));
+        rig.pump();
+        assert_eq!(anchor(&mut rig), before, "old {phase:?} moved the reader");
+    }
+    rig.send(scroll(ScrollPhase::Began));
+    rig.pump();
+    assert_ne!(
+        anchor(&mut rig),
+        before,
+        "fresh scroll must move the long preview"
+    );
 }
 
 #[test]

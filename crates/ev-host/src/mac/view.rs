@@ -53,6 +53,19 @@ define_class!(
             guard(|| true)
         }
 
+        #[cfg(feature = "native-browser")]
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            guard(|| {
+                // SAFETY: preserves the inherited focus behavior.
+                let focused: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if focused {
+                    super::browser::canvas_focused(self);
+                }
+                focused
+            })
+        }
+
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             guard(|| true)
@@ -286,7 +299,13 @@ define_class!(
 
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
-            guard(|| input::key_equivalent(self, event))
+            guard(|| {
+                #[cfg(feature = "native-browser")]
+                if super::browser::focused_from_canvas(self) {
+                    return false;
+                }
+                input::key_equivalent(self, event)
+            })
         }
     }
 
@@ -531,6 +550,10 @@ impl EvView {
     }
 
     fn button(&self, event: &NSEvent, kind: PointerKind, button: Option<Button>) {
+        #[cfg(feature = "native-browser")]
+        if kind == PointerKind::Down {
+            super::browser::restore_canvas(self);
+        }
         let clicks = u8::try_from(event.clickCount().max(0)).unwrap_or(u8::MAX);
         self.pointer(event, kind, button, clicks);
     }
