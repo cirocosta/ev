@@ -1,0 +1,86 @@
+# Linux Desk renderer: offscreen primitive bring-up
+
+This is **not a Linux Desk port, a screenshot of Desk, or an FPS result**. It
+is an isolated renderer experiment. It compiles the real `ev-draw` packed
+32-byte Instance, Rect and Paint source from the same checkout and sends
+those instances directly to a Linux EGL/OpenGL renderer with no per-vertex
+CPU expansion. The test exercises a subset of the production Metal math:
+literal and palette colors, axis-aligned coverage, rounded corners, inside
+borders and ordered premultiplied source-over. It intentionally does not
+accept a general Desk frame yet: no indexed retained ranges, clips, glyphs,
+inline images, shadows, segments, platform input, or display.
+
+## Reproduce
+
+On a Linux system with Rust, a C compiler and libEGL/libOpenGL (Mesa
+surfaceless EGL + OpenGL 3.3 core for this spike):
+
+```sh
+sh perf/linux-desk/run.sh /tmp/ev-linux-render.ppm
+```
+
+The runner compiles only the probe, not the Cargo workspace. It asserts
+nine pixels, including a palette-only update on the same uploaded
+instances, then samples warmed render-and-finish with no readbacks inside
+the measurement loop. It prints the graphics adapter, p50/p95/p99/max,
+process peak RSS and Rust allocations/reallocations. It never calls a
+compositor. The PPM is top-down RGB; pixel assertions inspect RGBA.
+
+## First verified run: Debian Linux VM, Mesa llvmpipe (software)
+
+640 × 400 pixels, 949 fixed resident instances, 16 warm-ups, 240 samples per run.
+Times below are milliseconds for issuing the draw and synchronously
+waiting for GL completion in this diagnostic loop, not FPS, hardware GPU
+timing, display cadence, or production scheduling.
+
+| Run | p50 | p95 | p99 | max | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.697 | 7.119 | 10.099 | 49.599 | 74036 KiB |
+| 2 | 3.374 | 6.497 | 9.947 | 10.261 | 65140 KiB |
+| 3 | 1.382 | 2.050 | 3.034 | 6.446 | 65276 KiB |
+
+Zero Rust allocations/reallocations in the scored loop in all three
+runs; Mesa allocations were **not** counted. All nine assertions passed
+each run. All three PPMs matched SHA-256
+`e67bb22fa169fff6ca73cb9045b2d9be7f6a32269791d3e152a28560687efff1`.
+The tails under shared-VM load are themselves a reason not to infer a
+refresh-rate guarantee from this test.
+
+## Architecture to prove next
+
+The production seam is [Presenter](../../crates/ev-ui/src/present.rs) and
+the [Host/Window traits](../../crates/ev-host/src/lib.rs), not a rewrite of
+Desk in HTML. Preserve the macOS Metal backend. First drive the real
+showcase through the same Driver and production theme, layouts, bundled
+fonts, and draw list, using a pinned Linux shaper/rasterizer and headless
+capture. Add a native host after the frame oracle works. A native host
+must keep idle draw/wake counts near zero, never substitute a timer tick
+or swap return for presentation evidence, and recover after
+backpressure, configure/resize, hide/reveal, and surface loss.
+
+Reference inspection was done from partial, shallow local clones (source
+files loaded on demand). The concrete lessons for EV are:
+
+- **Chromium Viz**: [scheduler interface](https://chromium.googlesource.com/chromium/src/+/3a0f47bd212c5358f918d945ccd89d006b975469/components/viz/service/display/display_scheduler.h).
+  Demand, visibility, and max pending swaps are independent from the
+  drawing implementation. [Ozone Wayland at the cloned SHA](https://chromium.googlesource.com/chromium/src/+/abf197f1ff3467c57be9496d3e5bcbda671b96a7/ui/ozone/platform/wayland/host/wayland_frame_manager.h)
+  distinguishes frame pacing, buffer release, submission and presentation.
+  Port that distinction, not Chromium's whole compositor.
+- **Firefox WebRender**:
+  [picture cache at the cloned SHA](https://github.com/mozilla-firefox/firefox/blob/6d6f414f5eda7c235b51625748e35f21edeafc76/gfx/wr/webrender/src/picture.rs#L1775-L1904).
+  Local dirty rects and visible tiles drive work. EV already retains
+  chunks; preserve retention and verify a warm scroll does not upload the
+  entire instance/atlas set. Do not add a second renderer-level cache
+  before measuring what actually churns.
+- **Servo**: [WebView at the cloned SHA](https://github.com/servo/servo/blob/1879c93bb85a45b41d6ade5820407eb70f5bc7ef/components/servo/webview.rs#L60-L84)
+  explicitly separates content ready, painting and presenting through the
+  embedder. Keep host policy and paint execution distinct; resize and
+  expose may need a new presentation even with unchanged content.
+
+Next evidence gates: an actual light/dark/narrow Desk screenshot; pixel
+and layout anchors against the same macOS fixtures (tolerate documented
+raster differences); long feed scrolling plus work in another pane;
+measured software vs hardware adapter, real compositor feedback and
+same-build p50/p95/p99/max, missed active-demand frames, bytes uploaded
+per frame, physical footprint, allocations and idle work. Do not change
+renderer scheduling in the Mac build as part of this experiment.
