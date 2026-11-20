@@ -4,7 +4,9 @@ const maxNodes = 2048;
 const maxControls = 32;
 const maxText = 1024;
 const maxLabel = 80;
-const hiddenText = 'script,style,template,noscript,textarea,option,[hidden],[aria-hidden=true]';
+const maxLabelNodes = 128;
+const hiddenContent = 'script,style,template,noscript,textarea,[hidden],[aria-hidden=true]';
+const hiddenText = hiddenContent + ',option';
 
 function bounded(value, limit) {
   return value.slice(0, limit).replace(/\s+/g, ' ').trim();
@@ -94,22 +96,54 @@ function control(element) {
   return visible(element) ? kind : null;
 }
 
+// A closed select exposes visible choices without laying out their menu rows.
+function visibleChoiceText(element) {
+  const view = element.ownerDocument.defaultView;
+  if (!view || element.closest(hiddenContent)) return false;
+  for (let parent = element, depth = 0; parent && depth < maxLabelNodes; ++depth) {
+    const style = view.getComputedStyle(parent);
+    if (style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden' ||
+        (parent === element && style.visibility !== 'visible')) return false;
+    if (parent.tagName === 'SELECT') return true;
+    parent = parent.parentElement;
+  }
+  return false;
+}
+
+function visibleLabelText(root) {
+  if (!root) return '';
+  const choice = root.tagName === 'OPTION';
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ALL);
+  let text = '';
+  for (let scanned = 0; scanned < maxLabelNodes && text.length < maxLabel; ++scanned) {
+    const node = walker.nextNode();
+    if (!node) break;
+    if (node.nodeType !== Node.TEXT_NODE) continue;
+    const parent = node.parentElement;
+    if (parent && (choice ? visibleChoiceText(parent) : !parent.closest(hiddenText) && visible(parent))) {
+      text += node.substringData(0, maxLabel - text.length);
+    }
+  }
+  return bounded(text, maxLabel);
+}
+
 function label(element, kind) {
-  const text = element.getAttribute('aria-label') ||
-    element.labels?.[0]?.textContent ||
-    (kind === 'click' ? element.textContent : element.getAttribute('placeholder')) ||
-    (kind === 'click' ? 'Button' : kind === 'select' ? 'Options' : 'Text field');
-  return bounded(text, maxLabel) ||
-    (kind === 'click' ? 'Button' : kind === 'select' ? 'Options' : 'Text field');
+  const fallback = kind === 'click' ? 'Button' : kind === 'select' ? 'Options' : 'Text field';
+  const explicit = element.getAttribute('aria-label');
+  if (explicit) return bounded(explicit, maxLabel) || fallback;
+  return visibleLabelText(element.labels?.[0]) ||
+    (kind === 'click' ? visibleLabelText(element) : bounded(element.getAttribute('placeholder') ?? '', maxLabel)) ||
+    fallback;
 }
 
 function options(element) {
-  return Array.from(element.options).filter(option => !option.disabled && !option.hidden &&
-    !option.closest('optgroup[disabled],[hidden],[aria-hidden=true]'));
+  return Array.from(element.options).filter(option => !option.disabled &&
+    !option.closest('optgroup[disabled]') && visibleChoiceText(option));
 }
 
 function optionLabel(option) {
-  return bounded(option.label, maxLabel);
+  const explicit = option.getAttribute('label');
+  return explicit === null ? visibleLabelText(option) : bounded(explicit, maxLabel);
 }
 
 let state = globalThis.evObservedNodes;
