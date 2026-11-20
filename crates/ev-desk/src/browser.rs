@@ -13,6 +13,14 @@ use crate::chrome::controls;
 use crate::theme::{height, space};
 use crate::views::Body;
 
+#[cfg(feature = "native-browser")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Load {
+    Loading,
+    Ready,
+    Failed,
+}
+
 /// Desk owns the chrome while WebKit owns the document and history.
 pub struct BrowserTab {
     address: TextFieldState,
@@ -27,6 +35,8 @@ pub struct BrowserTab {
     pub(crate) notebook: Option<u64>,
     pub(crate) title: String,
     status: &'static str,
+    #[cfg(feature = "native-browser")]
+    load: Load,
 }
 
 impl BrowserTab {
@@ -63,6 +73,7 @@ impl BrowserTab {
             history: (false, false),
             editing_address: false,
             status: "Opening page…",
+            load: Load::Loading,
         }
     }
 }
@@ -181,7 +192,10 @@ impl Desk {
             ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
             #[cfg(feature = "native-browser")]
             if let Some(book) = notebook.as_mut() {
-                if book.grant.controls(ui, &self.styles, tab.status.is_empty()) {
+                if book
+                    .grant
+                    .controls(ui, &self.styles, tab.load == Load::Ready)
+                {
                     book.active = ev_host::BrowserId(serial);
                 }
             } else if controls::text_button(

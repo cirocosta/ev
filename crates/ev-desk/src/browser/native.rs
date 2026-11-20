@@ -6,7 +6,7 @@ use ev_host::{
 use ev_live::SessionKey;
 use ev_ui::EventCx;
 
-use super::{BrowserTab, notebook::Notebook};
+use super::{BrowserTab, Load, notebook::Notebook};
 
 use crate::app::Desk;
 use crate::views::Body;
@@ -60,6 +60,13 @@ impl BrowserTab {
         };
         let opening = matches!(command, BrowserCommand::Open { .. });
         let result = cx.browser_command(id, command);
+        if opening {
+            self.load = if result.is_ok() {
+                Load::Loading
+            } else {
+                Load::Failed
+            };
+        }
         self.status = match result {
             Ok(()) if opening => "Opening page…",
             Ok(()) => "",
@@ -193,19 +200,22 @@ impl Desk {
         let Body::Browser(tab) = &mut view.body else {
             return;
         };
-        let grant = tab
+        let book = tab
             .notebook
-            .and_then(|id| self.native_browsers.notebook_mut(id))
-            .map(|book| &mut book.grant);
+            .and_then(|id| self.native_browsers.notebook_mut(id));
         tab.status = match event.kind {
             BrowserEventKind::Reply { .. } => {
-                if let Some(grant) = grant {
-                    grant.event(event.id, &event.kind);
+                if let Some(book) = book {
+                    book.grant.event(event.id, &event.kind);
                 }
                 cx.request_frame();
                 return;
             }
-            BrowserEventKind::Ready | BrowserEventKind::Focused => "",
+            BrowserEventKind::Ready => {
+                tab.load = Load::Ready;
+                ""
+            }
+            BrowserEventKind::Focused => tab.status,
             BrowserEventKind::Navigation(ref nav) => {
                 tab.history = (nav.can_go_back, nav.can_go_forward);
                 let title = if nav.title.trim().is_empty() {
@@ -227,7 +237,12 @@ impl Desk {
                         tab.address.set_text(url);
                     }
                 }
-                if nav.loading { "Loading page…" } else { "" }
+                if nav.loading {
+                    tab.load = Load::Loading;
+                    "Loading page…"
+                } else {
+                    tab.status
+                }
             }
             BrowserEventKind::Shortcut(key) => {
                 use ev_host::BrowserShortcut;
@@ -242,7 +257,7 @@ impl Desk {
                     BrowserShortcut::Forward if tab.history.1 => {
                         tab.command = Some(BrowserCommand::Forward)
                     }
-                    BrowserShortcut::Reload if grant.is_none_or(|grant| grant.private()) => {
+                    BrowserShortcut::Reload if book.is_none_or(|book| book.grant.private()) => {
                         tab.command = Some(BrowserCommand::Reload)
                     }
                     _ => (),
@@ -250,14 +265,16 @@ impl Desk {
                 tab.status
             }
             BrowserEventKind::Failed => {
-                if let Some(grant) = grant {
-                    grant.content_stopped();
+                tab.load = Load::Failed;
+                if let Some(book) = book {
+                    book.member_failed(event.id);
                 }
                 "Page could not load."
             }
             BrowserEventKind::ContentTerminated => {
-                if let Some(grant) = grant {
-                    grant.content_stopped();
+                tab.load = Load::Failed;
+                if let Some(book) = book {
+                    book.member_failed(event.id);
                 }
                 "Web content stopped. Reload the page to continue."
             }

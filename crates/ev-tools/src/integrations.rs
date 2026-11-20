@@ -144,7 +144,14 @@ impl BrowserTools {
         match execute(target, command, cancelled) {
             wire::Reply::Failed { outcome: wire::Outcome::NotDispatched } => Err(not_dispatched()),
             wire::Reply::Failed { outcome: wire::Outcome::Unknown } => Err(ToolError("viewer browser action outcome unknown; inspect the pane before making another change".into())),
-            wire::Reply::Failed { outcome: wire::Outcome::TimedOut } => Err(ToolError("viewer browser wait timed out before the rendered condition was satisfied".into())),
+            wire::Reply::Failed { outcome: wire::Outcome::TimedOut } => {
+                let detail = if matches!(command, wire::Command::TabSwitch { .. }) {
+                    "the notebook page did not become ready when switching tabs"
+                } else {
+                    "viewer browser wait timed out before the rendered condition was satisfied"
+                };
+                Err(ToolError(detail.into()))
+            }
             wire::Reply::Failed { outcome: wire::Outcome::LastTab } => Err(ToolError("the notebook's last tab can only be closed in Desk".into())),
             wire::Reply::Screenshot(png) => Ok(screenshot_result("Viewer browser screenshot".into(), &png, "Viewer browser screenshot", &self.blobs)),
             reply => Ok(ToolResult::text(serde_json::to_string(&reply)?)),

@@ -1,11 +1,13 @@
 //! One viewer connection owns only this notebook's live Desk resources.
 
-use ev_host::{BrowserCommand, BrowserError, BrowserId, BrowserPlacement};
+use std::time::Duration;
+
+use ev_host::{BrowserCommand, BrowserError, BrowserId, BrowserPlacement, Time};
 use ev_live::SessionKey;
 use ev_protocol::viewer_browser as wire;
 use ev_ui::EventCx;
 
-use super::{BrowserTab, grant::Grant};
+use super::{BrowserTab, Load, grant::Grant};
 use crate::app::Desk;
 use crate::pane_ops::pane_node;
 use crate::panes::{PaneId, Resource};
@@ -17,7 +19,34 @@ pub(super) struct Notebook {
     pub(super) active: BrowserId,
     pub(super) grant: Grant,
     members: Vec<BrowserId>,
-    selecting: Option<(u64, BrowserId)>,
+    selecting: Option<Switch>,
+}
+
+#[derive(Clone, Copy)]
+struct Switch {
+    request: u64,
+    destination: BrowserId,
+    previous: (PaneId, Resource),
+    deadline: Time,
+}
+
+impl Switch {
+    fn ready(self, load: Option<Load>, now: Time) -> Result<bool, wire::Outcome> {
+        match load {
+            Some(Load::Ready) => Ok(true),
+            Some(Load::Loading) if now < self.deadline => Ok(false),
+            Some(Load::Loading) => Err(wire::Outcome::TimedOut),
+            Some(Load::Failed) | None => Err(wire::Outcome::Unknown),
+        }
+    }
+
+    fn restore_selection(self, desk: &mut Desk) -> bool {
+        let (pane, previous) = self.previous;
+        let destination = Resource::View(self.destination.0);
+        previous != destination
+            && desk.panes.pane(pane).and_then(crate::panes::Pane::selected) == Some(destination)
+            && desk.select_browser_tab(pane, previous)
+    }
 }
 
 impl Notebook {
@@ -41,6 +70,12 @@ impl Notebook {
             .map(|id| id.0)
     }
 
+    pub(super) fn member_failed(&mut self, id: BrowserId) {
+        if id == self.active && self.selecting.is_none_or(|switch| switch.destination != id) {
+            self.grant.content_stopped();
+        }
+    }
+
     pub(super) fn advance(
         &mut self,
         desk: &mut Desk,
@@ -61,7 +96,11 @@ impl Notebook {
         // A human may have selected a different member of the same pane.
         // An explicit tool switch is checked against its own committed frame.
         if selection.is_none() && !visible(self.active) {
-            let next = self.members.iter().copied().find(|&id| visible(id));
+            let next = self.members.iter().copied().find(|&id| {
+                visible(id)
+                    && tab(&desk.views, id, self.id, &self.owner)
+                        .is_some_and(|tab| tab.load == Load::Ready)
+            });
             if let Some(next) = next {
                 self.activate(cx, next);
             } else if !self.members.contains(&self.active) {
@@ -71,7 +110,7 @@ impl Notebook {
         let ready = || {
             visible(self.active)
                 && tab(&desk.views, self.active, self.id, &self.owner)
-                    .is_some_and(|tab| tab.status.is_empty())
+                    .is_some_and(|tab| tab.load == Load::Ready)
         };
         let dispatch = self.grant.advance(
             cx,
@@ -80,14 +119,32 @@ impl Notebook {
             (desk.wiring.hub(), &desk.inbox, &desk.cx.waker),
             &self.owner,
         );
-        if let Some((ticket, id)) = selection
+        if let Some(switch) = selection
             && self.grant.commands_allowed()
         {
-            if self.members.contains(&id) && visible(id) && self.activate(cx, id) {
-                self.grant
-                    .respond(ticket, wire::Reply::TabSelected { tab: handle(id) });
-            } else {
-                self.grant.refuse(ticket, wire::Outcome::Unknown);
+            let id = switch.destination;
+            let load = tab(&desk.views, id, self.id, &self.owner)
+                .filter(|_| visible(id))
+                .map(|tab| tab.load);
+            match switch.ready(load, cx.now()) {
+                Ok(true) if self.activate(cx, id) => {
+                    self.grant
+                        .respond(switch.request, wire::Reply::TabSelected { tab: handle(id) });
+                }
+                Ok(false) => {
+                    self.selecting = Some(switch);
+                    cx.request_frame_at(switch.deadline);
+                }
+                failure => {
+                    if switch.restore_selection(desk) {
+                        desk.tabs_changed();
+                        cx.request_frame();
+                    }
+                    self.grant.refuse(
+                        switch.request,
+                        failure.err().unwrap_or(wire::Outcome::Unknown),
+                    );
+                }
             }
         }
         if let Some(dispatch) = dispatch {
@@ -145,16 +202,22 @@ impl Notebook {
             wire::Command::TabNew => self
                 .open_tab(desk, cx)
                 .map(|id| wire::Reply::TabAdded { tab: handle(id) }),
-            wire::Command::TabSwitch { tab } => match self.member(tab) {
-                Some(id) if id == self.active => Some(wire::Reply::TabSelected { tab: handle(id) }),
-                Some(id) if select(desk, cx, id) => {
-                    self.selecting = Some((dispatch.ticket, id));
+            wire::Command::TabSwitch { tab } => {
+                if let Some(id) = self.member(tab)
+                    && let Some(previous) = select(desk, cx, id)
+                {
+                    self.selecting = Some(Switch {
+                        request: dispatch.ticket,
+                        destination: id,
+                        previous,
+                        deadline: cx.now() + Duration::from_secs(3),
+                    });
                     desk.tabs_changed();
                     cx.request_frame();
                     return;
                 }
-                _ => None,
-            },
+                None
+            }
             wire::Command::TabClose { tab } => self.close_tab(desk, cx, tab),
             _ => {
                 self.grant.dispatch(cx, self.active, dispatch);
@@ -230,7 +293,7 @@ impl Notebook {
                 .copied()
                 .find(|next| desk.panes.placement(Resource::View(next.0)) == pane)
                 .unwrap_or(self.members[0]);
-            select(desk, cx, next);
+            let _ = select(desk, cx, next);
             self.activate(cx, next);
         }
         desk.tabs_changed();
@@ -258,15 +321,15 @@ fn tab<'a>(
     }
 }
 
-fn select(desk: &mut Desk, cx: &EventCx, id: BrowserId) -> bool {
+fn select(desk: &mut Desk, cx: &EventCx, id: BrowserId) -> Option<(PaneId, Resource)> {
     let resource = Resource::View(id.0);
-    let Some(pane) = desk.panes.placement(resource) else {
-        return false;
-    };
-    cx.geometry()
+    let pane = desk.panes.placement(resource)?;
+    let previous = desk.panes.pane(pane)?.selected()?;
+    let shown = cx
+        .geometry()
         .get(pane_node(pane))
-        .is_some_and(|node| !node.rect().intersect(node.clip()).is_empty())
-        && desk.select_browser_tab(pane, resource)
+        .is_some_and(|node| !node.rect().intersect(node.clip()).is_empty());
+    (shown && desk.select_browser_tab(pane, resource)).then_some((pane, previous))
 }
 
 impl Desk {
@@ -283,6 +346,32 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::views::View;
+
+    #[test]
+    fn switching_defers_reply_until_the_visible_page_is_ready() {
+        let deadline = Time::from_nanos(300);
+        let switch = Switch {
+            request: 1,
+            destination: BrowserId(2),
+            previous: (
+                crate::panes::Arrangement::default().command(),
+                Resource::View(1),
+            ),
+            deadline,
+        };
+        let early = Time::from_nanos(8);
+        assert_eq!(switch.ready(Some(Load::Loading), early), Ok(false));
+        assert_eq!(switch.ready(Some(Load::Ready), early), Ok(true));
+        assert_eq!(
+            switch.ready(Some(Load::Failed), early),
+            Err(wire::Outcome::Unknown)
+        );
+        assert_eq!(switch.ready(None, early), Err(wire::Outcome::Unknown));
+        assert_eq!(
+            switch.ready(Some(Load::Loading), deadline),
+            Err(wire::Outcome::TimedOut)
+        );
+    }
 
     #[test]
     fn close_tab_targets_the_tool_selected_browser() {
@@ -333,6 +422,16 @@ mod tests {
         let second = open(&mut desk);
         desk.show_view(first);
         assert_eq!(desk.views.shown, Some(first));
+        let switch = Switch {
+            request: 1,
+            destination: BrowserId(second),
+            previous: (pane, Resource::View(first)),
+            deadline: Time::default(),
+        };
+        assert!(desk.select_browser_tab(pane, Resource::View(second)));
+        assert!(switch.restore_selection(&mut desk));
+        assert_eq!(desk.views.shown, Some(first));
+        assert!(!switch.restore_selection(&mut desk));
         assert!(desk.select_browser_tab(pane, Resource::View(second)));
         assert_eq!(desk.panes.command(), pane);
         desk.run(crate::keys::Action::CloseTab);
