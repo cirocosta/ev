@@ -44,7 +44,7 @@ is why closing a client does not stop the work.
 | Component | Platforms |
 | --- | --- |
 | `ev` command-line interface (CLI) and server | macOS, Linux |
-| Desktop viewer | macOS |
+| Desktop viewer | macOS, experimental Linux X11 preview |
 
 ## Build and install
 
@@ -68,6 +68,20 @@ your `PATH`. On macOS it also builds the viewer and installs it as
 `~/Applications/ev.app`; set `APPDIR` to change that directory, or run
 `make install INSTALL_VIEW=` to install only the CLI. On Linux it installs
 only the CLI. `ev version` prints the installed build.
+
+On a Linux X11 desktop with OpenGL 4.3 and the EGL, SDL2 and X11
+libraries, run these commands to install the optional viewer and try the demo.
+
+```sh
+cargo install --locked --path crates/ev-desk --features linux-sdl-capture --bin ev-view
+SDL_VIDEODRIVER=x11 ev view --linux-preview --demo
+```
+
+Keep `ev-view` beside `ev` or on your `PATH`. The demo uses synthetic
+data and needs no server. To open an existing local server, replace
+`--demo` with `--socket /absolute/path/to/ev.sock`. The preview runs
+in the foreground. See the [Linux preview notes](perf/linux-desk/README.md)
+for the supported input and rendering paths and their known limits.
 
 ## First session
 
