@@ -894,3 +894,32 @@ desktop compositor presents; never call this physical input-to-photon.
 The packaged runner repeated this with its default SDL session (233 swap
 returns) and with the SDL X11 force-EGL hint (234 returns). Both consumed all
 240 inputs, saw the exact NotifyMSC marker, and reported zero Pixmap events.
+
+### EGL versus the default SDL X11 binding
+
+With the exact same release build and five alternating real X11 pairs,
+querying the current context at bind verified EGL in the forced arm and
+non-EGL in the default arm. Both reported the same Mesa llvmpipe renderer;
+neither is hardware accelerated. All ten delivered 240 simulated wheel
+events. The first row moved from 7863 to 6349–6351. Stationary History
+captures were byte-for-byte identical across the two bindings.
+
+| Across the five repeats, p95 upper bounds unless noted | SDL default | Forced EGL |
+| --- | ---: | ---: |
+| SDL stamp to dequeue | 5–25 ms | 1–2 ms |
+| Foreground frame callback | 0.50–0.75 ms | 0.75–1.25 ms |
+| Swap API call | 5–8.333 ms | 0.50–1 ms |
+| Consecutive swap-return gaps (includes idle) | 16.666–25 ms | 16.666–33.333 ms |
+| Warm Rust foreground frame allocations/replay | 5–6 | 5–6 |
+| Process maximum RSS (allocator + Mesa + application) | 144,944–148,844 KiB | 137,752–138,072 KiB |
+
+Use the native replay settings above and add
+`EV_LINUX_X11_REPORT_BINDING=1`; vary only
+`SDL_VIDEO_X11_FORCE_EGL=1` versus unset. The evidence includes exact
+[per-run results and condensed logs](evidence/native-x11-bindings.txt).
+The lower swap latency and RSS make EGL worth testing on real hardware,
+but **do not change the default** from this run. EGL logged 196–238 Mesa
+shared-memory attachment warnings per run; there were none in the default
+arm. The two paths may use different software fallbacks, and similar or
+worse tail swap gaps can coexist with much shorter swap API calls. Neither
+path delivered actual drawable/compositor presentation feedback here.
