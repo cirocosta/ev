@@ -1,7 +1,45 @@
 # Linux Desk renderer bring-up
 
-Start with [the native X11 interaction diagnostic](#native-x11-interaction-diagnostic)
-for the latest actual Desk result. The default EV app is unchanged.
+**Working scope:** an opt-in Linux X11 diagnostic running the real EV Desk
+application and existing design system. It is not a replacement for
+`ev view`, a default macOS change, a connected session client, or a verified
+120 Hz release. Its fixtures exercise production widgets with synthetic
+sessions. Renderer and test evidence below come from the feature branch.
+
+### Try it
+
+Build on a Linux X11 desktop with a working desktop OpenGL 4.3 provider,
+libEGL, libSDL2 and libX11. Mesa llvmpipe runs the diagnostics without a
+hardware GPU, but cannot certify latency or cadence on a physical screen.
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
+  EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_SDL_LIVE_MS=90000 \
+  target/release/linux_capture /tmp/desk.png changes-history dark 1200
+```
+
+Try the Changes modes, switch the theme, and resize the native window.
+F12 saves the true pre-swap drawable to `/tmp/desk.png.live.png`; Esc closes.
+Use `feed`, `terminal`, `terminal-top`, or `images` for the other fixtures.
+Use 980 points of height for the full attachment fixture.
+
+| Question | Evidence |
+| --- | --- |
+| Does it render the real UI? | [Native History](evidence/native-resize-narrow.png), [attachment](evidence/native-attachment-preview.png), [terminal](evidence/native-terminal-top.png), [editing](evidence/native-text-edit.png) |
+| Does it retain the design at different scales? | [125%, 150% and 200% CPU/GL comparisons](#smaller-atlas-pages-and-125200-offscreen-validation) |
+| What happens when graphics fall behind? | [Bounded native worker](#native-x11-interaction-diagnostic), [held-frame input case](#native-hit-ownership-under-a-held-frame), [linked native traces](#inspect-a-frame-in-a-native-trace) |
+| What has actually been measured? | [Terminal workload](#the-real-desk-terminal-under-a-60-hz-synthetic-producer), [native binding A/B](#egl-versus-the-default-sdl-x11-binding), [X11 feedback limitation](#x11-presentation-observability-checked-with-an-unavailable-signal) |
+
+The foreground services native input, updates Desk and admits a retained
+frame only when one of two packets is free. A detached graphics context
+does texture uploads, drawing, resource retirement and swap. Explicit
+captures take a separate bounded PNG-writing path. Swap API return is
+not presentation; the X11 VM exposed no usable drawable completion events.
+The next production gates are a GPU-backed X11/Wayland device, a
+compositor-calibrated cadence and input test, and presentation-aware
+interaction on dynamic scenes. The following sections preserve each
+earlier experiment, including the parts that were deliberately not enabled.
 
 ## First milestone: isolated primitive probe
 
@@ -1071,3 +1109,23 @@ samples don't establish terminal FPS, GPU scanout or real PTY throughput.
 Foreground Rust allocation counts exclude terminal/graphics workers and
 driver memory. The terminal's parsed snapshots come from the same
 in-process source as EV's existing terminal benchmark.
+
+### Wait for the exact frame fence or finish the whole context?
+
+The default worker retires with a full GL barrier. The opt-in
+`EV_LINUX_X11_FENCE_ONLY=1` variant waits only on the already-flushed
+fence for the current packet, using bounded driver waiting on the
+graphics thread. The signal is checked before releasing the retained
+buffers or reading any query result. The foreground never calls this.
+Nine real EGL regressions passed, including exact readback after the
+specific fence. The static native terminal captures were byte-identical.
+
+Three alternating native trials per workload/variant included the wheel
+replay (all 240 inputs delivered each time) and the live synthetic
+terminal. [Exact data](evidence/native-fence-wait.txt): the terminal
+callback p95 was 0.50 ms in all six runs, and adoption ranges overlapped
+(247–253 versus 248–252). Feed admission-to-observed-GL p95 was
+10–20 ms for the original barrier and 8.333–25 ms for fence-only.
+There is no consistent cross-workload win on this software driver,
+so the normal context barrier is unchanged. Test on accelerated GL
+before promoting either kind of wait as a pacing improvement.

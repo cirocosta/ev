@@ -1,0 +1,38 @@
+mode,workload,trial,adopted,swaps,dispatch_p95us,frame_p95us,wait_p95us,retire_p95us,swap_p95us,ack_gap_p95us,frame_allocs,max_rss_kib
+barrier,feed,1,NA,226,25,1000,5000,10000,7000,20000,5,142900
+barrier,feed,2,NA,214,25,1000,8333,20000,7000,25000,5,143608
+barrier,feed,3,NA,221,25,750,6000,10000,4000,16666,5,144224
+barrier,terminal-top,1,249,251,14,500,12000,20000,12000,33333,1,110520
+barrier,terminal-top,2,247,248,13,500,6000,12000,8333,25000,1,110252
+barrier,terminal-top,3,253,254,9,500,6000,8333,6000,25000,1,111160
+fence,feed,1,NA,201,50,750,8333,25000,10000,33333,6,144228
+fence,feed,2,NA,197,50,2000,8333,25000,12000,20000,6,143768
+fence,feed,3,NA,228,25,750,4000,8333,4000,16666,6,144096
+fence,terminal-top,1,252,253,12,500,5000,6000,8333,25000,1,110328
+fence,terminal-top,2,248,250,9,500,5000,8333,7000,25000,1,110260
+fence,terminal-top,3,251,253,10,500,7000,10000,6000,25000,1,110552
+
+Static PNGs:
+de0a80c7220cf8cc0d9a30dbc2d9a9485d324c806a3bac6f166c4c7b4219f6ab  native-fence/barrier-terminal-static.png
+de0a80c7220cf8cc0d9a30dbc2d9a9485d324c806a3bac6f166c4c7b4219f6ab  native-fence/fence-terminal-static.png
+
+EGL regressions:
+test linux_egl::draw::tests::image_upload_is_bounded_preserves_layer_order_and_reuses_texture ... ok
+test linux_egl::draw::tests::mixed_atlas_pages_grow_without_reuploading_or_losing_old_pixels ... ok
+test linux_egl::draw::tests::draw_clock_uses_only_retired_slots ... ok
+test linux_egl::draw::tests::worker_fence_retires_the_draw_without_a_context_barrier ... ok
+test linux_egl::draw::tests::saturated_pbuffer_submits_only_after_a_slot_retires ... ok
+test linux_egl::worker::tests::reset_discards_queued_and_mixed_atlas_slots_but_fresh_frame_draws ... ok
+test linux_egl::worker::tests::held_worker_does_not_block_admission_or_lose_the_last_frame ... ok
+test linux_egl::worker::tests::queued_surface_serials_do_not_revive_after_resize_a_b_a ... ok
+test linux_egl::draw::tests::clipped_round_segments_match_point_distance_oracle ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.29s
+
+Linux checks:
+warning: `ev-desk` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.82s
+warning: `ev-desk` (bin "linux_capture") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 17.36s
+
+test result: ok. 119 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
