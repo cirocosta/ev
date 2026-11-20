@@ -132,6 +132,22 @@ impl Gl {
         }
     }
 
+    #[cfg(feature = "linux-sdl")]
+    pub(super) fn enable_events(&mut self) -> Result<super::SdlWake, String> {
+        match &mut self.target {
+            Target::Sdl(sdl) => sdl.enable_events(),
+            Target::Pbuffer(_) => Err("SDL events requested for EGL pbuffer".into()),
+        }
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    pub(super) fn event(&self, timeout_ms: i32) -> Result<Option<super::SdlEvent>, String> {
+        match &self.target {
+            Target::Sdl(sdl) => sdl.event(timeout_ms),
+            Target::Pbuffer(_) => Err("SDL events requested for EGL pbuffer".into()),
+        }
+    }
+
     pub(super) fn make_current(&self) -> Result<(), String> {
         let e = match &self.target {
             Target::Pbuffer(e) => e,

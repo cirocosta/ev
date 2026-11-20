@@ -375,10 +375,9 @@ impl ScriptHost {
             })
     }
 
-    fn new() -> Self {
+    fn new(signal: Arc<dyn Fn() + Send + Sync>) -> Self {
         let wake_pending = Arc::new(AtomicBool::new(false));
-        // the script polls the flag, so the signal has nothing to do.
-        let waker = Waker::new(Arc::clone(&wake_pending), Arc::new(|| {}));
+        let waker = Waker::new(Arc::clone(&wake_pending), signal);
         Self {
             now: Time::from_nanos(0),
             interval: DEFAULT_INTERVAL,
@@ -600,7 +599,16 @@ impl<H: Handler> Script<H> {
     /// polls: a wake sent through it, even before `Handler::start` runs,
     /// is delivered by the next [`Script::wake_pending`].
     pub fn with_waker(handler: impl FnOnce(Waker) -> H) -> Self {
-        let host = ScriptHost::new();
+        Self::with_wake_signal(Arc::new(|| {}), handler)
+    }
+
+    /// Runs the scripted handler with a signal for an external event loop.
+    /// The signal only wakes the loop; callbacks still run on this thread.
+    pub fn with_wake_signal(
+        signal: Arc<dyn Fn() + Send + Sync>,
+        handler: impl FnOnce(Waker) -> H,
+    ) -> Self {
+        let host = ScriptHost::new(signal);
         let handler = handler(host.waker.clone());
         let mut script = Self { handler, host };
         script.handler.start(&mut script.host);
@@ -715,6 +723,25 @@ impl<H: Handler> Script<H> {
             self.advance(Duration::from_nanos(self.host.interval));
         }
         self.deliver_frame(window, kind)
+    }
+
+    /// Delivers a requested frame at the time set by an external driver.
+    /// Unlike `frame`, this does not advance the clock by a synthetic tick.
+    pub fn frame_now(&mut self, window: WindowId) -> bool {
+        let Some(w) = self.host.windows.get(&window).filter(|w| w.frame_requested) else {
+            return false;
+        };
+        let kind = if w.clock_running {
+            FrameKind::Clock
+        } else {
+            FrameKind::Immediate
+        };
+        self.deliver_frame(window, kind)
+    }
+
+    /// Time until the next pending timer, without allocating a timer list.
+    pub fn next_timer_delay(&self) -> Option<Duration> {
+        self.host.timers.iter().map(|t| t.at - self.host.now).min()
     }
 
     /// Mimics a live resize step: the window takes the new size and scale,

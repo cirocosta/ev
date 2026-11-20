@@ -1,6 +1,11 @@
-# Linux Desk renderer: offscreen primitive bring-up
+# Linux Desk renderer bring-up
 
-This is **not a Linux Desk port, a screenshot of Desk, or an FPS result**. It
+Start with [the native X11 interaction diagnostic](#native-x11-interaction-diagnostic)
+for the latest actual Desk result. The default EV app is unchanged.
+
+## First milestone: isolated primitive probe
+
+This first probe is **not a Linux Desk port, a screenshot of Desk, or an FPS result**. It
 is an isolated renderer experiment. It compiles the real `ev-draw` packed
 32-byte Instance, Rect and Paint source from the same checkout and sends
 those instances directly to a Linux EGL/OpenGL renderer with no per-vertex
@@ -452,3 +457,50 @@ remained byte-identical after the shader change. A separate GL unit
 test covers forward/reversed and zero-length geometry with fractional
 clipping, 2× scale, rounded caps and opacity, with an independent pixel
 oracle. The old C packet replayer is intentionally not used for Changes.
+
+### Native X11 interaction diagnostic
+
+Run from a graphical Linux desktop with SDL2 and a desktop GL 4.3 driver.
+This opens a **real X11 window** with the actual Desk Driver and existing
+UI. It still uses the lab's scripted Desk host for non-graphics services
+and a synthetic dataset; it is not a supported `ev view` Linux port.
+The screenshot below is the X11 window's OpenGL back buffer, captured
+after genuine pointer input and before the swap, not a standalone re-render.
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+SDL_VIDEODRIVER=x11 EV_LINUX_DIRECT_EGL=1 EV_LINUX_SDL=1 \
+  EV_LINUX_SDL_LIVE_MS=120000 target/release/linux_capture /tmp/ev.png changes-history dark 1200
+```
+
+Click **Compare** and **Light**. F12 captures the next frame as
+`/tmp/ev.png.live.png`; Escape closes the diagnostic. Use `feed` in place
+of `changes-history` and optionally set `EV_LINUX_PREPARE_WORKERS=2` to run
+the actual Desk feed over a synthetic session with at least 5,000 events.
+The same native scroll gesture never runs a prerecorded frame sequence.
+
+- [Native Changes after Compare and Light clicks](evidence/native-x11-changes-light.png).
+- [Native feed after wheel input](evidence/native-x11-feed-after-wheel.png).
+
+Verified with SDL 2.32.4, Xfce/X11 in a Linux VM, Mesa 25.0.7 llvmpipe.
+The starting X11 History PNG is byte-identical to the headless History
+PNG. The graphical test independently observed the window, mode and
+theme change, the wheel revealing older turns, and Escape closing it.
+The UI loop checks frame and timer deadlines after each event, waits in
+SDL when idle, and receives a coalesced wake event when background
+workers have work to apply. The render path only swaps accepted frames.
+The 8.33 ms interval caps demand in this diagnostic; it is **not** a
+refresh measurement, and window swaps never stand in for presentation.
+
+The capture run processed 25 mapped input events and 24 accepted swaps
+for Changes; the feed processed 20 mapped input events, eight work
+wakes, and 59 swaps. The swap call itself reached 34.8 and 36.9 ms,
+respectively. Separate initial functional runs saw up to 77.3 ms on
+Changes and 61.1 ms on the feed. Neither meets a high-FPS latency gate.
+Those are worst CPU call durations on a shared software-rendered VM,
+not FPS samples. The parent visibly responded but this experiment still
+calls GL and swap on the event thread. Before shipping: establish a
+graphics owner separate from input and layout, test surface changes and
+newest-frame recovery with the final frame frozen, measure native
+presentation on a hardware-backed host, and verify real app input and
+other platform services. No GPU device was available in this VM.

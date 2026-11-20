@@ -29,6 +29,18 @@ pub struct Direct {
     pub skipped: usize,
     pub high_water: usize,
     pub completions: Vec<std::time::Duration>,
+    #[cfg(feature = "linux-sdl-capture")]
+    pub live: Option<LiveStats>,
+}
+
+#[cfg(feature = "linux-sdl-capture")]
+#[derive(Default)]
+pub struct LiveStats {
+    pub swaps: u64,
+    pub swap_max: std::time::Duration,
+    pub frames_saturated: u64,
+    pub error: Option<String>,
+    pub capture: Option<std::path::PathBuf>,
 }
 
 pub struct Snapshot<'a> {
@@ -40,6 +52,22 @@ pub struct Snapshot<'a> {
 }
 
 impl Backend {
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn enable_window_events(&mut self) -> io::Result<ev_draw::linux_egl::SdlWake> {
+        match self {
+            Self::Gl(d) => d.renderer.enable_window_events().map_err(io::Error::other),
+            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
+        }
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn window_event(&self, ms: i32) -> io::Result<Option<ev_draw::linux_egl::SdlEvent>> {
+        match self {
+            Self::Gl(d) => d.renderer.window_event(ms).map_err(io::Error::other),
+            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
+        }
+    }
+
     #[cfg(feature = "linux-sdl-capture")]
     pub fn swap_window(&self) -> io::Result<()> {
         match self {
@@ -211,32 +239,34 @@ impl Backend {
                 reference_segments: Some(r.segments_drawn),
             }),
             #[cfg(feature = "linux-egl-capture")]
-            Self::Gl(d) => {
-                let stride = d.width * 4;
-                let mut pixels = vec![0; stride * d.height];
-                d.renderer
-                    .read_rgba(&mut pixels)
-                    .map_err(io::Error::other)?;
-                // EGL returns bottom-to-top rows.
-                for y in 0..d.height / 2 {
-                    let split = (d.height - y - 1) * stride;
-                    let (first, last) = pixels.split_at_mut(split);
-                    first[y * stride..(y + 1) * stride].swap_with_slice(&mut last[..stride]);
-                }
-                Ok(Snapshot {
-                    rgba: std::borrow::Cow::Owned(pixels),
-                    width: d.width,
-                    height: d.height,
-                    images_omitted: 0,
-                    reference_segments: None,
-                })
-            }
+            Self::Gl(d) => d.snapshot(),
         }
     }
 }
 
 #[cfg(feature = "linux-egl-capture")]
 impl Direct {
+    fn snapshot(&self) -> io::Result<Snapshot<'static>> {
+        let stride = self.width * 4;
+        let mut pixels = vec![0; stride * self.height];
+        self.renderer
+            .read_rgba(&mut pixels)
+            .map_err(io::Error::other)?;
+        // OpenGL returns bottom-to-top rows.
+        for y in 0..self.height / 2 {
+            let split = (self.height - y - 1) * stride;
+            let (first, last) = pixels.split_at_mut(split);
+            first[y * stride..(y + 1) * stride].swap_with_slice(&mut last[..stride]);
+        }
+        Ok(Snapshot {
+            rgba: std::borrow::Cow::Owned(pixels),
+            width: self.width,
+            height: self.height,
+            images_omitted: 0,
+            reference_segments: None,
+        })
+    }
+
     fn record(&mut self, reports: [Option<ev_draw::linux_egl::FenceReport>; 2]) {
         if self.measuring {
             self.completions.extend(
@@ -284,6 +314,10 @@ impl Presenter for Backend {
                     if d.measuring {
                         d.skipped += 1;
                     }
+                    #[cfg(feature = "linux-sdl-capture")]
+                    if let Some(live) = &mut d.live {
+                        live.frames_saturated += 1;
+                    }
                     window.request_frame();
                     return RenderStats {
                         skipped: true,
@@ -297,6 +331,28 @@ impl Presenter for Backend {
                     d.allocations[0] += after.0 - before.0;
                     d.allocations[1] += after.1 - before.1;
                     d.frames.push(measurement);
+                }
+                #[cfg(feature = "linux-sdl-capture")]
+                if let Some(path) = d.live.as_mut().and_then(|l| l.capture.take()) {
+                    // An explicit proof capture synchronizes/readbacks, so
+                    // it is never enabled in a timed scorer.
+                    let result = d
+                        .snapshot()
+                        .and_then(|frame| super::write_png(&path, &frame));
+                    if let Err(error) = result {
+                        d.live.as_mut().expect("live capture").error = Some(error.to_string());
+                    }
+                }
+                #[cfg(feature = "linux-sdl-capture")]
+                if let Some(live) = &mut d.live {
+                    let start = std::time::Instant::now();
+                    match d.renderer.swap_window() {
+                        Ok(()) => {
+                            live.swaps += 1;
+                            live.swap_max = live.swap_max.max(start.elapsed());
+                        }
+                        Err(error) => live.error = Some(error),
+                    }
                 }
                 stats
             }
