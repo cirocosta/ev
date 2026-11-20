@@ -106,6 +106,8 @@ pub struct Chunk {
     epoch: Option<u64>,
     /// One more than the highest atlas slot id an instance names, or 0.
     slot_limit: u32,
+    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    slot_min: u32,
     conditional_copy: bool,
 }
 
@@ -176,6 +178,12 @@ impl Chunk {
     /// to the renderer so that every glyph it draws is uploaded first.
     pub fn atlas_slot_limit(&self) -> u32 {
         self.slot_limit
+    }
+
+    /// Lowest named slot plus one, or zero if there are no glyphs.
+    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    pub(crate) fn atlas_slot_min(&self) -> u32 {
+        self.slot_min
     }
 
     /// True when `atlas` started a new epoch since the chunk was built: its
@@ -514,13 +522,16 @@ impl ChunkBuilder {
     /// Uploads the instances to `arena`, returns the chunk, and resets the
     /// builder for the next one, keeping its capacity.
     pub fn finish(&mut self, size: Size, arena: &Arena) -> Chunk {
-        let slot_limit = self
-            .back
-            .iter()
-            .chain(&self.fore)
-            .map(|instance| instance.glyph)
-            .max()
-            .unwrap_or(0);
+        let glyphs = self.back.iter().chain(&self.fore).map(|item| item.glyph);
+        #[cfg(not(all(target_os = "linux", feature = "linux-egl")))]
+        let slot_limit = glyphs.max().unwrap_or(0);
+        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        let (slot_min, slot_limit) = {
+            let (lo, hi) = glyphs
+                .filter(|&id| id != 0)
+                .fold((u32::MAX, 0), |(lo, hi), id| (lo.min(id), hi.max(id)));
+            (if hi == 0 { 0 } else { lo }, hi)
+        };
         let back = arena.upload(&self.back);
         let fore = arena.upload(&self.fore);
         self.back.clear();
@@ -545,6 +556,8 @@ impl ChunkBuilder {
             marks,
             epoch: self.epoch.take(),
             slot_limit,
+            #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+            slot_min,
             conditional_copy: std::mem::take(&mut self.conditional_copy),
         }
     }

@@ -8,6 +8,8 @@ mod packet;
 mod presenter;
 #[cfg(target_os = "linux")]
 mod raster;
+#[cfg(all(target_os = "linux", feature = "linux-egl-capture"))]
+mod worker;
 
 #[cfg(target_os = "linux")]
 #[global_allocator]
@@ -100,6 +102,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if direct && (replay.is_some() || series.is_some()) {
         return Err("direct EGL cannot be used as the CPU packet witness".into());
     }
+    let graphics_worker = std::env::var_os("EV_LINUX_GRAPHICS_WORKER").is_some();
+    let fault_us: u64 = std::env::var("EV_LINUX_GRAPHICS_PAUSE_US")
+        .ok()
+        .map_or(Ok(0), |v| v.parse())?;
+    if (graphics_worker && (!direct || sdl || pipelined))
+        || fault_us > 50_000
+        || (fault_us != 0 && !graphics_worker)
+    {
+        return Err(
+            "the graphics-worker lab needs DIRECT_EGL only; pause is bounded to 50000 us".into(),
+        );
+    }
+    let graphics_wake = Arc::new(std::sync::OnceLock::<ev_host::Waker>::new());
     let atlas = Atlas::default();
     let (arena, mut backend) = if direct {
         #[cfg(feature = "linux-egl-capture")]
@@ -107,48 +122,78 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             use ev_draw::linux_egl::{RetainedBlocks, RetainedGl};
             let blocks = Arc::new(RetainedBlocks::default());
             let arena = Arena::new(blocks.clone(), ev_draw::arena::DEFAULT_BLOCK_CAPACITY);
-            #[cfg(feature = "linux-sdl-capture")]
-            let renderer = if sdl {
-                let (renderer, driver) = RetainedGl::new_sdl(
-                    blocks.clone(),
+            if graphics_worker {
+                let signal = graphics_wake.clone();
+                let renderer = ev_draw::linux_egl::GraphicsWorker::start(
+                    blocks,
                     arena.clone(),
                     atlas.clone(),
-                    i32::from(width),
-                    800,
+                    (i32::from(width), 800),
+                    std::time::Duration::from_micros(fault_us),
+                    move || {
+                        if let Some(wake) = signal.get() {
+                            wake.wake();
+                        }
+                    },
                 )
                 .map_err(std::io::Error::other)?;
-                println!("SDL video driver: {driver}; timed swaps are not presentation feedback");
-                Some(renderer)
+                println!(
+                    "separate graphics worker: surfaceless EGL; diagnostic delay={fault_us} us"
+                );
+                (
+                    arena,
+                    presenter::Backend::Worker(Box::new(worker::Worker::new(
+                        renderer,
+                        usize::from(width),
+                        800,
+                    ))),
+                )
             } else {
-                None
-            };
-            #[cfg(not(feature = "linux-sdl-capture"))]
-            let renderer: Option<RetainedGl> = None;
-            let renderer = match renderer {
-                Some(renderer) => renderer,
-                None => {
-                    RetainedGl::new(blocks, arena.clone(), atlas.clone(), i32::from(width), 800)
-                        .map_err(std::io::Error::other)?
-                }
-            };
-            println!("direct retained EGL: {}", renderer.adapter());
-            let backend = presenter::Backend::Gl(Box::new(presenter::Direct {
-                renderer,
-                width: usize::from(width),
-                height: 800,
-                measuring: false,
-                frames: Vec::with_capacity(32),
-                allocations: [0; 2],
-                pipelined,
-                test_hold: 0,
-                retry: false,
-                skipped: 0,
-                high_water: 0,
-                completions: Vec::with_capacity(32),
                 #[cfg(feature = "linux-sdl-capture")]
-                live: None,
-            }));
-            (arena, backend)
+                let renderer = if sdl {
+                    let (renderer, driver) = RetainedGl::new_sdl(
+                        blocks.clone(),
+                        arena.clone(),
+                        atlas.clone(),
+                        i32::from(width),
+                        800,
+                    )
+                    .map_err(std::io::Error::other)?;
+                    println!(
+                        "SDL video driver: {driver}; timed swaps are not presentation feedback"
+                    );
+                    Some(renderer)
+                } else {
+                    None
+                };
+                #[cfg(not(feature = "linux-sdl-capture"))]
+                let renderer: Option<RetainedGl> = None;
+                let renderer = match renderer {
+                    Some(renderer) => renderer,
+                    None => {
+                        RetainedGl::new(blocks, arena.clone(), atlas.clone(), i32::from(width), 800)
+                            .map_err(std::io::Error::other)?
+                    }
+                };
+                println!("direct retained EGL: {}", renderer.adapter());
+                let backend = presenter::Backend::Gl(Box::new(presenter::Direct {
+                    renderer,
+                    width: usize::from(width),
+                    height: 800,
+                    measuring: false,
+                    frames: Vec::with_capacity(32),
+                    allocations: [0; 2],
+                    pipelined,
+                    test_hold: 0,
+                    retry: false,
+                    skipped: 0,
+                    high_water: 0,
+                    completions: Vec::with_capacity(32),
+                    #[cfg(feature = "linux-sdl-capture")]
+                    live: None,
+                }));
+                (arena, backend)
+            }
         }
         #[cfg(not(feature = "linux-egl-capture"))]
         return Err("EV_LINUX_DIRECT_EGL needs feature linux-egl-capture".into());
@@ -198,6 +243,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let mut script = Script::with_wake_signal(signal, |waker| {
+        if graphics_worker {
+            let _ = graphics_wake.set(waker.clone());
+        }
         let wake = waker.clone();
         let pool = if workers == 0 {
             Pool::inline(shaper.clone(), atlas.clone(), arena.clone())
@@ -236,6 +284,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     });
     let window = script.windows()[0];
+    let settle = |script: &mut Script<Driver<Desk, presenter::Backend>>| {
+        #[cfg(feature = "linux-egl-capture")]
+        if graphics_worker {
+            return worker::settle(script, window);
+        }
+        script.handler_mut().presenter_mut().finish_pending()
+    };
     script.send(window, Event::Resized { size, scale: 1.0 });
     script.set_appearance(appearance);
     for _ in 0..16 {
@@ -314,7 +369,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Use the same warmed viewport and chunk path in both modes.
             // Mere arrival of the tail does not guarantee the deferred
             // "place on latest message" anchor ran on this exact callback.
-            script.handler_mut().presenter_mut().finish_pending()?;
+            settle(&mut script)?;
             script.handler_mut().presenter_mut().pipeline(false);
             let tail = |s: &mut Script<Driver<Desk, presenter::Backend>>| {
                 s.handler_mut().app_mut().feed().unwrap().follow_latest();
@@ -363,6 +418,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut allocs = [0u64; 24];
         let mut bytes = [0u64; 24];
         let mut wall = [0u128; 24];
+        if graphics_worker {
+            settle(&mut script)?;
+        }
         script.handler_mut().presenter_mut().start_measure();
         let first_issue = Instant::now();
         for step in 1..=24 {
@@ -459,7 +517,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        script.handler_mut().presenter_mut().finish_pending()?;
+        settle(&mut script)?;
         if direct && trace_at == 0 {
             script.handler().presenter().report();
         }
@@ -494,7 +552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .any(|n| n.label() == "Synthetic component states")
         );
     }
-    script.handler_mut().presenter_mut().finish_pending()?;
+    settle(&mut script)?;
     let handler = script.handler();
     let image = handler.presenter().snapshot()?;
     assert_eq!((image.width, image.height), (usize::from(width), 800));

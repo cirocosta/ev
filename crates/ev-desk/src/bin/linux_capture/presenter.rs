@@ -13,6 +13,8 @@ pub enum Backend {
     Cpu(Box<Raster>),
     #[cfg(feature = "linux-egl-capture")]
     Gl(Box<Direct>),
+    #[cfg(feature = "linux-egl-capture")]
+    Worker(Box<super::worker::Worker>),
 }
 
 #[cfg(feature = "linux-egl-capture")]
@@ -56,7 +58,7 @@ impl Backend {
     pub fn enable_window_events(&mut self) -> io::Result<ev_draw::linux_egl::SdlWake> {
         match self {
             Self::Gl(d) => d.renderer.enable_window_events().map_err(io::Error::other),
-            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
+            _ => Err(io::Error::other("SDL requires direct GL")),
         }
     }
 
@@ -64,7 +66,7 @@ impl Backend {
     pub fn window_event(&self, ms: i32) -> io::Result<Option<ev_draw::linux_egl::SdlEvent>> {
         match self {
             Self::Gl(d) => d.renderer.window_event(ms).map_err(io::Error::other),
-            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
+            _ => Err(io::Error::other("SDL requires direct GL")),
         }
     }
 
@@ -72,7 +74,7 @@ impl Backend {
     pub fn swap_window(&self) -> io::Result<()> {
         match self {
             Self::Gl(direct) => direct.renderer.swap_window().map_err(io::Error::other),
-            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
+            _ => Err(io::Error::other("SDL requires direct GL")),
         }
     }
 
@@ -80,7 +82,9 @@ impl Backend {
         match self {
             Self::Cpu(raster) => raster.export(out),
             #[cfg(feature = "linux-egl-capture")]
-            Self::Gl(_) => Err(io::Error::other("only the CPU witness emits a packet")),
+            Self::Gl(_) | Self::Worker(_) => {
+                Err(io::Error::other("only the CPU witness emits a packet"))
+            }
         }
     }
 
@@ -94,6 +98,10 @@ impl Backend {
     }
 
     pub fn start_measure(&mut self) {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Worker(worker) = self {
+            worker.start_measure();
+        }
         #[cfg(feature = "linux-egl-capture")]
         if let Self::Gl(direct) = self {
             direct
@@ -133,6 +141,10 @@ impl Backend {
 
     pub fn stop_measure(&mut self) {
         #[cfg(feature = "linux-egl-capture")]
+        if let Self::Worker(worker) = self {
+            worker.measuring = false;
+        }
+        #[cfg(feature = "linux-egl-capture")]
         if let Self::Gl(direct) = self {
             direct.measuring = false;
         }
@@ -148,6 +160,10 @@ impl Backend {
     }
 
     pub fn report(&self) {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Worker(worker) = self {
+            worker.report();
+        }
         #[cfg(feature = "linux-egl-capture")]
         if let Self::Gl(direct) = self {
             let report =
@@ -240,6 +256,8 @@ impl Backend {
             }),
             #[cfg(feature = "linux-egl-capture")]
             Self::Gl(d) => d.snapshot(),
+            #[cfg(feature = "linux-egl-capture")]
+            Self::Worker(d) => d.snapshot(),
         }
     }
 }
@@ -252,19 +270,7 @@ impl Direct {
         self.renderer
             .read_rgba(&mut pixels)
             .map_err(io::Error::other)?;
-        // OpenGL returns bottom-to-top rows.
-        for y in 0..self.height / 2 {
-            let split = (self.height - y - 1) * stride;
-            let (first, last) = pixels.split_at_mut(split);
-            first[y * stride..(y + 1) * stride].swap_with_slice(&mut last[..stride]);
-        }
-        Ok(Snapshot {
-            rgba: std::borrow::Cow::Owned(pixels),
-            width: self.width,
-            height: self.height,
-            images_omitted: 0,
-            reference_segments: None,
-        })
+        Ok(Snapshot::from_gl(pixels, self.width, self.height))
     }
 
     fn record(&mut self, reports: [Option<ev_draw::linux_egl::FenceReport>; 2]) {
@@ -279,6 +285,25 @@ impl Direct {
     }
 }
 
+#[cfg(feature = "linux-egl-capture")]
+impl Snapshot<'static> {
+    pub fn from_gl(mut pixels: Vec<u8>, width: usize, height: usize) -> Self {
+        let stride = width * 4;
+        for y in 0..height / 2 {
+            let split = (height - y - 1) * stride;
+            let (first, last) = pixels.split_at_mut(split);
+            first[y * stride..(y + 1) * stride].swap_with_slice(&mut last[..stride]);
+        }
+        Snapshot {
+            rgba: std::borrow::Cow::Owned(pixels),
+            width,
+            height,
+            images_omitted: 0,
+            reference_segments: None,
+        }
+    }
+}
+
 impl Presenter for Backend {
     fn present(
         &mut self,
@@ -289,6 +314,8 @@ impl Presenter for Backend {
     ) -> RenderStats {
         match self {
             Self::Cpu(r) => r.present(frame, palette, window, time),
+            #[cfg(feature = "linux-egl-capture")]
+            Self::Worker(worker) => worker.present(frame, palette, window),
             #[cfg(feature = "linux-egl-capture")]
             Self::Gl(d) => {
                 let before = d.measuring.then(ev_gauge::alloc::thread_counts);

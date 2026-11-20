@@ -570,14 +570,44 @@ impl Atlas {
         let mut core = self.inner.core.lock();
         let waited = waiting.elapsed();
         let quota = quota(&core, limits.quota);
+        self.take_locked(&mut core, limits.needed, quota, out);
+        waited
+    }
+
+    /// Accepts immutable current-epoch slots and checks out their batches
+    /// as one transaction. A dropping/worker renderer must not grab a new
+    /// epoch's atlas batch for an old queued frame.
+    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    pub(crate) fn take_if_covers(
+        &self,
+        (first, last): (u32, u32),
+        out: &mut Vec<UploadBatch>,
+    ) -> bool {
+        if (first, last) == (0, 0) {
+            return true;
+        }
+        let mut core = self.inner.core.lock();
+        let end = core
+            .base
+            .saturating_add(u32::try_from(core.entries.len()).unwrap_or(u32::MAX));
+        // The frame stores IDs plus one; core.base is the first zero-based
+        // index of the epoch. Filter the exhausted sentinel as well.
+        if first <= core.base || first > last || last > end || last > EXHAUSTED.0 {
+            return false;
+        }
+        self.take_locked(&mut core, last, 0, out);
+        true
+    }
+
+    fn take_locked(&self, core: &mut Core, needed: u32, quota: usize, out: &mut Vec<UploadBatch>) {
         // the open batch joins the queue when the frame needs a slot in it
-        if limits.needed > core.open.first_slot && !core.open.is_empty() {
-            self.inner.seal(&mut core);
+        if needed > core.open.first_slot && !core.open.is_empty() {
+            self.inner.seal(core);
         }
         let required = core
             .sealed
             .iter()
-            .rposition(|batch| batch.first_slot < limits.needed)
+            .rposition(|batch| batch.first_slot < needed)
             .map_or(0, |last| last + 1);
         let mut taken = 0;
         for _ in 0..required {
@@ -589,7 +619,7 @@ impl Atlas {
         // the background share: whatever else is ready, up to the quota
         while taken < quota {
             if core.sealed.is_empty() && !core.open.is_empty() {
-                self.inner.seal(&mut core);
+                self.inner.seal(core);
             }
             let Some(batch) = core.sealed.pop_front() else {
                 break;
@@ -597,7 +627,6 @@ impl Atlas {
             taken += batch.quota_bytes();
             out.push(batch);
         }
-        waited
     }
 
     /// Takes back batches a renderer applied, keeping their buffers.
