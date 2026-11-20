@@ -530,3 +530,53 @@ serial 3 and the exact final pixels. This is not a latency benchmark.
 It deliberately rejects glyph/image frames until delayed packets carry a
 consistent atlas/image epoch. The tested X11 window still uses synchronous
 thread ownership; this experiment does **not** yet remove its swap stalls.
+
+### Actual Desk with a surfaceless graphics worker
+
+The async path also renders Desk text and icons. A frame records its
+lowest and highest atlas slot IDs (plus one), covering retained and
+transient instances. IDs are monotonic across atlas epochs. The worker
+checks that entire range and takes the necessary batch pointers under
+the same atlas lock. If a reset overtook a queued frame, the worker
+discards it before any GL command and the caller rebuilds the newest
+frame even if no further input arrives. A reset after checkout does not
+invalidate those owned batches or the worker's existing texture data.
+A real EGL test forces rollover with two queued frames (the second mixed
+old and new glyphs); both retire unpainted and a fresh retry draws the
+correct glyph. This backend still rejects separate images.
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-egl-capture --bin linux_capture
+export EV_LINUX_DIRECT_EGL=1 EV_LINUX_EGL_STEP_US=8333 EV_LINUX_NEUTRAL_SNAPSHOT=1
+target/release/linux_capture /tmp/direct.png feed dark 1200
+EV_LINUX_GRAPHICS_WORKER=1 target/release/linux_capture /tmp/async.png feed dark 1200
+EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_GRAPHICS_PAUSE_US=30000 \
+  target/release/linux_capture /tmp/held.png feed dark 1200
+python3 perf/linux-desk/compare.py /tmp/direct.png /tmp/async.png --caret 374 750 376 772
+python3 perf/linux-desk/compare.py /tmp/direct.png /tmp/held.png --caret 374 750 376 772
+```
+
+These are measured from the **same release binary** with alternating
+control/worker order, paced synthetic input, a warm-up scroll and the
+inline preparation pool. Each run processed 24 input events and ended
+at the same feed position, 8,088 → 7,863. Each worker/control pair and the
+held frame differed only in the 44 pixels of the fixed blinking-caret
+rectangle. Worker-rendered Changes History was byte-identical to the
+direct EGL PNG. Readback happened after scoring, without extra input.
+
+| Pair | Foreground gesture p95, direct → worker | Worker submit p95 | Worker submission-to-GL-completion p95 | Completed / busy attempts |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 9.658 → 5.141 ms | 44 µs | 12.701 ms | 22 / 2 |
+| 2 | 7.141 → 1.571 ms | 115 µs | 7.476 ms | 24 / 0 |
+| 3 | 10.312 → 0.320 ms | 18 µs | 18.153 ms | 23 / 1 |
+| Held 30 ms per accepted packet | 0.577 ms worker only | 5 µs | 77.902 ms | 8 / 17 |
+
+Moving GL off the measured foreground saves time there, not necessarily
+on the GPU. The 30 ms worker fault coalesced intermediate frames; despite
+the reported stalls, the final viewport was redrawn without another
+gesture. The worker foreground admission path made 3, 0, and 1 Rust
+allocations in the three non-faulted runs and 6 in the held run, not
+including Desk layout, worker allocations, driver allocations, or the
+final capture. Production-grade memory and end-to-end latency still
+need separate gates. None of these measurements is on-screen FPS: this
+worker proof is surfaceless Mesa llvmpipe, separate from the SDL window.

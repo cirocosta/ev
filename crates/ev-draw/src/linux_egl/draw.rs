@@ -416,9 +416,11 @@ impl RetainedGl {
         Ok(total)
     }
 
-    fn atlas(&mut self, needed: u32) -> Result<usize, String> {
-        self.atlas
-            .take_batches(BatchLimits { needed, quota: 0 }, &mut self.batches);
+    fn atlas(&mut self, needed: u32, checked_out: bool) -> Result<usize, String> {
+        if !checked_out {
+            self.atlas
+                .take_batches(BatchLimits { needed, quota: 0 }, &mut self.batches);
+        }
         let gl = &self.context.gl;
         let mut total = 0;
         let mut first = self.glyphs.len();
@@ -581,6 +583,21 @@ impl RetainedGl {
         self.try_draw_reserved(frame, palette, None)
     }
 
+    /// Only the worker calls this, once immediately before consuming the
+    /// packet. Owns the old batches even if the atlas resets afterwards.
+    pub(super) fn checkout_reserved_atlas(&mut self, frame: &Frame) -> bool {
+        debug_assert!(self.batches.is_empty());
+        self.atlas
+            .take_if_covers(frame.atlas_slot_bounds(), &mut self.batches)
+    }
+
+    /// A FIFO packet discarded before any GL work. Older frames already
+    /// retired; completing the reservation cannot overtake a GPU reader.
+    pub(super) fn discard_reserved(&mut self, serial: u64) {
+        assert_eq!(self.flight.len(), 0);
+        self.arena.collect(Completed::new(serial));
+    }
+
     #[allow(clippy::cast_precision_loss)]
     pub(super) fn try_draw_reserved(
         &mut self,
@@ -604,7 +621,7 @@ impl RetainedGl {
         let before_retained = Instant::now();
         let retained_bytes = self.sync_blocks()?;
         let before_atlas = Instant::now();
-        let atlas_bytes = self.atlas(frame.atlas_slot_limit())?;
+        let atlas_bytes = self.atlas(frame.atlas_slot_limit(), serial.is_some())?;
         let before_frame_local = Instant::now();
         let gl = &self.context.gl;
         // SAFETY: arrays, Instance and Slot are repr(C) initialized records;

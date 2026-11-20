@@ -163,6 +163,8 @@ pub struct Frame {
     /// One more than the highest atlas slot id any instance names; 0 for
     /// none.
     slot_limit: u32,
+    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    slot_min: u32,
 }
 
 impl Default for Frame {
@@ -200,6 +202,7 @@ impl Frame {
         self.starts.clone_from(&src.starts);
         self.signature = src.signature;
         self.slot_limit = src.slot_limit;
+        self.slot_min = src.slot_min;
     }
 
     pub fn new() -> Self {
@@ -216,6 +219,8 @@ impl Frame {
             starts: vec![Start::default()],
             signature: SEED,
             slot_limit: 0,
+            #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+            slot_min: 0,
         }
     }
 
@@ -235,6 +240,10 @@ impl Frame {
         self.starts.push(Start::default());
         self.signature = SEED;
         self.slot_limit = 0;
+        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        {
+            self.slot_min = 0;
+        }
     }
 
     /// Starts a new layer above all earlier ones, which becomes the
@@ -293,6 +302,8 @@ impl Frame {
     pub fn draw(&mut self, chunk: &Chunk, slot: SlotId) {
         let (back, fore) = (chunk.back(), chunk.fore());
         self.slot_limit = self.slot_limit.max(chunk.atlas_slot_limit());
+        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        self.note_slot_min(chunk.atlas_slot_min());
         if !back.is_empty() {
             self.back.push(Span { range: back, slot });
             self.signature = fold(self.signature, 1, back, slot);
@@ -332,6 +343,21 @@ impl Frame {
 
     fn note_glyph(&mut self, instance: &Instance) {
         self.slot_limit = self.slot_limit.max(instance.glyph);
+        #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+        self.note_slot_min(instance.glyph);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    fn note_slot_min(&mut self, id: u32) {
+        if id != 0 && (self.slot_min == 0 || id < self.slot_min) {
+            self.slot_min = id;
+        }
+    }
+
+    /// Inclusive bounds on slot IDs plus one. Zero means no glyphs.
+    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    pub(crate) fn atlas_slot_bounds(&self) -> (u32, u32) {
+        (self.slot_min, self.slot_limit)
     }
 
     /// One more than the highest atlas slot id any chunk or transient of
