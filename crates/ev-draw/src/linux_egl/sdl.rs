@@ -30,6 +30,7 @@ const GL_CONTEXT_PROFILE_CORE: i32 = 1;
 unsafe extern "C" {
     fn SDL_InitSubSystem(flags: u32) -> i32;
     fn SDL_QuitSubSystem(flags: u32);
+    fn SDL_GetVersion(v: *mut u8);
     fn SDL_GetError() -> *const c_char;
     fn SDL_ClearError();
     fn SDL_GetCurrentVideoDriver() -> *const c_char;
@@ -120,6 +121,7 @@ pub(super) struct Sdl {
     context: Handle,
     initialized: bool,
     detached: bool,
+    wheel: WheelFields,
     wake: Option<SdlWake>,
     wait: Option<super::x11_wait::Wait>,
 }
@@ -138,6 +140,7 @@ impl Sdl {
             context: null_mut(),
             initialized: false,
             detached: false,
+            wheel: WheelFields::from_version(linked_version()),
             wake: None,
             wait: None,
         };
@@ -380,25 +383,11 @@ impl Sdl {
                     clicks: raw.bytes[18],
                     at: (raw.i32(20), raw.i32(24)),
                 },
-                0x403 => {
-                    let (mut x, mut y) = (raw.i32(36), raw.i32(40));
-                    if raw.u32(12) != REPLAY_WHEEL {
-                        SDL_GetMouseState(&mut x, &mut y);
-                    }
-                    let sign = if raw.u32(24) == 1 { -1.0 } else { 1.0 };
-                    let delta = |offset, fallback| {
-                        let n = f32::from_bits(raw.u32(offset));
-                        if n.is_finite() && n != 0.0 {
-                            n
-                        } else {
-                            raw.i32(fallback) as f32
-                        }
-                    };
-                    SdlEvent::Wheel {
-                        delta: (delta(28, 16) * sign, delta(32, 20) * sign),
-                        at: (x, y),
-                    }
-                }
+                0x403 => decode_wheel(&raw, self.wheel, || {
+                    let (mut x, mut y) = (0, 0);
+                    SDL_GetMouseState(&mut x, &mut y);
+                    (x, y)
+                }),
                 _ => SdlEvent::Other,
             };
             // SDL integer ticks are paired with a monotonic reading
@@ -586,9 +575,116 @@ fn queue_age(now: u32, then: u32) -> Option<u32> {
     (then != 0 && delta <= 30_000).then_some(delta)
 }
 
+/// SDL appends wheel fields for newer SDL2 library versions. Cache the
+/// runtime ABI once, not once per event.
+pub(super) fn linked_version() -> [u8; 3] {
+    let mut version = [0; 3];
+    // SAFETY: SDL_version is three consecutive bytes. No video init needed.
+    unsafe { SDL_GetVersion(version.as_mut_ptr()) };
+    version
+}
+
+#[derive(Clone, Copy)]
+struct WheelFields {
+    precise: bool,
+    position: bool,
+}
+
+impl WheelFields {
+    fn from_version(version: [u8; 3]) -> Self {
+        Self {
+            precise: version >= [2, 0, 18],
+            position: version >= [2, 26, 0],
+        }
+    }
+}
+
+fn decode_wheel(
+    raw: &RawEvent,
+    fields: WheelFields,
+    legacy_position: impl FnOnce() -> (i32, i32),
+) -> SdlEvent {
+    let replay = raw.u32(12) == REPLAY_WHEEL;
+    let at = if fields.position || replay {
+        (raw.i32(36), raw.i32(40))
+    } else {
+        legacy_position()
+    };
+    let sign = if raw.u32(24) == 1 { -1.0 } else { 1.0 };
+    let delta = |precise, integer| {
+        if fields.precise || replay {
+            let value = f32::from_bits(raw.u32(precise));
+            if value.is_finite() && value != 0.0 {
+                return value * sign;
+            }
+        }
+        raw.i32(integer) as f32 * sign
+    };
+    SdlEvent::Wheel {
+        delta: (delta(28, 16), delta(32, 20)),
+        at,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_text, queue_age};
+    use super::{
+        REPLAY_WHEEL, RawEvent, SdlEvent, WheelFields, decode_wheel, parse_text, queue_age,
+    };
+
+    fn wheel(which: u32, version: [u8; 3], moved_to: impl FnOnce() -> (i32, i32)) {
+        let mut raw = RawEvent::default();
+        for (at, value) in [
+            (12, which),
+            (16, 2),
+            (20, 3),
+            (24, 1),
+            (28, 1.5_f32.to_bits()),
+            (32, 2.5_f32.to_bits()),
+            (36, 0),
+            (40, 42),
+        ] {
+            raw.bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+        let replay = which == REPLAY_WHEEL;
+        let SdlEvent::Wheel { at, delta } =
+            decode_wheel(&raw, WheelFields::from_version(version), moved_to)
+        else {
+            panic!("wheel event expected");
+        };
+        assert_eq!(
+            at,
+            if replay || version >= [2, 26, 0] {
+                (0, 42)
+            } else {
+                (90, 100)
+            }
+        );
+        assert_eq!(
+            delta,
+            if replay || version >= [2, 0, 18] {
+                (-1.5, -2.5)
+            } else {
+                (-2.0, -3.0)
+            }
+        );
+    }
+
+    #[test]
+    fn native_wheel_uses_enqueued_coordinates_even_at_zero() {
+        wheel(0, [2, 26, 0], || {
+            panic!("must not sample the moved pointer")
+        });
+    }
+
+    #[test]
+    fn older_sdl_uses_live_pointer_but_replay_preserves_its_coordinates() {
+        wheel(0, [2, 24, 0], || (90, 100));
+        wheel(0, [2, 0, 17], || (90, 100));
+        wheel(REPLAY_WHEEL, [2, 0, 17], || {
+            panic!("replay stores coordinates")
+        });
+    }
 
     #[test]
     fn text_events_preserve_multibyte_utf8_and_reject_invalid_input() {
