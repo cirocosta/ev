@@ -237,6 +237,9 @@ pub enum BrowserReply {
         text: String,
     },
     Changed,
+    Scrolled {
+        moved: bool,
+    },
     Screenshot {
         png: std::sync::Arc<[u8]>,
         width: u32,

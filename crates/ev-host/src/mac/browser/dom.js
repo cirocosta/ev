@@ -97,8 +97,9 @@ if (operation === 'snapshot') {
 if (operation === 'scroll') {
   const horizontal = direction === 'left' || direction === 'right';
   const signed = direction === 'left' || direction === 'up' ? -amount : amount;
-  window.scrollBy(horizontal ? signed : 0, horizontal ? 0 : signed);
-  return 'changed';
+  const before = horizontal ? window.scrollX : window.scrollY;
+  window.scrollBy({ left: horizontal ? signed : 0, top: horizontal ? 0 : signed, behavior: 'instant' });
+  return (horizontal ? window.scrollX : window.scrollY) === before ? 'edge' : 'scrolled';
 }
 
 const node = state.observed.get(element);

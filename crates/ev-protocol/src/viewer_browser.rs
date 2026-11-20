@@ -174,6 +174,10 @@ pub enum Reply {
     Changed {
         document: u64,
     },
+    Scrolled {
+        document: u64,
+        moved: bool,
+    },
     Failed {
         outcome: Outcome,
     },
@@ -237,9 +241,12 @@ impl Reply {
                 | Command::Select { r#ref, .. },
                 Self::Changed { document },
             ) => *document >= r#ref.document && r#ref.document != 0,
-            (Command::Scroll { document, .. }, Self::Changed { document: returned }) => {
-                document == returned && *document != 0
-            }
+            (
+                Command::Scroll { document, .. },
+                Self::Scrolled {
+                    document: returned, ..
+                },
+            ) => document == returned && *document != 0,
             (Command::Screenshot { .. }, Self::Screenshot(bytes)) => {
                 bytes.len() <= MAX_PNG && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
             }
@@ -309,8 +316,11 @@ mod tests {
             amount: MAX_SCROLL,
         };
         assert!(scroll.within_fixture_scope());
-        assert!(Reply::Changed { document: 7 }.matches(&scroll));
-        assert!(!Reply::Changed { document: 8 }.matches(&scroll));
+        for moved in [false, true] {
+            assert!(Reply::Scrolled { document: 7, moved }.matches(&scroll));
+            assert!(!Reply::Scrolled { document: 8, moved }.matches(&scroll));
+        }
+        assert!(!Reply::Changed { document: 7 }.matches(&scroll));
         assert!(!timeout.matches(&scroll));
 
         let select = Command::Select {
