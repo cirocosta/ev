@@ -33,7 +33,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 use ev_draw::chunk::Chunk;
 use ev_draw::geom::{Point, Rect};
@@ -593,6 +593,78 @@ impl View {
             None => in_row,
         };
         Some(entry.map.byte_at_col(buf, col).0)
+    }
+
+    /// Projects only matches that can meet the text clip, in document order.
+    /// Find results are sorted, non-overlapping, and cannot cross a hard line.
+    pub fn visible_matches(
+        &self,
+        buf: &Buffer,
+        matches: &[Range<usize>],
+        clip: Rect,
+        mut draw: impl FnMut(usize, Rect) -> ControlFlow<()>,
+    ) {
+        let x = self.text.x + PAD_X - self.scroll_x;
+        let left = ((clip.x - x) / self.cw).floor().max(0.0) as usize;
+        let right = ((clip.x + clip.w - x) / self.cw).ceil().max(0.0) as usize;
+        let bottom = clip.y + clip.h;
+        for v in &self.vis {
+            let Some(entry) = self.lines.get(v.line) else {
+                continue;
+            };
+            let map = &entry.map;
+            let top = self.rect.y + v.y;
+            let first = ((clip.y - top) / self.lh).floor().max(0.0) as usize;
+            let end = ((bottom - top) / self.lh).ceil().max(0.0) as usize;
+            for row in first..end.min(v.rows) {
+                let (col, start, end) = match self.wrap {
+                    Some(w) => (
+                        row * w,
+                        map.byte_at_col(buf, row * w).0,
+                        map.byte_at_col(buf, (row + 1) * w).0,
+                    ),
+                    None => (0, map.start, map.end),
+                };
+                // keep a partially visible tab or wide glyph in its own row
+                let lo = if left == 0 {
+                    start
+                } else {
+                    let (at, c) = map.byte_at_col(buf, col + left);
+                    if c > col + left && at > start {
+                        buf.prev_char(at).map_or(at, |(at, _)| at)
+                    } else {
+                        at
+                    }
+                    .max(start)
+                };
+                let hi = if self.wrap.is_some_and(|w| right >= w) {
+                    end
+                } else {
+                    map.byte_at_col(buf, col + right).0.min(end)
+                };
+                if lo >= hi {
+                    continue;
+                }
+                let from = matches.partition_point(|m| m.end <= lo);
+                let y = top + row as f32 * self.lh;
+                for (index, range) in matches.iter().enumerate().skip(from) {
+                    if range.start >= hi {
+                        break;
+                    }
+                    let a = map.col_at_byte(buf, range.start.max(start));
+                    let b = map.col_at_byte(buf, range.end.min(end));
+                    let rect = Rect::new(
+                        x + (a - col) as f32 * self.cw,
+                        y,
+                        (b - a) as f32 * self.cw,
+                        self.lh,
+                    );
+                    if !rect.intersect(clip).is_empty() && draw(index, rect).is_break() {
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     /// The rectangles that cover `range` in the lines in view, one per
