@@ -19,7 +19,12 @@ pub enum Section {
     Buttons,
     Composers,
     Changes,
+    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    Images,
 }
+
+#[cfg(all(target_os = "linux", feature = "linux-capture"))]
+pub const LAB_IMAGE_KEY: ev_draw::image::ImageKey = ev_draw::image::ImageKey(0x4556_4c41_4249_4d47);
 
 /// Retained widget state; normal application windows do not allocate it.
 pub struct Gallery {
@@ -30,6 +35,8 @@ pub struct Gallery {
     choice: usize,
     focus_field: bool,
     review: Option<crate::review::gallery::Gallery>,
+    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    lab_image: Option<Id>,
 }
 
 impl Gallery {
@@ -42,6 +49,8 @@ impl Gallery {
             icon_on: false,
             choice: 0,
             review: None,
+            #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+            lab_image: None,
         }
     }
 
@@ -51,6 +60,23 @@ impl Gallery {
     }
 
     pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
+        #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+        if self.section == Section::Images
+            && let Some(id) = self.lab_image
+            && let Some(rect) = cx.rect(id)
+            && let Some(clip) = cx.clip(id)
+            && !rect.intersect(clip).is_empty()
+        {
+            let slot = cx.frame().slot(ev_draw::frame::Slot::new(
+                ev_draw::geom::Point::default(),
+                clip,
+                1.0,
+            ));
+            cx.frame().image(
+                ev_draw::image::ImageDraw::new(rect, LAB_IMAGE_KEY).radius(radius::CONTROL),
+                slot,
+            );
+        }
         if self.section == Section::Changes
             && let Some(review) = &mut self.review
         {
@@ -104,6 +130,33 @@ impl Gallery {
                     }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
                     Section::Changes => {}
+                    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+                    Section::Images => {
+                        ui.label(
+                            Id::new("lab-img-title"),
+                            "Attachment preview",
+                            &styles.label,
+                            true,
+                        );
+                        ui.label(
+                            Id::new("lab-img-subtitle"),
+                            "Changes · 837 × 812 PNG",
+                            &styles.small,
+                            true,
+                        );
+                        let width = (ui.input().size.w - 2.0 * space::S12).clamp(1.0, 837.0);
+                        let height = (width * 812.0 / 837.0).floor();
+                        let id = Id::new("linux-lab-image");
+                        self.lab_image = Some(ui.scoped(id));
+                        ui.container(
+                            id,
+                            &Style::column()
+                                .size(Sizing::Fixed(width), Sizing::Fixed(height))
+                                .radius(radius::CONTROL)
+                                .fill(Paint::indexed(role::BG)),
+                            |_| {},
+                        );
+                    }
                 },
             );
         });
