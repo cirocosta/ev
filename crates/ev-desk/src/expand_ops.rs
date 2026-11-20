@@ -246,7 +246,7 @@ impl Desk {
                     crate::md_preview::PreviewRow::Feed(row, _) => row.pan(),
                     _ => 0.0,
                 }),
-            height,
+            (width, height),
             &self.pictures,
         );
         let mut expanded = Expanded::new(
@@ -309,7 +309,7 @@ impl Desk {
                         .row_index(row)
                         .and_then(|index| surface.row_at(index))
                         .map_or(0.0, |row| row.pan()),
-                    h,
+                    (w, h),
                     &self.pictures,
                 )
             })
@@ -560,7 +560,7 @@ impl Desk {
 fn inline_images(
     shown: Option<ev_ui::surface::ShownRow<'_>>,
     pan: f32,
-    height: f32,
+    (width, height): (f32, f32),
     pictures: &crate::pictures::Pictures,
 ) -> Vec<ev_draw::image::ImageDraw> {
     let Some(chunk) = shown.and_then(|row| row.chunk) else {
@@ -573,6 +573,13 @@ fn inline_images(
     if !fit.is_finite() || fit <= 0.0 {
         return Vec::new();
     }
+    // row pan can overshoot; undo only the offset the presented canvas painted.
+    let overflow = width * fit - area.w;
+    let pan = if overflow > 0.5 {
+        pan.clamp(0.0, overflow)
+    } else {
+        0.0
+    };
     chunk
         .images()
         .iter()

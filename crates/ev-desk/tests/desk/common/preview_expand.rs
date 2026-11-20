@@ -10,6 +10,61 @@ pub const COLD_SOURCE: &str =
 
 const SOURCE: &str = "```mermaid\nflowchart LR\nA-->B\n```\n\nAfter the diagram.\n";
 
+pub fn wide_source() -> String {
+    let mut source = String::from("```mermaid\nflowchart LR\n");
+    for n in 0..25 {
+        source.push_str(&format!("A{n}-->A{};\n", n + 1));
+    }
+    source.push_str("```\n");
+    source
+}
+
+pub fn cold_right_edge(rig: &mut TimelineRig, point: Point) {
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let gate = rig.desk().overview_gate();
+    let refinement = rig.desk().refinement_gate();
+    gate.hold(true);
+    refinement.hold(true);
+    let entered = gate.entered();
+    pointer(rig, PointerKind::Down, Button::Left, point);
+    pointer(rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    gate.wait_entered(entered);
+    let modal: Vec<_> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .filter_map(|draw| match draw {
+            ev_draw::render::Drawn::Image(image, slot, _) if slot.clip[0] == 48.0 => {
+                Some((image, slot))
+            }
+            _ => None,
+        })
+        .collect();
+    // release held jobs before assertions can tear down the fixture.
+    gate.hold(false);
+    refinement.hold(false);
+    assert!(
+        !modal.is_empty(),
+        "retained inline pixels in the cold modal"
+    );
+    let right = modal
+        .iter()
+        .map(|(image, _)| image.rect.x + image.rect.w)
+        .fold(0.0f32, f32::max);
+    let width = modal[0].1.clip[2];
+    assert_eq!(width, 1104.0, "wide diagram fits the modal canvas");
+    assert!(
+        (right - width).abs() <= 1.0,
+        "fallback right edge {right} instead of {width}"
+    );
+}
+
 pub fn source_hit(desk: &ev_desk::app::Desk) -> Option<Point> {
     hit(desk, Hit::Source)
 }
