@@ -6,7 +6,7 @@ pub(crate) mod native;
 #[cfg(feature = "native-browser")]
 mod notebook;
 
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+use ev_ui::{Align, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use crate::app::Desk;
 use crate::chrome::controls;
@@ -166,6 +166,8 @@ impl BrowserTab {
 
 impl Desk {
     pub(crate) fn browser_page(&mut self, ui: &mut Ui, serial: u64) {
+        #[cfg(feature = "native-browser")]
+        let covered = self.browser_covered();
         let Some(view) = self
             .views
             .list
@@ -239,9 +241,16 @@ impl Desk {
         status_line(ui, &self.styles, Id::new("status"), tab.status);
         let id = Id::new("web-content");
         tab.viewport = Some(ui.scoped(id));
+        #[cfg(feature = "native-browser")]
+        ui.native_browser_viewport(
+            id,
+            &Style::column().grow(),
+            !covered && tab.can_focus_page(notebook.as_deref()),
+        );
+        #[cfg(not(feature = "native-browser"))]
         ui.group(
             id,
-            Role::Group,
+            ev_ui::Role::Group,
             "Browser page",
             &Style::column().grow(),
             |_| {},

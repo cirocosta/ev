@@ -1,5 +1,6 @@
 //! Native focus and shortcuts only for windows with browser views.
 
+use std::cell::{Cell, RefCell};
 use std::ptr::{self, NonNull};
 
 use block2::RcBlock;
@@ -8,7 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, Message, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow,
+    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSSelectionDirection,
+    NSView, NSWindow,
 };
 use objc2_foundation::NSObjectProtocol;
 
@@ -16,7 +18,106 @@ use super::super::app::{Queued, post};
 use super::super::guard::guard;
 use super::super::view::EvView;
 use super::{BrowserRoot, BrowserView};
-use crate::{BrowserEvent, BrowserEventKind, BrowserShortcut, Event};
+use crate::{
+    BrowserError, BrowserEvent, BrowserEventKind, BrowserFocusDirection, BrowserId,
+    BrowserShortcut, Event, Key,
+};
+
+/// The outer native key loop joins the canvas and the page currently
+/// receiving keyboard input. WebKit still owns focus within the page.
+#[derive(Default)]
+pub(super) struct Keyboard {
+    linked: RefCell<Option<Retained<BrowserView>>>,
+    origin: Cell<Option<BrowserId>>,
+}
+
+impl Keyboard {
+    fn link(&self, canvas: &EvView, browser: &BrowserView) {
+        if self
+            .linked
+            .borrow()
+            .as_deref()
+            .is_some_and(|linked| ptr::eq(linked, browser))
+        {
+            return;
+        }
+        self.clear(canvas);
+        // SAFETY: the root keeps the canvas and linked browser alive.
+        unsafe {
+            canvas.setNextKeyView(Some(browser));
+            browser.setNextKeyView(Some(canvas));
+        }
+        *self.linked.borrow_mut() = Some(browser.retain());
+    }
+
+    fn clear(&self, canvas: &EvView) {
+        self.origin.set(None);
+        let Some(browser) = self.linked.borrow_mut().take() else {
+            return;
+        };
+        let browser_view: &NSView = &browser;
+        let canvas_view: &NSView = canvas;
+        // SAFETY: both linked endpoints remain retained while removing
+        // the two external links that we own.
+        unsafe {
+            if canvas
+                .nextKeyView()
+                .as_deref()
+                .is_some_and(|next| ptr::eq(next, browser_view))
+            {
+                canvas.setNextKeyView(None);
+            }
+            if browser
+                .nextKeyView()
+                .as_deref()
+                .is_some_and(|next| ptr::eq(next, canvas_view))
+            {
+                browser.setNextKeyView(None);
+            }
+        }
+    }
+
+    pub(super) fn unlink(&self, canvas: &EvView, id: BrowserId) {
+        let linked = self
+            .linked
+            .borrow()
+            .as_deref()
+            .is_some_and(|browser| browser.ivars().id == id);
+        if linked {
+            self.clear(canvas);
+        }
+    }
+
+    pub(super) fn suspend(&self, canvas: &EvView) {
+        self.clear(canvas);
+        restore_canvas(canvas);
+    }
+
+    fn tabbing(&self, canvas: &EvView, browser: &BrowserView) {
+        self.link(canvas, browser);
+        self.origin.set(Some(browser.ivars().id));
+    }
+
+    pub(super) fn enter(
+        &self,
+        canvas: &EvView,
+        browser: &BrowserView,
+        window: &NSWindow,
+        direction: BrowserFocusDirection,
+    ) -> Result<(), BrowserError> {
+        self.link(canvas, browser);
+        match direction {
+            BrowserFocusDirection::Forward => window.selectKeyViewFollowingView(canvas),
+            BrowserFocusDirection::Backward => window.selectKeyViewPrecedingView(canvas),
+        }
+        if !focused_browser(window).is_some_and(|focused| ptr::eq(&*focused, browser)) {
+            self.clear(canvas);
+            return Err(BrowserError::Denied);
+        }
+        self.origin.set(Some(browser.ivars().id));
+        Ok(())
+    }
+}
 
 pub(super) struct Monitor(Retained<AnyObject>);
 
@@ -34,6 +135,9 @@ impl Monitor {
                     return event.as_ptr();
                 }
                 if current.r#type() == NSEventType::LeftMouseDown {
+                    let host = root.ivars();
+                    // a native Tab reply can outlive a click into another pane.
+                    host.keyboard.clear(&host.canvas);
                     let pos = current.locationInWindow();
                     // SAFETY: the root and its live AppKit hierarchy are
                     // owned on this main thread for the monitor callback.
@@ -65,6 +169,11 @@ impl Monitor {
                     return ptr::null_mut();
                 }
                 match shortcut {
+                    Shortcut::Tab => {
+                        let host = root.ivars();
+                        host.keyboard.tabbing(&host.canvas, &browser);
+                        return event.as_ptr();
+                    }
                     Shortcut::Toolbar(key) => send(&browser, BrowserEventKind::Shortcut(key)),
                     Shortcut::Edit(action) => {
                         if !responder.respondsToSelector(action) {
@@ -146,7 +255,39 @@ pub(in crate::mac) fn restore_canvas(canvas: &EvView) {
     }
 }
 
+pub(in crate::mac) fn canvas_focused(canvas: &EvView) {
+    // SAFETY: the view's live parent is retained on the same thread.
+    let Some(root) =
+        unsafe { canvas.superview() }.and_then(|parent| parent.downcast::<BrowserRoot>().ok())
+    else {
+        return;
+    };
+    let keyboard = &root.ivars().keyboard;
+    let origin = keyboard.origin.get();
+    let window = canvas.window();
+    let selection = window
+        .as_ref()
+        .map(|window| window.keyViewSelectionDirection());
+    keyboard.clear(canvas);
+    let Some((id, window)) = origin.zip(window) else {
+        return;
+    };
+    if !window.isKeyWindow() || !window.isVisible() || window.isMiniaturized() {
+        return;
+    }
+    let direction = match selection {
+        Some(NSSelectionDirection::SelectingNext) => BrowserFocusDirection::Forward,
+        Some(NSSelectionDirection::SelectingPrevious) => BrowserFocusDirection::Backward,
+        _ => return,
+    };
+    canvas.ivars().post(Event::Browser(BrowserEvent {
+        id,
+        kind: BrowserEventKind::FocusReturned(direction),
+    }));
+}
+
 enum Shortcut {
+    Tab,
     Toolbar(BrowserShortcut),
     Edit(Sel),
     Undo,
@@ -159,6 +300,11 @@ fn shortcut(event: &NSEvent) -> Option<Shortcut> {
         | NSEventModifierFlags::Option
         | NSEventModifierFlags::Shift;
     let modifiers = event.modifierFlags() & navigation;
+    if (modifiers.is_empty() || modifiers == NSEventModifierFlags::Shift)
+        && super::super::input::key_from_code(event.keyCode()) == Some(Key::Tab)
+    {
+        return Some(Shortcut::Tab);
+    }
     let command = NSEventModifierFlags::Command;
     let shifted = modifiers == (command | NSEventModifierFlags::Shift);
     if modifiers != command && !shifted {

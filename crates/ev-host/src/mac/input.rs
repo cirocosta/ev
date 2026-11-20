@@ -95,7 +95,7 @@ pub(super) fn modifiers(flags: NSEventModifierFlags) -> Modifiers {
 
 /// A key by its virtual key code, for the keys that have a name that does
 /// not depend on the layout.
-fn key_from_code(code: u16) -> Option<Key> {
+pub(super) fn key_from_code(code: u16) -> Option<Key> {
     Some(match code {
         36 | 76 => Key::Enter,
         48 => Key::Tab,

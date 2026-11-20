@@ -36,12 +36,13 @@ use super::guard::guard;
 use super::view::EvView;
 use crate::{
     BROWSER_BLANK_URL, BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind,
-    BrowserHistory, BrowserId, BrowserNotice, BrowserPlacement, Event, Rect, WindowId,
+    BrowserFocusDirection, BrowserHistory, BrowserId, BrowserNotice, BrowserPlacement, Event, Rect,
+    WindowId,
 };
 
 use self::action::Action;
-use self::input::Monitor;
-pub(super) use self::input::{focused_from_canvas, restore_canvas};
+use self::input::{Keyboard, Monitor};
+pub(super) use self::input::{canvas_focused, focused_from_canvas, restore_canvas};
 use self::lease::Lease;
 pub(super) use self::lease::Ticket;
 pub(super) use self::navigation::Mode;
@@ -64,7 +65,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "EvBrowserRoot"]
-    #[ivars = Retained<EvView>]
+    #[ivars = BrowserRootState]
     pub(super) struct BrowserRoot;
 
     impl BrowserRoot {
@@ -75,10 +76,17 @@ define_class!(
     }
 );
 
+pub(super) struct BrowserRootState {
+    canvas: Retained<EvView>,
+    keyboard: Keyboard,
+}
+
 impl BrowserRoot {
     fn install(window: &NSWindow, canvas: &EvView) -> Retained<Self> {
-        let retained = canvas.retain();
-        let this = Self::alloc(canvas.mtm()).set_ivars(retained);
+        let this = Self::alloc(canvas.mtm()).set_ivars(BrowserRootState {
+            canvas: canvas.retain(),
+            keyboard: Keyboard::default(),
+        });
         // SAFETY: the frame is the current content view's local bounds.
         let root: Retained<Self> =
             unsafe { msg_send![super(this), initWithFrame: canvas.bounds()] };
@@ -96,7 +104,7 @@ impl BrowserRoot {
     }
 
     pub(super) fn canvas(&self) -> Retained<EvView> {
-        self.ivars().clone()
+        self.ivars().canvas.clone()
     }
 }
 
@@ -707,7 +715,9 @@ impl Tabs {
 
     pub(super) fn close(&mut self, id: BrowserId, window: &NSWindow) -> Result<(), BrowserError> {
         let tab = self.views.remove(&id).ok_or(BrowserError::Missing)?;
-        tab.restore_canvas_focus(window, self.root.ivars());
+        let root = self.root.ivars();
+        tab.restore_canvas_focus(window, &root.canvas);
+        root.keyboard.unlink(&root.canvas, id);
         drop(tab);
         if self.views.is_empty() {
             self.monitor.take();
@@ -715,15 +725,23 @@ impl Tabs {
         Ok(())
     }
 
-    pub(super) fn focus(&self, id: BrowserId, window: &NSWindow) -> Result<(), BrowserError> {
+    pub(super) fn focus(
+        &self,
+        id: BrowserId,
+        window: &NSWindow,
+        direction: BrowserFocusDirection,
+    ) -> Result<(), BrowserError> {
         let tab = self.views.get(&id).ok_or(BrowserError::Missing)?;
         if tab.state.agent_input.get() {
             return Err(BrowserError::Denied);
         }
-        if tab.placement.is_none() || !window.makeFirstResponder(Some(&tab.view)) {
+        tab.require_ready()?;
+        if !window.isKeyWindow() {
             return Err(BrowserError::Hidden);
         }
-        Ok(())
+        let root = self.root.ivars();
+        root.keyboard
+            .enter(&root.canvas, &tab.view, window, direction)
     }
 
     pub(super) fn command(
@@ -735,7 +753,7 @@ impl Tabs {
         let tab = self.views.get(&id).ok_or(BrowserError::Missing)?;
         match command {
             BrowserCommand::FocusChrome => {
-                if !window.makeFirstResponder(Some(self.root.ivars())) {
+                if !window.makeFirstResponder(Some(&self.root.ivars().canvas)) {
                     return Err(BrowserError::Denied);
                 }
             }
@@ -744,7 +762,11 @@ impl Tabs {
             BrowserCommand::Forward => tab.navigate_history(BrowserHistory::Forward)?,
             BrowserCommand::Reload => tab.navigate_history(BrowserHistory::Reload)?,
             BrowserCommand::TakeControl => tab.take_control(),
-            BrowserCommand::ReturnToAgent => tab.return_to_agent(window, self.root.ivars())?,
+            BrowserCommand::ReturnToAgent => {
+                let root = self.root.ivars();
+                tab.return_to_agent(window, &root.canvas)?;
+                root.keyboard.unlink(&root.canvas, id);
+            }
             BrowserCommand::OpenHome { request } => tab.open_home(request)?,
             BrowserCommand::History {
                 request,
@@ -791,7 +813,7 @@ impl Tabs {
             BrowserCommand::Screenshot { request, document } => {
                 tab.screenshot(request, document)?;
             }
-            BrowserCommand::Open { .. } | BrowserCommand::Close | BrowserCommand::Focus => {
+            BrowserCommand::Open { .. } | BrowserCommand::Close | BrowserCommand::Focus(_) => {
                 unreachable!("the window handles browser lifecycle and focus");
             }
         }
@@ -820,6 +842,8 @@ impl Tabs {
     }
 
     pub(super) fn suspend(&self) {
+        let root = self.root.ivars();
+        root.keyboard.suspend(&root.canvas);
         for tab in self.views.values() {
             tab.state.suspend();
         }
@@ -830,12 +854,16 @@ impl Tabs {
             return;
         }
         let bounds = self.root.bounds().size;
+        let root = self.root.ivars();
         for (&id, tab) in &mut self.views {
             let frame = placements
                 .iter()
                 .find(|placement| placement.id == id)
                 .and_then(|placement| frames_in_bounds(placement.rect, placement.clip, bounds));
-            tab.place(frame, window, self.root.ivars());
+            tab.place(frame, window, &root.canvas);
+            if frame.is_none() {
+                root.keyboard.unlink(&root.canvas, id);
+            }
         }
     }
 }
