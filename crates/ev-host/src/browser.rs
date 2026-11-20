@@ -2,6 +2,8 @@
 
 /// Viewer-local address of the bundled, network-free review notebook.
 pub const BROWSER_REVIEW_URL: &str = "ev-browser://review";
+/// The initial address of a new private tab.
+pub const BROWSER_BLANK_URL: &str = "about:blank";
 
 /// Whether the platform has a supported system `WebKit` implementation.
 pub fn native_browser_available() -> bool {
@@ -32,12 +34,22 @@ pub struct BrowserPlacement {
 /// Commands directed at one browser, independent of its current placement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BrowserCommand {
-    /// Open the bundled review notebook. Its address is the only allowed URL.
+    /// Open a fresh blank tab or the bundled review notebook.
     Open { url: String },
     /// Close the view and retire its data store.
     Close,
     /// Move native keyboard focus to the visible browser.
     Focus,
+    /// Move native keyboard focus from the browser to the host chrome.
+    FocusChrome,
+    /// Navigate a private tab to an explicit HTTP or HTTPS address.
+    Navigate { url: String },
+    /// Go to the previous page of a private tab.
+    Back,
+    /// Go to the next page of a private tab.
+    Forward,
+    /// Reload a private tab.
+    Reload,
     /// Revoke the local lease before restoring human input.
     TakeControl,
     /// Enable typed actions after the viewer grants a specific session access.
@@ -90,10 +102,35 @@ pub enum BrowserEventKind {
     Ready,
     Failed,
     ContentTerminated,
+    /// Browser toolbar state for a private tab, kept in the viewer.
+    Navigation(BrowserNavigation),
+    /// The user clicked this browser's native page.
+    Focused,
+    /// A toolbar shortcut pressed while the browser had native focus.
+    Shortcut(BrowserShortcut),
     Reply {
         request: u64,
         result: Result<BrowserReply, BrowserError>,
     },
+}
+
+/// Browser toolbar commands that belong to the viewer's chrome.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserShortcut {
+    Address,
+    Back,
+    Forward,
+    Reload,
+}
+
+/// The location and history controls of a private tab.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrowserNavigation {
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
 }
 
 /// An element from an observation of one browser document and lease.
