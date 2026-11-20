@@ -35,6 +35,11 @@ Timing and allocation traffic cover the foreground adoption call. Patch
 preparation and stack setup run outside each sample. Layout, presentation,
 network time and total resident memory need separate measurements.
 
+## Foundation Models research
+
+The [activity-summary probe](foundation-models/README.md) compares local
+generation with a fixed synthetic corpus for #1103.
+
 ## Reference: the viewer that ev-desk replaces
 
 The old viewer was removed from the tree. These numbers are a historical
