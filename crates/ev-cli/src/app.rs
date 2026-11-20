@@ -692,10 +692,21 @@ impl App {
     fn view(mut self, input: &[String]) -> Result<()> {
         let replace = input.first().is_some_and(|word| word == "--exec");
         let input = if replace { &input[1..] } else { input };
-        let launch = crate::view::directory(input)?;
+        let preview = cfg!(target_os = "linux")
+            && input.first().is_some_and(|word| word == "--linux-preview");
+        let launch = if preview {
+            None
+        } else {
+            crate::view::directory(input)?
+        };
         if replace {
             // before the server and the viewer start: both get it.
             self.paths.path = crate::login_path::launch(&self.paths.state);
+        }
+        if preview {
+            // The preview owns its socket selection. Keep launch errors on
+            // the caller's terminal, including a missing X11 display.
+            return self.start_viewer(input, true);
         }
         let mut forwarded = input.to_vec();
         if crate::view::needs_server(input) {
@@ -736,7 +747,7 @@ impl App {
             .env_remove("EV_VIEW_EXEC");
         let unstarted = |error: std::io::Error| {
             Error::Message(format!(
-                "cannot start {VIEWER}: {error}; install it beside ev, as make install does on macOS only"
+                "cannot start {VIEWER}: {error}; install it beside ev or on PATH"
             ))
         };
         if replace {
