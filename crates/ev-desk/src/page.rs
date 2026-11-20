@@ -741,7 +741,7 @@ impl Desk {
             out = search_bar::bar(
                 ui,
                 styles,
-                search,
+                search.bar_input(),
                 marks,
                 (Id::new("feed"), area.w),
                 area.y - top,

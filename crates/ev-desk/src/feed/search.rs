@@ -437,6 +437,17 @@ impl Search {
     #[cfg(not(feature = "probe"))]
     pub fn touched(&mut self, _rows: usize) {}
 
+    /// Adapts feed and Markdown searches to the shared find bar.
+    pub fn bar_input(&mut self) -> crate::chrome::search::Input<'_> {
+        let focus = self.take_focus();
+        crate::chrome::search::Input {
+            field: &mut self.field,
+            count: &self.count,
+            any: !self.set.is_empty(),
+            focus,
+        }
+    }
+
     /// The matches of the newest scan.
     pub fn set(&self) -> &Arc<MatchSet> {
         &self.set

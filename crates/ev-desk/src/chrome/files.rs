@@ -10,6 +10,7 @@
 //! Not built: the right-click menu, the read-count colors and the tooltips,
 //! which need the summary's reads and a tooltip widget.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use ev_live::DirectoryListing;
@@ -75,8 +76,261 @@ pub struct Tree {
     asked: FxHashMap<String, u64>,
     /// The ticket of the listing each folder shows.
     listed_from: FxHashMap<String, u64>,
-    /// The row the keyboard is on.
-    cursor: usize,
+    revision: u64,
+}
+
+/// Pane-local cursor and find preview; directory data can be shared.
+#[derive(Default)]
+pub struct Presentation {
+    cursor: Option<Id>,
+    find: Option<Find>,
+    start: bool,
+}
+
+struct Hit {
+    id: Id,
+    ranges: Vec<Range<usize>>,
+}
+
+struct Find {
+    field: ev_ui::TextFieldState,
+    query: String,
+    hits: Vec<Hit>,
+    current: Option<Id>,
+    revision: u64,
+    count: String,
+    focus: bool,
+    saved_focus: Option<Id>,
+    saved_scroll: f32,
+    reveal: u8,
+}
+
+impl Find {
+    fn active(&self) -> Option<Id> {
+        self.current
+    }
+
+    fn scan(&mut self, tree: &Tree) {
+        let query = self.field.text();
+        if query == self.query && self.revision == tree.revision {
+            return;
+        }
+        let changed = query != self.query;
+        query.clone_into(&mut self.query);
+        self.revision = tree.revision;
+        self.hits.clear();
+        if !query.is_empty() {
+            for row in &tree.rows {
+                if !matches!(row.kind, Kind::File | Kind::Folder { .. }) {
+                    continue;
+                }
+                let ranges: Vec<_> = row
+                    .name
+                    .match_indices(query)
+                    .map(|(at, _)| at..at + query.len())
+                    .collect();
+                if !ranges.is_empty() {
+                    self.hits.push(Hit { id: row.id, ranges });
+                }
+            }
+        }
+        if changed {
+            self.current = self.hits.first().map(|hit| hit.id);
+            self.reveal = 2;
+        } else if !self.hits.iter().any(|hit| Some(hit.id) == self.current) {
+            // a vanished preview never silently selects its replacement
+            self.current = None;
+        }
+        self.recount();
+    }
+
+    fn recount(&mut self) {
+        self.count = if self.query.is_empty() {
+            String::new()
+        } else if self.hits.is_empty() {
+            "no match".to_owned()
+        } else if let Some(at) = self
+            .hits
+            .iter()
+            .position(|hit| Some(hit.id) == self.current)
+        {
+            format!("{} of {}", at + 1, self.hits.len())
+        } else {
+            self.hits.len().to_string()
+        };
+    }
+
+    fn step(&mut self, forward: bool) {
+        let len = self.hits.len();
+        if len == 0 {
+            return;
+        }
+        let at = self
+            .hits
+            .iter()
+            .position(|hit| Some(hit.id) == self.current);
+        let next = match (at, forward) {
+            (None, true) => 0,
+            (None, false) => len - 1,
+            (Some(at), true) => (at + 1) % len,
+            (Some(at), false) => (at + len - 1) % len,
+        };
+        self.current = Some(self.hits[next].id);
+        self.reveal = 2;
+        self.recount();
+    }
+}
+
+impl Presentation {
+    /// Cmd-F searches the command pane; slash calls this only from the tree.
+    pub fn start(&mut self) {
+        self.start = true;
+    }
+
+    fn find_keys(&mut self, ui: &Ui) -> super::search::Outcome {
+        use ev_host::{Event, Key, KeyState, Modifiers};
+        let mut out = super::search::Outcome::default();
+        let viewport = ui.scoped(Id::new("files-list"));
+        for e in ui
+            .events()
+            .filter(|e| e.target == Some(viewport) && !e.consumed())
+        {
+            let Event::Key(k) = &e.event else {
+                continue;
+            };
+            if k.state != KeyState::Down {
+                continue;
+            }
+            match k.key {
+                Key::Char { typed: '/', .. } if k.modifiers == Modifiers::NONE => self.start = true,
+                Key::Char { typed: 'n', .. }
+                    if k.modifiers == Modifiers::NONE && self.find.is_some() =>
+                {
+                    out.next = true;
+                }
+                Key::Char { typed: 'N', .. }
+                    if k.modifiers == Modifiers::SHIFT && self.find.is_some() =>
+                {
+                    out.previous = true;
+                }
+                Key::Escape if self.find.is_some() => out.close = true,
+                Key::Enter if self.find.is_some() => out.submitted = true,
+                _ => continue,
+            }
+            e.consume();
+        }
+        out
+    }
+
+    fn find_frame(
+        &mut self,
+        ui: &mut Ui,
+        styles: &crate::theme::Styles,
+        floats: &mut crate::icons::FloatMarks,
+        tree: &Tree,
+    ) {
+        let keys = self.find_keys(ui);
+        let (mut next, mut previous, mut close, mut submit) =
+            (keys.next, keys.previous, keys.close, keys.submitted);
+        if std::mem::take(&mut self.start) {
+            if let Some(find) = &mut self.find {
+                find.field.select(0, find.field.text().len());
+                find.focus = true;
+            } else {
+                self.find = Some(Find {
+                    field: ev_ui::TextFieldState::default(),
+                    query: String::new(),
+                    hits: Vec::new(),
+                    current: None,
+                    revision: 0,
+                    count: String::new(),
+                    focus: true,
+                    saved_focus: ui.focused(),
+                    saved_scroll: ui.scroll_offset_of(Id::new("files-list")),
+                    reveal: 0,
+                });
+            }
+            ui.request_frame();
+        }
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        find.scan(tree);
+        if let Some(area) = ui.rect(Id::new("find-area")) {
+            let out = super::search::bar(
+                ui,
+                styles,
+                super::search::Input {
+                    field: &mut find.field,
+                    count: &find.count,
+                    any: !find.hits.is_empty(),
+                    focus: ui.focus_requests_allowed() && std::mem::take(&mut find.focus),
+                },
+                floats,
+                (Id::new("find-area"), area.w),
+                0.0,
+                "Find in files",
+            );
+            next |= out.next;
+            previous |= out.previous;
+            close |= out.close;
+            submit |= out.submitted;
+            if out.changed {
+                find.scan(tree);
+            }
+        } else {
+            ui.request_frame();
+        }
+        if next || previous {
+            find.step(next);
+            // keep Return as commit after a pointer click on a step button
+            find.focus = true;
+            ui.request_frame();
+        }
+        if find.reveal > 0 {
+            find.reveal -= 1;
+            if let Some(at) = tree
+                .rows
+                .iter()
+                .position(|row| Some(row.id) == find.current)
+            {
+                reveal(ui, at);
+            }
+            ui.request_frame();
+        }
+        if close || submit {
+            let find = self.find.take().expect("find open");
+            if submit {
+                if find.current.is_some() {
+                    self.cursor = find.current;
+                }
+                ui.focus(Id::new("files-list"));
+            } else {
+                ui.set_scroll_offset(Id::new("files-list"), find.saved_scroll);
+                if !find.saved_focus.is_some_and(|id| ui.focus_node(id)) {
+                    ui.focus(Id::new("files-list"));
+                }
+            }
+            ui.request_frame();
+        }
+    }
+}
+
+fn reveal(ui: &mut Ui, at: usize) {
+    let top = space::S24
+        + height::CONTROL
+        + ROW_GAP
+        + f32::from(u16::try_from(at).unwrap_or(u16::MAX)) * (height::SMALL + ROW_GAP);
+    let offset = ui.scroll_offset_of(Id::new("files-list"));
+    let room = ui.rect(Id::new("files-list")).map_or(0.0, |r| r.h);
+    if top < offset + height::SMALL {
+        ui.set_scroll_offset(Id::new("files-list"), (top - height::SMALL).max(0.0));
+    } else if top + height::SMALL > offset + room - space::S24 {
+        ui.set_scroll_offset(
+            Id::new("files-list"),
+            top + height::SMALL + space::S24 - room,
+        );
+    }
 }
 
 /// What the reader did in the tab.
@@ -291,6 +545,7 @@ impl Tree {
         let mut rows = Vec::new();
         self.walk("", 0, &mut rows);
         self.rows = rows;
+        self.revision += 1;
         self.dirty = false;
     }
 
@@ -446,29 +701,40 @@ fn keys(ui: &Ui, list: Id) -> Keys {
     keys
 }
 
-impl Tree {
+impl Presentation {
     /// Applies the keys: the cursor moves within the rows, and a row the
     /// reader opened or closed is activated as a click would.
-    fn key(&mut self, keys: &Keys, out: &mut Out) -> bool {
-        let last = self.rows.len().saturating_sub(1);
+    fn key(&mut self, tree: &mut Tree, keys: &Keys, out: &mut Out) -> bool {
+        if keys.step == 0 && !keys.home && !keys.end && !keys.open && !keys.close {
+            return false;
+        }
+        let last = tree.rows.len().saturating_sub(1);
         let before = self.cursor;
+        if (keys.open || keys.close) && !tree.rows.iter().any(|r| Some(r.id) == self.cursor) {
+            return false;
+        }
+        let mut at = self
+            .cursor
+            .and_then(|id| tree.rows.iter().position(|r| r.id == id))
+            .unwrap_or(0);
         if keys.home {
-            self.cursor = 0;
+            at = 0;
         }
         if keys.end {
-            self.cursor = last;
+            at = last;
         }
-        self.cursor = self.cursor.saturating_add_signed(keys.step).min(last);
-        let Some(row) = self.rows.get(self.cursor) else {
+        at = at.saturating_add_signed(keys.step).min(last);
+        let Some(row) = tree.rows.get(at) else {
             return false;
         };
+        self.cursor = Some(row.id);
         let wants = match row.kind {
             Kind::Folder { open: true } => keys.close,
             Kind::Folder { open: false } | Kind::File | Kind::Retry => keys.open,
             Kind::Note => false,
         };
         if wants {
-            self.activate(self.cursor, out);
+            tree.activate(at, out);
         }
         wants || keys.home || keys.end || self.cursor != before
     }
@@ -477,11 +743,13 @@ impl Tree {
 /// The rows in a scroll area as wide as the page, under the location line,
 /// in the reading column. The first mark they declared and the node that
 /// clips the marks go to `out`.
+#[allow(clippy::too_many_arguments)] // tree data and view-local presentation are separate owners
 fn list(
     ui: &mut Ui,
     look: &Look,
     marks: &mut Vec<Mark>,
     tree: &mut Tree,
+    state: &mut Presentation,
     out: &mut Out,
     location: &str,
     grab: bool,
@@ -492,23 +760,15 @@ fn list(
         ui.focus(Id::new("files-list"));
     }
     let focused = ui.focused() == Some(viewport);
-    let pressed = keys(ui, viewport);
-    if tree.key(&pressed, out) {
+    let pressed = if state.find.is_none() {
+        keys(ui, viewport)
+    } else {
+        Keys::default()
+    };
+    if state.key(tree, &pressed, out) {
         ui.request_frame();
-        // the cursor row stays in view
-        let top = space::S24
-            + height::CONTROL
-            + ROW_GAP
-            + f32::from(u16::try_from(tree.cursor).unwrap_or(u16::MAX)) * (height::SMALL + ROW_GAP);
-        let offset = ui.scroll_offset_of(Id::new("files-list"));
-        let room = ui.rect(Id::new("files-list")).map_or(0.0, |r| r.h);
-        if top < offset + height::SMALL {
-            ui.set_scroll_offset(Id::new("files-list"), (top - height::SMALL).max(0.0));
-        } else if top + height::SMALL > offset + room - space::S24 {
-            ui.set_scroll_offset(
-                Id::new("files-list"),
-                top + height::SMALL + space::S24 - room,
-            );
+        if let Some(at) = tree.rows.iter().position(|r| Some(r.id) == state.cursor) {
+            reveal(ui, at);
         }
     }
     let scroll = Style::column()
@@ -538,14 +798,31 @@ fn list(
                 ui.label_truncating(Id::new("where"), location, &look.small, Truncate::End);
             });
             let mut chosen = None;
+            let mut hits = state.find.as_ref().map(|find| find.hits.iter().peekable());
             for (at, row) in tree.rows.iter().enumerate() {
-                if line(ui, look, marks, row, focused && at == tree.cursor) {
+                let hit = hits.as_mut().and_then(|hits| {
+                    if hits.peek().is_some_and(|hit| hit.id == row.id) {
+                        hits.next()
+                    } else {
+                        None
+                    }
+                });
+                let preview = state.find.as_ref().and_then(Find::active) == Some(row.id);
+                if line(
+                    ui,
+                    look,
+                    marks,
+                    row,
+                    preview || (state.find.is_none() && focused && Some(row.id) == state.cursor),
+                    preview,
+                    hit.map_or(&[], |hit| &hit.ranges),
+                ) {
                     chosen = Some(at);
                 }
             }
             if let Some(at) = chosen {
                 clicked = true;
-                tree.cursor = at;
+                state.cursor = Some(tree.rows[at].id);
                 tree.activate(at, out);
                 ui.request_frame();
             }
@@ -560,11 +837,14 @@ fn list(
 /// The Files view's page: the tree in the reading column, under a line
 /// with the machine and the folder. A preview beside it is a later
 /// change.
+#[allow(clippy::too_many_arguments)] // shared chrome, tree data and view-local presentation
 pub fn view(
     ui: &mut Ui,
     styles: &crate::theme::Styles,
     marks: &mut Vec<Mark>,
     tree: &mut Tree,
+    state: &mut Presentation,
+    floats: &mut crate::icons::FloatMarks,
     location: &str,
     running: bool,
     grab: bool,
@@ -572,16 +852,52 @@ pub fn view(
     let look = Look::new(styles);
     let mut out = Out::default();
     begin(tree, &mut out);
+    if state.cursor.is_none() {
+        state.cursor = tree
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, Kind::File | Kind::Folder { .. }))
+            .map(|r| r.id);
+    }
+    if grab && state.find.is_some() {
+        state.start();
+    }
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("files-page"), &page, |ui| {
-        list(ui, &look, marks, tree, &mut out, location, grab);
+        state.find_frame(ui, styles, floats, tree);
+        // reserve the bar's strip rather than painting it over early rows
+        if state.find.is_some() {
+            ui.container(
+                Id::new("find-area"),
+                &Style::row().size(Sizing::GROW, Sizing::Fixed(super::search::REVEAL_INSET)),
+                |_| {},
+            );
+        }
+        list(
+            ui,
+            &look,
+            marks,
+            tree,
+            state,
+            &mut out,
+            location,
+            grab && state.find.is_none(),
+        );
     });
     let refresh = tree.turn_ended(running);
     (out, refresh)
 }
 
 /// One row of the list; whether it was clicked.
-fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, cursor: bool) -> bool {
+fn line(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    row: &Row,
+    cursor: bool,
+    preview: bool,
+    ranges: &[Range<usize>],
+) -> bool {
     let left = space::S8 + f32::from(row.depth) * space::S16;
     let mut style = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
@@ -594,7 +910,11 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, cursor: bool
         .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     if cursor {
-        style = style.fill(ev_draw::color::Paint::indexed(slots::SELECTED));
+        style = style.fill(ev_draw::color::Paint::indexed(if preview {
+            slots::MATCH_CURRENT
+        } else {
+            slots::SELECTED
+        }));
     }
     let id = row.id;
     let git = badge(row.git);
@@ -643,7 +963,27 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, cursor: bool
             }
         }
         ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
-        ui.label_truncating(Id::new("n"), &row.name, &text, Truncate::End);
+        ui.label_marked(
+            Id::new("n"),
+            &row.name,
+            &text,
+            ranges,
+            &ev_draw::text::TextStyle {
+                background: Some(ev_draw::color::Paint::indexed(if preview {
+                    slots::MATCH_CURRENT
+                } else {
+                    slots::MATCH
+                })),
+                ..ink(
+                    &look.small,
+                    if preview {
+                        slots::MATCH_CURRENT_TEXT
+                    } else {
+                        slot::TEXT
+                    },
+                )
+            },
+        );
         if let Some((badge, paint)) = git {
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));

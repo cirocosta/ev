@@ -29,6 +29,243 @@ fn listed(names: &[&str]) -> (Rig, Bus) {
     (rig, bus)
 }
 
+fn slash(rig: &mut Rig) {
+    rig.key(
+        Key::Char {
+            base: '/',
+            typed: '/',
+        },
+        Modifiers::NONE,
+        0,
+    );
+}
+
+fn find_count(rig: &Rig, text: &str) {
+    assert!(
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.label() == text),
+        "count {text}"
+    );
+}
+
+#[test]
+fn find_previews_wraps_and_return_selects_without_opening() {
+    let (mut rig, bus) = listed(&["a.txt", "b.txt", "folder/"]);
+    slash(&mut rig);
+    rig.type_text(".txt");
+    find_count(&rig, "1 of 2");
+    click(&mut rig, "Next match");
+    rig.pump();
+    find_count(&rig, "2 of 2");
+    click(&mut rig, "Next match");
+    rig.pump();
+    find_count(&rig, "1 of 2");
+    rig.enter(true);
+    find_count(&rig, "2 of 2");
+    rig.enter(false);
+    rig.pump();
+    assert!(tree_node(&rig, "Find in files").is_none());
+    assert_eq!(
+        rig.desk().file_tabs().len(),
+        0,
+        "commit is selection, not activation"
+    );
+    assert_eq!(bus.dir_calls().len(), 1);
+    assert_eq!(bus.file_calls().len(), 0);
+    rig.enter(false);
+    rig.settle("committed row opened by a later Return", |_| {
+        !bus.file_calls().is_empty()
+    });
+    assert_eq!(bus.file_calls()[0].0, "b.txt");
+}
+
+#[test]
+fn find_reveals_offscreen_and_cancel_restores_scroll_and_cursor() {
+    let names: Vec<_> = (0..200).map(|n| format!("file-{n:03}.txt")).collect();
+    let borrowed: Vec<_> = names.iter().map(String::as_str).collect();
+    let (mut rig, bus) = listed(&borrowed);
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    let row = tree_node(&rig, &names[1]).unwrap();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, 500.0), ScrollUnit::Pixels)
+            .with_position((row.x + row.w / 2.0, row.y + row.h / 2.0)),
+    ));
+    rig.pump();
+    let before = tree_node(&rig, &names[1]).unwrap();
+    rig.cmd('f', code::F);
+    rig.type_text("199");
+    rig.pump();
+    find_count(&rig, "1 of 1");
+    let geometry = rig.script.handler().geometry();
+    let row = geometry
+        .iter()
+        .find(|n| n.label() == names[199] && n.role() == ev_ui::Role::Button)
+        .unwrap();
+    let column = geometry.node(row.parent().unwrap()).unwrap();
+    let viewport = geometry.node(column.parent().unwrap()).unwrap().rect();
+    let row = row.rect();
+    assert!(
+        row.y >= viewport.y && row.y + row.h <= viewport.y + viewport.h,
+        "{row:?} outside {viewport:?}"
+    );
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.pump();
+    assert_eq!(tree_node(&rig, &names[1]).unwrap().y, before.y);
+    assert_eq!(rig.desk().file_tabs().len(), 0);
+    assert_eq!(bus.dir_calls().len(), 1);
+    rig.enter(false);
+    rig.settle("entry cursor still selected", |_| {
+        !bus.file_calls().is_empty()
+    });
+    assert_eq!(bus.file_calls()[0].0, names[1]);
+}
+
+#[test]
+fn find_is_scoped_to_tree_not_composer_or_query_text() {
+    let (mut rig, bus) = listed(&["a.txt"]);
+    rig.key(
+        Key::Char {
+            base: '/',
+            typed: '/',
+        },
+        Modifiers::CTRL,
+        0,
+    );
+    assert!(tree_node(&rig, "Find in files").is_none());
+    slash(&mut rig);
+    rig.type_text("/");
+    find_count(&rig, "no match");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.desk().activate_tab(0);
+    rig.pump();
+    rig.cmd('l', code::L);
+    rig.type_text("/");
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "/");
+    assert!(!rig.desk().feed().unwrap().searching());
+    assert!(tree_node(&rig, "Find in files").is_none());
+    assert_eq!(bus.file_calls().len(), 0);
+}
+
+#[test]
+fn find_only_searches_open_rows_and_never_loads_a_folder() {
+    let (mut rig, bus) = listed(&["folder/", "Loading.txt"]);
+    rig.cmd('f', code::F);
+    rig.type_text("folder");
+    find_count(&rig, "1 of 1");
+    rig.enter(false);
+    assert_eq!(bus.dir_calls().len(), 1);
+    rig.enter(false);
+    rig.settle("folder explicitly opened", |_| bus.dir_calls().len() == 2);
+    slash(&mut rig);
+    rig.type_text("Loading");
+    find_count(&rig, "1 of 1");
+    assert_eq!(bus.dir_calls().len(), 2, "loading placeholder is excluded");
+    bus.answer_dir(1, Ok(&["child.txt"]));
+    rig.settle("child shown", |desk| desk.listings_consumed() == 2);
+    rig.pump();
+    rig.cmd('f', code::F);
+    rig.type_text("child");
+    find_count(&rig, "1 of 1");
+    assert_eq!(bus.file_calls().len(), 0);
+}
+
+#[test]
+fn find_keeps_stable_selection_when_a_listing_changes() {
+    for names in [&["a.txt", "b.txt"][..], &["other.txt"], &["b.txt/"]] {
+        let (mut rig, bus) = listed(&["b.txt"]);
+        let serial = rig.desk().views().iter().next().unwrap().serial;
+        rig.desk().activate_tab(0);
+        rig.pump();
+        rig.desk().show_view(serial);
+        rig.nudge();
+        rig.settle("refresh requested", |_| bus.dir_calls().len() == 2);
+        rig.cmd('f', code::F);
+        rig.type_text("b");
+        find_count(&rig, "1 of 1");
+        bus.answer_dir(1, Ok(names));
+        rig.settle("new listing shown", |desk| desk.listings_consumed() == 2);
+        rig.pump();
+        rig.enter(false);
+        assert_eq!(rig.desk().file_tabs().len(), 0);
+        rig.enter(false);
+        rig.pump();
+        if names == ["a.txt", "b.txt"] {
+            rig.settle("same selected file activated", |_| {
+                !bus.file_calls().is_empty()
+            });
+            assert_eq!(bus.file_calls()[0].0, "b.txt");
+        } else {
+            assert!(
+                bus.file_calls().is_empty(),
+                "vanished cursor cannot target replacement"
+            );
+            assert_eq!(
+                bus.dir_calls().len(),
+                2,
+                "replacement folder is not activated"
+            );
+        }
+    }
+}
+
+#[test]
+fn find_field_is_clipped_to_its_pane_and_does_not_take_other_pane_input() {
+    let (mut rig, bus) = listed(&["a.txt", "b.txt"]);
+    rig.cmd('f', code::F);
+    rig.type_text("b");
+    rig.pump();
+    find_count(&rig, "1 of 1");
+    let geometry = rig.script.handler().geometry();
+    let field = geometry
+        .iter()
+        .find(|n| n.label() == "Find in files")
+        .unwrap()
+        .rect();
+    let pane = tree_node(&rig, "b.txt").unwrap();
+    assert!(field.w > 0.0 && field.x >= pane.x - 40.0 && field.x + field.w <= 1200.0);
+    rig.cmd('e', code::E);
+    rig.cmd('l', code::L);
+    rig.type_text("unrelated /");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "unrelated /"
+    );
+    find_count(&rig, "1 of 1");
+    assert!(!rig.desk().feed().unwrap().searching());
+    rig.cmd('e', code::E);
+    rig.cmd('f', code::F);
+    rig.type_text("a");
+    find_count(&rig, "1 of 1");
+    rig.enter(false);
+    rig.pump();
+    assert!(tree_node(&rig, "Find in files").is_none(), "find committed");
+    rig.enter(false);
+    rig.settle("find stayed in Files", |_| !bus.file_calls().is_empty());
+    assert_eq!(bus.file_calls()[0].0, "a.txt");
+}
+
+#[test]
+fn find_bar_keeps_early_matches_below_it_at_narrow_width() {
+    let (mut rig, bus) = listed(&["a.txt"]);
+    rig.resize(640.0, 420.0);
+    rig.cmd('f', code::F);
+    rig.type_text("a");
+    rig.pump();
+    find_count(&rig, "1 of 1");
+    let field = tree_node(&rig, "Find in files").unwrap();
+    let row = tree_node(&rig, "a.txt").unwrap();
+    assert!(field.w > 0.0 && field.x >= 0.0 && field.x + field.w <= 640.0);
+    assert!(
+        row.y >= field.y + field.h,
+        "early match is not under the bar"
+    );
+    rig.enter(false);
+    assert_eq!(bus.file_calls().len(), 0);
+}
+
 #[test]
 fn a_refresh_cannot_retarget_a_pressed_file() {
     for names in [&["b.txt"][..], &["a.txt", "b.txt"], &["a.txt"], &["b.txt/"]] {

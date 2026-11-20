@@ -23,7 +23,6 @@ use ev_ui::{Align, Anchor, Direction, Edges, Id, Sizing, Style, TextFieldStyle, 
 
 use super::controls::{self, IconButton, icon_button};
 use super::popup::Popup;
-use crate::feed::search::Search;
 use crate::icons::{FloatMarks, Icon, Mark};
 use crate::theme::{Styles, height, role, space};
 
@@ -46,8 +45,10 @@ pub struct Outcome {
     pub changed: bool,
     /// Shift-Enter or the previous-match button.
     pub previous: bool,
-    /// Enter or the next-match button.
+    /// The next-match button.
     pub next: bool,
+    /// Enter in the field (the caller decides whether to step or commit).
+    pub submitted: bool,
     /// Esc in the field or the close button.
     pub close: bool,
 }
@@ -118,13 +119,26 @@ pub fn editor_icons(editor: &ev_edit::editor::Editor, marks: &mut FloatMarks) {
     marks.seal(icons.float);
 }
 
+/// Presentation state borrowed from any find implementation.
+pub struct Input<'a> {
+    pub field: &'a mut ev_ui::TextFieldState,
+    pub count: &'a str,
+    pub any: bool,
+    pub focus: bool,
+}
+
 /// Declares a clipped bar at the target's top right, shifted down by
 /// `down` to avoid an early match. Icons go to `marks`, which paint in
 /// the float's layer.
 pub fn bar(
     ui: &mut Ui,
     styles: &Styles,
-    search: &mut Search,
+    Input {
+        field: state,
+        count: words,
+        any,
+        focus,
+    }: Input<'_>,
     marks: &mut FloatMarks,
     (target, width): (Id, f32),
     down: f32,
@@ -150,7 +164,6 @@ pub fn bar(
         paint: Paint::indexed(role::TEXT_2),
         ..styles.label
     };
-    let any = !search.set().is_empty();
     let float = ui.scoped(Id::new("find"));
     let mut out = Outcome::default();
     ui.floating_clipped(Id::new("find"), corner, target, &panel, |ui| {
@@ -158,13 +171,13 @@ pub fn bar(
             .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("query"), &room, |ui| {
-            if search.take_focus() {
+            if focus {
                 ui.focus(Id::new("field"));
             }
             let id = ui.scoped(Id::new("field"));
-            let typed = ui.text_field(Id::new("field"), &mut search.field, placeholder, &field);
+            let typed = ui.text_field(Id::new("field"), state, placeholder, &field);
             out.changed = typed.changed;
-            out.next = typed.submitted;
+            out.submitted = typed.submitted;
             out.close = typed.escaped;
             // the field leaves Shift-Enter alone on one line
             for e in ui.events() {
@@ -180,7 +193,7 @@ pub fn bar(
                 }
             }
         });
-        ui.label(Id::new("count"), search.count(), &count, false);
+        ui.label(Id::new("count"), words, &count, false);
         let step = IconButton::CONTROL.enabled(any);
         out.previous |= icon_button(
             ui,

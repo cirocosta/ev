@@ -140,7 +140,7 @@ pub(crate) fn page(
         let bar = crate::chrome::search::bar(
             ui,
             styles,
-            search,
+            search.bar_input(),
             float,
             (Id::new("md-preview-area"), area.w),
             0.0,
@@ -149,8 +149,8 @@ pub(crate) fn page(
         if bar.changed {
             preview.search_changed();
         }
-        if bar.previous || bar.next {
-            preview.search_step(bar.next, ui);
+        if bar.previous || bar.next || bar.submitted {
+            preview.search_step(bar.next || bar.submitted, ui);
         }
         if bar.close {
             preview.leave_search(ui);

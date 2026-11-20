@@ -273,7 +273,7 @@ impl Desk {
         let grab = self.command_resource() == Some(crate::panes::Resource::View(serial))
             && std::mem::take(&mut self.focus_view);
 
-        let Some(view) = self.views.files_view(serial) else {
+        let Some(view) = self.views.files_view_mut(serial) else {
             return;
         };
         let session = view.session.clone();
@@ -285,10 +285,20 @@ impl Desk {
             .and_then(|at| self.tabs.get(at))
             .is_some_and(|tab| tab.data.facts().running);
         let tree = self.files.entry(session.clone()).or_default();
-        let (styles, marks) = (&self.styles, &mut self.marks);
+        let (styles, marks, floats) = (&self.styles, &mut self.marks, &mut self.float_marks);
         let mut shown = (files::Out::default(), false);
         ui.scope(Id::new("view").with(serial), |ui| {
-            shown = files::view(ui, styles, marks, tree, location, running, grab);
+            shown = files::view(
+                ui,
+                styles,
+                marks,
+                tree,
+                &mut view.presentation,
+                floats,
+                location,
+                running,
+                grab,
+            );
         });
         let (mut out, refresh) = shown;
         if let Some((from, area)) = out.marks {
