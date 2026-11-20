@@ -235,7 +235,7 @@ impl Reply {
                 },
             )
             | (
-                Command::Wait { .. },
+                Command::Wait { .. } | Command::TabSwitch { .. },
                 Self::Failed {
                     outcome: Outcome::TimedOut,
                 },
