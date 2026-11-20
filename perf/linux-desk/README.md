@@ -92,7 +92,7 @@ through its real Driver, scripted Host, bundled Plex type, theme, layout and
 retained draw list. Its CPU reference Presenter is intentionally diagnostic,
 not the proposed high-throughput renderer: it reads retained spans back,
 uses nearest sampling for atlas-backed images, and omits separate image
-draws and segments (both omission counts are printed). It does not use
+draws (the omission count is printed). It does not use
 EGL, present, expose a desktop, or run a live coding session.
 
 ```sh
@@ -251,9 +251,8 @@ desktop GL 4.3 (for structured shader buffers). Arena workers preserve
 uploads dirty pages at most once per block per frame, without holding an
 arena block lock around GL calls. Placement/scopes, references and
 transients are separate buffers. The existing Atlas batch interface
-drives texture uploads. This diagnostic supports one monochrome mask page,
-and reports explicit errors for unsupported segments, color atlases and
-separate images. It synchronously finishes each scored frame; therefore
+drives texture uploads. This diagnostic supports one monochrome mask page and reports explicit
+errors for color atlases and separate images. It synchronously finishes each scored frame; therefore
 it is intentionally **not yet an interactive renderer**.
 
 On three independent processes of the same build (24 real wheel inputs
@@ -424,3 +423,32 @@ a fixed-size drawable, and software OpenGL. It does not implement native
 input, resize, high-DPI handling or frame callbacks and provides **no**
 evidence of hardware FPS, scanout, or native responsiveness. Do not use this
 smoke test to compare swap latency or choose a production compositor backend.
+
+### Actual Changes diff and commit graph
+
+The direct GL renderer handles EV's existing 32-byte segment instances:
+an oriented quad keeps diagonal stroke overdraw proportional to line length
+times width, rather than the area of its bounding rectangle. Device-pixel
+offsets, opacity, rounded caps and clipping follow
+[Desk's Metal implementation](../../crates/ev-draw/src/metal/shader.metal).
+Frames do not allocate a second vertex list or split draws by primitive.
+The CPU witness uses independent point-to-segment distance.
+
+```sh
+target/release/linux_capture /tmp/history-cpu.png changes-history dark 1200
+EV_LINUX_DIRECT_EGL=1 target/release/linux_capture /tmp/history-gl.png changes-history dark 1200
+python3 perf/linux-desk/compare.py /tmp/history-cpu.png /tmp/history-gl.png
+cargo test --locked -p ev-draw --features linux-egl --lib clipped_round_segments -- --ignored
+```
+
+The fixture enters History by clicking the actual Changes UI control, not
+by manually constructing graph pixels. The [GL capture](evidence/changes-history-egl.png)
+includes all 12 segment instances in the synthetic commit graph. CPU vs
+OpenGL: 908,297/960,000 exact RGB pixels, every RGB channel within one
+level, no masks. SDL and pbuffer produced byte-identical PNGs. The
+[Changes diff capture](evidence/changes-diff-egl.png) was within one
+level of the CPU on all pixels, and the old light Controls EGL PNG
+remained byte-identical after the shader change. A separate GL unit
+test covers forward/reversed and zero-length geometry with fractional
+clipping, 2× scale, rounded caps and opacity, with an independent pixel
+oracle. The old C packet replayer is intentionally not used for Changes.

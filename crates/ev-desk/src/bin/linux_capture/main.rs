@@ -24,13 +24,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, section, theme, width] = args.as_slice() else {
-        return Err("usage: linux_capture OUT.png controls|composers|feed light|dark WIDTH".into());
+        return Err(
+            "usage: linux_capture OUT.png controls|composers|changes|changes-history|feed light|dark WIDTH".into(),
+        );
     };
     let section = match section.as_str() {
         "controls" => Some(Section::Buttons),
         "composers" => Some(Section::Composers),
+        "changes" | "changes-history" => Some(Section::Changes),
         "feed" => None,
-        _ => return Err("expected controls, composers or feed".into()),
+        _ => return Err("expected controls, composers, changes, changes-history or feed".into()),
     };
     let (dark, appearance) = match theme.as_str() {
         "light" => (false, Appearance::Light),
@@ -39,6 +42,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let replay = std::env::var_os("EV_LINUX_GL_PACKET");
     let series = std::env::var_os("EV_LINUX_GL_SERIES").map(std::path::PathBuf::from);
+    if replay.is_some() && section == Some(Section::Changes) {
+        return Err("legacy GL packet verifier does not draw Changes segments".into());
+    }
     if series.is_some() && section.is_some() {
         return Err("EV_LINUX_GL_SERIES requires the feed scenario".into());
     }
@@ -210,6 +216,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         script.wake_pending();
         if !script.frame(window) {
             break;
+        }
+    }
+    let history = section == Some(Section::Changes) && args[1] == "changes-history";
+    if history {
+        use ev_host::{Button, Pointer, PointerKind};
+        let rect = script
+            .handler()
+            .geometry()
+            .iter()
+            .find(|node| node.interactive() && node.label() == "History")
+            .ok_or("History target missing from Changes gallery")?
+            .rect();
+        let point = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            script.send(
+                window,
+                Event::Pointer(
+                    Pointer::new(kind, point)
+                        .with_button(Button::Left)
+                        .with_clicks(1),
+                ),
+            );
+        }
+        for _ in 0..16 {
+            script.wake_pending();
+            if !script.frame(window) {
+                break;
+            }
         }
     }
     if feed {
@@ -457,9 +491,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::write(format!("{path}.json"), handler.layout_json())?;
     println!(
-        "actual Desk, {}×{} render target; {} non-atlas images and {} segments omitted; no display timing",
-        image.width, image.height, image.images_omitted, image.segments_omitted
+        "actual Desk, {}×{} render target; {} non-atlas images omitted; no display timing",
+        image.width, image.height, image.images_omitted
     );
+    if let Some(n) = image.reference_segments {
+        if history {
+            assert!(
+                n > 0,
+                "Changes History must contain the actual commit graph"
+            );
+        }
+        println!("CPU reference rendered {n} segments");
+    }
     #[cfg(feature = "linux-sdl-capture")]
     if sdl {
         handler.presenter().swap_window()?;
