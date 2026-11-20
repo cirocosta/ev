@@ -10,6 +10,7 @@ doctest = false
 
 [features]
 native-browser = ["ev-host/native-browser"]
+input-trace = []
 async-pointer-scene = []
 native-measure = ["ev-draw/native-measure", "ev-host/native-measure"]
 perf = ["dep:ev-gauge", "ev-draw/perf", "ev-host/perf"]
