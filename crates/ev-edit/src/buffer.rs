@@ -465,6 +465,11 @@ impl Buffer {
         self.text.slice(range)
     }
 
+    /// Counts Unicode scalars between two in-bounds byte boundaries.
+    pub(crate) fn scalar_count(&self, range: Range<usize>) -> usize {
+        self.text.rope.byte_to_char(range.end) - self.text.rope.byte_to_char(range.start)
+    }
+
     /// The byte at `at`, if there is one.
     pub fn byte(&self, at: usize) -> Option<u8> {
         (at < self.len()).then(|| self.text.byte(at))

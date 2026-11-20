@@ -64,6 +64,34 @@ fn typing_rebuilds_one_line() {
 }
 
 #[test]
+fn the_footer_keeps_grapheme_and_scalar_columns_across_the_long_line_boundary() {
+    let cluster = "e\u{301}";
+    let prefix = cluster.repeat(5460);
+    let mut rig = Rig::new(
+        "a.txt",
+        &format!("é\r\n{prefix}🙂X🙂Y\r\nend"),
+        800.0,
+        400.0,
+    );
+    rig.editor_mut()
+        .document_mut()
+        .place_cursor("é\r\n".len() + prefix.len());
+    rig.nudge();
+    assert_eq!(rig.editor().footer_text().1, "Ln 2, Col 5461");
+    rig.key(Key::Right, Modifiers::NONE);
+    assert_eq!(rig.editor().footer_text().1, "Ln 2, Col 5462");
+    rig.key(Key::Right, Modifiers::NONE);
+    assert_eq!(rig.editor().footer_text().1, "Ln 2, Col 10923");
+
+    rig.press('x');
+    assert_eq!(rig.editor().footer_text().1, "Modified  Ln 2, Col 10923");
+    rig.press('u');
+    assert_eq!(rig.editor().footer_text().1, "Ln 2, Col 10923");
+    rig.key(Key::Right, Modifiers::NONE);
+    assert_eq!(rig.editor().footer_text().1, "Ln 2, Col 10924");
+}
+
+#[test]
 fn a_newline_renumbers_without_rebuilding_text() {
     let mut rig = Rig::new("a.txt", &rust_file(100), 800.0, 400.0);
     rig.press('o');

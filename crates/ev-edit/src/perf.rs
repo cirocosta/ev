@@ -13,6 +13,7 @@ use ev_gauge::{Case, Run};
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time};
 
 use crate::buffer::{Buffer, Change};
+use crate::doc::Document;
 use crate::highlight::{Engine, Language};
 use crate::testing::Rig;
 
@@ -25,6 +26,8 @@ pub const CASES: &[Case] = &[
     Case::new("edit.open_50mb", 500_000, open_50mb),
     Case::new("edit.long_line", 500, long_line),
     Case::new("edit.long_line_selected", 500, long_line_selected),
+    Case::new("edit.long_line_caret_frame", 500, long_line_caret_frame),
+    Case::new("edit.long_line_column", 5, long_line_column).zero_alloc(),
     Case::new("edit.block_selected", 100, block_selected).zero_alloc(),
     Case::new("edit.highlight_edit", 15_000, highlight_edit),
 ];
@@ -154,6 +157,42 @@ fn long_line_selected(run: &mut Run) {
     }
     run.note("rows_in_line", (text.len() / 100) as f64);
     run.note("selection_rects", f64::from(rects));
+}
+
+/// An arrow key near the end of a wrapped line changes the footer every frame.
+fn long_line_caret_frame(run: &mut Run) {
+    let text = format!("header\n{}", long_text());
+    let mut rig = Rig::new("a.txt", &text, 900.0, 600.0);
+    let offset = text.len() - 6;
+    rig.editor_mut().document_mut().place_cursor(offset);
+    rig.nudge();
+    let left = format!("Ln 2, Col {}", offset - "header\n".len() + 1);
+    let right = format!("Ln 2, Col {}", offset - "header\n".len() + 2);
+    for i in 0..40 + SAMPLES {
+        let (arrow, label) = if i % 2 == 0 {
+            (Key::Right, &right)
+        } else {
+            (Key::Left, &left)
+        };
+        if i < 40 {
+            step(&mut rig, key(arrow));
+        } else {
+            run.sample(|| step(&mut rig, key(arrow)));
+        }
+        assert_eq!(rig.editor().footer_text().1, label);
+    }
+}
+
+/// Isolate column lookup from input, footer formatting and drawing.
+fn long_line_column(run: &mut Run) {
+    let text = format!("header\n{}", long_text());
+    let mut doc = Document::new(&text);
+    for i in 0..SAMPLES {
+        let offset = text.len() - 6 + i % 2;
+        doc.place_cursor(offset);
+        let column = run.sample(|| std::hint::black_box(&doc).column());
+        assert_eq!(column, offset - "header\n".len());
+    }
 }
 
 /// A steady frame with a block selection of 100,000 lines of which the view
