@@ -84,6 +84,9 @@ impl BrowserRequest {
             Self::Viewer { target, command } => {
                 let effect = match command {
                     wire::Command::Open { .. } => "open the review fixture",
+                    wire::Command::TabNew => "create a notebook tab",
+                    wire::Command::TabSwitch { .. } => "switch notebook tabs",
+                    wire::Command::TabClose { .. } => "close a notebook tab",
                     wire::Command::Fill { .. } => "fill a control",
                     wire::Command::Click { .. } => "click a control",
                     wire::Command::Select { .. } => "select a visible option",
@@ -92,6 +95,7 @@ impl BrowserRequest {
                     wire::Command::Forward { .. } => "go forward a page",
                     wire::Command::Reload { .. } => "reload the page",
                     wire::Command::Snapshot
+                    | wire::Command::Tabs
                     | wire::Command::Read { .. }
                     | wire::Command::Wait { .. }
                     | wire::Command::Screenshot { .. } => return None,
@@ -141,6 +145,7 @@ impl BrowserTools {
             wire::Reply::Failed { outcome: wire::Outcome::NotDispatched } => Err(not_dispatched()),
             wire::Reply::Failed { outcome: wire::Outcome::Unknown } => Err(ToolError("viewer browser action outcome unknown; inspect the pane before making another change".into())),
             wire::Reply::Failed { outcome: wire::Outcome::TimedOut } => Err(ToolError("viewer browser wait timed out before the rendered condition was satisfied".into())),
+            wire::Reply::Failed { outcome: wire::Outcome::LastTab } => Err(ToolError("the notebook's last tab can only be closed in Desk".into())),
             wire::Reply::Screenshot(png) => Ok(screenshot_result("Viewer browser screenshot".into(), &png, "Viewer browser screenshot", &self.blobs)),
             reply => Ok(ToolResult::text(serde_json::to_string(&reply)?)),
         }
@@ -684,6 +689,77 @@ impl ToolExtension for McpTools {
         if let Ok(mut manager) = self.manager.lock() {
             manager.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    #[test]
+    fn viewer_tabs_keep_the_grant_and_use_existing_effect_approval() {
+        let target = "0123456789abcdef0123456789abcdef";
+        let tab = "0000000000000001";
+        let tools = BrowserTools::new(
+            ev_browser::Config {
+                directory: std::path::PathBuf::new(),
+                environment: std::collections::BTreeMap::new(),
+            },
+            Arc::new(|_| panic!("tab actions do not store a blob")),
+        )
+        .with_viewer(
+            move || Some(target.into()),
+            move |actual, command, _| {
+                assert_eq!(actual, target);
+                match command {
+                    wire::Command::Tabs => wire::Reply::Tabs {
+                        tabs: vec![wire::Tab {
+                            tab: tab.into(),
+                            title: "Review notebook".into(),
+                            active: true,
+                        }],
+                    },
+                    wire::Command::TabClose { tab: closed } if closed == tab => {
+                        wire::Reply::Failed {
+                            outcome: wire::Outcome::LastTab,
+                        }
+                    }
+                    other => panic!("unexpected command: {other:?}"),
+                }
+            },
+        );
+        let call = |action: &str, tab: Option<&str>| {
+            let mut arguments = json!({"backend":"viewer","target":target,"action":action});
+            if let Some(tab) = tab {
+                arguments["tab"] = json!(tab);
+            }
+            ToolCall {
+                id: action.into(),
+                name: "browser".into(),
+                arguments,
+            }
+        };
+        let run = |call| tools.execute(call, &AtomicBool::new(false)).unwrap();
+        let list = call("tabs", None);
+        assert!(tools.effect(&list).unwrap().unwrap().is_none());
+        let listed = run(&list);
+        assert!(!listed.failed);
+        let reply: wire::Reply = serde_json::from_str(&listed.text).unwrap();
+        assert!(matches!(reply, wire::Reply::Tabs { tabs } if tabs[0].tab == tab));
+        for action in ["tab_new", "tab_switch", "tab_close"] {
+            let handle = (action != "tab_new").then_some(tab);
+            assert!(
+                tools
+                    .effect(&call(action, handle))
+                    .unwrap()
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let last = run(&call("tab_close", Some(tab)));
+        assert!(last.failed);
+        assert!(last.text.contains("last tab can only be closed in Desk"));
+        assert!(!run(&list).failed);
     }
 }
 

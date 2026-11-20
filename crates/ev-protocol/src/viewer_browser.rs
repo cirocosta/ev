@@ -1,10 +1,11 @@
-//! A browser grant belongs to one connection and a particular viewer pane.
+//! A browser grant belongs to one connection and a particular viewer notebook.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub const ATTACH_QUERY: &str = "url";
 pub const REVIEW_URL: &str = "ev-browser://review";
+pub const MAX_TABS: usize = 8;
 pub const MAX_TEXT: usize = 4096;
 pub const MAX_LABEL: usize = 256;
 pub const MAX_ELEMENTS: usize = 32;
@@ -35,6 +36,14 @@ pub enum Command {
         url: String,
     },
     Snapshot,
+    Tabs,
+    TabNew,
+    TabSwitch {
+        tab: String,
+    },
+    TabClose {
+        tab: String,
+    },
     Read {
         r#ref: ElementRef,
     },
@@ -101,9 +110,18 @@ impl Command {
             | Self::Forward { document }
             | Self::Reload { document }
             | Self::Screenshot { document } => *document != 0,
-            Self::Snapshot => true,
+            Self::Snapshot | Self::Tabs | Self::TabNew => true,
+            Self::TabSwitch { tab } | Self::TabClose { tab } => tab_id(tab).is_some(),
         }
     }
+}
+
+/// Tab handles are opaque strings scoped by the current grant target.
+pub fn tab_id(tab: &str) -> Option<u64> {
+    if !crate::is_lower_hex(tab, 16) {
+        return None;
+    }
+    u64::from_str_radix(tab, 16).ok().filter(|id| *id != 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +154,7 @@ pub enum Outcome {
     NotDispatched,
     Unknown,
     TimedOut,
+    LastTab,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +176,14 @@ pub struct Element {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tab {
+    pub tab: String,
+    pub title: String,
+    pub active: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Opened {
@@ -166,6 +193,18 @@ pub enum Reply {
         document: u64,
         text: String,
         elements: Vec<Element>,
+    },
+    Tabs {
+        tabs: Vec<Tab>,
+    },
+    TabAdded {
+        tab: String,
+    },
+    TabSelected {
+        tab: String,
+    },
+    TabClosed {
+        tab: String,
     },
     Read {
         document: u64,
@@ -200,7 +239,28 @@ impl Reply {
                 Self::Failed {
                     outcome: Outcome::TimedOut,
                 },
+            )
+            | (
+                Command::TabClose { .. },
+                Self::Failed {
+                    outcome: Outcome::LastTab,
+                },
             ) => true,
+            (Command::Tabs, Self::Tabs { tabs }) => {
+                !tabs.is_empty()
+                    && tabs.len() <= MAX_TABS
+                    && tabs.iter().filter(|tab| tab.active).count() == 1
+                    && tabs.iter().enumerate().all(|(i, tab)| {
+                        tab_id(&tab.tab).is_some()
+                            && tab.title.len() <= MAX_LABEL
+                            && tabs[..i].iter().all(|other| other.tab != tab.tab)
+                    })
+            }
+            (Command::TabNew, Self::TabAdded { tab }) => tab_id(tab).is_some(),
+            (Command::TabSwitch { tab }, Self::TabSelected { tab: selected })
+            | (Command::TabClose { tab }, Self::TabClosed { tab: selected }) => {
+                tab == selected && tab_id(tab).is_some()
+            }
             (Command::Open { .. }, Self::Opened { document }) => *document != 0,
             (
                 Command::Back { document }
@@ -265,6 +325,49 @@ pub enum ViewerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notebook_replies_are_bounded_and_match_the_exact_tab() {
+        let active = "0000000000000001";
+        let other = "0000000000000002";
+        let entry = |tab: &str, active| Tab {
+            tab: tab.into(),
+            title: "Review notebook".into(),
+            active,
+        };
+        let listed = Reply::Tabs {
+            tabs: vec![entry(active, true), entry(other, false)],
+        };
+        assert!(listed.matches(&Command::Tabs));
+        assert!(
+            !Reply::Tabs {
+                tabs: vec![entry(active, true), entry(active, false)]
+            }
+            .matches(&Command::Tabs)
+        );
+        assert!(
+            !Reply::Tabs {
+                tabs: vec![entry(active, false)]
+            }
+            .matches(&Command::Tabs)
+        );
+
+        let switch = Command::TabSwitch { tab: other.into() };
+        assert!(switch.within_fixture_scope());
+        assert!(Reply::TabSelected { tab: other.into() }.matches(&switch));
+        assert!(!Reply::TabSelected { tab: active.into() }.matches(&switch));
+        assert!(
+            !Command::TabClose {
+                tab: "0000000000000000".into()
+            }
+            .within_fixture_scope()
+        );
+        let refused = Reply::Failed {
+            outcome: Outcome::LastTab,
+        };
+        assert!(!refused.matches(&switch));
+        assert!(refused.matches(&Command::TabClose { tab: other.into() }));
+    }
 
     #[test]
     fn read_admits_only_bounded_results_from_its_document() {
