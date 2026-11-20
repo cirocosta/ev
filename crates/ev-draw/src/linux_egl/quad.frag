@@ -1,5 +1,6 @@
 #version 430 core
 uniform sampler2D mask;
+uniform vec2 viewport;
 flat in vec4 fill;
 flat in vec4 border;
 flat in vec4 geometry;
@@ -13,7 +14,15 @@ float round_distance(vec2 p, vec2 half_size, float radius) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 }
 void main() {
-    if (mode == 2u) {
+    if (mode == 4u) {
+        vec2 pixel = vec2(gl_FragCoord.x, viewport.y - gl_FragCoord.y);
+        if (border.z > 0.0 && border.w > 0.0 &&
+            (any(lessThan(pixel, border.xy)) ||
+             any(greaterThanEqual(pixel, border.xy + border.zw)))) {
+            discard;
+        }
+        out_color = fill * clamp(0.5 - round_distance(local, geometry.xy, geometry.z), 0.0, 1.0);
+    } else if (mode == 2u) {
         vec2 uv = (local + geometry.xy) / (geometry.xy * 2.0);
         ivec2 pos = ivec2(texels.xy) + min(ivec2(uv * vec2(texels.zw)), ivec2(texels.zw) - 1);
         out_color = fill * texelFetch(mask, pos, 0).r;

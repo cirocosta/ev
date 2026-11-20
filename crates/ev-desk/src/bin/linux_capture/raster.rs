@@ -26,7 +26,7 @@ pub struct Raster {
     pub width: usize,
     pub height: usize,
     pub images_omitted: usize,
-    pub segments_omitted: usize,
+    pub segments_drawn: usize,
 }
 
 struct Page {
@@ -47,7 +47,7 @@ impl Raster {
             width: 0,
             height: 0,
             images_omitted: 0,
-            segments_omitted: 0,
+            segments_drawn: 0,
         }
     }
 
@@ -134,7 +134,14 @@ impl Raster {
             low[i] += (slot.offset[i] * scale + 0.5).floor();
         }
         if item.flags() & SEGMENT != 0 {
-            self.segments_omitted += 1;
+            self.segments_drawn += 1;
+            self.segment(
+                low,
+                span,
+                item.corner_radius() * scale,
+                slot.clip.map(|v| v * scale),
+                color(item.fill_paint(), palette, slot.opacity),
+            );
             return;
         }
         if !(span[0] > 0.0 && span[1] > 0.0) {
@@ -256,14 +263,65 @@ impl Raster {
                 };
                 if source[3] > 0.0 {
                     let at = (y * self.width + x) * 4;
-                    for i in 0..4 {
-                        let c =
-                            source[i] + f32::from(self.pixels[at + i]) / 255.0 * (1.0 - source[3]);
-                        self.pixels[at + i] = (c * 255.0).round().clamp(0.0, 255.0) as u8;
-                    }
+                    blend(&mut self.pixels[at..at + 4], source);
                 }
             }
         }
+    }
+    // The CPU reference deliberately uses point-to-line distance, not the
+    // GPU's oriented geometry/SDF implementation.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn segment(
+        &mut self,
+        [x, y]: [f32; 2],
+        [dx, dy]: [f32; 2],
+        radius: f32,
+        [cx, cy, cw, ch]: [f32; 4],
+        fill: [f32; 4],
+    ) {
+        let distance_sq = dx * dx + dy * dy;
+        if radius <= 0.0 || !distance_sq.is_finite() || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let reach = radius + 1.0;
+        let lo = |a: f32, d: f32| ((a + d.min(0.0) - reach).floor().max(0.0)) as usize;
+        let hi = |a: f32, d: f32, max: usize| {
+            ((a + d.max(0.0) + reach).ceil().clamp(0.0, max as f32)) as usize
+        };
+        for j in lo(y, dy)..hi(y, dy, self.height) {
+            let py = j as f32 + 0.5;
+            for i in lo(x, dx)..hi(x, dx, self.width) {
+                let px = i as f32 + 0.5;
+                if cw > 0.0 && ch > 0.0 && (px < cx || px >= cx + cw || py < cy || py >= cy + ch) {
+                    continue;
+                }
+                let t = if distance_sq > 0.0 {
+                    (((px - x) * dx + (py - y) * dy) / distance_sq).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let coverage =
+                    (0.5 + radius - (px - x - dx * t).hypot(py - y - dy * t)).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    let at = (j * self.width + i) * 4;
+                    blend(&mut self.pixels[at..at + 4], fill.map(|c| c * coverage));
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn blend(pixels: &mut [u8], source: [f32; 4]) {
+    let rest = 1.0 - source[3];
+    for (dst, c) in pixels.iter_mut().zip(source) {
+        *dst = ((c + f32::from(*dst) / 255.0 * rest) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
     }
 }
 
@@ -304,7 +362,7 @@ impl Presenter for Raster {
         if let Some(packet) = &mut self.packet {
             packet.begin(palette, c, scale, self.images_omitted);
         }
-        self.segments_omitted = 0;
+        self.segments_drawn = 0;
         for layer in frame.layers() {
             self.spans(layer.back, slots, scale, palette);
             for &(item, slot) in layer.mid {

@@ -36,7 +36,7 @@ pub struct Snapshot<'a> {
     pub width: usize,
     pub height: usize,
     pub images_omitted: usize,
-    pub segments_omitted: usize,
+    pub reference_segments: Option<usize>,
 }
 
 impl Backend {
@@ -208,7 +208,7 @@ impl Backend {
                 width: r.width,
                 height: r.height,
                 images_omitted: r.images_omitted,
-                segments_omitted: r.segments_omitted,
+                reference_segments: Some(r.segments_drawn),
             }),
             #[cfg(feature = "linux-egl-capture")]
             Self::Gl(d) => {
@@ -228,7 +228,7 @@ impl Backend {
                     width: d.width,
                     height: d.height,
                     images_omitted: 0,
-                    segments_omitted: 0,
+                    reference_segments: None,
                 })
             }
         }
