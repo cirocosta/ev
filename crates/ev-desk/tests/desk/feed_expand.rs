@@ -116,6 +116,49 @@ fn cold_feed_open_keeps_ready_inline_pixels_while_overview_is_held() {
 }
 
 #[test]
+fn cold_feed_fallback_uses_painted_pan_at_right_edge() {
+    let source = crate::common::preview_expand::wide_source();
+    let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", &source)]));
+    rig.wait("ready inline canvas", ready);
+    for _ in 0..100 {
+        let arrow = rig
+            .desk()
+            .feed()
+            .unwrap()
+            .view()
+            .surface()
+            .shown_rows()
+            .find_map(|row| {
+                let rect = row.chunk?.hit_rect(Hit::Pan(true).id())?;
+                Some(Point::new(
+                    row.rect.x + rect.x + rect.w / 2.0,
+                    row.rect.y + rect.y + rect.h / 2.0,
+                ))
+            });
+        let Some(point) = arrow else { break };
+        rig.click(point.x, point.y);
+        rig.pump();
+    }
+    let row = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|row| {
+            row.chunk
+                .is_some_and(|c| c.hit_rect(Hit::Source.id()).is_some())
+        })
+        .unwrap();
+    let chunk = row.chunk.unwrap();
+    assert!(chunk.hit_rect(Hit::Pan(false).id()).is_some());
+    assert!(chunk.hit_rect(Hit::Pan(true).id()).is_none());
+    let point = body(&mut rig).unwrap();
+    crate::common::preview_expand::cold_right_edge(&mut rig, point);
+}
+
+#[test]
 fn feed_modal_pinch_pan_resize_and_fit_leave_the_reader_in_place() {
     use ev_host::{Magnify, Scroll, ScrollUnit};
     let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", ANSWER)]));

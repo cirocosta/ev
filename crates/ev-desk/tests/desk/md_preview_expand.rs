@@ -54,6 +54,24 @@ fn cold_markdown_open_keeps_ready_inline_pixels_while_overview_is_held() {
 }
 
 #[test]
+fn cold_markdown_fallback_uses_painted_pan_at_right_edge() {
+    use ev_desk::feed::hit::Hit;
+    let source = crate::common::preview_expand::wide_source();
+    let mut rig = crate::common::preview_expand::fixture_source(&source);
+    for _ in 0..100 {
+        let Some(point) = crate::common::preview_expand::hit(rig.desk(), Hit::Pan(true)) else {
+            break;
+        };
+        rig.click(point.x, point.y);
+        rig.pump();
+    }
+    assert!(crate::common::preview_expand::hit(rig.desk(), Hit::Pan(false)).is_some());
+    assert!(crate::common::preview_expand::hit(rig.desk(), Hit::Pan(true)).is_none());
+    let point = body(&mut rig);
+    crate::common::preview_expand::cold_right_edge(&mut rig, point);
+}
+
+#[test]
 fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     use ev_host::{Magnify, Scroll, ScrollUnit};
     let mut rig = fixture();
