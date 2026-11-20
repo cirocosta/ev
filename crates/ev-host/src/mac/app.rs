@@ -41,15 +41,6 @@ pub(super) enum Queued {
     Event(WindowId, Event),
     #[cfg(feature = "native-browser")]
     BrowserHidden(WindowId),
-    #[cfg(feature = "native-browser")]
-    BrowserReply {
-        window: WindowId,
-        id: crate::BrowserId,
-        ticket: super::browser::Ticket,
-        // a worker never owns the main-thread lease or retires its ticket.
-        finish_pending: bool,
-        result: Result<crate::BrowserReply, crate::BrowserError>,
-    },
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
     /// A timer fired; stale if the token moved since `generation`.
@@ -167,33 +158,6 @@ impl Core {
                     Queued::BrowserHidden(window) => {
                         if let Some(window) = host.windows.get(&window) {
                             window.suspend_browsers();
-                        }
-                    }
-                    #[cfg(feature = "native-browser")]
-                    Queued::BrowserReply {
-                        window,
-                        id,
-                        ticket,
-                        finish_pending,
-                        result,
-                    } => {
-                        if let Some(visible) = host.windows.get(&window).and_then(|window| {
-                            window.browser_reply_visible(id, ticket, finish_pending)
-                        }) {
-                            let result = if visible {
-                                result
-                            } else {
-                                Err(crate::BrowserError::OutcomeUnknown)
-                            };
-                            let kind = crate::BrowserEventKind::Reply {
-                                request: ticket.request,
-                                result,
-                            };
-                            handler.event(
-                                host,
-                                window,
-                                Event::Browser(crate::BrowserEvent { id, kind }),
-                            );
                         }
                     }
                     Queued::Command(command) => {

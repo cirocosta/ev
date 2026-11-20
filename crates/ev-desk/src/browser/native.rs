@@ -261,7 +261,6 @@ impl Desk {
             return;
         };
         tab.status = match event.kind {
-            BrowserEventKind::Reply { .. } => return,
             BrowserEventKind::Ready => {
                 tab.load = Load::Ready;
                 ""

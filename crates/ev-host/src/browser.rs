@@ -3,8 +3,6 @@
 /// Maximum number of live `WebKit` tabs per viewer window.
 pub const MAX_BROWSER_TABS: usize = 8;
 
-/// Viewer-local address of the bundled, network-free review notebook.
-pub const BROWSER_REVIEW_URL: &str = "ev-browser://review";
 /// The initial address of a new private tab.
 pub const BROWSER_BLANK_URL: &str = "about:blank";
 
@@ -37,10 +35,9 @@ pub struct BrowserPlacement {
 /// Commands directed at one browser, independent of its current placement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BrowserCommand {
-    /// Open a fresh blank tab or the bundled review notebook.
-    Open { url: String, notebook: Option<u64> },
-    /// Close the view. Its ephemeral store survives only while another
-    /// member of the same notebook owns it.
+    /// Open a fresh tab at a blank or HTTP(S) address.
+    Open { url: String },
+    /// Close the view and release its ephemeral store.
     Close,
     /// Move native keyboard focus into the visible page from its tab order.
     Focus(BrowserFocusDirection),
@@ -54,58 +51,6 @@ pub enum BrowserCommand {
     Forward,
     /// Reload under human control.
     Reload,
-    /// Revoke the local lease before restoring human input.
-    TakeControl,
-    /// Enable typed actions after the viewer grants a specific session access.
-    ReturnToAgent,
-    /// Open the shared notebook home, keeping its document if already there.
-    OpenHome { request: u64 },
-    /// Move within the shared notebook and issue a fresh document ID.
-    History {
-        request: u64,
-        document: u64,
-        movement: BrowserHistory,
-    },
-    /// Observe rendered fixture text and issue current element references.
-    Snapshot { request: u64 },
-    /// Read the rendered label of a previously observed control.
-    Read {
-        request: u64,
-        target: BrowserElementRef,
-    },
-    /// Fill an observed text field.
-    Fill {
-        request: u64,
-        target: BrowserElementRef,
-        text: String,
-    },
-    /// Activate an observed button semantically.
-    Click {
-        request: u64,
-        target: BrowserElementRef,
-    },
-    /// Wait for an observed control to be visible with an optional exact label.
-    Wait {
-        request: u64,
-        target: BrowserElementRef,
-        text: Option<String>,
-        timeout_ms: u32,
-    },
-    /// Pick the enabled option with this exact label in an observed select.
-    Select {
-        request: u64,
-        target: BrowserElementRef,
-        text: String,
-    },
-    /// Scroll the document in CSS pixels.
-    Scroll {
-        request: u64,
-        document: u64,
-        direction: BrowserDirection,
-        amount: u16,
-    },
-    /// Capture the visible viewport in the current lease.
-    Screenshot { request: u64, document: u64 },
 }
 
 /// Why a command could not be dispatched.
@@ -120,14 +65,7 @@ pub enum BrowserError {
     OpenFailed,
     Loading,
     Denied,
-    Busy,
-    Stale,
     InvalidInput,
-    ExecutionFailed,
-    /// A dispatched operation lost its visible pane before its reply.
-    OutcomeUnknown,
-    /// The observed condition did not match before its deadline.
-    TimedOut,
 }
 
 /// A browser event, delivered even when the view is hidden.
@@ -153,10 +91,6 @@ pub enum BrowserEventKind {
     FocusReturned(BrowserFocusDirection),
     /// A toolbar shortcut pressed while the browser had native focus.
     Shortcut(BrowserShortcut),
-    Reply {
-        request: u64,
-        result: Result<BrowserReply, BrowserError>,
-    },
 }
 
 /// The direction of keyboard traversal across the browser boundary.
@@ -183,14 +117,6 @@ pub enum BrowserShortcut {
     Reload,
 }
 
-/// History traversal inside a shared offline browser grant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BrowserHistory {
-    Back,
-    Forward,
-    Reload,
-}
-
 /// The location and history controls of a browser tab.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BrowserNavigation {
@@ -199,70 +125,4 @@ pub struct BrowserNavigation {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
-}
-
-/// An element from an observation of one browser document and lease.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BrowserElementRef {
-    pub document: u64,
-    pub element: u32,
-}
-
-/// What action a browser observation supports for an element.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BrowserControlKind {
-    Fill,
-    Click,
-    Select,
-}
-
-/// Direction of a semantic page scroll.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BrowserDirection {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
-/// An observed labeled control. Field values are excluded.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BrowserControl {
-    pub target: BrowserElementRef,
-    pub kind: BrowserControlKind,
-    pub name: String,
-    /// Allowed option labels, present only for Select.
-    pub options: Vec<String>,
-}
-
-/// Bounded, user-visible fixture content.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BrowserSnapshot {
-    pub document: u64,
-    pub url: &'static str,
-    pub title: String,
-    pub text: String,
-    pub controls: Vec<BrowserControl>,
-}
-
-/// Result of a typed operation in the lease that dispatched it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BrowserReply {
-    Opened {
-        document: u64,
-    },
-    Snapshot(BrowserSnapshot),
-    Read {
-        document: u64,
-        text: String,
-    },
-    Changed,
-    Scrolled {
-        moved: bool,
-    },
-    Screenshot {
-        png: std::sync::Arc<[u8]>,
-        width: u32,
-        height: u32,
-    },
 }

@@ -143,9 +143,7 @@ impl Monitor {
                     // owned on this main thread for the monitor callback.
                     let point = unsafe { root.superview() }
                         .map_or(pos, |view| view.convertPoint_fromView(pos, None));
-                    if let Some(browser) = root.hitTest(point).and_then(browser_ancestor)
-                        && !browser.ivars().agent_input.get()
-                    {
+                    if let Some(browser) = root.hitTest(point).and_then(browser_ancestor) {
                         send(&browser, BrowserEventKind::Focused);
                     }
                     return event.as_ptr();
@@ -165,7 +163,7 @@ impl Monitor {
                 let Some(browser) = browser_ancestor(responder.clone()) else {
                     return event.as_ptr();
                 };
-                if browser.ivars().agent_input.get() || browser.isHiddenOrHasHiddenAncestor() {
+                if browser.isHiddenOrHasHiddenAncestor() {
                     return ptr::null_mut();
                 }
                 match shortcut {

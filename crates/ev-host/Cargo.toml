@@ -12,16 +12,8 @@ doctest = false
 native-measure = []
 native-browser = [
     "dep:objc2-web-kit",
-    "objc2-app-kit/NSBitmapImageRep",
-    "objc2-app-kit/NSImage",
-    "objc2-app-kit/NSImageRep",
-    "objc2-core-graphics/CGImage",
     "objc2-foundation/NSURLResponse",
     "objc2-foundation/NSUndoManager",
-    "objc2-web-kit/objc2-core-foundation",
-    "objc2-web-kit/WKSnapshotConfiguration",
-    "objc2-web-kit/WKURLSchemeHandler",
-    "objc2-web-kit/WKURLSchemeTask",
 ]
 perf = ["dep:ev-gauge"]
 
@@ -114,7 +106,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "CATransaction",
 ] }
 objc2-web-kit = { version = "0.3.2", optional = true, default-features = false, features = [
-    "std", "block2", "objc2-app-kit", "WKContentWorld", "WKFrameInfo", "WKNavigation",
+    "std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation",
     "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters",
     "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration",
     "WKWebsiteDataStore", "WKWindowFeatures",

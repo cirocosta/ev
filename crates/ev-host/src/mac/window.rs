@@ -395,18 +395,6 @@ impl MacWindow {
     }
 
     #[cfg(feature = "native-browser")]
-    pub(super) fn browser_reply_visible(
-        &self,
-        id: crate::BrowserId,
-        ticket: super::browser::Ticket,
-        finish_pending: bool,
-    ) -> Option<bool> {
-        self.browsers
-            .as_ref()?
-            .reply_visible(id, ticket, finish_pending)
-    }
-
-    #[cfg(feature = "native-browser")]
     pub(super) fn suspend_browsers(&self) {
         if let Some(tabs) = &self.browsers {
             tabs.suspend();
@@ -594,15 +582,15 @@ impl Window for MacWindow {
             return Err(BrowserError::InvalidId);
         }
         match command {
-            BrowserCommand::Open { url, notebook } => {
+            BrowserCommand::Open { url } => {
                 if !native_browser_available() {
                     return Err(BrowserError::Unsupported);
                 }
-                let mode = super::browser::Mode::for_open(&url)?;
+                let url = super::browser::address(&url)?;
                 let tabs = self
                     .browsers
                     .get_or_insert_with(|| super::browser::Tabs::new(&self.window, &self.view));
-                tabs.open(self.shared.id, id, mode, notebook, &url)
+                tabs.open(self.shared.id, id, &url)
             }
             BrowserCommand::Close => self
                 .browsers
