@@ -23,7 +23,7 @@ pub struct BrowserTools {
     viewer: Option<ViewerBrowser>,
 }
 
-type ViewerExecute = dyn Fn(&str, wire::Command, &AtomicBool) -> wire::Reply + Send + Sync;
+type ViewerExecute = dyn Fn(&str, &wire::Command, &AtomicBool) -> wire::Reply + Send + Sync;
 const VIEWER_NOT_DISPATCHED: &str =
     "viewer browser action not dispatched: check the grant and use a current reference";
 
@@ -107,10 +107,11 @@ impl BrowserTools {
         }
     }
 
+    #[must_use]
     pub fn with_viewer(
         mut self,
         target: impl Fn() -> Option<String> + Send + Sync + 'static,
-        execute: impl Fn(&str, wire::Command, &AtomicBool) -> wire::Reply + Send + Sync + 'static,
+        execute: impl Fn(&str, &wire::Command, &AtomicBool) -> wire::Reply + Send + Sync + 'static,
     ) -> Self {
         self.viewer = Some(ViewerBrowser {
             target: Box::new(target),
@@ -126,7 +127,7 @@ impl BrowserTools {
     fn viewer_result(
         &self,
         target: &str,
-        command: wire::Command,
+        command: &wire::Command,
         cancelled: &AtomicBool,
     ) -> Result<ToolResult> {
         let not_dispatched = || ToolError(VIEWER_NOT_DISPATCHED.into());
@@ -184,7 +185,7 @@ impl ToolExtension for BrowserTools {
                 let request = match BrowserRequest::parse(&call.arguments)? {
                     BrowserRequest::Host(request) => request,
                     BrowserRequest::Viewer { target, command } => {
-                        return self.viewer_result(&target, command, cancelled);
+                        return self.viewer_result(&target, &command, cancelled);
                     }
                 };
                 let observation = self
