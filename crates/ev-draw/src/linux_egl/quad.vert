@@ -35,7 +35,32 @@ void main() {
     uvec4 raw = instances[item.x].raw;
     Scope scope = scopes[item.y];
     vec4 clip = vec4(scope.clipxy, scope.clipwh);
-    mode = 0u;
+    if ((raw.w & (1u << 28u)) != 0u) {
+        // An oriented quad covers the capsule without the large
+        // overdraw of a diagonal segment's axis-aligned bounds.
+        vec2 delta = rect.zw * pixel_scale;
+        float len = length(delta);
+        float radius = float(raw.w & 65535u) * pixel_scale / 16.0;
+        if (!(radius > 0.0) || isnan(len) || isinf(len)) {
+            gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+            return;
+        }
+        vec2 axis = len > 0.0 ? delta / len : vec2(1.0, 0.0);
+        vec2 normal = vec2(-axis.y, axis.x);
+        vec2 half_size = vec2(len * 0.5 + radius, radius);
+        vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+        local = (corner * 2.0 - 1.0) * (half_size + 1.0);
+        vec2 pixel = rect.xy * pixel_scale + floor(scope.offset * pixel_scale + 0.5) +
+                     delta * 0.5 + axis * local.x + normal * local.y;
+        gl_Position = vec4(pixel.x / viewport.x * 2.0 - 1.0,
+                           1.0 - pixel.y / viewport.y * 2.0, 0.0, 1.0);
+        fill = paint(raw.x, (raw.w & (1u << 24u)) != 0u, scope.opacity);
+        border = clip * pixel_scale;
+        geometry = vec4(half_size, radius, 0.0);
+        texels = uvec4(0);
+        mode = 4u;
+        return;
+    }
     uint glyph_id = raw.z - 1u;
     uint relative = glyph_id - glyph_base;
     texels = (raw.z != 0u && relative < glyph_count) ? glyphs[relative] : uvec4(0);

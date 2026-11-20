@@ -9,7 +9,7 @@ use crate::arena::{Arena, Completed};
 use crate::atlas::{Atlas, BatchLimits, UploadBatch};
 use crate::color::{Palette, Rgba};
 use crate::frame::{Frame, Slot, SlotId, Span};
-use crate::instance::{Instance, SEGMENT};
+use crate::instance::Instance;
 use crate::render::RenderStats;
 use glow::HasContext;
 use std::ops::Range;
@@ -339,8 +339,8 @@ impl RetainedGl {
     ) -> Result<(), String> {
         let start = self.refs.len();
         for &(item, slot) in draws {
-            if slot.0 as usize >= scope_count || item.flags() & SEGMENT != 0 {
-                return Err("unsupported transient primitive or invalid slot".into());
+            if slot.0 as usize >= scope_count {
+                return Err("invalid transient slot".into());
             }
             let at = u32::try_from(self.transient.len()).map_err(|_| "too many transients")?;
             self.transient.push(item);
@@ -396,9 +396,6 @@ impl RetainedGl {
                 self.block_buffers[at].insert(buf)
             };
             mem.drain(&mut self.scratch, &mut self.dirty_runs);
-            if self.scratch.iter().any(|item| item.flags() & SEGMENT != 0) {
-                return Err("Linux EGL diagnostic does not draw segments".into());
-            }
             for (offset, data) in &self.dirty_runs {
                 // SAFETY: Instance is repr(C) with exactly 32 initialized bytes.
                 let bytes = unsafe { packed_bytes(&self.scratch[data.clone()]) };
@@ -738,7 +735,79 @@ fn program(gl: &glow::Context) -> Result<glow::Program, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::{Scale, Size};
+    use crate::geom::{Point, Rect, Scale, Size};
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn clipped_round_segments_match_point_distance_oracle() {
+        let blocks = Arc::new(RetainedBlocks::default());
+        let atlas = Atlas::default();
+        let arena = Arena::new(blocks.clone(), 256);
+        let mut renderer = RetainedGl::new(blocks, arena, atlas, 64, 48).unwrap();
+        let mut frame = Frame::new();
+        let palette = Palette::default();
+        for (from, to, clip) in [
+            ((22.0, 17.0), (3.0, 3.0), Rect::new(6.25, 4.75, 17.0, 12.0)),
+            ((8.75, 10.5), (8.75, 10.5), Rect::default()),
+            ((2.25, 9.75), (24.0, 9.75), Rect::default()),
+            ((11.5, 19.0), (11.5, 2.0), Rect::default()),
+        ] {
+            frame.begin(
+                Size { w: 32.0, h: 24.0 },
+                Scale(2.0),
+                Rgba::hex(0x0000_00ff),
+            );
+            let slot = frame.slot(Slot::new(Point::new(1.75, 0.75), clip, 0.75));
+            frame.over(
+                Instance::segment(
+                    Point::new(from.0, from.1),
+                    Point::new(to.0, to.1),
+                    3.25,
+                    Rgba::hex(0xff00_00ff).into(),
+                ),
+                slot,
+            );
+            renderer.draw(&frame, &palette).unwrap();
+            let mut pixels = [0; 64 * 48 * 4];
+            renderer.read_rgba(&mut pixels).unwrap();
+
+            // Independent oracle: project the sample onto the (short)
+            // line segment then check the distance to that closest point.
+            let (ax, ay) = (from.0 * 2.0 + 4.0, from.1 * 2.0 + 2.0);
+            let (dx, dy) = ((to.0 - from.0) * 2.0, (to.1 - from.1) * 2.0);
+            let length_squared = dx * dx + dy * dy;
+            let mut covered = 0;
+            for row in 0..48 {
+                for col in 0..64 {
+                    let (x, y) = (col as f32 + 0.5, row as f32 + 0.5);
+                    let t = if length_squared == 0.0 {
+                        0.0
+                    } else {
+                        (((x - ax) * dx + (y - ay) * dy) / length_squared).clamp(0.0, 1.0)
+                    };
+                    let distance = (x - (ax + t * dx)).hypot(y - (ay + t * dy));
+                    let mut coverage = (3.75 - distance).clamp(0.0, 1.0);
+                    if clip.w > 0.0
+                        && (x < clip.x * 2.0
+                            || x >= (clip.x + clip.w) * 2.0
+                            || y < clip.y * 2.0
+                            || y >= (clip.y + clip.h) * 2.0)
+                    {
+                        coverage = 0.0;
+                    }
+                    let at = ((47 - row) * 64 + col) * 4;
+                    let expected = (coverage * 0.75 * 255.0).round() as u8;
+                    assert!(
+                        pixels[at].abs_diff(expected) <= 1,
+                        "{row},{col} {from:?}->{to:?}"
+                    );
+                    assert_eq!(&pixels[at + 1..at + 4], &[0, 0, 255]);
+                    covered += usize::from(expected > 0);
+                }
+            }
+            assert!(covered > 25);
+        }
+    }
 
     #[test]
     #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
