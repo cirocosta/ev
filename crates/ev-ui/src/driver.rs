@@ -63,6 +63,8 @@ use crate::layout::{self, Env};
 use crate::node::flag;
 use crate::paint::{PaintCx, PaintEnv, Painter, Scope};
 use crate::present::{Capture, Presenter};
+#[cfg(feature = "async-pointer-scene")]
+use crate::scene_guard::SelectionHit;
 use crate::theme::Theme;
 use crate::ui::Ui;
 
@@ -832,7 +834,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         &mut self,
         host: &mut dyn Host,
         event: &Event,
-        #[cfg(feature = "async-pointer-scene")] selection_scene: Option<std::num::NonZeroU64>,
+        #[cfg(feature = "async-pointer-scene")] selection_scene: Option<SelectionHit>,
     ) {
         let started = Instant::now();
         let core = &mut self.core;
@@ -845,11 +847,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 let hover = core.inter.hover;
                 let pressed_before = core.inter.pressed;
                 let threshold = core.theme.drag_threshold;
-                let changed = core
-                    .inter
-                    .pointer(&core.prev, &mut core.input, p, threshold, order);
+                #[cfg(feature = "async-pointer-scene")]
+                let checked_hit = selection_scene.map(|selection| selection.node);
+                #[cfg(not(feature = "async-pointer-scene"))]
+                let checked_hit = None;
+                let (changed, hit) = core.inter.pointer(
+                    &core.prev,
+                    &mut core.input,
+                    p,
+                    threshold,
+                    order,
+                    checked_hit,
+                );
                 let at = core.input.pointer;
-                let hit = at.and_then(|at| core.prev.hit(at));
                 let hover_changed = hover != core.inter.hover;
                 // a press may close a menu: with floats about, someone
                 // may want to know even when nothing under it changed
@@ -893,7 +903,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     queued.pointer_epoch = epoch;
                     #[cfg(feature = "async-pointer-scene")]
                     {
-                        queued.selection_scene = selection_scene;
+                        queued.selection_scene = selection_scene.map(|selection| selection.token);
                     }
                     wanted |= urgent;
                 }
@@ -1546,7 +1556,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                     self.core.theme.drag_threshold,
                 ) {
                     Route::Ordinary => {}
-                    Route::Selection(token) => selection_scene = Some(token),
+                    Route::Selection(hit) => selection_scene = Some(hit),
                     Route::Reject => {
                         self.cancel_async_pointer(host, window, had_press);
                         return;

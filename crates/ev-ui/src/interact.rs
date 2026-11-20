@@ -185,8 +185,7 @@ impl Interaction {
     }
 
     /// Hover follows the pointer, except that a pressed node captures it.
-    fn retarget(&mut self, table: &Table, at: Point) {
-        let under = Self::target(table, at);
+    fn retarget(&mut self, under: Option<Id>) {
         self.hover = match self.pressed {
             Some(p) => (under == Some(p)).then_some(p),
             None => under,
@@ -205,7 +204,7 @@ impl Interaction {
             .is_some_and(|drag| Some(drag.id) == owner && drag.started)
     }
 
-    /// A pointer event. Returns whether anything visible changed.
+    /// Returns the visual change and the topmost node used to route this event.
     pub fn pointer(
         &mut self,
         table: &Table,
@@ -213,9 +212,16 @@ impl Interaction {
         p: &Pointer,
         threshold: f32,
         order: usize,
-    ) -> bool {
+        checked_hit: Option<usize>,
+    ) -> (bool, Option<usize>) {
         let before = self.snapshot();
         let at = point(p.position);
+        let hit = if p.kind == PointerKind::Left {
+            None
+        } else {
+            checked_hit.or_else(|| table.hit(at))
+        };
+        let under = hit.and_then(|i| Self::target_for_hit(table, i));
         input.modifiers = p.modifiers;
         match p.kind {
             PointerKind::Moved | PointerKind::Entered => {
@@ -224,7 +230,7 @@ impl Interaction {
                     d.current = at;
                     d.started = d.started_at(at, threshold);
                 }
-                self.retarget(table, at);
+                self.retarget(under);
             }
             PointerKind::Left => {
                 input.pointer = None;
@@ -235,45 +241,43 @@ impl Interaction {
                 input.pointer = Some(at);
                 self.downs.push(at);
                 match p.button {
-                    Some(Button::Left) | None => self.press(table, at, p.clicks),
+                    Some(Button::Left) | None => self.press(table, hit, at, p.clicks),
                     Some(Button::Right) => {
-                        self.secondary = Self::target(table, at);
-                        self.retarget(table, at);
+                        self.secondary = under;
+                        self.retarget(under);
                     }
                     Some(Button::Other(2)) => {
-                        self.middle = Self::target(table, at);
-                        self.retarget(table, at);
+                        self.middle = under;
+                        self.retarget(under);
                     }
-                    Some(Button::Other(_)) => self.retarget(table, at),
+                    Some(Button::Other(_)) => self.retarget(under),
                 }
             }
             PointerKind::Up => {
                 input.pointer = Some(at);
                 match p.button {
-                    Some(Button::Left) | None => self.release(table, at, threshold, order),
+                    Some(Button::Left) | None => self.release(under, at, threshold, order),
                     Some(Button::Right) => {
-                        let under = Self::target(table, at);
                         if let Some(id) = self.secondary.take().filter(|&s| Some(s) == under) {
                             self.edges.push((id, Edge::Secondary, order));
                         }
-                        self.retarget(table, at);
+                        self.retarget(under);
                     }
                     Some(Button::Other(2)) => {
-                        let under = Self::target(table, at);
                         if let Some(id) = self.middle.take().filter(|&m| Some(m) == under) {
                             self.edges.push((id, Edge::Middle, order));
                         }
-                        self.retarget(table, at);
+                        self.retarget(under);
                     }
-                    Some(Button::Other(_)) => self.retarget(table, at),
+                    Some(Button::Other(_)) => self.retarget(under),
                 }
             }
         }
-        before != self.snapshot()
+        (before != self.snapshot(), hit)
     }
 
-    fn press(&mut self, table: &Table, at: Point, clicks: u8) {
-        let target = table.hit(at).filter(|&i| table.has(i, flag::HIT));
+    fn press(&mut self, table: &Table, hit: Option<usize>, at: Point, clicks: u8) {
+        let target = hit.filter(|&i| table.has(i, flag::HIT));
         self.pressed = target.map(|i| table.id(i));
         self.press_clicks = clicks;
         self.hover = self.pressed;
@@ -326,7 +330,7 @@ impl Interaction {
         })
     }
 
-    fn release(&mut self, table: &Table, at: Point, threshold: f32, order: usize) {
+    fn release(&mut self, under: Option<Id>, at: Point, threshold: f32, order: usize) {
         let Some(pressed) = self.pressed.take() else {
             return;
         };
@@ -338,11 +342,11 @@ impl Interaction {
         });
         if started {
             if let Some(payload) = self.drag.and_then(|d| d.payload) {
-                self.dropped = Self::target(table, at).map(|id| (id, payload));
+                self.dropped = under.map(|id| (id, payload));
             }
         } else {
             self.drag = None;
-            if Self::target(table, at) == Some(pressed) {
+            if under == Some(pressed) {
                 self.edges.push((pressed, Edge::Click, order));
                 if self.press_clicks >= 2 && self.last_click == Some(pressed) {
                     self.edges.push((pressed, Edge::Double, order));
@@ -351,7 +355,7 @@ impl Interaction {
             }
         }
         self.drop_hover = None;
-        self.retarget(table, at);
+        self.retarget(under);
     }
 
     /// Sets the payload of the drag in progress.
@@ -500,11 +504,10 @@ impl Interaction {
         input.pointer = Some(at);
         input.modifiers = s.modifiers;
         let before = self.snapshot();
-        self.retarget(table, at);
+        let under = Self::target(table, at);
+        self.retarget(under);
         let Some(i) = table.wheel_target(at) else {
-            return Routed::ToApp {
-                target: Self::target(table, at),
-            };
+            return Routed::ToApp { target: under };
         };
         if table.has(i, flag::WHEEL) {
             return Routed::ToApp {
@@ -566,7 +569,7 @@ impl Interaction {
         }
         self.settle_modals(table);
         if let Some(at) = input.pointer {
-            self.retarget(table, at);
+            self.retarget(Self::target(table, at));
         }
         // a text field that wrapped its lines for another width than the
         // layout gave it needs one more frame to wrap them again
