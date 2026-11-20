@@ -118,6 +118,10 @@ async fn wait_idle(session: &ev_session::Session) {
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0bIDATx\xdac\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\xa2\xa7[\x00\x00\x00\x00IEND\xaeB`\x82";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one grant handoff shares a socket and a journal"
+)]
 async fn private_browser_attaches_captures_and_revokes_without_fallback() {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(
@@ -273,11 +277,12 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
     let denied = nested_result(&second_session, "cross-session").await;
     assert_eq!(denied["failed"], true);
     assert!(denied["text"].as_str().unwrap().contains("not dispatched"));
-    let descriptions = script.browser_descriptions.lock().unwrap();
-    assert!(descriptions[&id].contains(&current));
-    assert!(descriptions[&second_id].contains(&second_target));
-    assert!(!descriptions[&second_id].contains(&current));
-    drop(descriptions);
+    {
+        let descriptions = script.browser_descriptions.lock().unwrap();
+        assert!(descriptions[&id].contains(&current));
+        assert!(descriptions[&second_id].contains(&second_target));
+        assert!(!descriptions[&second_id].contains(&current));
+    }
     assert!(second_viewer.events.is_empty());
     assert!(renewed.events.is_empty());
     assert!(!sessions_path.join(format!("{second_id}.blobs")).exists());
@@ -364,7 +369,28 @@ async fn remote_https_backhaul_requires_local_binding_bearer_and_no_origin() {
     let (mut socket, _) = tokio_tungstenite::client_async(request("secret", None), upstream)
         .await
         .unwrap();
-    let receive = async |socket: &mut WebSocketStream<tokio::net::TcpStream>| {
+    assert!(matches!(
+        next_backhaul(&mut socket).await,
+        wire::ViewerEvent::Ready { .. }
+    ));
+    socket
+        .send(tungstenite::Message::Text(
+            serde_json::to_string(&wire::ViewerMessage::Revoke)
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(next_backhaul(&mut socket).await, wire::ViewerEvent::Revoked);
+    app.shutdown.send_replace(true);
+    server.await.unwrap().unwrap();
+    app.viewer_browsers.tasks.close();
+    app.viewer_browsers.tasks.wait().await;
+    app.sessions.shutdown().unwrap();
+}
+
+async fn next_backhaul(socket: &mut WebSocketStream<tokio::net::TcpStream>) -> wire::ViewerEvent {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match socket.next().await.unwrap().unwrap() {
                 tungstenite::Message::Text(text) => {
@@ -374,26 +400,7 @@ async fn remote_https_backhaul_requires_local_binding_bearer_and_no_origin() {
                 message => panic!("unexpected WebSocket event {message:?}"),
             }
         }
-    };
-    let ready = tokio::time::timeout(Duration::from_secs(5), receive(&mut socket))
-        .await
-        .unwrap();
-    assert!(matches!(ready, wire::ViewerEvent::Ready { .. }));
-    socket
-        .send(tungstenite::Message::Text(
-            serde_json::to_string(&wire::ViewerMessage::Revoke)
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let revoked = tokio::time::timeout(Duration::from_secs(5), receive(&mut socket))
-        .await
-        .unwrap();
-    assert_eq!(revoked, wire::ViewerEvent::Revoked);
-    app.shutdown.send_replace(true);
-    server.await.unwrap().unwrap();
-    app.viewer_browsers.tasks.close();
-    app.viewer_browsers.tasks.wait().await;
-    app.sessions.shutdown().unwrap();
+    })
+    .await
+    .unwrap()
 }

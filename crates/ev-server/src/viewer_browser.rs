@@ -25,6 +25,7 @@ use tokio_tungstenite::{
         protocol::{Role, WebSocketConfig},
     },
 };
+use tokio_util::task::TaskTracker;
 
 const LIVENESS: Duration = Duration::from_secs(15);
 const SEND_LIMIT: Duration = Duration::from_secs(2);
@@ -34,14 +35,14 @@ mod tests;
 
 pub(crate) struct Connections {
     permits: Arc<Semaphore>,
-    pub(crate) tasks: tokio_util::task::TaskTracker,
+    pub(crate) tasks: TaskTracker,
 }
 
 impl Default for Connections {
     fn default() -> Self {
         Self {
             permits: Arc::new(Semaphore::new(16)),
-            tasks: Default::default(),
+            tasks: TaskTracker::new(),
         }
     }
 }
@@ -138,9 +139,9 @@ async fn upgraded(
 
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
-    event: wire::ViewerEvent,
+    event: &wire::ViewerEvent,
 ) -> bool {
-    let Ok(text) = serde_json::to_string(&event) else {
+    let Ok(text) = serde_json::to_string(event) else {
         return false;
     };
     matches!(
@@ -156,7 +157,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     let ready = wire::ViewerEvent::Ready {
         target: attachment.target().to_owned(),
     };
-    if !send(&mut socket, ready).await {
+    if !send(&mut socket, &ready).await {
         return;
     }
     let ended = attachment.ended();
@@ -175,7 +176,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
                         match serde_json::from_str::<wire::ViewerMessage>(&text) {
                             Ok(wire::ViewerMessage::Revoke) => {
                                 attachment.revoke();
-                                send(&mut socket, wire::ViewerEvent::Revoked).await;
+                                send(&mut socket, &wire::ViewerEvent::Revoked).await;
                                 return;
                             }
                             Ok(wire::ViewerMessage::Reply { ticket, reply }) => attachment.reply(ticket, reply),
@@ -192,7 +193,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             }
             command = attachment.commands.recv() => {
                 let Some(command) = command else { return; };
-                if attachment.dispatching(command.ticket) && !send(&mut socket, wire::ViewerEvent::Dispatch(command)).await {
+                if attachment.dispatching(command.ticket) && !send(&mut socket, &wire::ViewerEvent::Dispatch(command)).await {
                     return;
                 }
             }

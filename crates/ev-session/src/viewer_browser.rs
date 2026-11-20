@@ -102,14 +102,14 @@ impl Lease {
         }
     }
 
-    fn execute(&self, command: Command, cancelled: &AtomicBool) -> Reply {
+    fn execute(&self, command: &Command, cancelled: &AtomicBool) -> Reply {
         if !command.within_fixture_scope() {
             return Reply::Failed {
                 outcome: Outcome::NotDispatched,
             };
         }
         let (send, result) = flume::bounded(1);
-        let Some(ticket) = self.begin(&command, cancelled, send) else {
+        let Some(ticket) = self.begin(command, cancelled, send) else {
             return Reply::Failed {
                 outcome: Outcome::NotDispatched,
             };
@@ -127,7 +127,7 @@ impl Lease {
                 Err(flume::RecvTimeoutError::Timeout) => (),
             }
         };
-        self.admit(ticket, &command, reply, cancelled)
+        self.admit(ticket, command, reply, cancelled)
     }
 
     fn begin(
@@ -244,7 +244,7 @@ impl Session {
     pub(crate) fn execute_viewer_browser(
         &self,
         target: &str,
-        command: Command,
+        command: &Command,
         cancelled: &AtomicBool,
     ) -> Reply {
         let active = lock(&self.viewer_browser)
@@ -319,10 +319,7 @@ mod tests {
                     let mut attachment = lock(&transport);
                     assert_eq!(attachment.target(), target);
                     let (respond, received) = flume::bounded(1);
-                    let ticket = attachment
-                        .lease
-                        .begin(&command, cancelled, respond)
-                        .unwrap();
+                    let ticket = attachment.lease.begin(command, cancelled, respond).unwrap();
                     assert_eq!(attachment.commands.try_recv().unwrap().ticket, ticket);
                     assert!(attachment.dispatching(ticket));
                     attachment.reply(ticket, Reply::Screenshot(bytes.clone()));
@@ -332,7 +329,7 @@ mod tests {
                     }
                     let reply = attachment
                         .lease
-                        .admit(ticket, &command, Some(received), cancelled);
+                        .admit(ticket, command, Some(received), cancelled);
                     if !revoke_first {
                         attachment.revoke();
                     }
