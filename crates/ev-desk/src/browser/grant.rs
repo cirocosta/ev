@@ -183,7 +183,11 @@ impl Grant {
                 }
                 Message::Ended => {
                     Self::take_control(cx, members);
-                    self.retire("Connection ended. Session revocation could not be confirmed.");
+                    self.retire(if self.phase == Phase::Connecting {
+                        "Sharing could not start. You have control."
+                    } else {
+                        "Connection ended. Session revocation could not be confirmed."
+                    });
                 }
             }
         }
