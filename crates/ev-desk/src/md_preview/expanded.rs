@@ -44,6 +44,7 @@ pub(crate) struct Expanded {
     canvas: Option<Id>,
     fit_button: Option<Id>,
     fit_rect: Option<Rect>,
+    fit_pressed: bool,
     clip: Rect,
     layout: Option<ev_ui::surface::SurfaceLayout>,
     viewport: viewport::Viewport,
@@ -122,6 +123,7 @@ impl Expanded {
             canvas: None,
             fit_button: None,
             fit_rect: None,
+            fit_pressed: false,
             clip: Rect::default(),
             layout: None,
             viewport: viewport::Viewport::default(),
@@ -186,17 +188,23 @@ impl Expanded {
                 }
             }
             Event::Pointer(p)
-                if p.kind == ev_host::PointerKind::Down
-                    && p.button
-                        .is_none_or(|button| button == ev_host::Button::Left) =>
+                if p.button
+                    .is_none_or(|button| button == ev_host::Button::Left) =>
             {
-                if self
+                let inside = self
                     .fit_rect
-                    .is_some_and(|r| r.contains(Point::new(p.position.0, p.position.1)))
-                {
-                    self.viewport.fit();
+                    .is_some_and(|r| r.contains(Point::new(p.position.0, p.position.1)));
+                match p.kind {
+                    ev_host::PointerKind::Down => self.fit_pressed = inside,
+                    ev_host::PointerKind::Up => {
+                        if std::mem::take(&mut self.fit_pressed) && inside {
+                            self.viewport.fit();
+                        }
+                    }
+                    _ => {}
                 }
             }
+            Event::Focus(false) => self.fit_pressed = false,
             Event::Key(k) if k.state == ev_host::KeyState::Down && k.key == ev_host::Key::Home => {
                 self.viewport.fit()
             }

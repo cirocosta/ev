@@ -131,6 +131,9 @@ impl Desk {
     ) -> bool {
         if matches!(event, Event::Focus(false)) {
             self.expansion.release = false;
+            if let Some(view) = self.expanded_mut() {
+                view.input(event);
+            }
             return false; // lifecycle still reaches driver cancellation and ordinary App::event
         }
         self.reconcile_expansion();
