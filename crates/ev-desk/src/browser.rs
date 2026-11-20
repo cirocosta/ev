@@ -57,7 +57,6 @@ impl BrowserTab {
             title: "Browser".into(),
             command: Some(ev_host::BrowserCommand::Open {
                 url: url.to_owned(),
-                notebook: None,
             }),
             history: (false, false),
             editing_address: false,

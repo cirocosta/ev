@@ -1,11 +1,7 @@
 //! `AppKit` hosts the `WebKit` viewport as a sibling of the layer-hosting `EvView`.
 
-mod action;
 mod input;
-mod lease;
 mod navigation;
-mod notebook;
-mod snapshot;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -22,31 +18,27 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView, NSWindow};
 use objc2_foundation::{
     NSArray, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSPoint, NSProcessInfo,
-    NSRect, NSSize, NSString, NSURL, NSUndoManager,
+    NSRect, NSSize, NSURL, NSUndoManager,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision, WKSecurityOrigin,
-    WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters,
+    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore, WKWindowFeatures,
 };
 
 use super::app::{Queued, post};
 use super::guard::guard;
 use super::view::EvView;
 use crate::{
-    BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserFocusDirection,
-    BrowserHistory, BrowserId, BrowserNotice, BrowserPlacement, Event, Rect, WindowId,
+    BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserFocusDirection, BrowserId,
+    BrowserNotice, BrowserPlacement, Event, Rect, WindowId,
 };
 
-use self::action::Action;
 use self::input::{Keyboard, Monitor};
 pub(super) use self::input::{canvas_focused, focused_from_canvas, restore_canvas};
-use self::lease::Lease;
-pub(super) use self::lease::Ticket;
-pub(super) use self::navigation::Mode;
+pub(super) use self::navigation::address;
 use self::navigation::show_location;
-use self::notebook::Page;
 
 static UNDO_MANAGER_KEY: u8 = 0;
 
@@ -137,67 +129,15 @@ define_class!(
             None
         }
 
-        #[unsafe(method(acceptsFirstResponder))]
-        fn accepts_first_responder(&self) -> bool {
-            guard(|| {
-                if self.ivars().agent_input.get() {
-                    return false;
-                }
-                // SAFETY: forwards the WKWebView selector with its own signature.
-                unsafe { msg_send![super(self), acceptsFirstResponder] }
-            })
-        }
-
-        #[unsafe(method(becomeFirstResponder))]
-        fn become_first_responder(&self) -> bool {
-            guard(|| {
-                // Explicit makeFirstResponder can skip acceptsFirstResponder.
-                if self.ivars().agent_input.get() {
-                    return false;
-                }
-                // SAFETY: forwards the inherited AppKit selector with its own signature.
-                unsafe { msg_send![super(self), becomeFirstResponder] }
-            })
-        }
-
-        #[unsafe(method_id(hitTest:))]
-        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
-            guard(|| {
-                if self.ivars().agent_input.get() {
-                    return None;
-                }
-                // SAFETY: forwards the inherited hit test in superview coordinates.
-                unsafe { msg_send![super(self), hitTest: point] }
-            })
-        }
-
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, event: &NSEvent) {
-            guard(|| {
-                if !self.ivars().agent_input.get() {
-                    // SAFETY: forwards the AppKit event with the inherited selector's signature.
-                    let _: () = unsafe { msg_send![super(self), keyDown: event] };
-                }
-            });
-        }
-
-        #[unsafe(method(isAccessibilityHidden))]
-        fn accessibility_hidden(&self) -> bool {
-            guard(|| self.ivars().agent_input.get())
-        }
-
-        #[unsafe(method_id(accessibilityChildren))]
-        fn accessibility_children(&self) -> Option<Retained<NSArray<AnyObject>>> {
-            guard(|| {
-                if self.ivars().agent_input.get() {
-                    return None;
-                }
-                // SAFETY: forwards the documented accessibility selector.
-                unsafe { msg_send![super(self), accessibilityChildren] }
-            })
-        }
     }
 );
+
+#[derive(Clone, Copy)]
+enum BrowserHistory {
+    Back,
+    Forward,
+    Reload,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -210,16 +150,8 @@ enum Phase {
 struct State {
     window: WindowId,
     id: BrowserId,
-    mode: Mode,
     phase: Cell<Phase>,
-    page: Cell<Page>,
-    // keep the named world alive for observations that span delegate callbacks.
-    world: Option<Retained<WKContentWorld>>,
-    lease: RefCell<Lease>,
-    // Native ownership is released by TakeControl, even if the lease fails first.
-    agent_input: Cell<bool>,
     navigation: RefCell<Option<Retained<WKNavigation>>>,
-    navigation_ticket: Cell<Option<Ticket>>,
 }
 
 impl State {
@@ -231,26 +163,8 @@ impl State {
     }
 
     fn notify_private_action(&self, notice: BrowserNotice) {
-        if self.mode == Mode::Private && self.phase.get() == Phase::Ready && !self.agent_input.get()
-        {
+        if self.phase.get() == Phase::Ready {
             self.notify(BrowserEventKind::Notice(notice));
-        }
-    }
-
-    fn notify_reply(&self, ticket: Ticket, result: Result<crate::BrowserReply, BrowserError>) {
-        post(Queued::BrowserReply {
-            window: self.window,
-            id: self.id,
-            ticket,
-            finish_pending: false,
-            result,
-        });
-    }
-
-    fn suspend(&self) {
-        let ticket = self.lease.borrow_mut().suspend();
-        if let Some(ticket) = ticket {
-            self.notify_reply(ticket, Err(BrowserError::OutcomeUnknown));
         }
     }
 
@@ -258,14 +172,6 @@ impl State {
         if !matches!(self.phase.get(), Phase::Closed | Phase::Failed) {
             self.phase.set(Phase::Failed);
             self.navigation.borrow_mut().take();
-            if let Some(ticket) = self.navigation_ticket.take() {
-                let pending = self.lease.borrow_mut().finish(ticket);
-                if pending {
-                    self.notify_reply(ticket, Err(BrowserError::OutcomeUnknown));
-                }
-            } else {
-                self.lease.borrow_mut().revoke();
-            }
             self.notify(kind);
         }
     }
@@ -309,15 +215,10 @@ define_class!(
         ) {
             guard(|| {
                 let state = self.ivars();
-                let allowed = match state.mode {
-                    Mode::Private => navigation::private_action(action),
-                    Mode::Review => navigation::review_action(state, action),
-                };
-                let notice = if !allowed && state.mode == Mode::Private {
-                    navigation::private_action_notice(action)
-                } else {
-                    None
-                };
+                let allowed = navigation::private_action(action);
+                let notice = (!allowed)
+                    .then(|| navigation::private_action_notice(action))
+                    .flatten();
                 decide.call((if allowed {
                     WKNavigationActionPolicy::Allow
                 } else {
@@ -337,10 +238,7 @@ define_class!(
             decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
             guard(|| {
-                let allowed = match self.ivars().mode {
-                    Mode::Private => navigation::private_response(response),
-                    Mode::Review => navigation::review_response(response),
-                };
+                let allowed = navigation::private_response(response);
                 decide.call((if allowed {
                     WKNavigationResponsePolicy::Allow
                 } else {
@@ -354,11 +252,6 @@ define_class!(
             guard(|| {
                 let state = self.ivars();
                 if state.phase.get() == Phase::Closed {
-                    return;
-                }
-                if state.mode == Mode::Review && state.navigation.borrow().is_some()
-                    && !state.matches_navigation(navigation)
-                {
                     return;
                 }
                 *state.navigation.borrow_mut() = navigation.map(Message::retain);
@@ -384,24 +277,10 @@ define_class!(
                 if state.phase.get() != Phase::Loading || !state.matches_navigation(navigation) {
                     return;
                 }
-                let mut reply = None;
-                if state.mode == Mode::Review {
-                    // SAFETY: this callback borrows the live main-thread view.
-                    let page = unsafe { view.URL() }.as_deref().and_then(Page::from_url);
-                    let Some(page) = page else {
-                        state.load_failed(view, navigation);
-                        return;
-                    };
-                    state.page.set(page);
-                    reply = state.lease.borrow_mut().navigated(state.navigation_ticket.take());
-                }
                 state.phase.set(Phase::Ready);
                 state.navigation.borrow_mut().take();
                 state.notify(BrowserEventKind::Ready);
                 show_location(state, view, false);
-                if let Some(ticket) = reply {
-                    state.notify_reply(ticket, Ok(crate::BrowserReply::Opened { document: ticket.document }));
-                }
             });
         }
 
@@ -476,9 +355,6 @@ define_class!(
 struct Tab {
     clip: Retained<NSView>,
     view: Retained<BrowserView>,
-    notebook: Option<u64>,
-    store: Retained<WKWebsiteDataStore>,
-    shield: Retained<NSView>,
     state: Rc<State>,
     // WebKit keeps both delegate references weak.
     _delegate: Retained<Delegate>,
@@ -486,28 +362,12 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(
-        mtm: MainThreadMarker,
-        window: WindowId,
-        id: BrowserId,
-        mode: Mode,
-        notebook: Option<u64>,
-        store: Retained<WKWebsiteDataStore>,
-    ) -> Self {
+    fn new(mtm: MainThreadMarker, window: WindowId, id: BrowserId) -> Self {
         let state = Rc::new(State {
             window,
             id,
-            mode,
             phase: Cell::new(Phase::Loading),
-            page: Cell::new(Page::Home),
-            // SAFETY: WebKit creates and uses this named world on the main thread.
-            world: (mode == Mode::Review).then(|| unsafe {
-                WKContentWorld::worldWithName(&NSString::from_str("EvReview"), mtm)
-            }),
-            lease: RefCell::new(Lease::default()),
-            agent_input: Cell::new(false),
             navigation: RefCell::new(None),
-            navigation_ticket: Cell::new(None),
         });
         let delegate = Delegate::alloc(mtm).set_ivars(Rc::clone(&state));
         // SAFETY: NSObject's init initializes the allocated, main-thread delegate.
@@ -516,13 +376,10 @@ impl Tab {
             // SAFETY: the configuration is fresh and remains live across
             // the designated initializer, which copies its data.
             let config = WKWebViewConfiguration::new(mtm);
-            config.setWebsiteDataStore(&store);
+            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
             config
                 .preferences()
                 .setJavaScriptCanOpenWindowsAutomatically(false);
-            if mode == Mode::Review {
-                notebook::install(&config, mtm);
-            }
             let this = BrowserView::alloc(mtm).set_ivars(Rc::clone(&state));
             let view: Retained<BrowserView> =
                 msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: &*config];
@@ -539,38 +396,26 @@ impl Tab {
             view
         };
         let clip = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
-        let shield = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
         clip.setClipsToBounds(true);
         clip.setHidden(true);
-        shield.setHidden(true);
         clip.addSubview(&view);
-        clip.addSubview(&shield);
         Self {
             clip,
             view,
-            notebook,
-            store,
-            shield,
             state,
             _delegate: delegate,
             placement: None,
         }
     }
 
-    fn start(&self, url: &str) -> Result<(), BrowserError> {
-        if self.state.mode == Mode::Private {
-            return self.navigate(url);
-        }
-        self.state
-            .track_navigation(navigation::load_page(&self.view, Page::Home), None)
-    }
-
-    fn restore_canvas_focus(&self, window: &NSWindow, canvas: &EvView) -> bool {
+    fn restore_canvas_focus(&self, window: &NSWindow, canvas: &EvView) {
         let focuses_browser = window
             .firstResponder()
             .and_then(|responder| responder.downcast::<NSView>().ok())
             .is_some_and(|view| view.isDescendantOf(&self.view));
-        !focuses_browser || window.makeFirstResponder(Some(canvas))
+        if focuses_browser {
+            window.makeFirstResponder(Some(canvas));
+        }
     }
 
     fn place(&mut self, placement: Option<Frames>, window: &NSWindow, canvas: &EvView) {
@@ -581,45 +426,14 @@ impl Tab {
         if let Some(frames) = placement {
             self.clip.setFrame(frames.clip);
             self.view.setFrame(frames.page);
-            self.shield.setFrame(self.clip.bounds());
             self.clip.setHidden(false);
         } else {
-            self.state.suspend();
             self.restore_canvas_focus(window, canvas);
             self.clip.setHidden(true);
         }
     }
 
-    fn take_control(&self) {
-        self.state.lease.borrow_mut().revoke();
-        self.set_agent_input(false);
-    }
-
-    fn return_to_agent(&self, window: &NSWindow, canvas: &EvView) -> Result<(), BrowserError> {
-        if self.state.mode != Mode::Review {
-            return Err(BrowserError::OriginDenied);
-        }
-        // A notebook owns input in every member, even while a member is
-        // hidden or loading. Execution still requires a ready, visible tab.
-        if self.notebook.is_none() {
-            self.require_ready()?;
-        }
-        if !self.restore_canvas_focus(window, canvas) {
-            return Err(BrowserError::Denied);
-        }
-        self.state.lease.borrow_mut().grant()?;
-        self.set_agent_input(true);
-        Ok(())
-    }
-
-    fn set_agent_input(&self, agent: bool) {
-        self.state.agent_input.set(agent);
-        self.shield.setHidden(!agent);
-        // SAFETY: NSView implements the public NSAccessibility setter.
-        let _: () = unsafe { msg_send![&*self.clip, setAccessibilityHidden: agent] };
-    }
-
-    fn require_visible(&self) -> Result<(), BrowserError> {
+    fn require_ready(&self) -> Result<(), BrowserError> {
         if self.placement.is_none()
             || !self
                 .clip
@@ -628,11 +442,6 @@ impl Tab {
         {
             return Err(BrowserError::Hidden);
         }
-        Ok(())
-    }
-
-    fn require_ready(&self) -> Result<(), BrowserError> {
-        self.require_visible()?;
         if self.state.phase.get() != Phase::Ready {
             return Err(BrowserError::Loading);
         }
@@ -643,7 +452,6 @@ impl Tab {
 impl Drop for Tab {
     fn drop(&mut self) {
         self.state.phase.set(Phase::Closed);
-        self.state.lease.borrow_mut().revoke();
         // SAFETY: this is the owning tab, on the main thread. Disable
         // callbacks before stopping the load and detaching the view.
         unsafe {
@@ -674,38 +482,17 @@ impl Tabs {
         &mut self,
         window: WindowId,
         id: BrowserId,
-        mode: Mode,
-        notebook: Option<u64>,
-        url: &str,
+        url: &NSURL,
     ) -> Result<(), BrowserError> {
-        if notebook.is_some_and(|id| id == 0 || mode != Mode::Review) {
-            return Err(BrowserError::OriginDenied);
-        }
-        if let Some(tab) = self.views.get(&id) {
-            return if tab.state.mode == mode && tab.notebook == notebook {
-                Ok(())
-            } else {
-                Err(BrowserError::OriginDenied)
-            };
+        if self.views.contains_key(&id) {
+            return Ok(());
         }
         if self.views.len() >= crate::MAX_BROWSER_TABS {
             return Err(BrowserError::Limit);
         }
-        let mtm = self.root.mtm();
-        let store = match notebook {
-            Some(group) => self.views.values().find(|tab| tab.notebook == Some(group)),
-            None => None,
-        }
-        .map_or_else(
-            || {
-                // SAFETY: a new WebKit store is created on the AppKit main thread.
-                unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
-            },
-            |tab| tab.store.clone(),
-        );
-        let tab = Tab::new(mtm, window, id, mode, notebook, store);
+        let tab = Tab::new(self.root.mtm(), window, id);
         self.root.addSubview(&tab.clip);
-        tab.start(url)?;
+        tab.load(url)?;
         if self.views.is_empty() {
             self.monitor = Monitor::install(&self.root);
         }
@@ -732,9 +519,6 @@ impl Tabs {
         direction: BrowserFocusDirection,
     ) -> Result<(), BrowserError> {
         let tab = self.views.get(&id).ok_or(BrowserError::Missing)?;
-        if tab.state.agent_input.get() {
-            return Err(BrowserError::Denied);
-        }
         tab.require_ready()?;
         if !window.isKeyWindow() {
             return Err(BrowserError::Hidden);
@@ -761,58 +545,6 @@ impl Tabs {
             BrowserCommand::Back => tab.navigate_history(BrowserHistory::Back)?,
             BrowserCommand::Forward => tab.navigate_history(BrowserHistory::Forward)?,
             BrowserCommand::Reload => tab.navigate_history(BrowserHistory::Reload)?,
-            BrowserCommand::TakeControl => tab.take_control(),
-            BrowserCommand::ReturnToAgent => {
-                let root = self.root.ivars();
-                tab.return_to_agent(window, &root.canvas)?;
-                root.keyboard.unlink(&root.canvas, id);
-            }
-            BrowserCommand::OpenHome { request } => tab.open_home(request)?,
-            BrowserCommand::History {
-                request,
-                document,
-                movement,
-            } => tab.agent_history(request, document, movement)?,
-            BrowserCommand::Snapshot { request } => tab.run(request, &Action::Snapshot)?,
-            BrowserCommand::Read { request, target } => {
-                tab.run(request, &Action::Read(target))?;
-            }
-            BrowserCommand::Fill {
-                request,
-                target,
-                text,
-            } => {
-                tab.run(request, &Action::Fill(target, text))?;
-            }
-            BrowserCommand::Click { request, target } => {
-                tab.run(request, &Action::Click(target))?;
-            }
-            BrowserCommand::Wait {
-                request,
-                target,
-                text,
-                timeout_ms,
-            } => {
-                tab.run(request, &Action::Wait(target, text, timeout_ms))?;
-            }
-            BrowserCommand::Select {
-                request,
-                target,
-                text,
-            } => {
-                tab.run(request, &Action::Select(target, text))?;
-            }
-            BrowserCommand::Scroll {
-                request,
-                document,
-                direction,
-                amount,
-            } => {
-                tab.run(request, &Action::Scroll(document, direction, amount))?;
-            }
-            BrowserCommand::Screenshot { request, document } => {
-                tab.screenshot(request, document)?;
-            }
             BrowserCommand::Open { .. } | BrowserCommand::Close | BrowserCommand::Focus(_) => {
                 unreachable!("the window handles browser lifecycle and focus");
             }
@@ -820,33 +552,9 @@ impl Tabs {
         Ok(())
     }
 
-    pub(super) fn reply_visible(
-        &self,
-        id: BrowserId,
-        ticket: Ticket,
-        finish_pending: bool,
-    ) -> Option<bool> {
-        let tab = self.views.get(&id)?;
-        let (permitted, current) = {
-            let mut lease = tab.state.lease.borrow_mut();
-            if finish_pending && !lease.finish(ticket) {
-                return None;
-            }
-            (
-                lease.permits_grant(ticket.grant),
-                lease.permits_document(ticket.document)
-                    && lease.visibility_matches(ticket.visibility),
-            )
-        };
-        permitted.then(|| current && tab.require_ready().is_ok())
-    }
-
     pub(super) fn suspend(&self) {
         let root = self.root.ivars();
         root.keyboard.suspend(&root.canvas);
-        for tab in self.views.values() {
-            tab.state.suspend();
-        }
     }
 
     pub(super) fn place(&mut self, placements: &[BrowserPlacement], window: &NSWindow) {
