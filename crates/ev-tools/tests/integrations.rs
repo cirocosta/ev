@@ -92,6 +92,49 @@ fn browser_and_computer_validate_effects_before_execution() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 #[test]
+fn viewer_history_checks_target_before_requesting_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = "a".repeat(32);
+    let live_target = target.clone();
+    let browser = BrowserTools::new(
+        ev_browser::Config {
+            directory: dir.path().into(),
+            environment: std::collections::BTreeMap::new(),
+        },
+        blobs(),
+    )
+    .with_viewer(
+        move || Some(live_target.clone()),
+        |_, _, _| panic!("approvals must not dispatch"),
+    );
+    for (action, description) in [
+        ("back", "go back a page"),
+        ("forward", "go forward a page"),
+        ("reload", "reload the page"),
+    ] {
+        let approved = call(
+            "browser",
+            json!({"backend":"viewer","target":target,"action":action,"document":7}),
+        );
+        let effect = browser.effect(&approved).unwrap().unwrap().unwrap();
+        assert_eq!(effect, format!("viewer browser {target}: {description}"));
+
+        let stale = call(
+            "browser",
+            json!({"backend":"viewer","target":"b".repeat(32),"action":action,"document":7}),
+        );
+        assert!(
+            browser
+                .effect(&stale)
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("not dispatched")
+        );
+    }
+}
+
+#[test]
 fn mcp_selection_becomes_callable_after_next_catalog_and_lasts_for_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("server.sh");
