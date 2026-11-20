@@ -85,6 +85,9 @@ pub struct Presentation {
     cursor: Option<Id>,
     find: Option<Find>,
     start: bool,
+    input_nodes: Option<(Id, Id)>,
+    forwarding: bool,
+    focus_cancelled: bool,
 }
 
 struct Hit {
@@ -200,6 +203,7 @@ impl Presentation {
     /// Cmd-F searches the command pane; slash calls this only from the tree.
     pub fn start(&mut self) {
         self.start = true;
+        self.focus_cancelled = false;
     }
 
     /// Appearance-only query for the synthetic native showcase.
@@ -208,6 +212,58 @@ impl Presentation {
         let mut find = Find::new(None, 0.0);
         find.field.set_text(query);
         self.find = Some(find);
+    }
+
+    pub(crate) fn input(
+        &mut self,
+        cx: &mut ev_ui::EventCx,
+        target: Option<Id>,
+        event: &ev_host::Event,
+    ) {
+        use ev_host::{Event, Key, KeyState, Modifiers, PointerKind};
+        let Some((tree, field)) = self.input_nodes else {
+            return;
+        };
+        if let Event::Key(key) = event
+            && key.state == KeyState::Down
+            && matches!(key.key, Key::Char { typed: '/', .. })
+            && key.modifiers == Modifiers::NONE
+            && !self.forwarding
+            && target == Some(tree)
+            && cx.geometry().get(tree).is_some()
+        {
+            self.start();
+            self.forwarding = true;
+            cx.handled();
+            cx.request_frame();
+            return;
+        }
+        if !self.forwarding {
+            return;
+        }
+        match event {
+            Event::Focus(false)
+            | Event::Pointer(ev_host::Pointer {
+                kind: PointerKind::Down,
+                ..
+            }) => {
+                self.forwarding = false;
+                self.focus_cancelled = true;
+            }
+            Event::Key(key) if key.state == KeyState::Down && key.key == Key::Tab => {
+                self.forwarding = false;
+                self.focus_cancelled = true;
+            }
+            Event::Key(_) | Event::Text(..) if target == Some(tree) => {
+                // preserve normal field editing, clipboard and IME handling.
+                cx.forward_field_input(field);
+            }
+            Event::Key(_) | Event::Text(..) => {
+                self.forwarding = false;
+                self.focus_cancelled = true;
+            }
+            _ => {}
+        }
     }
 
     fn find_keys(&mut self, ui: &Ui) -> super::search::Outcome {
@@ -225,7 +281,6 @@ impl Presentation {
                 continue;
             }
             match k.key {
-                Key::Char { typed: '/', .. } if k.modifiers == Modifiers::NONE => self.start = true,
                 Key::Char { typed: 'n', .. }
                     if k.modifiers == Modifiers::NONE && self.find.is_some() =>
                 {
@@ -252,6 +307,13 @@ impl Presentation {
         floats: &mut crate::icons::FloatMarks,
         tree: &Tree,
     ) {
+        self.input_nodes = Some((
+            ui.scoped(Id::new("files-list")),
+            Id::within(
+                Id::within(ui.scoped(Id::new("find")), Id::new("query")),
+                Id::new("field"),
+            ),
+        ));
         let keys = self.find_keys(ui);
         let (mut next, mut previous, mut close, mut submit) =
             (keys.next, keys.previous, keys.close, keys.submitted);
@@ -270,8 +332,14 @@ impl Presentation {
         let Some(find) = &mut self.find else {
             return;
         };
+        find.focus &= !std::mem::take(&mut self.focus_cancelled);
         find.scan(tree);
-        if let Some(area) = ui.rect(Id::new("find-area")) {
+        // the tree supplies the width before the new find strip is laid out.
+        if let Some(area) = ui
+            .rect(Id::new("find-area"))
+            .or_else(|| ui.rect(Id::new("files-list")))
+        {
+            self.forwarding = false;
             let out = super::search::bar(
                 ui,
                 styles,

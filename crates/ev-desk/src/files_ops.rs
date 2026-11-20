@@ -12,6 +12,22 @@ use crate::chrome::files::Out;
 use crate::wiring::{Asked, Mail};
 
 impl Desk {
+    pub(crate) fn files_input(
+        &mut self,
+        cx: &mut ev_ui::EventCx,
+        target: Option<ev_ui::Id>,
+        event: &ev_host::Event,
+    ) {
+        if self.covered() || self.expansion.blocked() {
+            return;
+        }
+        if let Some(crate::panes::Resource::View(serial)) = self.command_resource()
+            && let Some(view) = self.views.files_view_mut(serial)
+        {
+            view.presentation.input(cx, target, event);
+        }
+    }
+
     /// Applies what the reader did in the Files tab of the session `key`.
     pub(crate) fn files_out(
         &mut self,

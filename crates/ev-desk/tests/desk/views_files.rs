@@ -52,6 +52,117 @@ fn find_count(rig: &Rig, text: &str) {
 }
 
 #[test]
+fn find_accepts_text_queued_with_plain_slash() {
+    let (mut rig, bus) = listed(&["a.txt", "b.txt"]);
+    rig.send(Event::Key(ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        Key::Char {
+            base: '/',
+            typed: '/',
+        },
+    )));
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("b".into()),
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    find_count(&rig, "1 of 1");
+    assert_eq!(bus.file_calls().len(), 0);
+    assert_eq!(bus.dir_calls().len(), 1);
+}
+
+#[test]
+fn find_accepts_same_frame_composition_and_field_editing() {
+    let (mut rig, bus) = listed(&["a.txt", "b.txt"]);
+    rig.send(Event::Key(ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        Key::Char {
+            base: '/',
+            typed: '/',
+        },
+    )));
+    rig.send(Event::Text(
+        ev_host::TextEvent::Compose {
+            text: "a".into(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    rig.type_text("b");
+    find_count(&rig, "1 of 1");
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("b"));
+    rig.enter(false);
+    rig.enter(false);
+    rig.settle("IME commit selects b", |_| !bus.file_calls().is_empty());
+    assert_eq!(bus.file_calls()[0].0, "b.txt");
+}
+
+#[test]
+fn find_same_frame_tab_stops_forwarding_and_focus_request() {
+    let (mut rig, _) = listed(&["a.txt", "b.txt"]);
+    rig.send(Event::Key(ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        Key::Char {
+            base: '/',
+            typed: '/',
+        },
+    )));
+    rig.send(Event::Key(ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        Key::Tab,
+    )));
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("b".into()),
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    assert!(tree_node(&rig, "Find in files").is_some());
+    rig.type_text("b");
+    assert!(
+        tree_node(&rig, "1 of 1").is_none(),
+        "text after Tab is not forwarded"
+    );
+}
+
+#[test]
+fn find_same_frame_pointer_handoff_keeps_text_in_composer() {
+    let (mut rig, _) = listed(&["a.txt", "b.txt"]);
+    rig.cmd('e', code::E);
+    rig.cmd('l', code::L);
+    let composer = rig.center_of("Send a message, or / for commands").unwrap();
+    rig.cmd('e', code::E);
+    rig.send(Event::Key(ev_host::KeyEvent::new(
+        ev_host::KeyState::Down,
+        Key::Char {
+            base: '/',
+            typed: '/',
+        },
+    )));
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (composer.x, composer.y)).with_button(Button::Left),
+        ));
+    }
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("b".into()),
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "b");
+    rig.type_text("a");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "ba",
+        "find does not reclaim focus"
+    );
+    assert!(tree_node(&rig, "1 of 1").is_none());
+}
+
+#[test]
 fn find_previews_wraps_and_return_selects_without_opening() {
     let (mut rig, bus) = listed(&["a.txt", "b.txt", "folder/"]);
     slash(&mut rig);
