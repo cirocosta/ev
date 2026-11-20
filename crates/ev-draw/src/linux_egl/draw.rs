@@ -234,6 +234,11 @@ impl RetainedGl {
     }
 
     #[cfg(feature = "linux-sdl")]
+    pub fn publish_copy(&self, text: &str) -> Result<(), String> {
+        self.context.publish_copy(text)
+    }
+
+    #[cfg(feature = "linux-sdl")]
     pub fn window_event(
         &self,
         timeout_ms: i32,

@@ -47,6 +47,7 @@ unsafe extern "C" {
     fn SDL_GL_SwapWindow(window: Handle);
     fn SDL_GetWindowID(window: Handle) -> u32;
     fn SDL_StartTextInput();
+    fn SDL_SetClipboardText(text: *const c_char) -> i32;
     fn SDL_StopTextInput();
     fn SDL_GetTicks() -> u32;
     fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32);
@@ -428,6 +429,17 @@ impl Sdl {
                 }),
                 replayed: kind == 0x403 && raw.u32(12) == REPLAY_WHEEL,
             }))
+        }
+    }
+
+    pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
+        let text = CString::new(text).map_err(|_| "clipboard text contains a NUL byte")?;
+        // SAFETY: SDL video/event owner thread; SDL copies the UTF-8
+        // string before returning. No synchronous clipboard read.
+        if unsafe { SDL_SetClipboardText(text.as_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(error())
         }
     }
 

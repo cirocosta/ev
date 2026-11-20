@@ -325,6 +325,7 @@ pub struct ScriptHost {
     appearance: Appearance,
     /// The clipboard's text; tests may set it before the handler reads it.
     pub clipboard: Option<String>,
+    clipboard_writes: u64,
     /// How many times the handler asked for the clipboard's text.
     pub clipboard_text_reads: u32,
     /// The clipboard's image, as encoded bytes; tests may set it.
@@ -342,6 +343,12 @@ pub struct ScriptHost {
 }
 
 impl ScriptHost {
+    /// Text writes through Host, including repeated writes of identical
+    /// text. Diagnostic native hosts use the edge rather than the value.
+    pub fn clipboard_writes(&self) -> u64 {
+        self.clipboard_writes
+    }
+
     /// The counts of switches of secure event input, across windows.
     pub fn secure_input(&self) -> &SecureCount {
         &self.secure
@@ -390,6 +397,7 @@ impl ScriptHost {
             queue: VecDeque::new(),
             appearance: Appearance::Light,
             clipboard: None,
+            clipboard_writes: 0,
             clipboard_text_reads: 0,
             clipboard_image: None,
             clipboard_image_reads: 0,
@@ -522,6 +530,7 @@ impl Host for ScriptHost {
 
     fn set_clipboard_text(&mut self, text: &str) {
         self.clipboard = Some(text.to_owned());
+        self.clipboard_writes = self.clipboard_writes.wrapping_add(1);
     }
 
     fn clipboard_image(&mut self) -> Option<crate::ClipboardImage> {

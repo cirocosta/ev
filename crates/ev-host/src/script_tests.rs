@@ -858,3 +858,15 @@ fn externally_clocked_frame_and_wake_do_not_create_extra_ticks() {
     script.advance(Duration::from_nanos(150));
     assert_eq!(script.next_timer_delay(), None);
 }
+
+#[test]
+fn each_host_clipboard_write_has_an_edge_even_if_text_is_identical() {
+    let mut script = Script::new(Rec::default());
+    let host = script.host_mut();
+    assert_eq!(host.clipboard_writes(), 0);
+    host.set_clipboard_text("é");
+    assert_eq!(host.clipboard_writes(), 1);
+    assert_eq!(host.clipboard_text().as_deref(), Some("é"));
+    host.set_clipboard_text("é");
+    assert_eq!(host.clipboard_writes(), 2);
+}

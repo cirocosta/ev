@@ -488,6 +488,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.window = Some(window);
     }
 
+    /// The current key focus identity, including accepted pointer changes
+    /// since the last build.
+    pub fn focused_node_id(&self) -> Option<Id> {
+        self.core.inter.focus
+    }
+
     /// The nodes of the frame on screen.
     pub fn geometry(&self) -> Geometry<'_> {
         Geometry::new(&self.core.prev)

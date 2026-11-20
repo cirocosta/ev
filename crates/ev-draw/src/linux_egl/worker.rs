@@ -257,6 +257,14 @@ impl GraphicsWorker {
     }
 
     #[cfg(feature = "linux-sdl")]
+    pub fn publish_copy(&self, text: &str) -> Result<(), String> {
+        self.native
+            .as_ref()
+            .ok_or("no worker window")?
+            .publish_copy(text)
+    }
+
+    #[cfg(feature = "linux-sdl")]
     pub fn window_event(
         &self,
         wait_ms: i32,
