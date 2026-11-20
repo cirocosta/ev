@@ -1,7 +1,7 @@
 //! The browser lease orders observation admission with revocation.
 
 use crate::{Result, Session, SessionError, lock, new_id};
-use ev_protocol::viewer_browser::{Command, Dispatch, Outcome, Reply};
+use ev_protocol::viewer_browser::{Command, Dispatch, Grant, Outcome, Reply, Version};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -26,7 +26,7 @@ struct State {
 }
 
 pub(crate) struct Lease {
-    target: String,
+    grant: Grant,
     commands: mpsc::Sender<Dispatch>,
     ended: CancellationToken,
     state: Mutex<State>,
@@ -41,7 +41,7 @@ pub struct ViewerBrowserAttachment {
 
 impl ViewerBrowserAttachment {
     pub fn target(&self) -> &str {
-        &self.lease.target
+        &self.lease.grant.target
     }
 
     pub fn ended(&self) -> impl Future<Output = ()> + use<> {
@@ -103,7 +103,7 @@ impl Lease {
     }
 
     fn execute(&self, command: &Command, cancelled: &AtomicBool) -> Reply {
-        if !command.within_fixture_scope() {
+        if !command.within_fixture_scope() || !self.grant.version.supports(command) {
             return Reply::Failed {
                 outcome: Outcome::NotDispatched,
             };
@@ -178,7 +178,7 @@ impl Lease {
         // on to storage or the tool transcript, and neither holds this lock.
         if !self.ended.is_cancelled()
             && !cancelled.load(Ordering::Acquire)
-            && let Some(reply) = reply.filter(|reply| reply.matches(command))
+            && let Some(reply) = reply.filter(|reply| self.grant.version.admits(command, reply))
         {
             return reply;
         }
@@ -199,6 +199,7 @@ impl Session {
     pub fn attach_viewer_browser(
         self: &Arc<Self>,
         client: &str,
+        version: Version,
     ) -> Result<ViewerBrowserAttachment> {
         // admission shares the same order as session close/delete/shutdown.
         let owner = lock(&self.inner);
@@ -219,7 +220,10 @@ impl Session {
         }
         let (send, commands) = mpsc::channel(1);
         let lease = Arc::new(Lease {
-            target: new_id(),
+            grant: Grant {
+                target: new_id(),
+                version,
+            },
             commands: send,
             ended: CancellationToken::new(),
             state: Mutex::default(),
@@ -238,11 +242,11 @@ impl Session {
         }
     }
 
-    pub(crate) fn viewer_browser_target(&self) -> Option<String> {
+    pub(crate) fn viewer_browser_grant(&self) -> Option<Grant> {
         lock(&self.viewer_browser)
             .as_ref()
             .filter(|active| !active.ended.is_cancelled())
-            .map(|active| active.target.clone())
+            .map(|active| active.grant.clone())
     }
 
     pub(crate) fn execute_viewer_browser(
@@ -253,7 +257,7 @@ impl Session {
     ) -> Reply {
         let active = lock(&self.viewer_browser)
             .as_ref()
-            .filter(|active| active.target == target)
+            .filter(|active| active.grant.target == target)
             .cloned();
         active.map_or(
             Reply::Failed {
@@ -304,7 +308,9 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         for (revoke_first, bytes) in [(false, accepted.clone()), (true, late)] {
             let bytes: Arc<[u8]> = bytes.into();
-            let attachment = session.attach_viewer_browser("browser-fixture").unwrap();
+            let attachment = session
+                .attach_viewer_browser("browser-fixture", Version::Current)
+                .unwrap();
             let target = attachment.target().to_owned();
             let transport = Mutex::new(attachment);
             // Feed the same session receipt and admission paths as the WebSocket
