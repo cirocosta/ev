@@ -278,6 +278,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         #[cfg(feature = "native-measure")]
         let measure = crate::selection_measure::observing(ui.window(), Some(self.full))
             .then_some(ui.window());
+        // Input here can change the scroll anchor and selection, but cannot
+        // replace the presented rows or mutate the model inside this declaration.
+        #[cfg(feature = "async-pointer-scene")]
+        let mut checked_scene = None;
         // Unlike the public event stream, this includes proved asynchronous
         // selection continuations. Only their owning surface may read them.
         for e in &ui.core.events {
@@ -289,12 +293,21 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                             if e.press_owner() != Some(self.full) {
                                 continue;
                             }
-                            if !self
-                                .selection_scene
-                                .as_mut()
-                                .is_some_and(|stamp| stamp.model_matches(token, &self.surface))
-                            {
-                                selection.stop_drag();
+                            let current = match checked_scene {
+                                Some((checked, current)) if checked == token => current,
+                                _ => {
+                                    let current =
+                                        self.selection_scene.as_mut().is_some_and(|stamp| {
+                                            stamp.model_matches(token, &self.surface)
+                                        });
+                                    checked_scene = Some((token, current));
+                                    current
+                                }
+                            };
+                            if !current {
+                                // Even a range that existed before this move is
+                                // unsafe if folding changed its middle rows.
+                                selection.clear(&mut self.surface);
                                 continue;
                             }
                         }

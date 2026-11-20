@@ -313,12 +313,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         };
         let prepared = self.prepare.prepare(&row, &mut cx);
         self.stats.prepares_inline += 1;
-        let held = Arc::new(Held {
-            chunk: prepared.chunk,
-            rev: key.rev,
-            width: key.width,
-            scale: key.scale,
-        });
+        let held = Held::wrap(prepared.chunk, key.rev, key.width, key.scale);
         self.install(cursor, prepared.height, held);
         true
     }

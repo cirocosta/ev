@@ -111,7 +111,8 @@ pub trait App {
     fn pre_input(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
     /// A previously admitted primary gesture ended without an actionable
-    /// release. Clear app-owned captures; do not activate a target.
+    /// release in the app. Clear app-owned captures; do not activate a
+    /// target. The toolkit may still complete a private text selection.
     #[cfg(feature = "async-pointer-scene")]
     fn pointer_gesture_canceled(&mut self, _cx: &mut EventCx) {}
 
@@ -1063,10 +1064,20 @@ impl<A: App, P: Presenter> Driver<A, P> {
             self.want(host, Cause::of("input-scene-canceled"));
         }
         if had_press {
-            self.with_cx(host, (window, "input-scene-canceled"), false, |app, cx| {
-                app.pointer_gesture_canceled(cx);
-            });
+            self.end_app_pointer_capture(host, window);
         }
+    }
+
+    #[cfg(feature = "async-pointer-scene")]
+    fn end_app_pointer_capture(&mut self, host: &mut dyn Host, window: WindowId) {
+        self.with_cx(
+            host,
+            (window, "input-scene-app-release"),
+            false,
+            |app, cx| {
+                app.pointer_gesture_canceled(cx);
+            },
+        );
     }
 
     /// Where a position falls, for events that carry one.
@@ -1578,6 +1589,12 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                     #[cfg(feature = "async-pointer-scene")]
                     selection_scene,
                 );
+                #[cfg(feature = "async-pointer-scene")]
+                if selection_scene.is_some()
+                    && matches!(&event, Event::Pointer(p) if p.kind == ev_host::PointerKind::Up)
+                {
+                    self.end_app_pointer_capture(host, window);
+                }
             }
             Event::Focus(focused) => {
                 // losing key focus cancels a press: no click can follow
