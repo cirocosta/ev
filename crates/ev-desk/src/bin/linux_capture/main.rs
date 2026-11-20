@@ -42,12 +42,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if series.is_some() && section.is_some() {
         return Err("EV_LINUX_GL_SERIES requires the feed scenario".into());
     }
+    let workers: usize = std::env::var("EV_LINUX_PREPARE_WORKERS")
+        .ok()
+        .map_or(Ok(0), |v| v.parse())?;
+    let step_us: u64 = std::env::var("EV_LINUX_EGL_STEP_US")
+        .ok()
+        .map_or(Ok(0), |v| v.parse())?;
+    let neutral = std::env::var_os("EV_LINUX_NEUTRAL_SNAPSHOT").is_some();
+    let trace_at: usize = std::env::var("EV_LINUX_ALLOC_TRACE_AT")
+        .ok()
+        .map_or(Ok(0), |v| v.parse())?;
+    if trace_at > 24 || (trace_at != 0 && section.is_some()) {
+        return Err("allocation tracing can sample one feed gesture, 1..=24".into());
+    }
+    if workers > 8 || step_us > 50_000 {
+        return Err(
+            "diagnostic bounds: up to 8 prepare workers and 50,000 microseconds per step".into(),
+        );
+    }
+    if series.is_some() && (workers != 0 || neutral) {
+        return Err(
+            "frame tape uses the deterministic inline pool and original pointer pose".into(),
+        );
+    }
     let width: u16 = width.parse()?;
     if !(420..=1600).contains(&width) {
         return Err("capture width must be 420..=1600 points".into());
     }
 
     let direct = std::env::var_os("EV_LINUX_DIRECT_EGL").is_some();
+    let pipelined = std::env::var_os("EV_LINUX_EGL_PIPELINE").is_some();
+    let test_hold = std::env::var_os("EV_LINUX_EGL_TEST_HOLD").is_some();
+    if (pipelined && !direct) || (test_hold && !pipelined) {
+        return Err("use DIRECT_EGL before PIPELINE, and PIPELINE before TEST_HOLD".into());
+    }
     if direct && (replay.is_some() || series.is_some()) {
         return Err("direct EGL cannot be used as the CPU packet witness".into());
     }
@@ -69,6 +97,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 measuring: false,
                 frames: Vec::with_capacity(32),
                 allocations: [0; 2],
+                pipelined,
+                test_hold: 0,
+                retry: false,
+                skipped: 0,
+                high_water: 0,
+                completions: Vec::with_capacity(32),
             }));
             (arena, backend)
         }
@@ -87,7 +121,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new());
-    let pool = Arc::new(Pool::inline(shaper.clone(), atlas.clone(), arena.clone()));
     let feed = section.is_none();
     let (mut setup, firehose) = ev_desk::showcase::setup(
         ev_live::Params {
@@ -104,12 +137,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     setup.forced_dark = Some(dark);
     let size = (f32::from(width), 800.0);
     let mut script = Script::with_waker(|waker| {
+        let wake = waker.clone();
+        let pool = if workers == 0 {
+            Pool::inline(shaper.clone(), atlas.clone(), arena.clone())
+        } else {
+            Pool::new(
+                workers,
+                shaper.clone(),
+                atlas.clone(),
+                arena.clone(),
+                Arc::new(move || wake.wake()),
+            )
+        };
         let cx = Context {
             shaper: shaper.clone(),
             shapes: Arc::new(ShapeCache::new(1 << 22)),
             atlas: atlas.clone(),
             arena: arena.clone(),
-            pool,
+            pool: Arc::new(pool),
             scale: 1.0,
             appearance,
             waker,
@@ -146,12 +191,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         loop {
             script.wake_pending();
             script.frame(window);
-            if script
-                .handler_mut()
-                .app_mut()
-                .feed()
-                .is_some_and(|tab| tab.snapshot().events >= 5_000 && tab.view().layout().is_some())
-            {
+            if script.handler_mut().app_mut().feed().is_some_and(|tab| {
+                tab.snapshot().events >= 5_000
+                    && tab.snapshot().status == ev_live::Status::Live
+                    && tab.view().layout().is_some()
+            }) {
                 break;
             }
             assert!(
@@ -177,6 +221,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .rows_in_view
                 .start
         };
+        if step_us != 0 {
+            // Use the same warmed viewport and chunk path in both modes.
+            // Mere arrival of the tail does not guarantee the deferred
+            // "place on latest message" anchor ran on this exact callback.
+            script.handler_mut().presenter_mut().finish_pending()?;
+            script.handler_mut().presenter_mut().pipeline(false);
+            let tail = |s: &mut Script<Driver<Desk, presenter::Backend>>| {
+                s.handler_mut().app_mut().feed().unwrap().follow_latest();
+                s.send(window, Event::Visibility(true));
+                for _ in 0..4 {
+                    s.wake_pending();
+                    s.frame(window);
+                }
+            };
+            tail(&mut script);
+            for _ in 0..24 {
+                script.wake_pending();
+                script.send(
+                    window,
+                    Event::Scroll(
+                        Scroll::new((0.0, 196.0), ScrollUnit::Pixels).with_position(point),
+                    ),
+                );
+                script.frame(window);
+            }
+            tail(&mut script);
+            script.handler_mut().presenter_mut().pipeline(pipelined);
+        }
         let before = row(&mut script);
         let emit = |frame: usize,
                     visible: usize,
@@ -203,7 +275,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut bytes = [0u64; 24];
         let mut wall = [0u128; 24];
         script.handler_mut().presenter_mut().start_measure();
+        let first_issue = Instant::now();
         for step in 1..=24 {
+            if step_us != 0 {
+                let at = first_issue + Duration::from_micros(step_us * (step as u64 - 1));
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            }
+            if workers != 0 {
+                script.wake_pending();
+            }
+            if test_hold && step == 22 {
+                let start = Instant::now();
+                while script.handler().presenter().retry_pending() {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(2),
+                        "pre-fault redraw did not settle"
+                    );
+                    script.frame(window);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                script.handler_mut().presenter_mut().hold_test_fences()?;
+            }
+            if step == trace_at {
+                ev_gauge::alloc::arm_trace();
+            }
             let initial = ev_gauge::alloc::thread_counts();
             let start = Instant::now();
             script.send(
@@ -215,6 +310,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let after = ev_gauge::alloc::thread_counts();
             allocs[step - 1] = after.0 - initial.0;
             bytes[step - 1] = after.1 - initial.1;
+            if step == trace_at {
+                let traces = ev_gauge::alloc::take_trace();
+                let keep = &[
+                    "ev_ui::",
+                    "ev_desk::",
+                    "ev_draw::",
+                    "rustybuzz::",
+                    "tiny_skia::",
+                ];
+                println!(
+                    "unscored allocation trace at gesture {step}: {} stack(s)",
+                    traces.len()
+                );
+                for (count, site) in ev_gauge::alloc::sites(&traces, keep, 2)
+                    .into_iter()
+                    .take(14)
+                {
+                    println!("{count:4} {site}");
+                }
+            }
             let visible = row(&mut script);
             if series.is_some() {
                 assert!(
@@ -225,7 +340,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             previous = visible;
             emit(step, visible, script.handler())?;
         }
-        if direct {
+        if direct && trace_at == 0 {
             wall.sort_unstable();
             println!(
                 "whole scripted gesture us n=24 p50={} p95={} max={}; thread allocations={} requested bytes={}",
@@ -235,6 +350,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 allocs.iter().sum::<u64>(),
                 bytes.iter().sum::<u64>()
             );
+        }
+        if test_hold {
+            assert!(
+                script.handler().presenter().retry_pending(),
+                "last gesture had to wait for a slot"
+            );
+        }
+        if pipelined {
+            let wait = Instant::now();
+            // No more input. A saturated last gesture must still end up
+            // in the on-demand pbuffer after its slot becomes free.
+            while script.handler().presenter().retry_pending() {
+                assert!(
+                    wait.elapsed() < Duration::from_secs(2),
+                    "final redraw failed to recover"
+                );
+                script.frame(window);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        script.handler_mut().presenter_mut().finish_pending()?;
+        if direct && trace_at == 0 {
             script.handler().presenter().report();
         }
         let after = row(&mut script);
@@ -243,6 +380,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "wheel reached older actual feed rows: {before} -> {after}"
         );
         println!("real feed after 24 wheel steps: visible first row {before} -> {after}");
+        if neutral {
+            // Solely to normalize the final comparison: mouse position
+            // affects the hover rail after a deferred repaint. Deactivating
+            // this synthetic window removes caret blink phase. Retry above
+            // was completed with no extra input.
+            script.handler_mut().presenter_mut().stop_measure();
+            script.send(
+                window,
+                Event::Pointer(Pointer::new(PointerKind::Moved, (2.0, 35.0))),
+            );
+            script.send(window, Event::Focus(false));
+            script.frame(window);
+            script.wake_pending();
+            script.frame(window);
+            assert_eq!(row(&mut script), after, "neutral hover never scrolls");
+        }
     } else {
         assert!(
             script
@@ -252,6 +405,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .any(|n| n.label() == "Synthetic component states")
         );
     }
+    script.handler_mut().presenter_mut().finish_pending()?;
     let handler = script.handler();
     let image = handler.presenter().snapshot()?;
     assert_eq!((image.width, image.height), (usize::from(width), 800));
