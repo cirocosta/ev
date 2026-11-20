@@ -18,7 +18,7 @@ use common::events::{
 };
 use ev_draw::color::{Paint, Rgba};
 use ev_host::{Event, Key, Modifiers, PointerKind};
-use ev_ui::grid::{CursorShape, GridEvent, attr};
+use ev_ui::grid::{CursorShape, GridEvent, LineOrigin, attr};
 use grid_support::{BG, CELL, FG, Grid, LINE, Lines, TLine, cursor};
 
 fn rgb(c: u32) -> Paint {
@@ -302,6 +302,157 @@ fn the_selection_follows_its_lines_while_output_scrolls_and_dies_with_them() {
     g.focus();
     g.drag((0, 0), (3, 2));
     assert!(g.response().has_selection);
+    g.lines.borrow_mut().epoch += 1;
+    g.refresh();
+    assert!(!g.response().has_selection);
+}
+
+#[test]
+fn retained_terminal_rows_do_not_scan_scrollback_when_the_front_moves() {
+    let mut counts = Vec::new();
+    for history in [250, 5000] {
+        let mut lines = Lines::numbered(history + 60);
+        lines.origin = Some(LineOrigin {
+            generation: 1,
+            dropped: 0,
+        });
+        let mut g = Grid::sized(300.0, 60.0 * LINE, 1.0, lines);
+        g.focus();
+        g.send(scroll_lines(10.0, 10.0, 199.0));
+        g.drag((1, 5), (2, 10));
+        let copied = g.view.borrow_mut().selection_text(&*g.lines.borrow());
+        assert!(copied.is_some());
+        let top = g.view.borrow().stats().top;
+        let anchor = g.lines.borrow().lines[top].id;
+        let read_ids = |g: &Grid| g.lines.borrow().ids.replace(0);
+        read_ids(&g);
+        g.refresh();
+        let warm = read_ids(&g);
+
+        let mut dropped = 0;
+        for drop in [1, 7] {
+            {
+                let mut lines = g.lines.borrow_mut();
+                lines.lines.drain(..drop);
+                lines.origin.as_mut().unwrap().dropped += drop as u64;
+                for _ in 0..drop {
+                    lines.push("new output");
+                }
+            }
+            dropped += drop;
+            g.refresh();
+            let shifted = read_ids(&g);
+            let stats = g.view.borrow().stats();
+            assert_eq!(stats.visible, 60);
+            assert_eq!(stats.top, top - dropped);
+            assert_eq!(g.lines.borrow().lines[stats.top].id, anchor);
+            assert_eq!(stats.built_last_frame, 0);
+            assert_eq!(
+                g.view.borrow_mut().selection_text(&*g.lines.borrow()),
+                copied
+            );
+            read_ids(&g);
+            g.refresh();
+            assert_eq!(read_ids(&g), warm);
+            eprintln!("history={history} drop={drop} warm={warm} shifted={shifted}");
+            counts.push((warm, shifted));
+        }
+    }
+    assert!(
+        counts.iter().all(|(warm, shifted)| *shifted <= warm + 3),
+        "at most one extra candidate check for each anchor and endpoint: {counts:?}"
+    );
+}
+
+#[test]
+fn retained_terminal_selection_keeps_surviving_rows_through_a_same_epoch_reset() {
+    let mut lines = Lines::numbered(40);
+    lines.origin = Some(LineOrigin {
+        generation: 1,
+        dropped: 0,
+    });
+    let mut g = Grid::new(lines);
+    g.focus();
+    g.send(scroll_lines(10.0, 10.0, 3.0));
+    // the first endpoint is in history; the second is the first live row
+    g.drag((1, 2), (2, 3));
+    g.send(key_char('c', Modifiers::META));
+    let copy = g.rig.script.host().clipboard.clone();
+    assert_eq!(copy.as_deref(), Some("ine 25\nlin"));
+
+    {
+        let mut lines = g.lines.borrow_mut();
+        lines.lines.remove(0);
+        lines.push("new live row");
+        lines.origin.as_mut().unwrap().dropped = 1;
+        assert_eq!(lines.lines[25].id, 27, "the live endpoint entered history");
+    }
+    g.refresh();
+    assert_eq!(g.view.borrow().stats().top, 22);
+    assert_eq!(g.view.borrow_mut().selection_text(&*g.lines.borrow()), copy);
+
+    {
+        let mut lines = g.lines.borrow_mut();
+        // a new baseline retains both endpoints at new indices and keeps
+        // the wire epoch. subsequent drops advance the new origin again.
+        lines.lines.remove(0);
+        lines.push("after reset");
+        lines.origin = Some(LineOrigin {
+            generation: 2,
+            dropped: 4,
+        });
+    }
+    g.refresh();
+    assert_eq!(g.view.borrow().stats().top, 21);
+    assert_eq!(g.view.borrow_mut().selection_text(&*g.lines.borrow()), copy);
+    assert!(g.response().has_selection);
+
+    {
+        let mut lines = g.lines.borrow_mut();
+        lines.lines.drain(..24);
+        lines.origin.as_mut().unwrap().dropped += 24;
+        assert_eq!(lines.lines[0].id, 27, "only the live endpoint survived");
+    }
+    g.refresh();
+    assert!(!g.response().has_selection);
+    assert_eq!(g.view.borrow().stats().top, 0);
+    g.rig.script.host_mut().clipboard = Some("keep the clipboard".into());
+    g.send(key_char('c', Modifiers::META));
+    assert_eq!(
+        g.rig.script.host().clipboard.as_deref(),
+        Some("keep the clipboard")
+    );
+}
+
+#[test]
+fn a_shifted_index_for_a_reordered_live_row_is_checked_by_id() {
+    let mut lines = Lines::numbered(40);
+    lines.origin = Some(LineOrigin {
+        generation: 1,
+        dropped: 0,
+    });
+    let mut g = Grid::new(lines);
+    g.focus();
+    g.drag((0, 0), (6, 0));
+    {
+        let mut lines = g.lines.borrow_mut();
+        lines.lines.remove(0);
+        lines.push("new live row");
+        lines.origin.as_mut().unwrap().dropped = 1;
+        // the old and translated hints both resolve to different IDs
+        lines.lines.swap(25, 27);
+    }
+    g.refresh();
+    assert!(g.response().at_bottom);
+    assert_eq!(
+        g.view
+            .borrow_mut()
+            .selection_text(&*g.lines.borrow())
+            .as_deref(),
+        Some("line 26")
+    );
+    assert_eq!(g.drawn().mid[0].0[1], LINE);
+    // a real epoch change voids the selection even if the IDs repeat
     g.lines.borrow_mut().epoch += 1;
     g.refresh();
     assert!(!g.response().has_selection);

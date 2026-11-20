@@ -228,6 +228,15 @@ impl<'a> Iterator for ClusterIter<'a> {
     }
 }
 
+/// Where a source's current first line falls in its scrollback generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineOrigin {
+    /// Changes when the origin is reset, even if row identities survive.
+    pub generation: u64,
+    /// Rows dropped from the front since this generation began.
+    pub dropped: u64,
+}
+
 /// The lines a grid shows. The application implements it over its
 /// snapshot (a terminal's screen and scrollback, a log); the grid reads
 /// only what is in view and what changed.
@@ -248,6 +257,12 @@ pub trait GridLines {
     /// terminal line scrolling into the history), so the viewport and a
     /// selection follow the line.
     fn id(&self, i: usize) -> u64;
+
+    /// Optional position data for recovering a shifted index. A change in
+    /// the origin suggests a candidate, which the grid always checks by ID.
+    fn origin(&self) -> Option<LineOrigin> {
+        None
+    }
 
     /// Rises when the content of the line changes.
     fn revision(&self, i: usize) -> u64;

@@ -19,7 +19,7 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use super::faces::{Backend, Faces, Metrics};
-use super::lines::{CursorShape, GridCursor, GridLines, LineBuf};
+use super::lines::{CursorShape, GridCursor, GridLines, LineBuf, LineOrigin};
 use super::select;
 use crate::context::Context;
 use crate::id::Id;
@@ -134,17 +134,42 @@ struct Kept {
 }
 
 #[derive(Copy, Clone)]
+struct Hint {
+    index: usize,
+    origin: Option<LineOrigin>,
+}
+
+impl Hint {
+    fn new(lines: &dyn GridLines, index: usize) -> Self {
+        Self {
+            index,
+            origin: lines.origin(),
+        }
+    }
+
+    fn shifted(self, lines: &dyn GridLines) -> Option<usize> {
+        let old = self.origin?;
+        let current = lines.origin()?;
+        if old.generation != current.generation || old.dropped >= current.dropped {
+            return None;
+        }
+        let dropped = usize::try_from(current.dropped - old.dropped).ok()?;
+        self.index.checked_sub(dropped)
+    }
+}
+
+#[derive(Copy, Clone)]
 struct Anchor {
     id: u64,
-    hint: usize,
+    hint: Hint,
 }
 
 #[derive(Copy, Clone)]
 struct Selection {
     anchor: (u64, u16),
     head: (u64, u16),
-    anchor_hint: usize,
-    head_hint: usize,
+    anchor_hint: Hint,
+    head_hint: Hint,
     /// The pointer went to another cell: a click alone selects nothing.
     moved: bool,
 }
@@ -306,13 +331,18 @@ impl GridView {
     // -- the viewport -----------------------------------------------------
 
     /// The index of `id` in `lines`, trying `hint` first.
-    fn find(lines: &dyn GridLines, id: u64, hint: usize) -> Option<usize> {
-        if hint < lines.len() && lines.id(hint) == id {
-            return Some(hint);
-        }
-        // lines drop off the front as output arrives: look near the hint
-        // below it first
+    fn find(lines: &dyn GridLines, id: u64, hint: Hint) -> Option<usize> {
         let len = lines.len();
+        if hint.index < len && lines.id(hint.index) == id {
+            return Some(hint.index);
+        }
+        if let Some(index) = hint.shifted(lines)
+            && index < len
+            && lines.id(index) == id
+        {
+            return Some(index);
+        }
+        // live rows may move independently of the scrollback
         (0..len).find(|&i| lines.id(i) == id)
     }
 
@@ -336,7 +366,7 @@ impl GridView {
         }
         self.anchor = Some(Anchor {
             id: lines.id(at),
-            hint: at,
+            hint: Hint::new(lines, at),
         });
         (at, self.frac)
     }
@@ -371,7 +401,7 @@ impl GridView {
         self.frac = position - position.floor();
         self.anchor = Some(Anchor {
             id: lines.id(whole),
-            hint: whole,
+            hint: Hint::new(lines, whole),
         });
     }
 
@@ -400,11 +430,12 @@ impl GridView {
     pub fn begin_selection(&mut self, lines: &dyn GridLines, at: Point) {
         self.selection = self.cell_at(lines, at).map(|(i, col)| {
             let id = lines.id(i);
+            let hint = Hint::new(lines, i);
             Selection {
                 anchor: (id, col),
                 head: (id, col),
-                anchor_hint: i,
-                head_hint: i,
+                anchor_hint: hint,
+                head_hint: hint,
                 moved: false,
             }
         });
@@ -422,7 +453,7 @@ impl GridView {
         };
         if let Some(s) = &mut self.selection {
             s.head = (lines.id(i), col);
-            s.head_hint = i;
+            s.head_hint = Hint::new(lines, i);
             s.moved |= s.head != s.anchor;
         }
     }
@@ -458,8 +489,8 @@ impl GridView {
             return None;
         };
         if let Some(kept) = &mut self.selection {
-            kept.anchor_hint = from;
-            kept.head_hint = to;
+            kept.anchor_hint = Hint::new(lines, from);
+            kept.head_hint = Hint::new(lines, to);
         }
         let (first, last) = ((from, sel.anchor.1), (to, sel.head.1));
         Some(if first <= last {

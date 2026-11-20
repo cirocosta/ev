@@ -55,5 +55,7 @@ mod select;
 mod view;
 
 pub use faces::{BuildStats, Metrics};
-pub use lines::{CursorShape, GridCluster, GridCursor, GridLines, GridRun, LineBuf, attr};
+pub use lines::{
+    CursorShape, GridCluster, GridCursor, GridLines, GridRun, LineBuf, LineOrigin, attr,
+};
 pub use view::{BLINK, GridColors, GridEvent, GridResponse, GridStats, GridStyle, GridView};
