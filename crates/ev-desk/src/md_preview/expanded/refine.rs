@@ -68,6 +68,7 @@ impl Drop for Permit {
 struct Tile {
     registration: ImageRegistration,
     draw: ImageDraw,
+    painted_ready: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +93,16 @@ impl Refinement {
         self.fallback.clear();
         self.density = 1.0;
         self.themed = None;
+    }
+
+    pub fn wants_frame(&self, pictures: &Pictures) -> bool {
+        self.current.iter().chain(&self.fallback).any(|tile| {
+            tile.painted_ready
+                != matches!(
+                    pictures.store().peek(tile.registration.key()),
+                    ImageState::Ready(_)
+                )
+        })
     }
 
     pub fn paint(
@@ -135,12 +146,8 @@ impl Refinement {
             .collect();
         self.admit(pictures, grid, per_unit, factor * density, wanted, waker);
         self.draw(pictures, viewport, paint);
-        if self.current.iter().all(|tile| {
-            matches!(
-                pictures.store().peek(tile.registration.key()),
-                ImageState::Ready(_)
-            )
-        }) && self.current.len() == grid.near(view, 0.0).count()
+        if self.current.iter().all(|tile| tile.painted_ready)
+            && self.current.len() == grid.near(view, 0.0).count()
         {
             self.fallback.clear();
         }
@@ -247,20 +254,27 @@ impl Refinement {
                 ),
                 key,
             );
-            self.current.push(Tile { registration, draw });
+            self.current.push(Tile {
+                registration,
+                draw,
+                painted_ready: false,
+            });
             let _ = pictures.store().get(key);
         }
     }
 
-    fn draw(&self, pictures: &Pictures, viewport: &Viewport, mut paint: impl FnMut(ImageDraw)) {
+    fn draw(&mut self, pictures: &Pictures, viewport: &Viewport, mut paint: impl FnMut(ImageDraw)) {
         for tile in &self.current {
             let _ = pictures.store().get(tile.registration.key());
         }
-        for tile in self.fallback.iter().chain(&self.current) {
-            if matches!(
+        for tile in self.fallback.iter_mut().chain(&mut self.current) {
+            // remember the readiness actually used for this frame. a later
+            // completion must still request paint even if admissions did not change.
+            tile.painted_ready = matches!(
                 pictures.store().peek(tile.registration.key()),
                 ImageState::Ready(_)
-            ) {
+            );
+            if tile.painted_ready {
                 let draw = viewport.refinement(tile.draw);
                 if !draw.rect.intersect(viewport.clip()).is_empty() {
                     paint(draw);
@@ -305,6 +319,7 @@ mod tests {
             |_| panic!("held"),
         );
         gate.wait_entered(entered);
+        assert!(!tiles.wants_frame(&pictures), "held tiles did not change");
         let mut transitions = 0;
         for n in 0..1000 {
             let prior = tiles.density;
@@ -355,7 +370,20 @@ mod tests {
         gate.hold(false);
         assert!(pictures.store().wait_idle(Duration::from_secs(20)));
         assert_eq!((view.zoom, view.pan), pose, "pixels never mutate pose");
+        assert!(tiles.wants_frame(&pictures), "owned detail became ready");
+        assert!(
+            tiles.wants_frame(&pictures),
+            "sampling must not consume readiness"
+        );
+        let mut drawn = 0;
+        tiles.draw(&pictures, &view, |_| drawn += 1);
+        assert!(drawn > 0);
+        assert!(!tiles.wants_frame(&pictures), "paint observed completion");
         tiles.clear();
+        assert!(
+            !tiles.wants_frame(&pictures),
+            "retired owners do not affect paint"
+        );
         assert_eq!(pictures.store().stats().entries, 0);
         assert_eq!(pictures.refinement.used.load(Ordering::Acquire), 0);
     }

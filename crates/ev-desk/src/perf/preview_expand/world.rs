@@ -75,10 +75,12 @@ fn expected(desk: &Desk, width: f32, height: f32) -> Option<Expected> {
     let row = *preview.document().ids.first()?;
     let key = preview.expansion_key(row)?;
     let scene = desk.pictures.ready_layout(key)?;
-    let (_, h, fit) = crate::md_preview::expanded::fitted(scene.size(), (width, height));
+    // the panel reserves a 32-point Fit row above a fixed-height canvas.
+    let (_, _, fit) = crate::md_preview::expanded::fitted(scene.size(), (width, height - 32.0));
+    let canvas_height = (height - 128.0).max(1.0);
     let grid = scene.grid(fit * 2.0);
     Some(Expected {
-        canvas: Rect::new(48.0, (height - h) / 2.0, width - 96.0, h),
+        canvas: Rect::new(48.0, 80.0, width - 96.0, canvas_height),
         tiles: grid.cols * grid.rows,
         fit,
         key,
@@ -99,8 +101,8 @@ fn modal_ready(desk: &Desk, width: f32, height: f32) -> bool {
     view.drawn.is_some_and(|panel| {
         near(panel.x, 32.0)
             && near(panel.w, width - 64.0)
-            && near(panel.y + 16.0, expected.canvas.y)
-            && near(panel.h, expected.canvas.h + 32.0)
+            && near(panel.y + 48.0, expected.canvas.y)
+            && near(panel.h, expected.canvas.h + 64.0)
     }) && view.pose_ready(expected.key, preview.document())
 }
 

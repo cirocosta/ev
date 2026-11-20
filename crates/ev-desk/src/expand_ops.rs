@@ -123,7 +123,12 @@ impl Desk {
         }
     }
 
-    pub(crate) fn expansion_modal_input(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+    pub(crate) fn expansion_modal_input(
+        &mut self,
+        cx: &mut EventCx,
+        target: Option<Id>,
+        event: &Event,
+    ) -> bool {
         if matches!(event, Event::Focus(false)) {
             self.expansion.release = false;
             return false; // lifecycle still reaches driver cancellation and ordinary App::event
@@ -135,6 +140,16 @@ impl Desk {
             return true;
         }
         if self.expansion.blocked() {
+            // only the presented modal may use toolkit focus and button activation.
+            // still skip every downstream pre-input handler for these keys.
+            if let Event::Key(key) = event
+                && self
+                    .expanded_mut()
+                    .is_some_and(|view| view.routes_key(target, key.key))
+            {
+                self.expansion.events_owned = true;
+                return true;
+            }
             self.owned_expansion_input(cx, event);
             return self.expansion_owns_event(event);
         }
@@ -397,9 +412,11 @@ impl Desk {
     fn owned_expansion_input(&mut self, cx: &mut EventCx, event: &Event) {
         if let Some(view) = self.expanded_mut() {
             view.input(event);
-        }
-        if matches!(event, Event::Scroll(_) | Event::Magnify(_)) {
-            cx.request_frame();
+            if matches!(event, Event::Scroll(_) | Event::Magnify(_))
+                || matches!(event, Event::Key(k) if k.key == Key::Home && k.state == KeyState::Down)
+            {
+                cx.request_frame();
+            }
         }
         match event {
             Event::Key(key) if key.key == Key::Escape && key.state == KeyState::Down => {
@@ -495,18 +512,16 @@ impl Desk {
         if self.expansion.owner.is_none() {
             return false;
         }
-        let Some(serial) = self.pictures.sample_expanded(&self.cx.waker) else {
-            return false;
-        };
-        if !matches!(self.expansion.owner, Some(Resource::Session(owner) | Resource::View(owner)) if owner == serial)
-        {
-            return false;
-        }
-        if let Some(view) = self.expanded_mut() {
-            view.changed();
-            return true;
-        }
-        false
+        let overview = self.pictures.sample_expanded(&self.cx.waker);
+        let overview_changed = matches!(self.expansion.owner,
+            Some(Resource::Session(owner) | Resource::View(owner)) if Some(owner) == overview);
+        self.expanded_mut().is_some_and(|view| {
+            if overview_changed {
+                view.changed();
+            }
+            // refinement does not change the overview row or its observed keys.
+            overview_changed || view.refinement_wants_frame()
+        })
     }
 
     pub(crate) fn paint_expansion(&mut self, cx: &mut PaintCx, float: Id) {
@@ -538,9 +553,8 @@ impl Desk {
             .and_then(|tab| tab.preview.as_ref())
             .is_none_or(|p| p.expanded.is_none())
         {
-            self.expansion.owner = None;
-            self.expansion.restore = Some(Resource::View(serial));
-            self.expansion.barrier = true;
+            // adoption retired the view; the outgoing gesture is still ours.
+            self.dismiss_expansion(true);
         }
     }
 

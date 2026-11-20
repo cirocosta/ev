@@ -64,6 +64,7 @@ impl Drop for ReleaseUpload {
 
 fn modal_keys(window: &ImageWorld<NullPresenter>) -> Vec<ImageKey> {
     let expected = window.expected();
+    let fitted = fitted_keys(window);
     window
         .world
         .script
@@ -73,17 +74,20 @@ fn modal_keys(window: &ImageWorld<NullPresenter>) -> Vec<ImageKey> {
         .resolved_all()
         .iter()
         .filter_map(|draw| match draw {
+            // retained inline fallback pixels share the modal clip, but are
+            // not evidence that the new fitted tiles have published.
             ev_draw::render::Drawn::Image(_, slot, key)
-                if slot
-                    .clip
-                    .iter()
-                    .zip([
-                        expected.canvas.x,
-                        expected.canvas.y,
-                        expected.canvas.w,
-                        expected.canvas.h,
-                    ])
-                    .all(|(a, b)| (*a - b).abs() <= 0.5) =>
+                if fitted.contains(key)
+                    && slot
+                        .clip
+                        .iter()
+                        .zip([
+                            expected.canvas.x,
+                            expected.canvas.y,
+                            expected.canvas.w,
+                            expected.canvas.h,
+                        ])
+                        .all(|(a, b)| (*a - b).abs() <= 0.5) =>
             {
                 Some(*key)
             }
@@ -251,11 +255,13 @@ fn metal_setup_publishes_the_full_scene_without_timing() {
     assert_eq!(window.world.stats().render.images_missing, 0);
 }
 
-fn fitted_keys(window: &mut ImageWorld<NullPresenter>) -> Vec<ImageKey> {
+fn fitted_keys(window: &ImageWorld<NullPresenter>) -> Vec<ImageKey> {
     let expected = window.expected();
     let scene = window
         .world
-        .desk()
+        .script
+        .handler()
+        .app()
         .pictures
         .ready_layout(expected.key)
         .expect("accepted scene");
@@ -301,7 +307,7 @@ fn no_attached_renderer_store_cannot_claim_ready_or_start_modal_loads() {
             .drawn
             .is_some()
     );
-    let keys = fitted_keys(&mut window);
+    let keys = fitted_keys(&window);
     assert!(keys.iter().all(|key| window.images.contains(*key)));
     assert!(
         keys.iter()
@@ -351,7 +357,7 @@ fn withheld_real_completion_wake_leaves_ready_pixels_unpublished_until_forwarded
     publication
         .recv_timeout(Duration::from_secs(20))
         .expect("real completion recorded but not forwarded");
-    let keys = fitted_keys(&mut window);
+    let keys = fitted_keys(&window);
     assert!(
         keys.iter()
             .all(|key| matches!(window.images.peek(*key), ImageState::Ready(_)))
