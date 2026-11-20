@@ -57,6 +57,8 @@ pub enum BrowserCommand {
     TakeControl,
     /// Enable typed actions after the viewer grants a specific session access.
     ReturnToAgent,
+    /// Open the shared notebook home, keeping its document if already there.
+    OpenHome { request: u64 },
     /// Move within the shared notebook and issue a fresh document ID.
     History {
         request: u64,
