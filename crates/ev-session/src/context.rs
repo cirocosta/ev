@@ -188,13 +188,10 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
         Ok(())
     }
 }
-fn skill_bodies(
-    messages: impl IntoIterator<Item = impl std::borrow::Borrow<Value>>,
-) -> BTreeMap<String, String> {
+fn skill_bodies(messages: &[Value]) -> BTreeMap<String, String> {
     messages
-        .into_iter()
+        .iter()
         .filter_map(|message| {
-            let message = message.borrow();
             let path = text(message, "skill");
             (!path.is_empty()).then(|| (path.into(), text(message, "text").into()))
         })
