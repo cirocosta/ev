@@ -219,6 +219,25 @@ impl RetainedGl {
         self.context.event(timeout_ms)
     }
 
+    #[cfg(feature = "linux-sdl")]
+    pub(super) fn new_x11_worker(
+        checkout: super::sdl::DetachedGl,
+        blocks: Arc<RetainedBlocks>,
+        arena: Arena,
+        atlas: Atlas,
+        width: i32,
+        height: i32,
+    ) -> Result<Self, String> {
+        Self::with_context(
+            Gl::x11_worker(checkout)?,
+            blocks,
+            arena,
+            atlas,
+            width,
+            height,
+        )
+    }
+
     fn with_context(
         context: Gl,
         blocks: Arc<RetainedBlocks>,

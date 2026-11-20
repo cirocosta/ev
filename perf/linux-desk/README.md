@@ -580,3 +580,52 @@ including Desk layout, worker allocations, driver allocations, or the
 final capture. Production-grade memory and end-to-end latency still
 need separate gates. None of these measurements is on-screen FPS: this
 worker proof is surfaceless Mesa llvmpipe, separate from the SDL window.
+
+### Native X11 with a separate graphics worker
+
+Enable the worker on the real SDL/X11 diagnostic, not just the headless
+scorer. Its window and event pump remain on the initial thread; the
+detached SDL2 GL context is bound only on the graphics thread. Frame
+capture, GL submission, fences and swap run there. A completion wake
+makes room for the newest dirty frame when both packets were occupied.
+The window stays alive until the context detaches and the thread joins.
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+export SDL_VIDEODRIVER=x11 EV_LINUX_DIRECT_EGL=1 EV_LINUX_SDL=1
+export EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_SDL_LIVE_MS=120000
+target/release/linux_capture /tmp/worker-changes.png changes-history dark 1200
+EV_LINUX_PREPARE_WORKERS=2 EV_LINUX_GRAPHICS_PAUSE_US=30000 \
+  target/release/linux_capture /tmp/worker-feed.png feed dark 1200
+```
+
+Verified on the native Xfce/X11 desktop with SDL 2.32.4 and llvmpipe:
+the exact build opened History and responded to actual pointer clicks
+for Compare and Light. Its F12 capture was byte-identical to the
+[synchronous X11 capture](evidence/native-x11-changes-light.png).
+With a deliberate 30 ms pause before every accepted worker frame,
+actual wheel input moved the feed to older rows. The view updated
+before the capture key; [F12 captured the settled view](evidence/native-x11-worker-feed-after-wheel.png).
+Both windows closed on Escape. The windowed test used a fixed size
+and synthetic data routed through the real Desk model.
+
+In the **unpaced scripted prelude** to that native feed run, foreground
+gesture time was 0.724 ms p95 / 2.111 ms max and admission 3 µs p95.
+Twenty-two attempts hit the two-packet limit; only three draws completed
+during that batch and final catch-up. This verifies responsiveness of
+foreground processing during overload and recovery, not 24 displayed
+frames. During the separate actual-input run, the feed saw 22 input
+events, 82 swaps (including redraws) and 28 saturated attempts, with
+the swap call itself reaching 36.1 ms **on the worker**. The Changes run
+reached 28.4 ms. These are API-call observations, not input-to-photon
+or hardware FPS. [Run output](evidence/native-x11-worker-log.txt).
+
+This experiment is X11/SDL2 only. It explicitly initializes Xlib thread
+support before any SDL video call; SDL keeps a thread-local GL binding
+([pinned SDL source](https://github.com/libsdl-org/SDL/blob/release-2.32.4/src/video/SDL_video.c#L3872-L3923)).
+That is not a general SDL3 or Wayland threading contract. Separate Xlib
+EGL/GLX connection spikes issued swaps but did not show pixels on this
+VM; they were not used as evidence. SDL event receipt may still contend
+with the worker inside the platform. A production host still needs
+hardware measurement with actual compositor feedback, resizing and
+surface-loss validation, and a complete platform UI contract.

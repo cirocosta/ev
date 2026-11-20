@@ -49,6 +49,8 @@ pub struct SubmissionReport {
     pub queue: Duration,
     pub issue: Duration,
     pub complete_from_admission: Duration,
+    /// Native swap API duration, not presentation.
+    pub swap: Option<Duration>,
     /// RGBA, bottom-up. Only allocated when capture is explicitly requested.
     pub pixels: Option<Vec<u8>>,
 }
@@ -63,6 +65,8 @@ pub struct GraphicsWorker {
     rx: mpsc::Receiver<Box<Packet>>,
     open: Option<JoinHandle<()>>,
     free: [Option<Box<Packet>>; SLOTS],
+    #[cfg(feature = "linux-sdl")]
+    native: Option<super::sdl::Sdl>,
 }
 
 impl GraphicsWorker {
@@ -91,17 +95,92 @@ impl GraphicsWorker {
         notify: impl Fn() + Send + 'static,
         before_draw: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
+        let graphics_arena = arena.clone();
+        Self::launch(arena, pixel_size, notify, before_draw, false, move || {
+            RetainedGl::new(blocks, graphics_arena, atlas, pixel_size.0, pixel_size.1)
+        })
+    }
+
+    /// SDL's native window and event owner remains on the calling
+    /// thread. Only its detached X11 GL context binds to the worker.
+    ///
+    /// # Safety
+    /// This must run on the process's initial thread before any Xlib or
+    /// SDL video call. No outside code may change SDL's window or context
+    /// while the worker owns the binding. This is a dedicated lab binary
+    /// path, not a generic SDL or Wayland threading contract.
+    #[cfg(feature = "linux-sdl")]
+    pub unsafe fn start_x11(
+        blocks: Arc<RetainedBlocks>,
+        arena: Arena,
+        atlas: Atlas,
+        pixel_size: (i32, i32),
+        delay: Duration,
+        notify: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        // SAFETY: caller provides the fresh-process native video contract above.
+        let (window, checkout) =
+            unsafe { super::sdl::Sdl::new_x11_checkout(pixel_size.0, pixel_size.1)? };
+        let graphics_arena = arena.clone();
+        let mut worker = Self::launch(
+            arena,
+            pixel_size,
+            notify,
+            move || {
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+            },
+            true,
+            move || {
+                RetainedGl::new_x11_worker(
+                    checkout,
+                    blocks,
+                    graphics_arena,
+                    atlas,
+                    pixel_size.0,
+                    pixel_size.1,
+                )
+            },
+        )?;
+        worker.native = Some(window);
+        Ok(worker)
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    pub fn native_events(&mut self) -> Result<super::SdlWake, String> {
+        self.native
+            .as_mut()
+            .ok_or("no worker window")?
+            .enable_events()
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    pub fn window_event(&self, wait_ms: i32) -> Result<Option<super::SdlEvent>, String> {
+        self.native
+            .as_ref()
+            .ok_or("no worker window")?
+            .event(wait_ms)
+    }
+
+    fn launch(
+        arena: Arena,
+        pixel_size: (i32, i32),
+        notify: impl Fn() + Send + 'static,
+        before_draw: impl Fn() + Send + 'static,
+        native: bool,
+        init: impl FnOnce() -> Result<RetainedGl, String> + Send + 'static,
+    ) -> Result<Self, String> {
         let (tx, incoming) = mpsc::sync_channel::<Work>(SLOTS);
         let (outgoing, rx) = mpsc::sync_channel::<Box<Packet>>(SLOTS);
         let (boot, checked) = mpsc::sync_channel(1);
-        let consuming_arena = arena.clone();
         let open = std::thread::Builder::new()
             .name("desk-linux-gl".to_owned())
             .spawn(move || {
-                // Context, EGL calls, waits and final destruction are all
-                // on this thread. No SDL or native surface object moves.
+                // The sole GL context is initialized or bound here. A
+                // native window owner is kept alive until we detach and join.
                 let (w, h) = pixel_size;
-                let mut renderer = match RetainedGl::new(blocks, consuming_arena, atlas, w, h) {
+                let mut renderer = match init() {
                     Ok(renderer) => renderer,
                     Err(error) => {
                         let _ = boot.send(Err(error));
@@ -115,6 +194,12 @@ impl GraphicsWorker {
                     let mut packet = match work {
                         Work::Draw(packet) => packet,
                         Work::Readback(reply) => {
+                            if native {
+                                let _ = reply.try_send(Err(
+                                    "native readback needs a drawn frame before swap".into(),
+                                ));
+                                continue;
+                            }
                             let mut pixels = vec![0; w as usize * h as usize * 4];
                             let result = renderer.read_rgba(&mut pixels).map(|()| pixels);
                             let _ = reply.try_send(result);
@@ -132,6 +217,7 @@ impl GraphicsWorker {
                                 queue,
                                 issue: Duration::ZERO,
                                 complete_from_admission: packet.submitted.elapsed(),
+                                swap: None,
                                 pixels: None,
                             });
                         }
@@ -151,12 +237,23 @@ impl GraphicsWorker {
                         } else {
                             None
                         };
+                        #[cfg(feature = "linux-sdl")]
+                        let swap = if native {
+                            let at = Instant::now();
+                            renderer.swap_window()?;
+                            Some(at.elapsed())
+                        } else {
+                            None
+                        };
+                        #[cfg(not(feature = "linux-sdl"))]
+                        let swap = None;
                         Ok(SubmissionReport {
                             serial: packet.serial,
                             discarded: false,
                             queue,
                             issue: timings.issue,
                             complete_from_admission,
+                            swap,
                             pixels,
                         })
                     })();
@@ -181,6 +278,8 @@ impl GraphicsWorker {
                 rx,
                 open: Some(open),
                 free: std::array::from_fn(|_| Some(Box::new(Packet::new()))),
+                #[cfg(feature = "linux-sdl")]
+                native: None,
             }),
             result => {
                 let _ = open.join();
