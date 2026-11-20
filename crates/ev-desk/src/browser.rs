@@ -21,7 +21,7 @@ enum Load {
     Failed,
 }
 
-/// Desk owns the chrome while WebKit owns the document and history.
+/// Desk owns the chrome while `WebKit` owns the document and history.
 pub struct BrowserTab {
     address: TextFieldState,
     viewport: Option<Id>,
@@ -76,6 +76,92 @@ impl BrowserTab {
             load: Load::Loading,
         }
     }
+
+    #[cfg(feature = "native-browser")]
+    fn history_buttons(&mut self, ui: &mut Ui, marks: &mut Vec<crate::icons::Mark>) {
+        use crate::icons::Icon;
+        use ev_host::BrowserCommand;
+
+        for (name, label, icon, enabled, command) in [
+            (
+                "back",
+                "Back",
+                Icon::ArrowLeft,
+                self.history.0,
+                BrowserCommand::Back,
+            ),
+            (
+                "forward",
+                "Forward",
+                Icon::ArrowRight,
+                self.history.1,
+                BrowserCommand::Forward,
+            ),
+            (
+                "reload",
+                "Reload",
+                Icon::RotateCw,
+                true,
+                BrowserCommand::Reload,
+            ),
+        ] {
+            if controls::icon_button(
+                ui,
+                marks,
+                Id::new(name),
+                label,
+                icon,
+                controls::IconButton::CONTROL.enabled(enabled),
+            ) {
+                self.command = Some(command);
+            }
+        }
+    }
+
+    fn address_bar(&mut self, ui: &mut Ui, styles: &Styles) -> bool {
+        if self.notebook.is_some() {
+            ui.label(
+                Id::new("notebook-url"),
+                self.address.text(),
+                &styles.label,
+                false,
+            );
+            return false;
+        }
+        let mut field = TextFieldStyle::from_theme(ui.theme()).single_line();
+        field.text = styles.ui;
+        field.padding = Edges::xy(space::S8, (height::CONTROL - field.text.line_height) / 2.0);
+        controls::field_edge(&mut field);
+        let room = Style::row().size(Sizing::GROW, Sizing::FIT);
+        let mut submitted = false;
+        ui.container(Id::new("address-bar"), &room, |ui| {
+            let id = Id::new("address");
+            if ui.focus_requests_allowed() && std::mem::take(&mut self.focus_address) {
+                ui.focus(id);
+                self.address.select(0, self.address.text().len());
+            }
+            let input = ui.text_field(id, &mut self.address, "Web address", &field);
+            submitted = input.submitted;
+            #[cfg(feature = "native-browser")]
+            {
+                self.editing_address = input.focused && (input.changed || self.editing_address);
+            }
+        });
+        #[cfg(feature = "native-browser")]
+        if submitted {
+            self.editing_address = false;
+            let url = self.address.text().trim();
+            if url == ev_host::BROWSER_REVIEW_URL {
+                return true;
+            }
+            self.command = Some(ev_host::BrowserCommand::Navigate {
+                url: url.to_owned(),
+            });
+        }
+        #[cfg(not(feature = "native-browser"))]
+        let _ = submitted;
+        false
+    }
 }
 
 impl Desk {
@@ -92,11 +178,9 @@ impl Desk {
             return;
         };
         #[cfg(feature = "native-browser")]
-        let notebook = tab
+        let mut notebook = tab
             .notebook
             .and_then(|id| self.native_browsers.notebook_mut(id));
-        #[cfg(feature = "native-browser")]
-        let mut notebook = notebook;
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges::xy(space::S8, space::S4))
@@ -106,81 +190,9 @@ impl Desk {
         ui.container(Id::new("navigation"), &row, |ui| {
             #[cfg(feature = "native-browser")]
             if notebook.as_ref().is_none_or(|book| book.grant.private()) {
-                use crate::icons::Icon;
-                for (name, label, icon, enabled, command) in [
-                    (
-                        "back",
-                        "Back",
-                        Icon::ArrowLeft,
-                        tab.history.0,
-                        ev_host::BrowserCommand::Back,
-                    ),
-                    (
-                        "forward",
-                        "Forward",
-                        Icon::ArrowRight,
-                        tab.history.1,
-                        ev_host::BrowserCommand::Forward,
-                    ),
-                    (
-                        "reload",
-                        "Reload",
-                        Icon::RotateCw,
-                        true,
-                        ev_host::BrowserCommand::Reload,
-                    ),
-                ] {
-                    if controls::icon_button(
-                        ui,
-                        &mut self.marks,
-                        Id::new(name),
-                        label,
-                        icon,
-                        controls::IconButton::CONTROL.enabled(enabled),
-                    ) {
-                        tab.command = Some(command);
-                    }
-                }
+                tab.history_buttons(ui, &mut self.marks);
             }
-            if tab.notebook.is_some() {
-                ui.label(
-                    Id::new("notebook-url"),
-                    tab.address.text(),
-                    &self.styles.label,
-                    false,
-                );
-                return;
-            }
-            let mut field = TextFieldStyle::from_theme(ui.theme()).single_line();
-            field.text = self.styles.ui;
-            field.padding = Edges::xy(space::S8, (height::CONTROL - field.text.line_height) / 2.0);
-            controls::field_edge(&mut field);
-            let room = Style::row().size(Sizing::GROW, Sizing::FIT);
-            ui.container(Id::new("address-bar"), &room, |ui| {
-                let id = Id::new("address");
-                if ui.focus_requests_allowed() && std::mem::take(&mut tab.focus_address) {
-                    ui.focus(id);
-                    tab.address.select(0, tab.address.text().len());
-                }
-                let input = ui.text_field(id, &mut tab.address, "Web address", &field);
-                #[cfg(feature = "native-browser")]
-                {
-                    tab.editing_address = input.focused && (input.changed || tab.editing_address);
-                    if input.submitted {
-                        tab.editing_address = false;
-                        let url = tab.address.text().trim();
-                        if url == ev_host::BROWSER_REVIEW_URL {
-                            open_notebook = true;
-                        } else {
-                            tab.command = Some(ev_host::BrowserCommand::Navigate {
-                                url: url.to_owned(),
-                            });
-                        }
-                    }
-                }
-                #[cfg(not(feature = "native-browser"))]
-                let _ = input;
-            });
+            open_notebook = tab.address_bar(ui, &self.styles);
         });
         ui.container(Id::new("ownership"), &row, |ui| {
             ui.label(
@@ -240,7 +252,7 @@ impl Desk {
             self.open_browser_in(self.panes.command(), &owner, ev_host::BROWSER_REVIEW_URL);
         }
         #[cfg(not(all(target_os = "macos", feature = "native-browser")))]
-        let _ = &mut open_notebook;
+        let _ = open_notebook;
     }
 }
 
