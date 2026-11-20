@@ -36,7 +36,7 @@ On macOS, `make install` builds the release `ev` command-line interface
 
 Set `BINDIR` to change the directory of `ev` and `ev-view`, and `APPDIR`
 to change the directory of `ev.app`. `make install INSTALL_VIEW=` installs
-only the CLI. The viewer needs macOS 14 or later (its renderer and window host do), and
+only the CLI. The macOS viewer needs macOS 14 or later, and
 the bundle declares 14.0 as its minimum version in
 [Info.plist](../../packaging/macos/Info.plist); the CLI and server run on
 older systems.
@@ -87,8 +87,11 @@ The session must already use `DIR`; otherwise the command fails with
 
 ### How the viewer finds the server
 
-The viewer itself never starts a server. `ev view` does that before it
-starts the viewer:
+The Linux X11 preview runs in the foreground. Use `ev view --linux-preview --demo`
+for synthetic data or pass `--socket` with the absolute path of an existing server
+socket. See the [installation instructions](../../README.md#build-and-install).
+
+For a regular macOS window, `ev view` starts the server before it launches the viewer.
 
 ```mermaid
 flowchart LR
@@ -111,9 +114,9 @@ flowchart LR
    machines every 60 seconds.
 
 If `ev-view` is missing, `ev view` fails with `cannot start ev-view: ...;
-install it beside ev, as make install does on macOS only`.
+install it beside ev or on PATH`.
 
-Only one viewer runs for a given combination of `EV_STATE`, settings file,
+Only one macOS viewer runs for a given combination of `EV_STATE`, settings file,
 `CODEX_HOME`, and `HOME`. A second launch hands its request (activate,
 open a session, open Settings) to the running viewer and exits. To reach
 servers on other machines, see [Remote work](../remote.md).
