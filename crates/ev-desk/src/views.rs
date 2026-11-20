@@ -21,6 +21,8 @@ use crate::timeline::TimelineView;
 pub enum Body {
     /// A workspace file in an editor.
     File(Box<FileTab>),
+    /// A private browser context on the viewing Mac.
+    Browser(Box<crate::browser::BrowserTab>),
     /// A shell the server owns.
     Terminal(Box<TermTab>),
     /// A folder's tree on a machine.
@@ -81,6 +83,7 @@ impl View {
         match &self.body {
             Body::File(tab) => &tab.label,
             Body::Terminal(tab) => tab.label(),
+            Body::Browser(_) => "Browser",
             Body::Files(view) => &view.label,
             Body::Details => "Details",
             Body::Prompt(_) => "Prompt",
