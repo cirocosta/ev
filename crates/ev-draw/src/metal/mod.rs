@@ -196,7 +196,7 @@ struct Completion {
     ring: Presented,
 }
 
-/// The bytes of atlas pixels a frame uploads beyond what it draws, unless
+/// The full shelf run quota beyond what a frame draws, unless
 /// [`MetalRenderer::set_atlas_quota`] says otherwise.
 pub const DEFAULT_ATLAS_QUOTA: usize = 256 * 1024;
 
@@ -210,6 +210,12 @@ pub struct AtlasCost {
     pub copied_bytes: usize,
     /// Bytes of page pixels it uploaded to the GPU textures.
     pub uploaded_bytes: usize,
+    /// Bytes initialized in the applied batches by the atlas producers.
+    #[cfg(feature = "perf")]
+    pub staged_bytes: usize,
+    /// Number of regions passed to Metal.
+    #[cfg(feature = "perf")]
+    pub uploaded_regions: usize,
 }
 
 /// Buffers a [`MetalRenderer`] holds, see [`MetalRenderer::pool_stats`].
@@ -612,7 +618,7 @@ impl MetalRenderer {
         self.atlas_cost.lock_wait = if let Some(batch) = self.batches.first() {
             let epoch = batch.epoch;
             if epoch == self.atlas.epoch() {
-                let pending = self.batches.iter().map(|batch| batch.bytes.len()).sum();
+                let pending = self.batches.iter().map(UploadBatch::quota_bytes).sum();
                 self.apply_atlas_batches()?;
                 limits.quota = limits.quota.saturating_sub(pending);
                 #[cfg(test)]
@@ -636,7 +642,12 @@ impl MetalRenderer {
         let mut applied = 0;
         let result = self.batches.iter().try_for_each(|batch| {
             let uploaded = self.pages.apply(batch, &mut self.installed_pages)?;
-            self.atlas_cost.uploaded_bytes += uploaded;
+            self.atlas_cost.uploaded_bytes += uploaded.bytes;
+            #[cfg(feature = "perf")]
+            {
+                self.atlas_cost.staged_bytes += batch.bytes.len();
+                self.atlas_cost.uploaded_regions += uploaded.regions;
+            }
             applied += 1;
             Ok(())
         });
@@ -646,7 +657,7 @@ impl MetalRenderer {
         result
     }
 
-    /// Sets the bytes of atlas pixels a frame uploads beyond what its own
+    /// Sets the full shelf run quota for uploads beyond what a frame's own
     /// glyphs need (default [`DEFAULT_ATLAS_QUOTA`]). Zero still permits
     /// a newer epoch's reset after interrupted upload work.
     pub fn set_atlas_quota(&mut self, bytes: usize) {

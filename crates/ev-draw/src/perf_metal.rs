@@ -29,8 +29,7 @@ use crate::instance::Instance;
 use crate::metal::{MetalBlocks, MetalRenderer, OffscreenTarget, Present, Target};
 use crate::perf_workers::Workers;
 use crate::render::RenderStats;
-use crate::text::CoreTextShaper;
-use crate::text::FontId;
+use crate::text::{CoreTextShaper, FontId, Lines, Shaper, StyleRun, TextStyle, shape};
 
 const WIDTH: usize = 3024;
 const HEIGHT: usize = 1964;
@@ -179,18 +178,121 @@ fn fill(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: 
 
 /// Waits for the newest frame, so the next sample starts on an idle GPU.
 fn wait(world: &World) {
+    wait_renderer(&world.renderer.borrow());
+}
+
+fn wait_renderer(renderer: &MetalRenderer) {
     let start = Instant::now();
     loop {
-        let renderer = world.renderer.borrow();
         if renderer.completed_serial() >= renderer.submitted_serial() {
             return;
         }
-        drop(renderer);
         if start.elapsed() > Duration::from_secs(10) {
             return;
         }
         std::hint::spin_loop();
     }
+}
+
+/// The same 64 cold CJK glyphs at 2x, changing only how many accumulate
+/// before the next required atlas drain. Each frame has zero extra quota.
+pub fn atlas_staging<const COHORT: usize>(run: &mut Run) {
+    let Some(device) = MetalRenderer::system_device() else {
+        println!("draw.metal: skipped, no Metal device");
+        run.record(Sample::default());
+        return;
+    };
+    let blocks = Arc::new(MetalBlocks::new(device.clone()));
+    let arena = Arena::new(blocks.clone(), 1 << 12);
+    let atlas = Atlas::default();
+    let mut renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas.clone())
+        .expect("atlas staging renderer");
+    renderer.set_atlas_quota(0);
+    let mut target = renderer
+        .create_offscreen(2048, 64)
+        .expect("atlas staging target");
+    let shaper = CoreTextShaper::new();
+    let style = TextStyle {
+        font: shaper.font("system-ui", 400, false),
+        size: 14.0,
+        line_height: 17.5,
+        paint: Paint::indexed(4),
+        underline: false,
+        strike: false,
+        background: None,
+    };
+    let palette = palette();
+    let size = Size::new(1024.0, 32.0);
+    let scale = Scale(2.0);
+    let mut builder = ChunkBuilder::new();
+    let mut frame = Frame::new();
+    let mut waits = Vec::new();
+    let (mut staged, mut uploaded, mut regions) = (0, 0, 0);
+    for first in (0x4e00..0x4e40).step_by(COHORT) {
+        let text = (first..first + COHORT as u32)
+            .filter_map(char::from_u32)
+            .collect::<String>();
+        let layout = Arc::new(shape(
+            &shaper,
+            &text,
+            &[StyleRun {
+                len: text.len() as u32,
+                style,
+            }],
+        ));
+        let mut lines = Lines::default();
+        layout.wrap(None, &mut lines);
+        builder.text(
+            Point::new(2.0, 2.0),
+            &layout,
+            &Arc::new(lines),
+            &shaper,
+            &atlas,
+            scale,
+        );
+        let chunk = builder.finish(size, &arena);
+        frame.begin(size, scale, Rgba::hex(0x1010_10ff));
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        frame.draw(&chunk, slot);
+        run.sample(|| {
+            renderer.render_to(
+                &frame,
+                &palette,
+                Target::Offscreen(&mut target),
+                Present::Now,
+            )
+        });
+        let cost = renderer.last_atlas_cost();
+        staged += cost.staged_bytes;
+        uploaded += cost.uploaded_bytes;
+        regions += cost.uploaded_regions;
+        waits.push(cost.lock_wait.as_secs_f64() * 1e6);
+        wait_renderer(&renderer);
+
+        renderer.render_to(
+            &frame,
+            &palette,
+            Target::Offscreen(&mut target),
+            Present::Now,
+        );
+        let warm = renderer.last_atlas_cost();
+        assert_eq!(
+            (
+                warm.staged_bytes,
+                warm.uploaded_bytes,
+                warm.uploaded_regions
+            ),
+            (0, 0, 0)
+        );
+        wait_renderer(&renderer);
+    }
+    assert_eq!(atlas.stats().misses, 64);
+    assert!(uploaded > 0);
+    let (_, wait_p99, _) = spread(&mut waits);
+    run.note("staged_bytes", staged as f64);
+    run.note("uploaded_bytes", uploaded as f64);
+    run.note("uploaded_regions", regions as f64);
+    run.note("lock_wait_p99_us", wait_p99);
 }
 
 /// Fills and renders one frame of `scene`, then waits for the GPU. With
@@ -420,6 +522,7 @@ pub fn atlas_contention(run: &mut Run) {
     // let them get going, so the first sample is not a quiet one
     std::thread::sleep(Duration::from_millis(50));
     let (mut waits, mut copied, mut uploaded) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut staged, mut regions) = (0, 0);
     for tick in 8 + SAMPLES..8 + 2 * SAMPLES {
         first = (first + scene.step) % span;
         render_one(
@@ -433,6 +536,8 @@ pub fn atlas_contention(run: &mut Run) {
         waits.push(cost.lock_wait.as_secs_f64() * 1e6);
         copied.push(cost.copied_bytes as f64);
         uploaded.push(cost.uploaded_bytes as f64);
+        staged += cost.staged_bytes;
+        regions += cost.uploaded_regions;
     }
     let rasterized = world.atlas.stats().misses - misses;
     workers.stop();
@@ -451,6 +556,8 @@ pub fn atlas_contention(run: &mut Run) {
     run.note("copied_kib_max", copy_max / 1024.0);
     run.note("uploaded_kib_p50", up_p50 / 1024.0);
     run.note("uploaded_kib_max", up_max / 1024.0);
+    run.note("staged_kib_total", staged as f64 / 1024.0);
+    run.note("uploaded_regions", regions as f64);
     run.note("glyphs_rasterized", rasterized as f64);
     run.note("epoch", world.atlas.epoch() as f64);
 }
