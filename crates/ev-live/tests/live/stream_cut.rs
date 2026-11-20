@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ev_live::row::internals::{MAX_LINES, parse};
 use ev_live::row::{BlockKind, Role, TextBlock};
-use ev_live::{Folder, RowBody, SessionSnap, Signal};
+use ev_live::{Folder, Row, RowBody, SessionSnap, Signal};
 use serde_json::{Value, json};
 
 const DELTA: usize = 48;
@@ -185,4 +185,82 @@ fn text_that_is_not_one_long_paragraph_or_fence_is_not_cut() {
     let rows = answer_rows(&last);
     assert_eq!(rows.len(), 1);
     assert!(matches!(rows[0].kind, BlockKind::ListItem { .. }));
+}
+
+fn answer_feed_rows(snap: &SessionSnap) -> impl Iterator<Item = &Row> {
+    snap.rows
+        .iter()
+        .filter(|r| matches!(&*r.body, RowBody::Text(block) if block.role == Role::Answer))
+}
+
+fn check_list_prefixes(text: &str) {
+    let mut folder = open_turn();
+    let mut previous = folder.snapshot(Duration::ZERO);
+    let mut from = 0;
+    let prefixes = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .skip(1)
+        .chain([text.len()]);
+    for end in prefixes {
+        let next = &text[from..end];
+        folder.apply([event(
+            0,
+            "text",
+            &json!({"turn":"t1","offset":from,"delta":next}),
+        )]);
+        let current = folder.snapshot(Duration::ZERO);
+        let prefix = &text[..end];
+        let mut expected = parse(prefix, Role::Answer).blocks;
+        if let Some(last) = expected.last_mut() {
+            last.live = true;
+        }
+        assert_eq!(
+            answer_rows(&current),
+            expected.iter().collect::<Vec<_>>(),
+            "{prefix:?}"
+        );
+        for (old, new) in answer_feed_rows(&previous).zip(answer_feed_rows(&current)) {
+            if old.body == new.body {
+                assert!(old.same(new), "equal rows changed allocation at {prefix:?}");
+            }
+        }
+        from = end;
+        previous = current;
+    }
+
+    let ids = answer_feed_rows(&previous)
+        .map(|row| row.id)
+        .collect::<Vec<_>>();
+    folder.apply([event(
+        4,
+        "message",
+        &json!({"role":"assistant","text":text}),
+    )]);
+    let recorded = folder.snapshot(Duration::ZERO);
+    assert!(answer_feed_rows(&recorded).map(|row| row.id).eq(ids));
+    assert_eq!(
+        answer_rows(&recorded),
+        parse(text, Role::Answer).blocks.iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
+    for text in [
+        "- alpha\n- bravo café\n- charlie\n- de",
+        "Preamble.\n\n- alpha\n- bravo café\n- charlie\n- de",
+        "- alpha\n- bravo\n- charlie\n  - nested\n    continuation\n- delta",
+        "- alpha\n- bravo\n- charlie\n\n- delta\n\n   separate",
+        "- alpha\n- bravo\n- charlie\nplain continuation\n- delta",
+        "- alpha\n- bravo\n- charlie\n+ mixed\n- final",
+        "- alpha\n- bravo\n- charlie\n- \n\n- final",
+        "- alpha\n- bravo\n- charlie\n- [x] task",
+        "- alpha\n- bravo\n- charlie\r\n- final",
+        "- alpha\n- bravo\n---\n\nFinal paragraph.",
+        "7. alpha\n8. bravo\n9. charlie\n   - nested\n10. delta",
+        "- alpha\n- bravo\n- charlie [label][ref]",
+    ] {
+        check_list_prefixes(text);
+    }
 }

@@ -31,7 +31,7 @@ fn event(seq: u64, kind: &str, payload: &Value) -> Signal {
 }
 
 /// The bytes each publish allocated, one per delta, ascending.
-fn bytes_per_publish(text: &str) -> Vec<u64> {
+fn open_turn() -> Folder {
     let mut folder = Folder::new("s".into());
     folder.apply(vec![
         event(1, "session", &json!({"id": "s", "cwd": "/w"})),
@@ -42,16 +42,25 @@ fn bytes_per_publish(text: &str) -> Vec<u64> {
             &json!({"role": "user", "text": "go", "input": ""}),
         ),
     ]);
+    folder
+}
+
+fn text_delta(offset: usize, text: &str) -> Signal {
+    event(
+        0,
+        "text",
+        &json!({"turn":"t1","offset":offset,"delta":text}),
+    )
+}
+
+fn bytes_per_publish(text: &str) -> Vec<u64> {
+    let mut folder = open_turn();
     let mut shown = folder.snapshot(Duration::ZERO);
     let deltas: Vec<Signal> = (0..text.len())
         .step_by(DELTA)
         .map(|offset| {
             let end = (offset + DELTA).min(text.len());
-            event(
-                0,
-                "text",
-                &json!({"turn": "t1", "offset": offset, "delta": &text[offset..end]}),
-            )
+            text_delta(offset, &text[offset..end])
         })
         .collect();
     let mut bytes = Vec::with_capacity(deltas.len());
@@ -116,4 +125,50 @@ fn the_median_publish_does_not_grow_with_the_answer() {
         median(&small),
         median(&large)
     );
+}
+
+#[test]
+fn flat_list_publication_does_not_copy_its_history() {
+    const ITEM: &str = "- another ordinary list entry\n";
+    const SAMPLES: usize = 33;
+    assert!(installed());
+    let mut cases = Vec::new();
+    for deltas_per_publish in [1, 8] {
+        let mut medians = Vec::new();
+        for prefix in [24 << 10, 192 << 10] {
+            let step = DELTA * deltas_per_publish;
+            let text = ITEM.repeat((prefix + step * SAMPLES).div_ceil(ITEM.len()));
+            let mut folder = open_turn();
+            folder.apply([text_delta(0, &text[..prefix])]);
+            let mut shown = folder.snapshot(Duration::ZERO);
+            let mut bytes = Vec::with_capacity(SAMPLES);
+            let mut nanos = Vec::with_capacity(SAMPLES);
+            for at in (prefix..prefix + step * SAMPLES).step_by(step) {
+                let batch: Vec<_> = (at..at + step)
+                    .step_by(DELTA)
+                    .map(|offset| text_delta(offset, &text[offset..offset + DELTA]))
+                    .collect();
+                let (snap, sample) = measure(|| {
+                    folder.apply(batch);
+                    folder.snapshot(Duration::ZERO)
+                });
+                bytes.push(sample.alloc_bytes);
+                nanos.push(sample.nanos);
+                drop(std::mem::replace(&mut shown, snap));
+            }
+            bytes.sort_unstable();
+            nanos.sort_unstable();
+            let (bytes, nanos) = (median(&bytes), median(&nanos));
+            eprintln!(
+                "{deltas_per_publish} × {DELTA} bytes per publish, {} KiB prefix: {bytes} allocation bytes, {nanos} ns median",
+                prefix >> 10
+            );
+            medians.push(bytes);
+        }
+        cases.push(medians);
+    }
+    for medians in cases {
+        assert!(medians[1] < 2 * medians[0] + 4096, "{medians:?}");
+        assert!(medians[1] < (64 << 10), "{medians:?}");
+    }
 }

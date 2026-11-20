@@ -78,11 +78,12 @@ fn prose(src: &str, role: Role) -> Option<Parsed> {
 /// [`Parsed`].
 pub fn prose_block(src: &str, role: Role) -> Option<super::model::TextBlock> {
     let text = src.trim_end_matches(' ');
-    let first = *text.as_bytes().first()?;
-    if !first.is_ascii_alphabetic() || !text.bytes().all(|b| PROSE[b as usize]) {
-        return None;
-    }
-    Some(block(role, BlockKind::Paragraph, 0, text, Vec::new()))
+    plain_prose(text).then(|| block(role, BlockKind::Paragraph, 0, text, Vec::new()))
+}
+
+pub(super) fn plain_prose(text: &str) -> bool {
+    text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && text.bytes().all(|b| PROSE[b as usize])
 }
 
 /// The rows of Markdown `src`.
