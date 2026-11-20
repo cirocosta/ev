@@ -117,6 +117,13 @@ impl<'a> Geometry<'a> {
         self.table.rect_of(id)
     }
 
+    /// Finds the adjacent keyboard stop after a native browser hands
+    /// focus back to its chrome.
+    #[cfg(feature = "native-browser")]
+    pub fn focus_step(&self, from: Id, forward: bool) -> Option<Id> {
+        self.table.focus_step(Some(from), forward)
+    }
+
     /// Visible rectangle for a native sibling under the canvas's floating UI.
     /// Vertical edge strips reserve space for pane resize handles. A menu
     /// intersecting the page or a window modal takes precedence over it.
