@@ -2020,6 +2020,19 @@ impl App for Desk {
         self.files_input(cx, target, event);
     }
 
+    #[cfg(feature = "linux-sdl-capture")]
+    fn pointer_gesture_canceled(&mut self, cx: &mut EventCx) {
+        let expansion = self.expansion.cancel_primary();
+        let tab_drag = self.tab_drag.take().is_some();
+        let canvas = self
+            .canvas
+            .as_mut()
+            .is_some_and(|canvas| canvas.cancel_gesture());
+        if expansion || tab_drag || canvas {
+            cx.request_frame();
+        }
+    }
+
     fn event(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
         if self.expansion_owns_event(event) || self.canvas_owns_event(event) {
             cx.handled();
