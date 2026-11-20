@@ -493,6 +493,15 @@ impl Desk {
     /// when the search closes: a view that covers the conversation (a
     /// file, a terminal) shows again, else the node that has it.
     pub fn start_search(&mut self) {
+        if let Some(crate::panes::Resource::View(serial)) = self.command_resource()
+            && let Some(view) = self.views.files_view_mut(serial)
+        {
+            view.presentation.start();
+            self.restore_focus = false;
+            self.restore_to = None;
+            self.again = true;
+            return;
+        }
         // a Markdown preview on screen searches its own rows
         if self.start_preview_search() {
             return;
@@ -538,8 +547,8 @@ impl Desk {
         if out.changed {
             tab.data.search_changed();
         }
-        if out.previous || out.next {
-            opened = tab.data.search_step(out.next, ui);
+        if out.previous || out.next || out.submitted {
+            opened = tab.data.search_step(out.next || out.submitted, ui);
         }
         if opened {
             self.remember_folds_at(tab_index);

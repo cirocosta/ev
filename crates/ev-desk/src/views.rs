@@ -46,6 +46,8 @@ pub struct FilesView {
     pub label: String,
     /// The machine and the root, which the view's location row shows.
     pub location: String,
+    /// Cursor and find belong to this view, not the session's shared tree.
+    pub presentation: crate::chrome::files::Presentation,
 }
 
 impl FilesView {
@@ -58,6 +60,7 @@ impl FilesView {
             machine: Arc::clone(&session.machine),
             root: Arc::clone(root),
             session: session.clone(),
+            presentation: crate::chrome::files::Presentation::default(),
             label: if known {
                 name.to_owned()
             } else {
@@ -204,6 +207,18 @@ impl Views {
     /// The Files view with `serial`.
     pub fn files_view(&self, serial: u64) -> Option<&FilesView> {
         match &self.get(serial)?.body {
+            Body::Files(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn files_view_mut(&mut self, serial: u64) -> Option<&mut FilesView> {
+        match &mut self
+            .list
+            .iter_mut()
+            .find(|view| view.serial == serial)?
+            .body
+        {
             Body::Files(view) => Some(view),
             _ => None,
         }
