@@ -1303,6 +1303,8 @@ dependencies = [
  "parking_lot",
  "png 0.18.1",
  "rustc-hash",
+ "rustybuzz",
+ "tiny-skia",
  "unicode-segmentation",
 ]
 
