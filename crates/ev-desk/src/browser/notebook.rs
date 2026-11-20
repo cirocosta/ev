@@ -1,12 +1,14 @@
 //! One viewer connection owns only this notebook's live Desk resources.
 
-use ev_host::{BrowserCommand, BrowserId, BrowserPlacement};
+use ev_host::{BrowserCommand, BrowserError, BrowserId, BrowserPlacement};
 use ev_live::SessionKey;
 use ev_protocol::viewer_browser as wire;
 use ev_ui::EventCx;
 
 use super::{BrowserTab, grant::Grant};
 use crate::app::Desk;
+use crate::pane_ops::pane_node;
+use crate::panes::Resource;
 use crate::views::{Body, Views};
 
 pub(super) struct Notebook {
@@ -15,6 +17,7 @@ pub(super) struct Notebook {
     pub(super) active: BrowserId,
     pub(super) grant: Grant,
     members: Vec<BrowserId>,
+    selecting: Option<(u64, BrowserId)>,
 }
 
 impl Notebook {
@@ -26,6 +29,7 @@ impl Notebook {
             active: first,
             grant: Grant::default(),
             members: vec![first],
+            selecting: None,
         }
     }
 
@@ -53,7 +57,10 @@ impl Notebook {
         let visible = |id| window_visible && placements.iter().any(|p| p.id == id);
         self.grant.suppress_hidden(visible);
 
-        if !visible(self.active) {
+        let selection = self.selecting.take();
+        // A human may have selected a different member of the same pane.
+        // An explicit tool switch is checked against its own committed frame.
+        if selection.is_none() && !visible(self.active) {
             let next = self.members.iter().copied().find(|&id| visible(id));
             if let Some(next) = next {
                 self.activate(cx, next);
@@ -73,9 +80,19 @@ impl Notebook {
             (desk.wiring.hub(), &desk.inbox, &desk.cx.waker),
             &self.owner,
         );
+        if let Some((ticket, id)) = selection
+            && self.grant.commands_allowed()
+        {
+            if self.members.contains(&id) && visible(id) && self.activate(cx, id) {
+                self.grant
+                    .respond(ticket, wire::Reply::TabSelected { tab: handle(id) });
+            } else {
+                self.grant.refuse(ticket, wire::Outcome::Unknown);
+            }
+        }
         if let Some(dispatch) = dispatch {
             if visible(self.active) && self.grant.commands_allowed() {
-                self.grant.dispatch(cx, self.active, dispatch);
+                self.dispatch(desk, cx, dispatch);
             } else {
                 self.grant
                     .refuse(dispatch.ticket, wire::Outcome::NotDispatched);
@@ -104,6 +121,122 @@ impl Notebook {
         cx.request_frame();
         true
     }
+
+    fn dispatch(&mut self, desk: &mut Desk, cx: &mut EventCx, dispatch: wire::Dispatch) {
+        let result = match &dispatch.command {
+            wire::Command::Tabs => Some(wire::Reply::Tabs {
+                tabs: self
+                    .members
+                    .iter()
+                    .filter_map(|&id| {
+                        let tab = tab(&desk.views, id, self.id, &self.owner)?;
+                        Some(wire::Tab {
+                            tab: handle(id),
+                            title: tab.title.clone(),
+                            active: id == self.active,
+                        })
+                    })
+                    .collect(),
+            }),
+            wire::Command::TabNew => self
+                .open_tab(desk, cx)
+                .map(|id| wire::Reply::TabAdded { tab: handle(id) }),
+            wire::Command::TabSwitch { tab } => match self.member(tab) {
+                Some(id) if id == self.active => Some(wire::Reply::TabSelected { tab: handle(id) }),
+                Some(id) if select(desk, cx, id) => {
+                    self.selecting = Some((dispatch.ticket, id));
+                    return;
+                }
+                _ => None,
+            },
+            wire::Command::TabClose { tab } => self.close_tab(desk, cx, tab),
+            _ => {
+                self.grant.dispatch(cx, self.active, dispatch);
+                return;
+            }
+        };
+        match result {
+            Some(reply) => self.grant.respond(dispatch.ticket, reply),
+            None => self
+                .grant
+                .refuse(dispatch.ticket, wire::Outcome::NotDispatched),
+        }
+    }
+
+    fn member(&self, handle: &str) -> Option<BrowserId> {
+        let id = BrowserId(wire::tab_id(handle)?);
+        self.members.contains(&id).then_some(id)
+    }
+
+    fn open_tab(&mut self, desk: &mut Desk, cx: &mut EventCx) -> Option<BrowserId> {
+        if desk.native_browsers.open.len() >= ev_host::MAX_BROWSER_TABS.min(wire::MAX_TABS) {
+            return None;
+        }
+        let pane = desk.panes.placement(Resource::View(self.active.0))?;
+        let browser = BrowserTab::at(ev_host::BROWSER_REVIEW_URL, Some(self.id));
+        let id = BrowserId(desk.add_view(&self.owner, Body::Browser(Box::new(browser))));
+        let view = desk.views.list.last_mut().expect("just added browser view");
+        let Body::Browser(tab) = &mut view.body else {
+            unreachable!("new view is the browser we added");
+        };
+        if tab.send_command(cx, id).is_err()
+            || cx
+                .browser_command(id, BrowserCommand::ReturnToAgent)
+                .is_err()
+        {
+            let _ = cx.browser_command(id, BrowserCommand::Close);
+            desk.views.remove(id.0);
+            return None;
+        }
+        desk.native_browsers.open.push(id);
+        desk.register_view_in(pane, id.0);
+        self.members.push(id);
+        desk.tabs_changed();
+        cx.request_frame();
+        Some(id)
+    }
+
+    fn close_tab(
+        &mut self,
+        desk: &mut Desk,
+        cx: &mut EventCx,
+        handle: &str,
+    ) -> Option<wire::Reply> {
+        let id = self.member(handle)?;
+        if self.members.len() == 1 {
+            return Some(wire::Reply::Failed {
+                outcome: wire::Outcome::LastTab,
+            });
+        }
+        match cx.browser_command(id, BrowserCommand::Close) {
+            Ok(()) | Err(BrowserError::Missing) => (),
+            Err(_) => return None,
+        }
+        desk.native_browsers.open.retain(|&other| other != id);
+        let pane = desk.panes.placement(Resource::View(id.0));
+        desk.views.remove(id.0);
+        desk.panes.remove(Resource::View(id.0));
+        self.members.retain(|&other| other != id);
+        if self.active == id {
+            let next = self
+                .members
+                .iter()
+                .copied()
+                .find(|next| desk.panes.placement(Resource::View(next.0)) == pane)
+                .unwrap_or(self.members[0]);
+            select(desk, cx, next);
+            self.activate(cx, next);
+        }
+        desk.tabs_changed();
+        cx.request_frame();
+        Some(wire::Reply::TabClosed {
+            tab: handle.to_owned(),
+        })
+    }
+}
+
+fn handle(id: BrowserId) -> String {
+    format!("{:016x}", id.0)
 }
 
 fn tab<'a>(
@@ -117,6 +250,17 @@ fn tab<'a>(
         Body::Browser(tab) if tab.notebook == Some(notebook) && view.owner == *owner => Some(tab),
         _ => None,
     }
+}
+
+fn select(desk: &mut Desk, cx: &EventCx, id: BrowserId) -> bool {
+    let resource = Resource::View(id.0);
+    let Some(pane) = desk.panes.placement(resource) else {
+        return false;
+    };
+    cx.geometry()
+        .get(pane_node(pane))
+        .is_some_and(|node| !node.rect().intersect(node.clip()).is_empty())
+        && desk.panes.select_in(pane, resource)
 }
 
 #[cfg(test)]
