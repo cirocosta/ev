@@ -1910,7 +1910,7 @@ impl App for Desk {
             return;
         }
         #[cfg(feature = "native-browser")]
-        if self.browser_address_shortcut(cx, target, event) {
+        if self.browser_address_shortcut(cx, target, event) || self.browser_tab_input(cx, event) {
             return;
         }
         self.pane_drag_input(cx, target, event);

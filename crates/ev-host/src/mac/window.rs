@@ -609,11 +609,11 @@ impl Window for MacWindow {
                 .as_mut()
                 .ok_or(BrowserError::Missing)?
                 .close(id, &self.window),
-            BrowserCommand::Focus => self
+            BrowserCommand::Focus(direction) => self
                 .browsers
                 .as_ref()
                 .ok_or(BrowserError::Missing)?
-                .focus(id, &self.window),
+                .focus(id, &self.window, direction),
             command => self
                 .browsers
                 .as_ref()

@@ -53,6 +53,19 @@ define_class!(
             guard(|| true)
         }
 
+        #[cfg(feature = "native-browser")]
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            guard(|| {
+                // SAFETY: preserves the inherited focus behavior.
+                let focused: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if focused {
+                    super::browser::canvas_focused(self);
+                }
+                focused
+            })
+        }
+
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             guard(|| true)

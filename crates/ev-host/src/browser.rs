@@ -42,8 +42,8 @@ pub enum BrowserCommand {
     /// Close the view. Its ephemeral store survives only while another
     /// member of the same notebook owns it.
     Close,
-    /// Move native keyboard focus to the visible browser.
-    Focus,
+    /// Move native keyboard focus into the visible page from its tab order.
+    Focus(BrowserFocusDirection),
     /// Move native keyboard focus from the browser to the host chrome.
     FocusChrome,
     /// Navigate a private tab to an explicit HTTP or HTTPS address.
@@ -149,12 +149,21 @@ pub enum BrowserEventKind {
     Navigation(BrowserNavigation),
     /// The user clicked this browser's native page.
     Focused,
+    /// Native Tab traversal returned from this page to the host chrome.
+    FocusReturned(BrowserFocusDirection),
     /// A toolbar shortcut pressed while the browser had native focus.
     Shortcut(BrowserShortcut),
     Reply {
         request: u64,
         result: Result<BrowserReply, BrowserError>,
     },
+}
+
+/// The direction of keyboard traversal across the browser boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserFocusDirection {
+    Forward,
+    Backward,
 }
 
 /// User-facing reasons for blocking an action in a private browser tab.
