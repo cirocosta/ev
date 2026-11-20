@@ -263,48 +263,103 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ev_protocol::model::ToolCall;
+    use ev_tools::{ToolExtension, integrations::BrowserTools};
+    use serde_json::json;
+
+    fn png(color: [u8; 4]) -> Vec<u8> {
+        let raster = image::RgbaImage::from_pixel(1, 1, image::Rgba(color));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(raster)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
 
     #[test]
     fn screenshot_admission_and_revoke_share_an_order() {
+        let root = std::env::temp_dir().join(format!("ev-browser-admission-{}", new_id()));
+        let manager =
+            crate::Manager::open(crate::tests::private_config(root.join("sessions"))).unwrap();
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                Vec::new(),
+                crate::Settings {
+                    permissions: "ask".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let accepted = png([0, 0, 0, 255]);
+        let late = png([255, 255, 255, 255]);
+        assert_ne!(accepted, late);
+        let mut admitted_reference = String::new();
         let cancelled = AtomicBool::new(false);
-        for revoke_first in [true, false] {
-            let (commands, mut queued) = mpsc::channel(1);
-            let lease = Lease {
-                target: new_id(),
-                commands,
-                ended: CancellationToken::new(),
-                state: Mutex::default(),
-            };
-            let command = Command::Screenshot { document: 1 };
-            let (respond, _) = flume::bounded(1);
-            let ticket = lease.begin(&command, &cancelled, respond).unwrap();
-            assert_eq!(queued.try_recv().unwrap().ticket, ticket);
-            lock(&lease.state).pending.as_mut().unwrap().dispatched = true;
-            // The bytes have reached the owning call but its admission has
-            // not run. Revoking here must still discard them.
-            if revoke_first {
-                lease.revoke();
-            }
-            let bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-            let result = lease.admit(
-                ticket,
-                &command,
-                Some(Reply::Screenshot(bytes.clone())),
-                &cancelled,
-            );
-            if revoke_first {
-                assert_eq!(
-                    result,
-                    Reply::Failed {
-                        outcome: Outcome::Unknown
+        for (revoke_first, bytes) in [(false, accepted.clone()), (true, late)] {
+            let attachment = session.attach_viewer_browser().unwrap();
+            let target = attachment.target().to_owned();
+            let transport = Mutex::new(attachment);
+            // Feed the same session receipt and admission paths as the WebSocket
+            // but stop at the exact point between them. The browser adapter and
+            // its blob store are production code.
+            let tool = BrowserTools::new(
+                ev_browser::Config {
+                    directory: root.clone(),
+                    environment: Default::default(),
+                },
+                session.blob_store(),
+            )
+            .with_viewer(
+                || None,
+                move |target, command, cancelled| {
+                    let mut attachment = lock(&transport);
+                    assert_eq!(attachment.target(), target);
+                    let (respond, received) = flume::bounded(1);
+                    let ticket = attachment
+                        .lease
+                        .begin(&command, cancelled, respond)
+                        .unwrap();
+                    assert_eq!(attachment.commands.try_recv().unwrap().ticket, ticket);
+                    assert!(attachment.dispatching(ticket));
+                    attachment.reply(ticket, Reply::Screenshot(bytes.clone()));
+                    let received = received.try_recv().unwrap();
+                    if revoke_first {
+                        attachment.revoke();
                     }
-                );
+                    let reply = attachment
+                        .lease
+                        .admit(ticket, &command, Some(received), cancelled);
+                    if !revoke_first {
+                        attachment.revoke();
+                    }
+                    reply
+                },
+            );
+            let result = tool.execute(
+                &ToolCall {
+                    name: "browser".into(), id: "fixture".into(),
+                    arguments: json!({"backend":"viewer","target":target,"action":"screenshot","document":1}),
+                },
+                &cancelled,
+            ).unwrap();
+            if revoke_first {
+                assert!(result.failed);
+                assert!(result.text.contains("outcome unknown"));
+                assert!(result.attachments.is_empty());
             } else {
-                lease.revoke();
-                assert_eq!(result, Reply::Screenshot(bytes));
+                assert!(!result.failed, "{}", result.text);
+                admitted_reference.clone_from(&result.attachments[0].r#ref);
             }
-            let (respond, _) = flume::bounded(1);
-            assert!(lease.begin(&command, &cancelled, respond).is_none());
+            assert_eq!(
+                std::fs::read_dir(session.blob_directory()).unwrap().count(),
+                1
+            );
+            assert_eq!(session.blob(&admitted_reference).unwrap(), accepted);
         }
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
