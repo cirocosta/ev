@@ -1,0 +1,24 @@
+1-0.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+1-0.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6350)
+1-0.log:native lab Rust foreground allocations input=1/1024 B frame=3/3456 B; no driver counts; no scanout timestamps
+2-1.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+2-1.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6350)
+2-1.log:native lab Rust foreground allocations input=1/1024 B frame=4/3776 B; no driver counts; no scanout timestamps
+3-1.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+3-1.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6350)
+3-1.log:native lab Rust foreground allocations input=0/0 B frame=3/3456 B; no driver counts; no scanout timestamps
+4-0.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+4-0.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7864) -> Some(6351)
+4-0.log:native lab Rust foreground allocations input=0/0 B frame=3/3648 B; no driver counts; no scanout timestamps
+5-1.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+5-1.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+5-1.log:native lab Rust foreground allocations input=0/0 B frame=5/4288 B; no driver counts; no scanout timestamps
+6-0.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+6-0.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+6-0.log:native lab Rust foreground allocations input=0/0 B frame=4/3776 B; no driver counts; no scanout timestamps
+7-0.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+7-0.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6350)
+7-0.log:native lab Rust foreground allocations input=0/0 B frame=5/4288 B; no driver counts; no scanout timestamps
+8-1.log:X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+8-1.log:SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7864) -> Some(6350)
+8-1.log:native lab Rust foreground allocations input=0/0 B frame=4/4192 B; no driver counts; no scanout timestamps
