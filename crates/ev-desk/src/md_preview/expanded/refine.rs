@@ -101,17 +101,12 @@ impl Refinement {
             .is_some_and(|seen| seen != pictures.refinement.release_generation())
     }
 
-    pub(super) fn close(&mut self, pictures: &Pictures) {
+    pub(super) fn close(&mut self) {
         self.denied_at = None;
-        // pending registrations must cancel before retirement can wait for a worker.
-        let ready = |tile: &Tile| {
-            matches!(
-                pictures.store().peek(tile.registration.key()),
-                ImageState::Ready(_)
-            )
-        };
-        self.current.retain(ready);
-        self.fallback.retain(ready);
+        // cancel pending registrations before handing ready ones to retirement.
+        let ready = |tile: &mut Tile| tile.registration.retain_ready();
+        self.current.retain_mut(ready);
+        self.fallback.retain_mut(ready);
     }
 
     pub fn clear(&mut self) {
