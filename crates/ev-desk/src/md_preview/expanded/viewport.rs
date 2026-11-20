@@ -24,6 +24,14 @@ impl Default for Viewport {
 
 impl Viewport {
     pub fn resize(&mut self, size: Size, overview: Size) {
+        // pan is an offset from the centered fit. Scale it with the fit
+        // so the same diagram point stays at the viewport center.
+        if self.overview.w > 0.0 {
+            self.pan.x *= overview.w / self.overview.w;
+        }
+        if self.overview.h > 0.0 {
+            self.pan.y *= overview.h / self.overview.h;
+        }
         self.size = size;
         self.overview = overview;
         self.clamp();
@@ -120,6 +128,26 @@ mod tests {
         assert_eq!(view.zoom, 32.0);
         view.fit();
         assert_eq!(view.image(image), image);
+    }
+
+    #[test]
+    fn resize_keeps_an_off_center_landmark_centered() {
+        let mut view = Viewport::default();
+        view.resize(Size::new(400.0, 300.0), Size::new(400.0, 200.0));
+        view.magnify(2.0, Point::new(200.0, 150.0));
+        view.scroll((60.0, -36.0));
+        let landmark = ImageDraw::new(Rect::new(180.0, 112.0, 1.0, 1.0), ImageKey(1));
+        assert_eq!(
+            view.refinement(landmark).rect.min(),
+            Point::new(200.0, 150.0)
+        );
+
+        view.resize(Size::new(600.0, 450.0), Size::new(600.0, 300.0));
+        let landmark = ImageDraw::new(Rect::new(270.0, 168.0, 1.5, 1.5), ImageKey(1));
+        assert_eq!(
+            view.refinement(landmark).rect.min(),
+            Point::new(300.0, 225.0)
+        );
     }
 
     #[test]
