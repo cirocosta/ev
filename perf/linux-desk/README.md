@@ -84,3 +84,43 @@ measured software vs hardware adapter, real compositor feedback and
 same-build p50/p95/p99/max, missed active-demand frames, bytes uploaded
 per frame, physical footprint, allocations and idle work. Do not change
 renderer scheduling in the Mac build as part of this experiment.
+
+## Actual Desk offscreen reference capture
+
+A separate feature-gated Rust binary runs the production Desk gallery
+through its real Driver, scripted Host, bundled Plex type, theme, layout and
+retained draw list. Its CPU reference Presenter is intentionally diagnostic,
+not the proposed high-throughput renderer: it reads retained spans back,
+uses nearest sampling for atlas-backed images, and omits separate image
+draws and segments (both omission counts are printed). It does not use
+EGL, present, expose a desktop, or run a live coding session.
+
+```sh
+cargo run --locked --release -p ev-desk --features linux-capture \
+  --bin linux_capture -- /tmp/controls-light.png controls light 1200
+cargo run --locked --release -p ev-desk --features linux-capture \
+  --bin linux_capture -- /tmp/controls-narrow.png controls dark 640
+cargo run --locked --release -p ev-desk --features linux-capture \
+  --bin linux_capture -- /tmp/composers-dark.png composers dark 1200
+```
+
+The same command emits a neighboring layout dump. Tested on Debian Linux
+x86_64, Rust 1.99.1, optimized build. The three captures here and a fourth
+wide dark Controls capture reached the real gallery geometry, produced
+nonuniform content at the exact requested dimensions, and omitted zero
+separate images and zero segments. A second independent process reproduced
+the light PNG byte for byte. The narrow fixture is a scroll viewport, so
+its first frame intentionally shows only the top of the page. No direct
+macOS pixel-parity or hardware measurements yet.
+
+- [Controls, light, 1200×800](evidence/controls-light.png)
+- [Controls, dark, 640×800](evidence/controls-narrow.png)
+- [Composers, dark, 1200×800](evidence/composers-dark.png)
+
+The EGL primitive probe and this real-Desk CPU capture answer different
+questions. The next milestone is to merge those paths at the same
+`Frame` boundary (no rebuilt UI) and compare exported reference pixels,
+then measure retaining the arena and atlas data during scroll. This VM
+does not expose a physical GPU or native display; an optional dummy Xorg
+launch could not create its local listening socket. Software captures are
+not evidence of display FPS.
