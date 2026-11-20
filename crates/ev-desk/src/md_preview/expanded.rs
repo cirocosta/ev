@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
-use ev_draw::geom::{Point, Rect};
+use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::ImageKey;
 use ev_draw::instance::Instance;
 use ev_live::row::document::Document;
@@ -24,6 +24,7 @@ mod pose;
 mod prepare;
 #[cfg(all(test, feature = "probe"))]
 mod tests;
+mod viewport;
 use observe::{Keys, Observer};
 use prepare::{Canvas, CanvasList, CanvasPrepare, Scene};
 
@@ -39,7 +40,14 @@ pub(crate) struct Expanded {
     panel: Option<Id>,
     pub(crate) drawn: Option<Rect>,
     window: Rect,
+    canvas: Option<Id>,
+    fit_button: Option<Id>,
+    fit_rect: Option<Rect>,
+    clip: Rect,
+    layout: Option<ev_ui::surface::SurfaceLayout>,
+    viewport: viewport::Viewport,
     focus: bool,
+    styles: Styles,
     closed: bool,
     #[cfg(all(test, feature = "probe"))]
     dropped: tests::DropNote,
@@ -105,10 +113,53 @@ impl Expanded {
             panel: None,
             drawn: None,
             window: Rect::default(),
+            canvas: None,
+            fit_button: None,
+            fit_rect: None,
+            clip: Rect::default(),
+            layout: None,
+            viewport: viewport::Viewport::default(),
             focus: true,
+            styles: *styles,
             closed: false,
             #[cfg(all(test, feature = "probe"))]
             dropped: tests::DropNote::default(),
+        }
+    }
+
+    pub(crate) fn input(&mut self, event: &ev_host::Event) {
+        use ev_host::{Event, ScrollUnit};
+        match event {
+            Event::Magnify(m) if self.clip.contains(Point::new(m.position.0, m.position.1)) => {
+                self.viewport.magnify(
+                    m.amount,
+                    Point::new(m.position.0 - self.clip.x, m.position.1 - self.clip.y),
+                );
+            }
+            Event::Scroll(s) if self.clip.contains(Point::new(s.position.0, s.position.1)) => {
+                let unit = if s.unit == ScrollUnit::Lines {
+                    24.0
+                } else {
+                    1.0
+                };
+                self.viewport.scroll((s.delta.0 * unit, s.delta.1 * unit));
+            }
+            Event::Pointer(p)
+                if p.kind == ev_host::PointerKind::Down
+                    && p.button
+                        .is_none_or(|button| button == ev_host::Button::Left) =>
+            {
+                if self
+                    .fit_rect
+                    .is_some_and(|r| r.contains(Point::new(p.position.0, p.position.1)))
+                {
+                    self.viewport.fit();
+                }
+            }
+            Event::Key(k) if k.state == ev_host::KeyState::Down && k.key == ev_host::Key::Home => {
+                self.viewport.fit()
+            }
+            _ => {}
         }
     }
 
@@ -153,8 +204,8 @@ impl Expanded {
             if let Some(keys) = self.observer.advance(self.row.epoch) {
                 retirement.keys(hub, keys);
             }
-            let (_, height, fit) = fitted(self.scene.diagram.size(), (size.w, size.h));
-            self.row.height = height.max(1.0);
+            let (_, _, fit) = fitted(self.scene.diagram.size(), (size.w, size.h - 32.0));
+            self.row.height = (size.h - 128.0).max(1.0);
             self.row.fit = fit;
             self.row.dark = self.scene.pictures.dark();
             self.changed();
@@ -176,7 +227,9 @@ impl Expanded {
             |ui| {
                 let panel = Style::column()
                     .size(Sizing::Fixed((size.w - 64.0).max(1.0)), Sizing::FIT)
-                    .padding(Edges::all(16.0));
+                    .padding(Edges::all(16.0))
+                    .fill(Paint::indexed(ev_ui::slot::RAISED))
+                    .radius(8.0);
                 let response = ui.control(
                     Id::new("panel"),
                     Role::Group,
@@ -186,8 +239,22 @@ impl Expanded {
                         if self.focus {
                             ui.focus(Id::new("expanded-canvas"));
                         }
-                        self.view
-                            .declare_sized(ui, Sizing::GROW, Sizing::Fixed(self.row.height));
+                        self.fit_button = Some(ui.scoped(Id::new("fit")));
+                        ui.group(
+                            Id::new("fit"),
+                            Role::Button,
+                            "Fit",
+                            &Style::row().size(Sizing::Fixed(48.0), Sizing::Fixed(32.0)),
+                            |ui| ui.label(Id::new("label"), "Fit", &self.styles.caption, false),
+                        );
+                        self.canvas = Some(ui.scoped(Id::new("expanded-canvas")));
+                        ui.reserve_with(
+                            Id::new("expanded-canvas"),
+                            Role::List,
+                            Sizing::GROW,
+                            Sizing::Fixed(self.row.height),
+                            ev_ui::NO_RING,
+                        );
                     },
                 );
                 self.panel = Some(response.id());
@@ -204,23 +271,94 @@ impl Expanded {
         let slot = cx
             .frame()
             .slot(Slot::new(Point::default(), self.window, 1.0));
-        cx.frame().mid(
-            Instance::quad(self.window, Paint::Literal(Rgba::new(0, 0, 0, 184))),
-            slot,
-        );
-        if let Some(panel) = self.drawn {
-            cx.frame().mid(
-                Instance::quad(panel, Paint::indexed(ev_ui::slot::RAISED)).radius(8.0),
-                slot,
-            );
+        // float chrome has already painted; dim only outside the opaque panel.
+        let panel = self.drawn.unwrap_or_default();
+        for rect in [
+            Rect::new(0.0, 0.0, self.window.w, panel.y),
+            Rect::new(
+                0.0,
+                panel.y + panel.h,
+                self.window.w,
+                self.window.h - panel.y - panel.h,
+            ),
+            Rect::new(0.0, panel.y, panel.x, panel.h),
+            Rect::new(
+                panel.x + panel.w,
+                panel.y,
+                self.window.w - panel.x - panel.w,
+                panel.h,
+            ),
+        ] {
+            if !rect.is_empty() {
+                cx.frame().mid(
+                    Instance::quad(rect, Paint::Literal(Rgba::new(0, 0, 0, 184))),
+                    slot,
+                );
+            }
         }
         cx.frame().layer();
-        self.view.paint(cx);
+        self.fit_rect = self.fit_button.and_then(|id| cx.rect(id));
+        let Some(rect) = self.canvas.and_then(|id| cx.rect(id)) else {
+            return true;
+        };
+        self.clip = rect
+            .intersect(self.window)
+            .intersect(self.canvas.and_then(|id| cx.clip(id)).unwrap_or_default());
+        if self.clip.is_empty()
+            || ![self.clip.x, self.clip.y, self.clip.w, self.clip.h]
+                .into_iter()
+                .all(f32::is_finite)
+        {
+            self.layout = None;
+            return true;
+        }
+        let layout = self
+            .view
+            .surface_mut()
+            .layout(rect, cx.scale(), Duration::ZERO);
+        if layout.needs_frame {
+            cx.request_frame();
+        }
+        let (w, h) = self.scene.diagram.size();
+        self.viewport.resize(
+            Size::new(rect.w, rect.h),
+            Size::new(w * self.row.fit, h * self.row.fit),
+        );
+        let slot = cx.frame().slot(Slot::new(rect.min(), self.clip, 1.0));
+        for row in self.view.surface().shown_rows() {
+            if let Some(chunk) = row.chunk {
+                if !chunk.images().iter().any(|image| {
+                    matches!(
+                        self.scene.pictures.store().peek(image.key),
+                        ev_draw::image::ImageState::Ready(_)
+                    )
+                }) {
+                    cx.frame().draw(chunk, slot);
+                    continue;
+                }
+                // retain the overview's source crop and keys; gestures schedule no work.
+                for image in chunk.images() {
+                    let draw = self.viewport.image(*image);
+                    if draw.is_valid()
+                        && !draw
+                            .rect
+                            .translate(rect.x, rect.y)
+                            .intersect(self.clip)
+                            .is_empty()
+                    {
+                        cx.frame().image(draw, slot);
+                    }
+                }
+            }
+        }
+        self.layout = Some(layout);
         true
     }
 
     pub(crate) fn waiting(&self) -> bool {
-        self.view.layout().is_some_and(|layout| layout.needs_frame)
+        self.layout
+            .as_ref()
+            .is_some_and(|layout| layout.needs_frame)
     }
 }
 
