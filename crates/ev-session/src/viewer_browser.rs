@@ -196,9 +196,13 @@ impl Lease {
 }
 
 impl Session {
-    pub fn attach_viewer_browser(self: &Arc<Self>) -> Result<ViewerBrowserAttachment> {
+    pub fn attach_viewer_browser(
+        self: &Arc<Self>,
+        client: &str,
+    ) -> Result<ViewerBrowserAttachment> {
         // admission shares the same order as session close/delete/shutdown.
         let owner = lock(&self.inner);
+        self.action(&owner, client)?;
         if owner.ending() || owner.state.session["pod"].is_object() {
             return Err(SessionError::conflict(
                 "this session cannot grant a viewer browser",
@@ -300,7 +304,7 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         for (revoke_first, bytes) in [(false, accepted.clone()), (true, late)] {
             let bytes: Arc<[u8]> = bytes.into();
-            let attachment = session.attach_viewer_browser().unwrap();
+            let attachment = session.attach_viewer_browser("browser-fixture").unwrap();
             let target = attachment.target().to_owned();
             let transport = Mutex::new(attachment);
             // Feed the same session receipt and admission paths as the WebSocket
@@ -309,7 +313,7 @@ mod tests {
             let tool = BrowserTools::new(
                 ev_browser::Config {
                     directory: root.clone(),
-                    environment: Default::default(),
+                    environment: std::collections::BTreeMap::new(),
                 },
                 session.blob_store(),
             )

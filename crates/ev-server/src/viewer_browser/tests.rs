@@ -170,6 +170,8 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
         |_| None,
     ));
     let client = Client::new(Endpoint::Socket(path), "viewer-test");
+    let other_client = Client::new(client.endpoint().clone(), "other-viewer");
+    session.claim(client.id()).unwrap();
     let mut network = app.clone();
     network.trusted = false;
     let forbidden = crate::network_router(network)
@@ -187,6 +189,10 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
         .await
         .unwrap();
     assert_eq!(forbidden.status(), axum::http::StatusCode::FORBIDDEN);
+    let refused = other_client
+        .attach_viewer_browser(&id, wire::REVIEW_URL)
+        .unwrap();
+    assert!(matches!(next(&refused).await, Err(error) if error.contains("controls this session")));
     let viewer = client.attach_viewer_browser(&id, wire::REVIEW_URL).unwrap();
     let wire::ViewerEvent::Ready { target } = next(&viewer).await.unwrap() else {
         panic!("missing grant")
@@ -217,6 +223,13 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
     let wire::ViewerEvent::Dispatch(second) = next(&viewer).await.unwrap() else {
         panic!("missing capture")
     };
+    session.claim(other_client.id()).unwrap();
+    let refused_replacement = other_client
+        .attach_viewer_browser(&id, wire::REVIEW_URL)
+        .unwrap();
+    assert!(
+        matches!(next(&refused_replacement).await, Err(error) if error.contains("already has a browser grant"))
+    );
     viewer.revoke();
     assert_eq!(next(&viewer).await.unwrap(), wire::ViewerEvent::Revoked);
     assert!(
@@ -235,6 +248,7 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
         1
     );
     wait_idle(&session).await;
+    session.claim(client.id()).unwrap();
 
     let renewed = client.attach_viewer_browser(&id, wire::REVIEW_URL).unwrap();
     let wire::ViewerEvent::Ready { target: current } = next(&renewed).await.unwrap() else {
