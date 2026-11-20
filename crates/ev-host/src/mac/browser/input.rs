@@ -84,6 +84,16 @@ impl Monitor {
                             return event.as_ptr();
                         }
                     }
+                    action @ (Shortcut::Undo | Shortcut::Redo) => {
+                        let Some(manager) = browser.ivars().undo.get() else {
+                            return event.as_ptr();
+                        };
+                        match action {
+                            Shortcut::Undo if manager.canUndo() => manager.undo(),
+                            Shortcut::Redo if manager.canRedo() => manager.redo(),
+                            _ => return event.as_ptr(),
+                        }
+                    }
                 }
                 ptr::null_mut()
             })
@@ -141,6 +151,8 @@ pub(in crate::mac) fn restore_canvas(canvas: &EvView) {
 enum Shortcut {
     Toolbar(BrowserShortcut),
     Edit(Sel),
+    Undo,
+    Redo,
 }
 
 fn shortcut(event: &NSEvent) -> Option<Shortcut> {
@@ -148,22 +160,28 @@ fn shortcut(event: &NSEvent) -> Option<Shortcut> {
         | NSEventModifierFlags::Control
         | NSEventModifierFlags::Option
         | NSEventModifierFlags::Shift;
-    if event.modifierFlags() & navigation != NSEventModifierFlags::Command {
+    let modifiers = event.modifierFlags() & navigation;
+    let command = NSEventModifierFlags::Command;
+    let shifted = modifiers == (command | NSEventModifierFlags::Shift);
+    if modifiers != command && !shifted {
         return None;
     }
-    Some(
-        match event.charactersIgnoringModifiers()?.to_string().as_str() {
-            "l" | "L" => Shortcut::Toolbar(BrowserShortcut::Address),
-            "[" => Shortcut::Toolbar(BrowserShortcut::Back),
-            "]" => Shortcut::Toolbar(BrowserShortcut::Forward),
-            "r" | "R" => Shortcut::Toolbar(BrowserShortcut::Reload),
-            "a" | "A" => Shortcut::Edit(sel!(selectAll:)),
-            "c" | "C" => Shortcut::Edit(sel!(copy:)),
-            "v" | "V" => Shortcut::Edit(sel!(paste:)),
-            "x" | "X" => Shortcut::Edit(sel!(cut:)),
-            _ => return None,
-        },
-    )
+    let key = event.charactersIgnoringModifiers()?.to_string();
+    if shifted {
+        return matches!(key.as_str(), "z" | "Z").then_some(Shortcut::Redo);
+    }
+    Some(match key.as_str() {
+        "l" | "L" => Shortcut::Toolbar(BrowserShortcut::Address),
+        "[" => Shortcut::Toolbar(BrowserShortcut::Back),
+        "]" => Shortcut::Toolbar(BrowserShortcut::Forward),
+        "r" | "R" => Shortcut::Toolbar(BrowserShortcut::Reload),
+        "a" | "A" => Shortcut::Edit(sel!(selectAll:)),
+        "c" | "C" => Shortcut::Edit(sel!(copy:)),
+        "v" | "V" => Shortcut::Edit(sel!(paste:)),
+        "x" | "X" => Shortcut::Edit(sel!(cut:)),
+        "z" | "Z" => Shortcut::Undo,
+        _ => return None,
+    })
 }
 
 fn send(view: &BrowserView, kind: BrowserEventKind) {

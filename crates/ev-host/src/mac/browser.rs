@@ -7,7 +7,7 @@ mod navigation;
 mod notebook;
 mod snapshot;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ptr;
 use std::rc::Rc;
@@ -19,7 +19,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView, NSWindow};
 use objc2_foundation::{
     NSArray, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSPoint, NSProcessInfo,
-    NSRect, NSSize, NSString, NSURL,
+    NSRect, NSSize, NSString, NSURL, NSUndoManager,
 };
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
@@ -105,6 +105,15 @@ define_class!(
     struct BrowserView;
 
     impl BrowserView {
+        #[unsafe(method_id(undoManager))]
+        fn undo_manager(&self) -> Option<Retained<NSUndoManager>> {
+            guard(|| {
+                // WebKit registers its editing actions here. Each pane owns its history.
+                let manager = self.ivars().undo.get_or_init(|| NSUndoManager::new(self.mtm()));
+                Some(manager.clone())
+            })
+        }
+
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(&self, _event: &NSEvent) -> Option<Retained<NSMenu>> {
             None
@@ -156,6 +165,7 @@ struct State {
     // keep the named world alive for observations that span delegate callbacks.
     world: Option<Retained<WKContentWorld>>,
     lease: RefCell<Lease>,
+    undo: OnceCell<Retained<NSUndoManager>>,
     navigation: RefCell<Option<Retained<WKNavigation>>>,
     navigation_ticket: Cell<Option<Ticket>>,
 }
@@ -424,6 +434,7 @@ impl Tab {
                 WKContentWorld::worldWithName(&NSString::from_str("EvReview"), mtm)
             }),
             lease: RefCell::new(Lease::default()),
+            undo: OnceCell::new(),
             navigation: RefCell::new(None),
             navigation_ticket: Cell::new(None),
         });
