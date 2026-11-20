@@ -58,6 +58,14 @@ struct PageRef {
     layer: Option<u16>,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AtlasAllocation {
+    Page(usize),
+    Grow,
+    Reset,
+}
+
 pub(super) struct AtlasPages {
     device: Device,
     /// Page id to where it lives; pages are numbered across both kinds.
@@ -71,6 +79,8 @@ pub(super) struct AtlasPages {
     base: u32,
     masks: u16,
     colors: u16,
+    #[cfg(test)]
+    pub(super) fail: Option<AtlasAllocation>,
 }
 
 fn texture(
@@ -124,12 +134,17 @@ impl AtlasPages {
             base: 0,
             masks: 0,
             colors: 0,
+            #[cfg(test)]
+            fail: None,
         })
     }
 
     /// Starts over for a new atlas epoch: placeholders in every binding,
     /// no pages, an empty table.
     fn reset(&mut self) -> Result<(), MetalError> {
+        #[cfg(test)]
+        self.inject_failure(AtlasAllocation::Reset)?;
+        let entries = Mapped::new(&self.device, FIRST_ENTRIES * ENTRY_BYTES, "the slot table")?;
         self.pages.clear();
         self.textures.truncate(2);
         let masks = &raw const *self.textures[0];
@@ -140,7 +155,7 @@ impl AtlasPages {
         self.masks = 0;
         self.colors = 0;
         // frames in flight keep the old table alive
-        self.entries = Mapped::new(&self.device, FIRST_ENTRIES * ENTRY_BYTES, "the slot table")?;
+        self.entries = entries;
         self.entry_count = 0;
         Ok(())
     }
@@ -155,27 +170,51 @@ impl AtlasPages {
         u32::try_from(self.entry_count).unwrap_or(u32::MAX)
     }
 
-    /// Creates new pages, copies the batch's regions into them, and records
-    /// its slot entries. Returns the bytes of page pixels uploaded. Batches
-    /// apply in the order the atlas handed them over.
-    pub(super) fn apply(&mut self, batch: &UploadBatch) -> Result<usize, MetalError> {
-        let mut uploaded = 0;
-        if batch.reset {
-            self.reset()?;
+    /// Applies one batch in order. On failure, Some(n) records that reset and
+    /// the first n page installs finished. Pixels and entries come after the
+    /// last fallible allocation, so neither needs a retry cursor.
+    pub(super) fn apply(
+        &mut self,
+        batch: &UploadBatch,
+        installed: &mut Option<usize>,
+    ) -> Result<usize, MetalError> {
+        if installed.is_none() {
+            if batch.reset {
+                self.reset()?;
+            }
+            self.base = batch.slot_base;
         }
-        self.base = batch.slot_base;
-        for page in &batch.new_pages {
-            self.add_page(page.kind, usize::from(page.size))?;
+        for (index, page) in batch
+            .new_pages
+            .iter()
+            .enumerate()
+            .skip(installed.unwrap_or(0))
+        {
+            debug_assert_eq!(usize::from(page.page), self.pages.len());
+            if let Err(error) = self.add_page(page.kind, usize::from(page.size)) {
+                *installed = Some(index);
+                return Err(error);
+            }
         }
-        for rect in &batch.rects {
-            uploaded += self.upload(rect, &batch.bytes);
+        if let Some((slot, _)) = batch.entries.last()
+            && let Some(index) = slot.0.checked_sub(self.base)
+            && let Err(error) = self.reserve_entries(index as usize + 1)
+        {
+            *installed = Some(batch.new_pages.len());
+            return Err(error);
         }
+
+        let uploaded = batch
+            .rects
+            .iter()
+            .map(|rect| self.upload(rect, &batch.bytes))
+            .sum();
         for (slot, entry) in &batch.entries {
-            let Some(index) = slot.0.checked_sub(self.base) else {
-                continue;
-            };
-            self.set_entry(index as usize, *entry)?;
+            if let Some(index) = slot.0.checked_sub(self.base) {
+                self.set_entry(index as usize, *entry);
+            }
         }
+        *installed = None;
         Ok(uploaded)
     }
 
@@ -245,6 +284,8 @@ impl AtlasPages {
     }
 
     fn add_page(&mut self, kind: u16, size: usize) -> Result<(), MetalError> {
+        #[cfg(test)]
+        self.inject_failure(AtlasAllocation::Page(self.pages.len()))?;
         let (count, format, base) = if kind == 1 {
             (&mut self.colors, MTLPixelFormat::RGBA8Unorm, COLOR_BASE)
         } else {
@@ -268,7 +309,20 @@ impl AtlasPages {
         Ok(())
     }
 
-    fn set_entry(&mut self, slot: usize, mut entry: SlotEntry) -> Result<(), MetalError> {
+    fn reserve_entries(&mut self, count: usize) -> Result<(), MetalError> {
+        if count > self.entries.len() / ENTRY_BYTES {
+            // frames in flight keep the old table alive
+            #[cfg(test)]
+            self.inject_failure(AtlasAllocation::Grow)?;
+            let bytes = count.next_power_of_two() * ENTRY_BYTES;
+            let bigger = Mapped::new(&self.device, bytes, "the atlas slot table")?;
+            bigger.copy_from(&self.entries, self.entry_count * ENTRY_BYTES);
+            self.entries = bigger;
+        }
+        Ok(())
+    }
+
+    fn set_entry(&mut self, slot: usize, mut entry: SlotEntry) {
         if let Some(PageRef {
             layer: Some(layer), ..
         }) = self.pages.get(usize::from(entry.page))
@@ -278,15 +332,18 @@ impl AtlasPages {
             // an empty entry has no page; one past the limit draws nothing
             (entry.w, entry.h) = (0, 0);
         }
-        if (slot + 1) * ENTRY_BYTES > self.entries.len() {
-            // the old table may still be read by a frame in flight, which
-            // keeps it alive; new entries only go to the new one
-            let bigger = Mapped::new(&self.device, self.entries.len() * 2, "the atlas slot table")?;
-            bigger.copy_from(&self.entries, self.entry_count * ENTRY_BYTES);
-            self.entries = bigger;
-        }
         self.entries.write(slot * ENTRY_BYTES, &[entry]);
         self.entry_count = self.entry_count.max(slot + 1);
+    }
+
+    #[cfg(test)]
+    fn inject_failure(&mut self, allocation: AtlasAllocation) -> Result<(), MetalError> {
+        if self.fail == Some(allocation) {
+            self.fail = None;
+            return Err(MetalError::new(format!(
+                "injected atlas {allocation:?} failure"
+            )));
+        }
         Ok(())
     }
 

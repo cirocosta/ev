@@ -244,7 +244,7 @@ pub struct UploadBatch {
     /// Regions to upload, with rows at `DirtyRect::stride` in `bytes`.
     pub rects: Vec<DirtyRect>,
     pub bytes: Vec<u8>,
-    /// Slot-table entries to add.
+    /// Slot-table entries to add, in ascending slot order.
     pub entries: Vec<(GlyphSlot, SlotEntry)>,
     /// True when the batch starts a new epoch: drop every page and entry
     /// before applying it.
@@ -571,6 +571,12 @@ impl Atlas {
     /// Takes back batches a renderer applied, keeping their buffers.
     pub fn recycle(&self, batches: &mut Vec<UploadBatch>) {
         self.inner.recycle(batches.drain(..));
+    }
+
+    /// Recycles the applied prefix while the renderer retains the rest for retry.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn recycle_applied(&self, batches: &mut Vec<UploadBatch>, applied: usize) {
+        self.inner.recycle(batches.drain(..applied));
     }
 
     /// Moves everything a renderer must upload into `out` (clearing it
