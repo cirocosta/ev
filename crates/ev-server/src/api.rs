@@ -73,7 +73,6 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
     };
     let call = Call {
         app,
-        admission,
         params,
         query,
         upgrade: head.extensions.remove::<hyper::upgrade::OnUpgrade>(),

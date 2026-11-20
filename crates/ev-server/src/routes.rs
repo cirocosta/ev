@@ -83,7 +83,6 @@ pub(crate) struct Route {
 /// One request, as its handler sees it.
 pub(crate) struct Call {
     pub app: App,
-    pub admission: crate::auth::Admission,
     /// Percent-decoded path parameters, in order.
     pub params: Vec<String>,
     pub query: HashMap<String, String>,
