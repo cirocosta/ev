@@ -446,10 +446,10 @@ impl Pictures {
     /// now. The key holds the size, so a scale or a column that changes
     /// it makes a new picture and the old one stays until the new is
     /// ready.
-    pub fn request_svg(&self, source: &str, size: (u32, u32)) -> ImageKey {
+    pub fn request_svg(&self, source: &Arc<str>, size: (u32, u32)) -> ImageKey {
         let key =
             ImageKey::of(source.as_bytes()).derive(&[4, u64::from(size.0), u64::from(size.1)]);
-        let text = source.to_owned();
+        let text = Arc::clone(source);
         self.store.register(key, Some(size), move |_| {
             let picture = svg::prepare(&text)?;
             pixels_of(picture.render(size.0, size.1)?)
