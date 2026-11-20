@@ -120,7 +120,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ))),
         )
     };
-    let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new());
+    let reuse = std::env::var_os("EV_LINUX_SHAPE_REUSE").is_some();
+    let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new().with_plan_reuse(reuse));
     let feed = section.is_none();
     let (mut setup, firehose) = ev_desk::showcase::setup(
         ev_live::Params {
