@@ -24,7 +24,8 @@ python3 perf/linux-desk/hardware-probe.py target/release/linux_capture /tmp/desk
 The baseline must support the same diagnostic schema. Omit it for a
 single-revision characterization. The default leaves SDL’s X11 binding
 choice alone; add `--binding egl` to measure explicitly bound EGL separately.
-Each run saves the app log, bounded CPU/GL trace, initial frame and machine-readable metrics under a new
+Each run saves the app log, bounded CPU/GL trace, initial frame and
+machine-readable metrics under a new
 output directory. Verify the renderer is the actual GPU by checking the
 adapter/driver and desktop mode independently: the script rejects known
 software names, but that alone is not a hardware check. The 240-event feed
@@ -41,6 +42,9 @@ p95s: SDL enqueue-to-dequeue, UI dispatch and frame callback, queue age,
 process peak RSS; add a per-thread allocator and GPU-memory profile before
 claiming total allocation/VRAM budgets. The initial PNG generation is not
 inside the timed intervals but is included in lifetime RSS and CPU time.
+For lifetime RSS comparisons without proof-image scaffolding, add
+`--no-start-capture` to a separate run (both binaries must support it).
+That mode omits the initial PNG; save visual proof in a dedicated run.
 
 ## Measure what reaches the display
 

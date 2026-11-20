@@ -1132,3 +1132,19 @@ callback p95 was 0.50 ms in all six runs, and adoption ranges overlapped
 There is no consistent cross-workload win on this software driver,
 so the normal context barrier is unchanged. Test on accelerated GL
 before promoting either kind of wait as a pacing improvement.
+
+### Separate proof capture from native performance measurements
+
+The default still writes the initial PNG and layout witness. For a
+live native run, `EV_LINUX_SDL_NO_START_CAPTURE=1` skips the extra
+capture frame, blocking readback, PNG encoding, and layout JSON. It
+does not skip the original settle, change the live renderer, or take
+away on-demand F12. The probe rejects this flag in an offscreen run so
+it cannot silently omit the expected reference image.
+
+[Three paired native feed trials](evidence/native-startup-witness.txt)
+used the same binary and kept all 240 wheel events each. The initial
+witness path took 43.8–61.4 ms on this VM and increased process peak RSS
+by 5.7–6.6 MiB. This is the cost of diagnostic startup scaffolding, not
+a render-loop speedup. On demand, F12 saved a History drawable that
+matched the earlier native reference byte-for-byte.

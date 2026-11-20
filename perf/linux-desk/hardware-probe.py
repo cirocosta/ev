@@ -27,6 +27,7 @@ ALLOC = re.compile(
 )
 RENDERER = re.compile(r"^X11 worker binding: egl=(true|false); renderer=(.+)$", re.M)
 SWAPS = re.compile(r"^SDL live: .*?callbacks=(\d+) .*?swaps=(\d+)", re.M)
+START = re.compile(r"^native lab startup witness: enabled=(true|false) duration_us=(\d+)$", re.M)
 TERMINAL = re.compile(r"^native terminal: publications=(\d+) adopted_distinct=(\d+) grid=(\d+x\d+)", re.M)
 
 
@@ -97,7 +98,7 @@ def summarize(log, trace, fixture):
     }
 
 
-def run(binary, slot, fixture, flags, duration, binding):
+def run(binary, slot, fixture, flags, duration, binding, no_start_capture):
     slot.mkdir()
     trace_path = slot / "trace.json"
     # Keep the user's desktop/loader configuration, not lab flags from
@@ -112,6 +113,8 @@ def run(binary, slot, fixture, flags, duration, binding):
                EV_LINUX_SDL_TRACE=str(trace_path), EV_LINUX_SDL_TRACE_GPU="1",
                EV_LINUX_CAPTURE_HEIGHT="800", EV_LINUX_SDL_LIVE_MS=duration,
                EV_LINUX_PREPARE_WORKERS="2", EV_LINUX_ATLAS_PAGE="512")
+    if no_start_capture:
+        env["EV_LINUX_SDL_NO_START_CAPTURE"] = "1"
     # No shell, one timed child per process. wait4's RSS is that child's
     # high-water mark; getrusage(RUSAGE_CHILDREN) would leak previous peaks.
     with (slot / "app.log").open("wb") as output:
@@ -127,8 +130,17 @@ def run(binary, slot, fixture, flags, duration, binding):
                 child.wait()
     if child.returncode != 0:
         raise ValueError(f"renderer exited {child.returncode}")
-    metrics = summarize((slot / "app.log").read_text(encoding="utf-8"),
+    text = (slot / "app.log").read_text(encoding="utf-8")
+    metrics = summarize(text,
                         json.loads(trace_path.read_text(encoding="utf-8")), fixture)
+    if capture := START.search(text):
+        metrics["startup_witness_us"] = int(capture[2])
+    initial = slot / "initial.png"
+    if no_start_capture:
+        if capture is None or capture[1] != "false" or initial.exists():
+            raise ValueError("binary did not honor --no-start-capture")
+    elif not initial.is_file():
+        raise ValueError("initial proof capture is missing")
     if binding == "egl" and not metrics["egl_binding"]:
         raise ValueError("forced EGL did not bind")
     metrics["process_peak_rss_kib"] = usage.ru_maxrss
@@ -142,6 +154,8 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("out", type=Path, help="new output directory")
     parser.add_argument("--baseline", type=Path, help="a second binary using this same diagnostic schema")
+    parser.add_argument("--no-start-capture", action="store_true",
+                        help="omit startup PNG/readback; older binaries must be rebuilt")
     parser.add_argument("--binding", choices=("sdl-default", "egl"), default="sdl-default")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--require-nonsoftware", action="store_true",
@@ -156,7 +170,8 @@ def main():
     args.out.mkdir(parents=True)
     report = {"binary_sha256": {label: digest(binary) for label, binary in binaries.items()},
               "clock_scope": "host and GL draw query only; swap return is not presentation",
-              "requested_binding": args.binding, "backends": {}, "runs": []}
+              "requested_binding": args.binding, "initial_capture": not args.no_start_capture,
+              "backends": {}, "runs": []}
     for fixture, flags, duration in SAMPLES:
         for repeat in range(1, args.pairs + 1):
             labels = list(binaries)
@@ -165,7 +180,7 @@ def main():
             for label in labels:
                 slot = args.out / f"{fixture}-{label}-{repeat:02}"
                 try:
-                    data = run(binaries[label], slot, fixture, flags, duration, args.binding)
+                    data = run(binaries[label], slot, fixture, flags, duration, args.binding, args.no_start_capture)
                 except (ValueError, OSError, KeyError) as exc:
                     raise SystemExit(f"{slot}: {exc}") from exc
                 report["runs"].append(dict(data, fixture=fixture, label=label, repeat=repeat, raw=slot.name))
