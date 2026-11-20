@@ -1917,7 +1917,7 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
-        if self.canvas_input(cx, target, event) {
+        if self.canvas_input(cx, target, event) || self.expansion_modal_input(cx, event) {
             return;
         }
         #[cfg(feature = "native-browser")]

@@ -123,21 +123,25 @@ impl Desk {
         }
     }
 
-    pub(crate) fn expansion_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+    pub(crate) fn expansion_modal_input(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         if matches!(event, Event::Focus(false)) {
             self.expansion.release = false;
-            return; // lifecycle still reaches driver cancellation and ordinary App::event
+            return false; // lifecycle still reaches driver cancellation and ordinary App::event
         }
         self.reconcile_expansion();
         if self.gesture_tail(event) {
             self.expansion.events_owned = true;
             cx.handled();
-            return;
+            return true;
         }
         if self.expansion.blocked() {
             self.owned_expansion_input(cx, event);
-            return;
+            return self.expansion_owns_event(event);
         }
+        false
+    }
+
+    pub(crate) fn expansion_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
         let Event::Pointer(pointer) = event else {
             return;
         };
