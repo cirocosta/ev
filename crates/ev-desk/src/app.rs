@@ -100,6 +100,9 @@ pub struct Setup {
     /// The files the Settings page reads and writes. None by default: a
     /// window keeps no settings unless its owner names the files.
     pub files: crate::settings::Files,
+    /// Open the synthetic review notebook alongside the first showcase session.
+    #[cfg(all(target_os = "macos", feature = "native-browser"))]
+    pub browser_fixture: bool,
     /// The synthetic component page, when requested by showcase.
     pub gallery: Option<crate::chrome::gallery::Section>,
     /// The process service; synthetic and automated windows leave this absent.
@@ -125,6 +128,8 @@ impl Setup {
             images: None,
             terminals: None,
             files: crate::settings::Files::default(),
+            #[cfg(all(target_os = "macos", feature = "native-browser"))]
+            browser_fixture: false,
             gallery: None,
             dictation: None,
         }
@@ -564,6 +569,8 @@ impl Desk {
             files,
             dictation,
             gallery,
+            #[cfg(all(target_os = "macos", feature = "native-browser"))]
+            browser_fixture,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -719,6 +726,10 @@ impl Desk {
         };
         desk.apply_seen();
         desk.restore(launch, &open);
+        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        if browser_fixture && let Some(owner) = open.first() {
+            desk.open_browser_in(desk.panes.command(), owner, ev_host::BROWSER_REVIEW_URL);
+        }
         if gallery.is_some() {
             desk.set_sidebar_open(false);
         }

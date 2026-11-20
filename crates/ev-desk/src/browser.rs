@@ -22,10 +22,11 @@ pub struct BrowserTab {
     status: &'static str,
 }
 
-impl Default for BrowserTab {
-    fn default() -> Self {
+impl BrowserTab {
+    #[cfg(all(target_os = "macos", feature = "native-browser"))]
+    pub(crate) fn at(url: &str) -> Self {
         let mut address = TextFieldState::bounded(4096);
-        address.set_text("ev-browser://review");
+        address.set_text(url);
         Self {
             #[cfg(feature = "native-browser")]
             grant: Default::default(),
