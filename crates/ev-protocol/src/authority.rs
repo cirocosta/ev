@@ -77,11 +77,12 @@ pub struct AuthoritativeState {
     pending_fork: Option<crate::ForkOrigin>,
     latest_turn_notice: Option<(usize, String)>,
     /// Indices of the latest record with user input and the latest with
-    /// planning guidance, and of every record carrying memory facts or
-    /// forgotten ids, in order: derived from `message_records` as they
-    /// are retained, so a provider call reads them without a scan.
+    /// planning guidance, the latest record per skill path, and every
+    /// record carrying memory facts or forgotten ids. These indices
+    /// follow `message_records` as the authority retains them.
     last_input: Option<usize>,
     last_planning: Option<usize>,
+    last_skills: BTreeMap<String, usize>,
     memory_records: Vec<usize>,
     /// Open nested calls in durable admission order.
     nested: Vec<crate::CodeModeCall>,
@@ -541,6 +542,15 @@ impl AuthoritativeState {
     /// Whether any retained record carries planning guidance.
     pub fn had_planning(&self) -> bool {
         self.last_planning.is_some()
+    }
+
+    /// The latest delivery of `path` at or after `start`.
+    pub fn last_skill(&self, path: &str, start: usize) -> Option<&MessageRecord> {
+        self.last_skills
+            .get(path)
+            .copied()
+            .filter(|&index| index >= start)
+            .map(|index| &self.message_records[index])
     }
 
     /// The retained records at or after `start` that carry memory facts
@@ -1547,6 +1557,9 @@ impl AuthoritativeState {
         }
         if message.planning {
             self.last_planning = Some(index);
+        }
+        if !message.skill.is_empty() {
+            self.last_skills.insert(message.skill.to_string(), index);
         }
         if m["memory"]["facts"].is_array()
             || m["facts"]["memory"]["facts"].is_array()

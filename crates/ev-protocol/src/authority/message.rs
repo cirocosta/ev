@@ -25,6 +25,7 @@ pub(super) struct MessageFields<'a> {
     pub tool_call_id: Cow<'a, str>,
     pub tool_calls: Calls<'a>,
     pub input: Cow<'a, str>,
+    pub skill: Cow<'a, str>,
     pub failed: bool,
     pub planning: bool,
     pub voice: bool,
@@ -42,6 +43,7 @@ impl<'a> MessageFields<'a> {
             tool_call_id: text(m, "tool_call_id").into(),
             tool_calls: Calls::Values(list(m, "tool_calls")),
             input: text(m, "input").into(),
+            skill: text(m, "skill").into(),
             failed: flag(m, "failed"),
             planning: flag(m, "planning"),
             voice: flag(m, "voice"),
@@ -112,6 +114,7 @@ pub(super) fn decode(text: &str) -> Option<(Event, MessageFields<'_>)> {
         tool_call_id: m.tool_call_id,
         tool_calls: Calls::Lines(m.tool_calls),
         input: m.input,
+        skill: m.skill,
         failed: m.failed,
         planning: m.planning,
         voice: m.voice,
@@ -250,6 +253,8 @@ struct MessageLine<'a> {
     tool_calls: Vec<CallLine<'a>>,
     #[serde(default, borrow)]
     input: Cow<'a, str>,
+    #[serde(default, borrow)]
+    skill: Cow<'a, str>,
     #[serde(default)]
     failed: bool,
     #[serde(default)]
@@ -281,8 +286,6 @@ struct MessageLine<'a> {
     call: Option<CallShape>,
     #[serde(default)]
     run: Option<Run>,
-    #[serde(default)]
-    skill: Str,
     #[serde(default)]
     interrupted: bool,
     #[serde(default)]

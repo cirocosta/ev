@@ -83,21 +83,16 @@ impl Session {
         }
         let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
             .unwrap_or(usize::MAX);
-        // the skill and planning checks search the message history; a step
-        // without skills or planning guidance skips those searches.
-        let active = if bodies.is_empty() {
-            BTreeMap::new()
-        } else {
-            skill_bodies(
-                owner.state.message_records[start.min(owner.state.message_records.len())..]
-                    .iter()
-                    .map(|record| record.value()),
-            )
-        };
+        // compare with the current retained body before any of these
+        // appends can change the latest delivery, even for shared paths.
+        bodies.retain(|(path, body)| {
+            !delivered.contains_key(path)
+                || owner
+                    .state
+                    .last_skill(path, start)
+                    .is_none_or(|record| text(&record.value(), "text") != body.as_str())
+        });
         for (path, body) in bodies {
-            if delivered.contains_key(&path) && active.get(&path) == Some(&body) {
-                continue;
-            }
             check_cancel(cancel)?;
             self.append(
                 &mut owner,
@@ -391,6 +386,72 @@ mod tests {
             captured
         );
     }
+
+    #[test]
+    fn latest_skill_delivery_keeps_the_same_outbound_messages_after_reload() {
+        let fixture = Fixture::new();
+        let cancel = AtomicBool::new(false);
+        let source = fixture.root.join("SKILL.md");
+        fixture.begin("Use $draft");
+        fixture.session.prepare_context(&cancel).unwrap();
+        fixture.record(
+            "message",
+            "message",
+            json!({"role":"user","text":"latest delivered body","skill":source}),
+        );
+        let (turn, start, settings) = {
+            let owner = lock(&fixture.session.inner);
+            (
+                owner.state.turn.clone(),
+                owner.state.message_records.len(),
+                owner.state.view.session.settings.clone(),
+            )
+        };
+        let request =
+            |session: &Arc<Session>| session.request(&settings, &session.toolset()).messages;
+        let before = request(&fixture.session);
+        fixture.session.prepare_context(&cancel).unwrap();
+        assert_eq!(request(&fixture.session), before);
+        fs::remove_file(source).unwrap();
+        fixture.record(
+            "compact",
+            "compact",
+            json!({"start":start,"summary":"earlier research"}),
+        );
+        fixture.session.prepare_context(&cancel).unwrap();
+        let outgoing = request(&fixture.session);
+        assert_eq!(
+            outgoing
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Summary of the earlier conversation:\nearlier research",
+                "latest delivered body"
+            ],
+        );
+        fixture.session.prepare_context(&cancel).unwrap();
+        assert_eq!(request(&fixture.session), outgoing);
+        {
+            let mut owner = lock(&fixture.session.inner);
+            let mut cold = ev_protocol::authority::AuthoritativeState::default();
+            for line in owner.journal.lines() {
+                cold.apply_text(std::str::from_utf8(line).unwrap(), line)
+                    .unwrap();
+            }
+            owner.state = cold;
+            owner.requests = TurnRequests::default();
+        }
+        fixture.session.prepare_context(&cancel).unwrap();
+        assert_eq!(request(&fixture.session), outgoing);
+        fixture.record("turn.end", "turn_end", json!({"id":turn,"status":"done"}));
+        let id = text(&fixture.session.info(), "id").to_owned();
+        fixture.manager.shutdown().unwrap();
+        let reopened = Manager::open(Config::new(fixture.root.join("sessions"))).unwrap();
+        assert_eq!(request(&reopened.get(&id).unwrap()), outgoing);
+        reopened.shutdown().unwrap();
+    }
+
     #[test]
     fn planning_guidance_is_capability_gated_and_reinjected_after_compaction() {
         for provider in ["codex", "claude"] {

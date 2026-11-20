@@ -678,18 +678,22 @@ fn early_edit(root: &Path, settings: &Settings, events: usize) {
 /// Start a turn in progress with 12 tool rounds, as a later call in it
 /// prepares; returns the records appended.
 fn open_turn(session: &Session) -> u64 {
+    open_turn_with(session, "go on", 64)
+}
+
+fn open_turn_with(session: &Session, message: &str, output_lines: usize) -> u64 {
     let input = new_id();
     let mut appended = vec![
         (
             "input",
             "input",
-            json!({"id":input,"text":"go on","mode":"queue"}),
+            json!({"id":input,"text":message,"mode":"queue"}),
         ),
         ("turn.start", "turn_start", json!({"id":new_id()})),
         (
             "message",
             "message",
-            json!({"role":"user","text":"go on","input":input}),
+            json!({"role":"user","text":message,"input":input}),
         ),
     ];
     for _ in 0..12 {
@@ -702,7 +706,7 @@ fn open_turn(session: &Session) -> u64 {
         appended.push((
             "message",
             "message",
-            json!({"role":"tool","tool_call_id":call,"text":"crates/ev-session/src/lib.rs\n".repeat(64)}),
+            json!({"role":"tool","tool_call_id":call,"text":"crates/ev-session/src/lib.rs\n".repeat(output_lines)}),
         ));
     }
     let added = appended.len() as u64;
@@ -713,6 +717,115 @@ fn open_turn(session: &Session) -> u64 {
             .unwrap();
     }
     added
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_skill_prepare() {
+    perf::header("warm skill delivery checks after twelve tool rounds");
+    let root = perf::scratch("skill-prepare");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    for (n, (events, skill_count)) in [(1000, 1), (1000, 4), (10_000, 1), (10_000, 4)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = perf::id(n as u64 + 1);
+        let catalog: Vec<_> = (1..=skill_count)
+            .map(|index| {
+                let path = root.join(format!("skill-{index}.md"));
+                fs::write(&path, "Preserve the existing draft.\n".repeat(16)).unwrap();
+                ev_protocol::Skill {
+                    name: format!("draft-{index}"),
+                    path: path.to_string_lossy().into(),
+                    description: "Prepare a draft".into(),
+                }
+            })
+            .collect();
+        let mut journal = perf::journal(&id, root.to_str().unwrap(), events, Mix::Real);
+        journal[0]["session"]["skills"] = json!(catalog);
+        let bytes = perf::encode(&journal);
+        perf::write(&directory, &id, &bytes);
+        let (count, size) = (journal.len() as u64, bytes.len() as u64);
+        drop(journal);
+        let manager = Manager::open(config(&root)).unwrap();
+        let session = manager.get(&id).unwrap();
+        let input = catalog
+            .iter()
+            .map(|skill| format!("${}", skill.name))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let added = open_turn_with(&session, &input, 4096);
+        let cancel = AtomicBool::new(false);
+        session.prepare_context(&cancel).unwrap();
+        let case = format!("Real {count}, {skill_count} skills");
+        let work = {
+            let owner = lock(&session.inner);
+            let records = &owner.state.message_records;
+            let selected = &records[records.len() - skill_count..];
+            assert!(
+                selected
+                    .iter()
+                    .zip(&catalog)
+                    .all(|(record, skill)| record.value()["skill"] == skill.path)
+            );
+            let bytes = |records: &[ev_protocol::authority::MessageRecord]| {
+                records
+                    .iter()
+                    .filter_map(|record| record.line())
+                    .map(Bytes::len)
+                    .sum::<usize>()
+            };
+            json!({"case":case,"history_records":records.len(),"history_line_bytes":bytes(records),
+                "selected_records":selected.len(),"selected_line_bytes":bytes(selected)})
+        };
+        println!("EV_SKILL_WORK {work}");
+        let samples = perf::repeat(2, 10, Duration::from_secs(1), || {
+            let timer = Timer::start();
+            session.prepare_context(&cancel).unwrap();
+            timer.stop()
+        });
+        perf::report("skill.prepare", &case, count, size, &samples);
+        skill_prepare_reader_wait(&session, &cancel, &case);
+        assert_eq!(
+            lock(&session.inner).state.last_seq,
+            count + added + skill_count as u64
+        );
+        manager.shutdown().unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn skill_prepare_reader_wait(session: &Session, cancel: &AtomicBool, case: &str) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let (polls, mut waits) = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut polls = 0;
+            let mut waits = Vec::new();
+            while Instant::now() < deadline {
+                let started = Instant::now();
+                if let Err(std::sync::TryLockError::WouldBlock) = session.inner.try_lock() {
+                    drop(lock(&session.inner));
+                    waits.push(started.elapsed());
+                }
+                polls += 1;
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            (polls, waits)
+        });
+        while Instant::now() < deadline {
+            session.prepare_context(cancel).unwrap();
+        }
+        reader.join().unwrap()
+    });
+    waits.sort_unstable();
+    let percentile = |percent| {
+        let index = waits.len().checked_sub(1)? * percent / 100;
+        waits.get(index).map(Duration::as_nanos)
+    };
+    let result = json!({"case":case,"polls":polls,"blocked":waits.len(),
+        "blocked_p50_ns":percentile(50),"blocked_p90_ns":percentile(90)});
+    println!("EV_SKILL_READER {result}");
 }
 
 #[test]
