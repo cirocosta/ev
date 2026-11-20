@@ -1,0 +1,237 @@
+//! Ready feed canvases share the document modal, without moving the reader.
+
+use crate::common::{Rig, journal, preview_expand::pointer, rest::assert_rests};
+use ev_desk::feed::hit::Hit;
+use ev_draw::geom::Point;
+use ev_host::{Button, Event, Key, KeyEvent, KeyState, PointerKind};
+
+const ANSWER: &str = "Before.\n\n```mermaid\nflowchart LR\nA-->B\n```\n\nAfter.";
+
+fn body(rig: &mut Rig) -> Option<Point> {
+    let feed = rig.desk().feed()?;
+    let surface = feed.view().surface();
+    surface.shown_rows().find_map(|row| {
+        let header = row.chunk?.hit_rect(Hit::Source.id())?;
+        Some(Point::new(
+            row.rect.x + row.rect.w / 2.0,
+            row.rect.y + header.y + 40.0,
+        ))
+    })
+}
+
+#[test]
+fn ready_feed_canvas_opens_and_restores_focus_and_anchor() {
+    let mut rig = Rig::with_journal(&journal(&[("draw it", ANSWER)]));
+    rig.settle("ready feed canvas", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.view().surface().shown_rows().any(|row| {
+                row.chunk
+                    .is_some_and(|chunk| chunk.hit_rect(Hit::Source.id()).is_some())
+            })
+        })
+    });
+    let point = body(&mut rig).unwrap();
+    let anchor = rig.desk().feed().unwrap().view().surface().anchor();
+    let feed_node = rig.script.handler().geometry().hit(point).unwrap().id();
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    rig.send(Event::Scroll(
+        ev_host::Scroll::new((0.0, -900.0), ev_host::ScrollUnit::Pixels)
+            .with_position((50.0, 300.0)),
+    ));
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("must not reach composer".into()),
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    assert_eq!(focused(&mut rig), Some(feed_node));
+    assert_rests(&mut rig, "dismissed feed diagram");
+}
+
+struct FocusProbe(ev_live::Slot<Option<ev_ui::Id>>);
+impl ev_desk::meter::Script for FocusProbe {
+    fn frame(
+        &mut self,
+        _: &mut ev_desk::app::Desk,
+        ui: &mut ev_ui::Ui,
+        _: Option<&ev_desk::meter::FrameSample>,
+    ) {
+        self.0.publish(std::sync::Arc::new(ui.focused()));
+    }
+}
+
+fn focused(rig: &mut Rig) -> Option<ev_ui::Id> {
+    let slot = ev_live::Slot::new(std::sync::Arc::new(None), &ev_live::Wakes::new(|| {}));
+    rig.desk().set_script(Box::new(FocusProbe(slot.clone())));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    *slot.load()
+}
+
+fn ready(desk: &mut ev_desk::app::Desk) -> bool {
+    desk.feed().is_some_and(|feed| {
+        feed.view().surface().shown_rows().any(|row| {
+            row.chunk
+                .is_some_and(|chunk| chunk.hit_rect(Hit::Source.id()).is_some())
+        })
+    })
+}
+
+fn modal_images(rig: &Rig) -> Vec<ev_draw::image::ImageDraw> {
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .filter_map(|draw| {
+            if let ev_draw::render::Drawn::Image(image, slot, _) = draw {
+                (slot.clip[0] == 48.0).then_some(image)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn feed_modal_pinch_pan_resize_and_fit_leave_the_reader_in_place() {
+    use ev_host::{Magnify, Scroll, ScrollUnit};
+    let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", ANSWER)]));
+    rig.wait("ready inline canvas", ready);
+    let point = body(&mut rig).unwrap();
+    let anchor = rig.desk().feed().unwrap().view().surface().anchor();
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.wait("modal image jobs", |desk| desk.pictures_pending() == 0);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let before = modal_images(&rig);
+    assert!(!before.is_empty(), "modal painted ready pixels");
+    let stats = rig.images.stats();
+    rig.send(Event::Magnify(Magnify::new(15.0, (300.0, 300.0))));
+    rig.send(Event::Scroll(
+        Scroll::new((-20.0, -20.0), ScrollUnit::Pixels).with_position((300.0, 300.0)),
+    ));
+    rig.pump();
+    assert!(modal_images(&rig)[0].rect.w > before[0].rect.w);
+    assert_eq!(rig.images.stats().entries, stats.entries);
+    assert_eq!(rig.images.stats().loads, stats.loads);
+    rig.resize(640.0, 800.0);
+    rig.pump();
+    let panel = rig.rect_of("Expanded diagram").unwrap();
+    assert!(panel.0 >= 0.0 && panel.0 + panel.2 <= 640.0);
+    rig.click_label("Fit");
+    rig.pump();
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    assert_rests(&mut rig, "resized feed dismissal");
+}
+
+#[test]
+fn retained_row_survives_new_output_but_replaced_payload_closes_without_release_leak() {
+    use ev_desk::keys::Action;
+    let initial = journal(&[("draw it", ANSWER)]);
+    let mut rig = crate::common::timeline::TimelineRig::new(&initial);
+    rig.wait("ready inline canvas", ready);
+    let point = body(&mut rig).unwrap();
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    let seen = rig.desk().feed().unwrap().seen();
+    rig.reset(&journal(&[("draw it", ANSWER), ("more", "New output.")]));
+    rig.wait("new feed snapshot", |desk| {
+        desk.feed().unwrap().seen() != seen
+    });
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "stable row survives snapshot replacement"
+    );
+    let seen = rig.desk().feed().unwrap().seen();
+    rig.reset(&journal(&[("draw it", &ANSWER.replace("A-->B", "A-->C"))]));
+    rig.wait("row payload replaced", |desk| {
+        desk.feed().unwrap().seen() != seen
+    });
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    let sidebar = rig.desk().sidebar_open();
+    rig.desk().run(Action::ToggleSidebar);
+    assert_eq!(
+        rig.desk().sidebar_open(),
+        sidebar,
+        "opening release remains fenced"
+    );
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    rig.desk().run(Action::ToggleSidebar);
+    assert_ne!(rig.desk().sidebar_open(), sidebar);
+}
+
+#[test]
+fn source_and_secondary_feed_presses_do_not_expand() {
+    let mut rig = Rig::with_journal(&journal(&[("draw it", ANSWER)]));
+    rig.settle("ready inline canvas", ready);
+    let point = body(&mut rig).unwrap();
+    for button in [Button::Right, Button::Other(2)] {
+        pointer(&mut rig, PointerKind::Down, button, point);
+        pointer(&mut rig, PointerKind::Up, button, point);
+        rig.pump();
+        assert!(rig.rect_of("Expanded diagram").is_none());
+    }
+    let header = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .shown_rows()
+        .find_map(|row| {
+            let rect = row.chunk?.hit_rect(Hit::Source.id())?;
+            Some(Point::new(
+                row.rect.x + rect.x + rect.w / 2.0,
+                row.rect.y + rect.y + rect.h / 2.0,
+            ))
+        })
+        .unwrap();
+    rig.click(header.x, header.y);
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+}
+
+#[test]
+fn disappearing_feed_owner_keeps_release_capture_and_does_not_revive() {
+    use ev_desk::keys::Action;
+    let mut rig = Rig::with_journal(&journal(&[("draw it", ANSWER)]));
+    rig.settle("ready inline canvas", ready);
+    let point = body(&mut rig).unwrap();
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    rig.pump();
+    rig.desk().close_tab(0);
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    let sidebar = rig.desk().sidebar_open();
+    rig.desk().run(Action::ToggleSidebar);
+    assert_eq!(rig.desk().sidebar_open(), sidebar);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    rig.desk().run(Action::ToggleSidebar);
+    assert_ne!(rig.desk().sidebar_open(), sidebar);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+}

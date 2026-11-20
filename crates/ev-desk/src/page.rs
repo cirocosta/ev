@@ -586,6 +586,7 @@ impl Desk {
                     clipboard.offer(order, FeedCopy::Text(text));
                 }
                 feed_node = Some(response.response.id());
+                tab.data.presented_node = feed_node;
                 // a shell reference under the pointer shows its call's card
                 let cited = response
                     .hover

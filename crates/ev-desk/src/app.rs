@@ -437,6 +437,7 @@ impl Drop for Desk {
         }
         // also cover a host that tears down without a quit callback;
         // the hub and prepare pool still live while these are handed off
+        self.dismiss_expansion(false);
         self.retire_file_previews();
         if let Some(canvas) = &self.canvas {
             canvas.drop_photo(&self.pictures);
