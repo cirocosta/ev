@@ -10,27 +10,88 @@ function bounded(value, limit) {
   return value.slice(0, limit).replace(/\s+/g, ' ').trim();
 }
 
-function visible(element) {
-  if (!element || element.closest('[hidden],[aria-hidden=true]')) return false;
-  const style = getComputedStyle(element);
-  if (style.visibility !== 'visible') return false;
-  if (element.checkVisibility && !element.checkVisibility({ opacityProperty: true })) return false;
-  const rect = element.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
-    rect.left < window.innerWidth && rect.top < window.innerHeight;
+const maxRootDepth = 8;
+
+function embeddingElement(root) {
+  if (root.host) return root.mode === 'open' ? root.host : null;
+  const frame = root.defaultView?.frameElement;
+  return frame && !frame.hasAttribute('sandbox') && frame.contentDocument === root ? frame : null;
 }
 
-function control(element) {
-  if (element.disabled || !visible(element)) return null;
-  if (element.tagName === 'BUTTON') return 'click';
-  if (element.tagName === 'A' && ['ev-browser://review', 'ev-browser://review/details'].includes(element.getAttribute('href'))) return 'click';
-  if (element.tagName === 'SELECT' && !element.multiple && element.options.length <= 16) return 'select';
-  if (element.readOnly) return null;
-  if (element.tagName === 'TEXTAREA') return 'fill';
-  if (element.tagName === 'INPUT' && ['text', 'search', 'email', 'url', 'tel'].includes(element.type)) {
-    return 'fill';
+function attachedToPage(node) {
+  for (let depth = 0; node?.isConnected && depth <= maxRootDepth; ++depth) {
+    const root = node.getRootNode();
+    if (root === document) return true;
+    node = embeddingElement(root);
   }
-  return null;
+  return false;
+}
+
+// Clip a child frame's viewport before translating into its parent.
+function visible(element) {
+  if (!element || !element.isConnected) return false;
+  let rect = element.getBoundingClientRect();
+  let parent = element;
+  for (let depth = 0; depth <= maxRootDepth; ++depth) {
+    // A slotted node can be hidden by an ancestor outside its light DOM.
+    for (let ancestor = parent, steps = 0; ancestor; ++steps) {
+      if (steps >= 128 || ancestor.hidden || ancestor.getAttribute('aria-hidden') === 'true') return false;
+      ancestor = ancestor.assignedSlot || ancestor.parentElement || ancestor.getRootNode().host;
+    }
+    const doc = parent.ownerDocument;
+    const view = doc.defaultView;
+    if (!view || view.getComputedStyle(parent).visibility !== 'visible' ||
+        (parent.checkVisibility && !parent.checkVisibility({ opacityProperty: true }))) return false;
+    const left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top);
+    const right = Math.min(view.innerWidth, rect.right);
+    const bottom = Math.min(view.innerHeight, rect.bottom);
+    if (right <= left || bottom <= top) return false;
+    const root = parent.getRootNode();
+    if (root === document) return true;
+    parent = embeddingElement(root);
+    if (!parent?.isConnected) return false;
+    if (root.host) continue;
+    const frame = parent;
+    if (!frame.offsetWidth || !frame.offsetHeight) return false;
+    const bounds = frame.getBoundingClientRect();
+    const x = bounds.width / frame.offsetWidth;
+    const y = bounds.height / frame.offsetHeight;
+    rect = {
+      left: bounds.left + (frame.clientLeft + left) * x,
+      right: bounds.left + (frame.clientLeft + right) * x,
+      top: bounds.top + (frame.clientTop + top) * y,
+      bottom: bounds.top + (frame.clientTop + bottom) * y,
+    };
+  }
+  return false;
+}
+function control(element) {
+  if (element.disabled) return null;
+  let kind;
+  switch (element.tagName) {
+    case 'BUTTON':
+      kind = 'click';
+      break;
+    case 'A':
+      if (!['ev-browser://review', 'ev-browser://review/details'].includes(element.getAttribute('href'))) return null;
+      kind = 'click';
+      break;
+    case 'SELECT':
+      if (element.multiple || element.options.length > 16) return null;
+      kind = 'select';
+      break;
+    case 'INPUT':
+      if (!['text', 'search', 'email', 'url', 'tel'].includes(element.type)) return null;
+      // Text inputs and text areas have the same editable-state check.
+    case 'TEXTAREA':
+      if (element.readOnly) return null;
+      kind = 'fill';
+      break;
+    default:
+      return null;
+  }
+  return visible(element) ? kind : null;
 }
 
 function label(element, kind) {
@@ -62,12 +123,20 @@ if (operation === 'snapshot') {
   const observed = new Map();
   let text = '';
   if (document.body) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-    for (let scanned = 0; scanned < maxNodes; ++scanned) {
-      const node = walker.nextNode();
-      if (!node) break;
+    const walk = root => root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ALL);
+    const walkers = [walk(document.body)];
+    for (let scanned = 0; scanned < maxNodes && walkers.length; ++scanned) {
+      const node = walkers[walkers.length - 1].nextNode();
+      if (!node) {
+        walkers.pop();
+        continue;
+      }
+      if (node.nodeType === Node.ELEMENT_NODE && walkers.length <= maxRootDepth) {
+        const nested = node.shadowRoot || (node.tagName === 'IFRAME' && !node.hasAttribute('sandbox') && node.contentDocument?.body);
+        if (nested && visible(node)) walkers.push(walk(nested));
+      }
       if (node.nodeType === Node.TEXT_NODE && text.length < maxText) {
-        const parent = node.parentElement;
+        const parent = node.parentElement || node.parentNode?.host;
         if (parent && !parent.closest(hiddenText) && visible(parent)) {
           const remaining = maxText - text.length;
           const segment = bounded(node.substringData(0, remaining), remaining);
@@ -87,7 +156,7 @@ if (operation === 'snapshot') {
       const choices = kind === 'select' ? options(node).map(optionLabel).filter(Boolean) : [];
       if (kind === 'select' && !choices.length) continue;
       controls.push([id, kind, label(node, kind), choices]);
-      observed.set(id, node);
+      observed.set(id, { node, root: node.getRootNode() });
     }
   }
   state.observed = observed;
@@ -102,11 +171,12 @@ if (operation === 'scroll') {
   return (horizontal ? window.scrollX : window.scrollY) === before ? 'edge' : 'scrolled';
 }
 
-const node = state.observed.get(element);
-if (!node || !node.isConnected || node.ownerDocument !== document) return 'stale';
+const ref = state.observed.get(element);
+const node = ref?.node;
+if (!node || !node.isConnected || node.getRootNode() !== ref.root) return 'stale';
 if (operation === 'wait') {
   const kind = control(node);
-  if (!kind) return 'pending';
+  if (!kind) return attachedToPage(node) ? 'pending' : 'stale';
   const current = label(node, kind);
   return !text || current === text ? ['read', current] : 'pending';
 }
