@@ -193,15 +193,10 @@ fn answer_feed_rows(snap: &SessionSnap) -> impl Iterator<Item = &Row> {
         .filter(|r| matches!(&*r.body, RowBody::Text(block) if block.role == Role::Answer))
 }
 
-fn check_list_prefixes(text: &str) {
+fn check_list_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>) {
     let mut folder = open_turn();
     let mut previous = folder.snapshot(Duration::ZERO);
     let mut from = 0;
-    let prefixes = text
-        .char_indices()
-        .map(|(at, _)| at)
-        .skip(1)
-        .chain([text.len()]);
     for end in prefixes {
         let next = &text[from..end];
         folder.apply([event(
@@ -261,6 +256,29 @@ fn flat_list_streams_each_prefix_with_the_full_parsers_rows() {
         "7. alpha\n8. bravo\n9. charlie\n   - nested\n10. delta",
         "- alpha\n- bravo\n- charlie [label][ref]",
     ] {
-        check_list_prefixes(text);
+        let prefixes = text
+            .char_indices()
+            .map(|(at, _)| at)
+            .skip(1)
+            .chain([text.len()]);
+        check_list_prefixes(text, prefixes);
     }
+}
+
+#[test]
+fn flat_list_falls_back_across_a_top_level_boundary_in_one_delta() {
+    let chunks = [
+        "- alpha\n- bravo\n",
+        "- charlie\nlazy continuation\n\nNew paragraph.\n\n- delta\n- echo\n",
+        "- foxtrot",
+    ];
+    let text = chunks.concat();
+    let mut end = 0;
+    check_list_prefixes(
+        &text,
+        chunks.map(|chunk| {
+            end += chunk.len();
+            end
+        }),
+    );
 }
