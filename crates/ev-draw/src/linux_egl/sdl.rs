@@ -44,6 +44,8 @@ unsafe extern "C" {
     fn SDL_GL_GetProcAddress(procname: *const c_char) -> *const c_void;
     fn SDL_GL_SwapWindow(window: Handle);
     fn SDL_GetWindowID(window: Handle) -> u32;
+    fn SDL_StartTextInput();
+    fn SDL_StopTextInput();
     fn SDL_GetTicks() -> u32;
     fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32);
     fn SDL_SetWindowMinimumSize(window: Handle, w: i32, h: i32);
@@ -259,6 +261,9 @@ impl Sdl {
             active: std::sync::Arc::new(AtomicBool::new(true)),
             signal,
         };
+        // Keep committed text separate from physical key events. SDL
+        // collects XKB/dead-key text on the video owner, not the GL thread.
+        unsafe { SDL_StartTextInput() };
         self.wake = Some(wake.clone());
         Ok(wake)
     }
@@ -325,8 +330,14 @@ impl Sdl {
                 return Ok(None);
             }
             let kind = raw.u32(0);
-            if matches!(kind, 0x1000 | 0x1001) {
-                let at = 8;
+            if matches!(kind, 0x305 | 0x1000 | 0x1001) {
+                // Extended text preedit and file drops transfer a heap
+                // string to the event consumer, even if we ignore it.
+                let at = if kind == 0x305 {
+                    12usize.next_multiple_of(std::mem::align_of::<Handle>())
+                } else {
+                    8
+                };
                 let mut address = [0; size_of::<usize>()];
                 address.copy_from_slice(&raw.bytes[at..at + size_of::<usize>()]);
                 let address = usize::from_ne_bytes(address);
@@ -355,6 +366,13 @@ impl Sdl {
                 0x300 if raw.i32(20) == 27 => SdlEvent::Close,
                 0x300 if raw.i32(20) == (1 << 30) | 69 => SdlEvent::Capture,
                 0x300 if raw.i32(20) == (1 << 30) | 68 && raw.bytes[13] == 0 => SdlEvent::HitProbe,
+                0x300 | 0x301 => SdlEvent::Key {
+                    down: kind == 0x300,
+                    symbol: raw.i32(20),
+                    modifiers: u16::from_ne_bytes([raw.bytes[24], raw.bytes[25]]),
+                    repeat: raw.bytes[13] != 0,
+                },
+                0x303 => parse_text(&raw.bytes[12..44]).map_or(SdlEvent::Other, SdlEvent::Text),
                 0x400 => SdlEvent::Motion(raw.i32(20), raw.i32(24)),
                 0x401 | 0x402 => SdlEvent::Button {
                     down: kind == 0x401,
@@ -390,7 +408,11 @@ impl Sdl {
             let age_ms = if measure
                 && matches!(
                     on,
-                    SdlEvent::Wheel { .. } | SdlEvent::Motion(..) | SdlEvent::Button { .. }
+                    SdlEvent::Wheel { .. }
+                        | SdlEvent::Motion(..)
+                        | SdlEvent::Button { .. }
+                        | SdlEvent::Key { .. }
+                        | SdlEvent::Text(_)
                 ) {
                 queue_age(SDL_GetTicks(), raw.u32(4))
             } else {
@@ -446,6 +468,9 @@ impl Drop for Sdl {
         }
         // SAFETY: only releases what this owner successfully created.
         unsafe {
+            if self.wake.is_some() {
+                SDL_StopTextInput();
+            }
             if !self.context.is_null() {
                 SDL_GL_DeleteContext(self.context);
             }
@@ -473,7 +498,7 @@ fn error() -> String {
 }
 
 /// One supported SDL window event. The diagnostic does not route text
-/// input, system clipboard, IME or other native window services.
+/// preediting, system clipboard, full IME or other native window services.
 #[derive(Debug, Clone, Copy)]
 pub enum SdlEvent {
     Other,
@@ -481,6 +506,13 @@ pub enum SdlEvent {
     Close,
     Capture,
     HitProbe,
+    Text(SdlText),
+    Key {
+        down: bool,
+        symbol: i32,
+        modifiers: u16,
+        repeat: bool,
+    },
     Reveal,
     Hide,
     Resize(SdlSize),
@@ -496,6 +528,35 @@ pub enum SdlEvent {
         delta: (f32, f32),
         at: (i32, i32),
     },
+}
+
+/// SDL_TextInputEvent's inline, null-terminated UTF-8, without a heap
+/// allocation until the EV host takes ownership of the decoded commit.
+#[derive(Debug, Clone, Copy)]
+pub struct SdlText {
+    bytes: [u8; 32],
+    len: u8,
+}
+
+impl SdlText {
+    pub fn as_str(&self) -> &str {
+        // Only parse_text constructs this type.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)])
+            .expect("text validated during SDL decoding")
+    }
+}
+
+fn parse_text(input: &[u8]) -> Option<SdlText> {
+    let len = input.iter().position(|&b| b == 0)?;
+    if len == 0 || len >= 32 || std::str::from_utf8(&input[..len]).is_err() {
+        return None;
+    }
+    let mut bytes = [0; 32];
+    bytes[..len].copy_from_slice(&input[..len]);
+    Some(SdlText {
+        bytes,
+        len: u8::try_from(len).ok()?,
+    })
 }
 
 /// Time since SDL stamped the event, in milliseconds. This is not an
@@ -527,7 +588,18 @@ fn queue_age(now: u32, then: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::queue_age;
+    use super::{parse_text, queue_age};
+
+    #[test]
+    fn text_events_preserve_multibyte_utf8_and_reject_invalid_input() {
+        assert_eq!(
+            parse_text("naïve 🦊\0unused".as_bytes()).unwrap().as_str(),
+            "naïve 🦊"
+        );
+        assert!(parse_text(&[b'a'; 32]).is_none());
+        assert!(parse_text(&[0]).is_none());
+        assert!(parse_text(&[0xf0, 0x9f, 0]).is_none());
+    }
 
     #[test]
     fn sdl_age_checks_clock_wrap_and_rejects_invalid_stamps() {
