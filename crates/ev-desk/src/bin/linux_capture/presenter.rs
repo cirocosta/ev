@@ -1,0 +1,173 @@
+//! Experimental backends for the Linux capture trajectory.
+
+use ev_draw::color::Palette;
+use ev_draw::frame::Frame;
+use ev_draw::render::RenderStats;
+use ev_host::{FrameTime, Window};
+use ev_ui::Presenter;
+use std::io;
+
+use crate::raster::Raster;
+
+pub enum Backend {
+    Cpu(Box<Raster>),
+    #[cfg(feature = "linux-egl-capture")]
+    Gl(Box<Direct>),
+}
+
+#[cfg(feature = "linux-egl-capture")]
+pub struct Direct {
+    pub renderer: ev_draw::linux_egl::RetainedGl,
+    pub width: usize,
+    pub height: usize,
+    pub measuring: bool,
+    pub frames: Vec<ev_draw::linux_egl::TimedFrame>,
+    pub allocations: [u64; 2],
+}
+
+pub struct Snapshot<'a> {
+    pub rgba: std::borrow::Cow<'a, [u8]>,
+    pub width: usize,
+    pub height: usize,
+    pub images_omitted: usize,
+    pub segments_omitted: usize,
+}
+
+impl Backend {
+    pub fn export(&self, out: impl io::Write) -> io::Result<()> {
+        match self {
+            Self::Cpu(raster) => raster.export(out),
+            #[cfg(feature = "linux-egl-capture")]
+            Self::Gl(_) => Err(io::Error::other("only the CPU witness emits a packet")),
+        }
+    }
+
+    pub fn start_measure(&mut self) {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Gl(direct) = self {
+            direct.measuring = true;
+            direct.frames.clear();
+            direct.allocations = [0; 2];
+        }
+    }
+
+    pub fn report(&self) {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Gl(direct) = self {
+            let report =
+                |name, select: fn(&ev_draw::linux_egl::TimedFrame) -> std::time::Duration| {
+                    let mut us: Vec<_> = direct
+                        .frames
+                        .iter()
+                        .map(|frame| select(frame).as_micros())
+                        .collect();
+                    us.sort_unstable();
+                    if us.is_empty() {
+                        return;
+                    }
+                    let p = |k: usize| us[(us.len() * k).div_ceil(100) - 1];
+                    println!(
+                        "{name} us n={} p50={} p95={} p99={} max={}",
+                        us.len(),
+                        p(50),
+                        p(95),
+                        p(99),
+                        p(100)
+                    );
+                };
+            report("GL retained issue", |f| f.issue);
+            report("GL retained complete", |f| f.complete);
+            let counts = direct.frames.iter().fold([0; 5], |a, f| {
+                [
+                    a[0] + f.retained_bytes,
+                    a[1] + f.atlas_bytes,
+                    a[2] + f.references_bytes,
+                    a[3] + f.scope_bytes,
+                    a[4] + f.transient_bytes,
+                ]
+            });
+            println!(
+                "uploaded over {} frames: retained={} atlas={} refs={} scopes={} transient={}",
+                direct.frames.len(),
+                counts[0],
+                counts[1],
+                counts[2],
+                counts[3],
+                counts[4]
+            );
+            println!(
+                "renderer Rust allocations={} requested bytes={}; driver-library allocations not counted",
+                direct.allocations[0], direct.allocations[1]
+            );
+            let (buffers, mask) = direct.renderer.allocated_gl_bytes();
+            println!("allocated GL buffers={buffers} mask={mask} bytes (not physical GPU usage)");
+            if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+                if let Some(peak) = status.lines().find(|line| line.starts_with("VmHWM:")) {
+                    println!("process peak {peak} including Desk and llvmpipe");
+                }
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> io::Result<Snapshot<'_>> {
+        match self {
+            Self::Cpu(r) => Ok(Snapshot {
+                rgba: std::borrow::Cow::Borrowed(&r.pixels),
+                width: r.width,
+                height: r.height,
+                images_omitted: r.images_omitted,
+                segments_omitted: r.segments_omitted,
+            }),
+            #[cfg(feature = "linux-egl-capture")]
+            Self::Gl(d) => {
+                let stride = d.width * 4;
+                let mut pixels = vec![0; stride * d.height];
+                d.renderer
+                    .read_rgba(&mut pixels)
+                    .map_err(io::Error::other)?;
+                // EGL returns bottom-to-top rows.
+                for y in 0..d.height / 2 {
+                    let split = (d.height - y - 1) * stride;
+                    let (first, last) = pixels.split_at_mut(split);
+                    first[y * stride..(y + 1) * stride].swap_with_slice(&mut last[..stride]);
+                }
+                Ok(Snapshot {
+                    rgba: std::borrow::Cow::Owned(pixels),
+                    width: d.width,
+                    height: d.height,
+                    images_omitted: 0,
+                    segments_omitted: 0,
+                })
+            }
+        }
+    }
+}
+
+impl Presenter for Backend {
+    fn present(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        window: &mut dyn Window,
+        time: &FrameTime,
+    ) -> RenderStats {
+        match self {
+            Self::Cpu(r) => r.present(frame, palette, window, time),
+            #[cfg(feature = "linux-egl-capture")]
+            Self::Gl(d) => {
+                let before = d.measuring.then(ev_gauge::alloc::thread_counts);
+                let (stats, measurement) = d
+                    .renderer
+                    .draw(frame, palette)
+                    .expect("rendered real Desk frame");
+                if let Some(before) = before {
+                    let after = ev_gauge::alloc::thread_counts();
+                    d.allocations[0] += after.0 - before.0;
+                    d.allocations[1] += after.1 - before.1;
+                    d.frames.push(measurement);
+                }
+                stats
+            }
+        }
+    }
+}

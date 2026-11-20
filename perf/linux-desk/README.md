@@ -233,3 +233,58 @@ is mixed into every record; the next renderer needs independent retained
 arena instances, per-frame references and per-slot placement. The replay
 process peaks around 177 MiB RSS because it preloads 103 MiB of tape in
 userspace; this is not an estimate of production renderer residency.
+
+### In-process retained GL: no packet in the frame loop
+
+```sh
+EV_LINUX_DIRECT_EGL=1 \
+  cargo run --locked --release -p ev-desk --features linux-egl-capture \
+  --bin linux_capture -- /tmp/feed-direct.png feed dark 1200
+python3 perf/linux-desk/compare.py /tmp/feed-cpu.png /tmp/feed-direct.png
+cargo test --locked -p ev-draw --features linux-egl --lib linux_egl
+```
+
+This opt-in backend submits actual live Desk Driver `Frame` data in the
+same process, not a captured packet. It requires surfaceless Mesa EGL and
+desktop GL 4.3 (for structured shader buffers). Arena workers preserve
+32-byte instance records and mark 64-instance dirty pages; the renderer
+uploads dirty pages at most once per block per frame, without holding an
+arena block lock around GL calls. Placement/scopes, references and
+transients are separate buffers. The existing Atlas batch interface
+drives texture uploads. This diagnostic supports one monochrome mask page,
+and reports explicit errors for unsupported segments, color atlases and
+separate images. It synchronously finishes each scored frame; therefore
+it is intentionally **not yet an interactive renderer**.
+
+On three independent processes of the same build (24 real wheel inputs
+each), row 8,088 became 7,870 and the resulting direct-GL PNGs matched
+byte for byte. The final output was within one RGB level of the CPU witness
+at all pixels. Light Controls and narrow dark Controls were within two
+levels, and dark Composers within one. A unit test verifies initial dirty
+pages, a clean drain and a later isolated write.
+
+| Run | Whole scripted gesture p50/p95/max | Complete GL p50/p95/max |
+| --- | --- | --- |
+| 1 | 3.530 / 3.978 / 4.063 ms | 3.076 / 3.494 / 3.627 ms |
+| 2 | 4.366 / 27.865 / 38.173 ms | 3.688 / 24.465 / 27.130 ms |
+| 3 | 4.620 / 15.054 / 19.500 ms | 3.688 / 14.376 / 14.820 ms |
+
+Additional counters across the 24 scored gestures in each process:
+
+- Retained instance upload: 307,200–321,536 B; mask upload: 6,659–6,799 B.
+  References, scopes and transient records remain separate and are still
+  uploaded each frame.
+- Renderer alone: 0, 1, 0 Rust allocation/reallocation calls (the single
+  call requested 1,024 B); llvmpipe's allocations are not counted here.
+  The whole scripted gesture path made 4,915–5,146 Rust allocations on
+  the calling thread, requesting 1.60–1.67 MB over 24 inputs. There is
+  substantial UI-path work left to investigate.
+- Requested GL buffers: 2,124,800 B; mask texture: 4,194,304 B.
+  Process peak RSS 121,540–121,820 KiB includes real Desk and Mesa software
+  rendering. These are distinct from physical GPU residency.
+
+The fastest run is not representative of all runs. These numbers do not
+pass an interactive 120 Hz tail gate. Priorities: replace forced
+completion with bounded per-frame buffers and fence polling, attribute
+hot-thread allocations, then exercise a native compositor with real
+presentation feedback. The macOS path remains unchanged.
