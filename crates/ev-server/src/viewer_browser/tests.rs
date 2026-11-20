@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Mutex, atomic::AtomicBool},
 };
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
 
 #[derive(Clone, Default)]
@@ -56,9 +57,25 @@ impl Provider for Script {
 }
 
 fn send_capture(session: &Arc<ev_session::Session>, script: &Script, target: &str, call: &str) {
+    send_browser(
+        session,
+        script,
+        target,
+        call,
+        r#""screenshot" "document" 1"#,
+    );
+}
+
+fn send_browser(
+    session: &Arc<ev_session::Session>,
+    script: &Script,
+    target: &str,
+    call: &str,
+    action: &str,
+) {
     // Exercise the shared native tool admission via the nested program path.
     let source = format!(
-        r#"(call "browser" (object "backend" "viewer" "target" "{target}" "action" "screenshot" "document" 1))"#
+        r#"(call "browser" (object "backend" "viewer" "target" "{target}" "action" {action}))"#
     );
     script.replies.lock().unwrap().push_back(Message {
         role: "assistant".into(),
@@ -74,12 +91,142 @@ fn send_capture(session: &Arc<ev_session::Session>, script: &Script, target: &st
             "viewer-test",
             Input {
                 id: new_id(),
-                text: "capture the fixture".into(),
+                text: "use the browser fixture".into(),
                 mode: "queue".into(),
                 ..Default::default()
             },
         )
         .unwrap();
+}
+
+const SCROLL: &str = r#""scroll" "document" 7 "direction" "down" "amount" 12"#;
+
+async fn check_current_scroll(
+    session: &Arc<ev_session::Session>,
+    script: &Script,
+    viewer: &ViewerBrowserConnection,
+    target: &str,
+) {
+    for (call, moved) in [("scroll-moved", true), ("scroll-edge", false)] {
+        send_browser(session, script, target, call, SCROLL);
+        let wire::ViewerEvent::Dispatch(dispatch) = next(viewer).await.unwrap() else {
+            panic!("missing scroll")
+        };
+        assert_eq!(
+            dispatch.command,
+            wire::Command::Scroll {
+                document: 7,
+                direction: wire::Direction::Down,
+                amount: 12
+            }
+        );
+        viewer
+            .respond(
+                dispatch.ticket,
+                wire::Reply::Scrolled { document: 7, moved },
+            )
+            .unwrap();
+        let result = nested_result(session, call).await;
+        assert_eq!(result["failed"], false, "{result}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(result["text"].as_str().unwrap()).unwrap(),
+            json!({"type":"scrolled","document":7,"moved":moved})
+        );
+        wait_idle(session).await;
+    }
+}
+
+async fn legacy_event(socket: &mut WebSocketStream<tokio::net::UnixStream>) -> serde_json::Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                WsMessage::Text(text) => return serde_json::from_str(&text).unwrap(),
+                WsMessage::Ping(_) | WsMessage::Pong(_) => (),
+                other => panic!("unexpected legacy WebSocket response: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn check_legacy_viewer(
+    session: &Arc<ev_session::Session>,
+    id: &str,
+    script: &Script,
+    client: &Client,
+) {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let Endpoint::Socket(path) = client.endpoint() else {
+        panic!("expected Unix socket")
+    };
+    // The old viewer neither offers a version nor handles new tab/history
+    // commands. Use its exact wire shape, independently of the current client.
+    let mut request =
+        format!("ws://localhost/v1/sessions/{id}/viewer-browser?url=ev-browser%3A%2F%2Freview")
+            .into_client_request()
+            .unwrap();
+    request
+        .headers_mut()
+        .insert("X-Ev-Client", client.id().parse().unwrap());
+    let stream = tokio::net::UnixStream::connect(path).await.unwrap();
+    let (mut socket, response) = tokio_tungstenite::client_async(request, stream)
+        .await
+        .unwrap();
+    assert!(!response.headers().contains_key(wire::VERSION_HEADER));
+    let ready = legacy_event(&mut socket).await;
+    let target = ready["target"].as_str().unwrap();
+    assert_eq!(ready, json!({"type":"ready","target":target}));
+
+    send_browser(session, script, target, "legacy-scroll", SCROLL);
+    let dispatch = legacy_event(&mut socket).await;
+    assert_eq!(dispatch["type"], "dispatch");
+    assert_eq!(
+        dispatch["command"],
+        json!({"action":"scroll","document":7,"direction":"down","amount":12})
+    );
+    socket.send(WsMessage::Text(json!({"type":"reply","ticket":dispatch["ticket"],"reply":{"type":"changed","document":7}}).to_string().into())).await.unwrap();
+    let result = nested_result(session, "legacy-scroll").await;
+    assert_eq!(result["failed"], false, "{result}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(result["text"].as_str().unwrap()).unwrap(),
+        json!({"type":"scrolled","document":7,"moved":null})
+    );
+    wait_idle(session).await;
+    {
+        let descriptions = script.browser_descriptions.lock().unwrap();
+        let tool = &descriptions[id];
+        assert!(tool.contains("moved=null"));
+        assert!(!tool.contains("tab_switch"));
+        assert!(!tool.contains("back(document)"));
+    }
+
+    for (call, action) in [
+        ("legacy-tabs", r#""tabs""#),
+        ("legacy-back", r#""back" "document" 7"#),
+    ] {
+        send_browser(session, script, target, call, action);
+        let refused = nested_result(session, call).await;
+        assert_eq!(refused["failed"], true);
+        assert!(refused["text"].as_str().unwrap().contains("not dispatched"));
+        wait_idle(session).await;
+    }
+
+    send_browser(session, script, target, "legacy-snapshot", r#""snapshot""#);
+    let dispatch = legacy_event(&mut socket).await;
+    assert_eq!(dispatch["command"], json!({"action":"snapshot"}));
+    socket.send(WsMessage::Text(json!({"type":"reply","ticket":dispatch["ticket"],"reply":{"type":"snapshot","document":7,"text":"still connected","elements":[]}}).to_string().into())).await.unwrap();
+    assert_eq!(
+        nested_result(session, "legacy-snapshot").await["failed"],
+        false
+    );
+    wait_idle(session).await;
+    socket
+        .send(WsMessage::Text(r#"{"type":"revoke"}"#.into()))
+        .await
+        .unwrap();
+    assert_eq!(legacy_event(&mut socket).await, json!({"type":"revoked"}));
 }
 
 async fn next(viewer: &ViewerBrowserConnection) -> Result<wire::ViewerEvent, String> {
@@ -204,6 +351,7 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
             .unwrap_err()
             .contains("already has a browser grant")
     );
+    check_current_scroll(&session, &script, &viewer, &target).await;
 
     send_capture(&session, &script, &target, "before-revoke");
     let wire::ViewerEvent::Dispatch(first) = next(&viewer).await.unwrap() else {
@@ -300,6 +448,10 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
     assert!(second_viewer.events.is_empty());
     assert!(renewed.events.is_empty());
     assert!(!sessions_path.join(format!("{second_id}.blobs")).exists());
+
+    renewed.revoke();
+    assert_eq!(next(&renewed).await.unwrap(), wire::ViewerEvent::Revoked);
+    check_legacy_viewer(&session, &id, &script, &client).await;
 
     app.shutdown.send_replace(true);
     server.await.unwrap().unwrap();
