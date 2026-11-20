@@ -1,10 +1,13 @@
-//! Private navigation policy for viewer-owned browser tabs.
+//! Navigation policy for viewer-owned browser tabs.
 
 use objc2::rc::Retained;
 use objc2_foundation::{NSHTTPURLResponse, NSString, NSURL, NSURLRequest};
-use objc2_web_kit::{WKNavigation, WKNavigationAction, WKNavigationResponse, WKWebView};
+use objc2_web_kit::{
+    WKNavigation, WKNavigationAction, WKNavigationResponse, WKNavigationType, WKWebView,
+};
 
-use super::{State, Tab};
+use super::notebook::Page;
+use super::{Phase, State, Tab};
 use crate::{
     BROWSER_BLANK_URL, BROWSER_REVIEW_URL, BrowserError, BrowserEventKind, BrowserNavigation,
 };
@@ -62,6 +65,46 @@ pub(super) fn private_response(response: &WKNavigationResponse) -> bool {
         })
 }
 
+pub(super) fn review_action(state: &State, action: &WKNavigationAction) -> bool {
+    // SAFETY: WebKit lends a live action for this policy callback.
+    unsafe {
+        let allowed = match action.navigationType() {
+            WKNavigationType::LinkActivated => {
+                state.phase.get() == Phase::Ready && !state.lease.borrow().permitted()
+            }
+            WKNavigationType::Other | WKNavigationType::BackForward | WKNavigationType::Reload => {
+                state.phase.get() == Phase::Loading
+            }
+            _ => false,
+        };
+        allowed
+            && action
+                .targetFrame()
+                .is_some_and(|frame| frame.isMainFrame())
+            && !action.shouldPerformDownload()
+            && action
+                .request()
+                .URL()
+                .as_deref()
+                .and_then(Page::from_url)
+                .is_some()
+    }
+}
+
+pub(super) fn review_response(response: &WKNavigationResponse) -> bool {
+    // SAFETY: WebKit lends a live response for this policy callback.
+    unsafe {
+        response.isForMainFrame()
+            && response.canShowMIMEType()
+            && response
+                .response()
+                .URL()
+                .as_deref()
+                .and_then(Page::from_url)
+                .is_some()
+    }
+}
+
 fn address_allowed(url: &NSURL) -> bool {
     if url
         .absoluteString()
@@ -87,19 +130,24 @@ fn address(value: &str) -> Result<Retained<NSURL>, BrowserError> {
 }
 
 pub(super) fn show_location(state: &State, web: &WKWebView, loading: bool) {
-    if state.mode != Mode::Private {
-        return;
-    }
     // SAFETY: all getters are on the live main-thread view.
     let location = unsafe {
+        let (url, title) = match state.mode {
+            Mode::Review => {
+                let page = state.page.get();
+                (page.address().to_owned(), page.title().to_owned())
+            }
+            Mode::Private => (
+                web.URL()
+                    .and_then(|url| url.absoluteString())
+                    .map_or_else(|| BROWSER_BLANK_URL.to_owned(), |url| text_of(&url, 4096)),
+                web.title()
+                    .map_or_else(String::new, |title| text_of(&title, 256)),
+            ),
+        };
         BrowserNavigation {
-            url: web
-                .URL()
-                .and_then(|url| url.absoluteString())
-                .map_or_else(|| BROWSER_BLANK_URL.to_owned(), |url| text_of(&url, 4096)),
-            title: web
-                .title()
-                .map_or_else(String::new, |title| text_of(&title, 256)),
+            url,
+            title,
             loading,
             can_go_back: web.canGoBack(),
             can_go_forward: web.canGoForward(),
@@ -126,6 +174,13 @@ pub(super) enum Move {
     Reload,
 }
 
+pub(super) fn load_page(web: &WKWebView, page: Page) -> Option<Retained<WKNavigation>> {
+    let url = NSURL::URLWithString(&NSString::from_str(page.address()))?;
+    let request = NSURLRequest::requestWithURL(&url);
+    // SAFETY: the live view has the fixed scheme handler and navigation policy.
+    unsafe { web.loadRequest(&request) }
+}
+
 impl Tab {
     pub(super) fn navigate(&self, url: &str) -> Result<(), BrowserError> {
         self.require_private()?;
@@ -137,7 +192,12 @@ impl Tab {
     }
 
     pub(super) fn navigate_history(&self, direction: Move) -> Result<(), BrowserError> {
-        self.require_private()?;
+        if self.state.mode == Mode::Review {
+            self.require_ready()?;
+            if self.state.lease.borrow().permitted() {
+                return Err(BrowserError::Denied);
+            }
+        }
         // SAFETY: WebKit owns the history of this live view. Every
         // resulting navigation still passes the delegate policy.
         let nav = unsafe {
