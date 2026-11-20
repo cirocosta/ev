@@ -232,6 +232,10 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
     }
     let (mut setup, _firehose) = crate::showcase::setup(params, args.follows);
     setup.gallery = args.gallery;
+    #[cfg(feature = "native-browser")]
+    {
+        setup.browser_fixture = args.browser;
+    }
     crate::window::run(setup, None, None)
 }
 

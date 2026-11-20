@@ -495,6 +495,35 @@ impl Desk {
         self.open_view(origin, owner, 1, false);
     }
 
+    #[cfg(all(target_os = "macos", feature = "native-browser"))]
+    pub(crate) fn open_browser_in(
+        &mut self,
+        origin: crate::panes::PaneId,
+        owner: &SessionKey,
+        url: &str,
+    ) {
+        if !ev_host::native_browser_available() {
+            return;
+        }
+        let existing = self
+            .views
+            .of(owner)
+            .find(|view| matches!(view.body, Body::Browser(_)))
+            .map(|view| view.serial);
+        let serial = if let Some(serial) = existing {
+            serial
+        } else {
+            let serial = self.push_companion_view(
+                origin,
+                owner,
+                Body::Browser(Box::new(crate::browser::BrowserTab::at(url))),
+            );
+            self.native_browsers.open.push(ev_host::BrowserId(serial));
+            serial
+        };
+        self.show_view(serial);
+    }
+
     fn open_view(
         &mut self,
         origin: crate::panes::PaneId,
@@ -511,19 +540,7 @@ impl Desk {
         }
         #[cfg(all(target_os = "macos", feature = "native-browser"))]
         if choice == 5 && ev_host::native_browser_available() {
-            let existing = self
-                .views
-                .of(owner)
-                .find(|view| matches!(view.body, Body::Browser(_)))
-                .map(|view| view.serial);
-            let serial = if let Some(serial) = existing {
-                serial
-            } else {
-                let serial = self.push_companion_view(origin, owner, Body::Browser(Box::default()));
-                self.native_browsers.open.push(ev_host::BrowserId(serial));
-                serial
-            };
-            self.show_view(serial);
+            self.open_browser_in(origin, owner, ev_host::BROWSER_REVIEW_URL);
             return;
         }
         if choice == 4 {
