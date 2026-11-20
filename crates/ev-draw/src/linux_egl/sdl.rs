@@ -54,6 +54,7 @@ unsafe extern "C" {
     fn SDL_SetWindowMaximumSize(window: Handle, w: i32, h: i32);
     fn SDL_GetMouseState(x: *mut i32, y: *mut i32) -> u32;
     fn SDL_GL_SetSwapInterval(interval: i32) -> i32;
+    fn SDL_GL_GetSwapInterval() -> i32;
     fn SDL_RegisterEvents(num: i32) -> u32;
     fn SDL_PushEvent(event: *mut RawEvent) -> i32;
     fn SDL_PollEvent(event: *mut RawEvent) -> i32;
@@ -86,9 +87,7 @@ impl DetachedGl {
         self.make_current()?;
         self.bound = true;
         // SAFETY: current context exclusively belongs to this worker.
-        unsafe {
-            SDL_GL_SetSwapInterval(0);
-        }
+        unsafe { lab_swap_interval() };
         Ok(load_gl())
     }
 
@@ -249,9 +248,8 @@ impl Sdl {
         // For the lab, pace demand explicitly rather than asking SwapWindow
         // for a second pacing policy. Some offscreen drivers reject this.
         if !self.detached {
-            unsafe {
-                SDL_GL_SetSwapInterval(0);
-            }
+            // SAFETY: this window owner holds the current SDL context.
+            unsafe { lab_swap_interval() };
         }
         let signal = if std::env::var_os("EV_LINUX_X11_FD_WAKE").is_some() {
             // SAFETY: this owner destroys SDL only after the event loop.
@@ -436,6 +434,15 @@ impl Sdl {
     pub(super) fn swap(&self) -> Result<(), String> {
         swap(self.window)
     }
+}
+
+/// These are SDL/driver configuration results, not presentation timing.
+unsafe fn lab_swap_interval() {
+    // SAFETY: caller owns the current SDL context on this thread.
+    let (result, reported) = unsafe { (SDL_GL_SetSwapInterval(0), SDL_GL_GetSwapInterval()) };
+    println!(
+        "SDL swap interval: requested=0 set_result={result} reported={reported}; not display feedback"
+    );
 }
 
 fn load_gl() -> glow::Context {
