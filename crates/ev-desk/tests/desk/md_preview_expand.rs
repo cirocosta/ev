@@ -116,6 +116,8 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     let header = (x + w / 2.0, y + h / 2.0);
     for (start, tail, owned) in [(anchor, header, true), (header, anchor, false)] {
         let x = modal_images(&rig)[0].0.rect.x;
+        let mut requesting_packets = 0;
+        let mut frames = 0;
         for (phase, position, dx) in [
             (ScrollPhase::Began, start, 0.0),
             (ScrollPhase::Changed, tail, -10.0),
@@ -129,7 +131,22 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
                     .with_position(position)
                     .with_phase(phase),
             ));
-            rig.pump();
+            requesting_packets +=
+                usize::from(rig.script.window(rig.window).unwrap().frame_requested());
+            frames += rig.pump();
+            rig.script.advance(std::time::Duration::from_millis(17));
+        }
+        if owned {
+            assert!(
+                requesting_packets > 0 && frames > 0,
+                "canvas motion must paint"
+            );
+        } else {
+            assert_eq!(
+                (requesting_packets, frames),
+                (0, 0),
+                "header momentum is stationary"
+            );
         }
         let expected = if owned { x - 30.0 } else { x };
         assert!(
@@ -150,14 +167,96 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     pointer(&mut rig, PointerKind::Up, Button::Left, anchor);
     rig.pump();
     assert_eq!(modal_images(&rig), zoomed, "release outside cancels Fit");
+    pointer(&mut rig, PointerKind::Down, Button::Left, header);
+    rig.send(Event::Focus(false));
+    rig.send(Event::Focus(true));
+    pointer(&mut rig, PointerKind::Up, Button::Left, header);
+    rig.pump();
+    assert_eq!(modal_images(&rig), zoomed, "blur cancels the Fit press");
     rig.click_label("Fit");
     rig.pump();
+    assert_eq!(modal_images(&rig), before);
+    let home = Event::Key(KeyEvent::new(KeyState::Down, Key::Home));
+    rig.send(home.clone());
+    assert!(!rig.script.window(rig.window).unwrap().frame_requested());
+    assert_eq!(rig.pump(), 0, "already fitted Home is idle");
+    let mut fresh = Magnify::new(3.0, (anchor.x, anchor.y));
+    fresh.phase = ScrollPhase::Began;
+    rig.send(Event::Magnify(fresh));
+    rig.pump();
+    assert_ne!(modal_images(&rig), before);
+    rig.send(home);
+    assert!(rig.pump() > 0, "Home fits a zoomed canvas");
     assert_eq!(modal_images(&rig), before);
     assert_eq!(rig.images.stats().entries, stats.entries);
     gate.hold(false);
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     assert_eq!(rig.images.stats().entries, stats.entries);
     assert_rests(&mut rig, "fit overview");
+}
+
+#[test]
+fn blur_cancels_expanded_scroll_and_pinch_tails() {
+    use ev_host::{Magnify, Scroll, ScrollPhase as Phase, ScrollUnit};
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.wait("overview layout", |desk| desk.pictures_pending() == 0);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let clip = modal_images(&rig)[0].1.clip;
+    let at = (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0);
+    let scroll = |dx, phase| {
+        Event::Scroll(
+            Scroll::new((dx, 0.0), ScrollUnit::Pixels)
+                .with_position(at)
+                .with_phase(phase),
+        )
+    };
+    let pinch = |amount, phase| {
+        let mut packet = Magnify::new(amount, at);
+        packet.phase = phase;
+        Event::Magnify(packet)
+    };
+    rig.send(pinch(7.0, Phase::Began));
+    rig.send(pinch(0.0, Phase::Ended));
+    for (dx, amount) in [(0.0, 0.0), (-15.0, 0.25)] {
+        rig.send(scroll(dx, Phase::Began));
+        rig.send(pinch(amount, Phase::Began));
+        rig.pump();
+        assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+        rig.pump();
+        rig.send(Event::Focus(false));
+        rig.send(Event::Focus(true));
+        rig.pump();
+        let before = modal_images(&rig);
+        assert!(!before.is_empty());
+        for phase in [
+            Phase::Changed,
+            Phase::Ended,
+            Phase::MomentumBegan,
+            Phase::Momentum,
+            Phase::MomentumEnded,
+        ] {
+            rig.send(scroll(-15.0, phase));
+            rig.pump();
+            assert_eq!(modal_images(&rig), before, "blur cancels scroll {phase:?}");
+        }
+        for phase in [Phase::Changed, Phase::Ended] {
+            rig.send(pinch(0.25, phase));
+            rig.pump();
+            assert_eq!(modal_images(&rig), before, "blur cancels pinch {phase:?}");
+        }
+        rig.send(scroll(-15.0, Phase::Began));
+        assert!(rig.pump() > 0);
+        let panned = modal_images(&rig);
+        assert_ne!(panned, before, "fresh scroll moves");
+        rig.send(pinch(0.25, Phase::Began));
+        assert!(rig.pump() > 0);
+        assert_ne!(modal_images(&rig), panned, "fresh pinch zooms");
+    }
 }
 
 #[test]
