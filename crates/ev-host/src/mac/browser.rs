@@ -2,6 +2,7 @@
 
 mod action;
 mod lease;
+mod snapshot;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -473,6 +474,7 @@ impl Tabs {
             BrowserCommand::Click { request, target } => {
                 tab.run(request, &Action::Click(target))?;
             }
+            BrowserCommand::Screenshot { request } => tab.screenshot(request)?,
             BrowserCommand::Open { .. } | BrowserCommand::Close | BrowserCommand::Focus => {
                 unreachable!("the window handles browser lifecycle and focus");
             }

@@ -55,6 +55,8 @@ pub enum BrowserCommand {
         request: u64,
         target: BrowserElementRef,
     },
+    /// Capture the visible viewport in the current lease.
+    Screenshot { request: u64 },
 }
 
 /// Why a command could not be dispatched.
@@ -131,4 +133,9 @@ pub struct BrowserSnapshot {
 pub enum BrowserReply {
     Snapshot(BrowserSnapshot),
     Changed,
+    Screenshot {
+        png: std::sync::Arc<[u8]>,
+        width: u32,
+        height: u32,
+    },
 }
