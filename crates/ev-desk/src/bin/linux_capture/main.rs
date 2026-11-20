@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, section, theme, width] = args.as_slice() else {
         return Err(
-            "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|feed light|dark WIDTH".into(),
+            "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|hit-probe|feed light|dark WIDTH".into(),
         );
     };
     let section = match section.as_str() {
@@ -43,10 +43,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "composers" => Some(Section::Composers),
         "changes" | "changes-history" => Some(Section::Changes),
         "images" => Some(Section::Images),
+        "hit-probe" => Some(Section::HitProbe),
         "feed" => None,
         _ => {
             return Err(
-                "expected controls, composers, changes, changes-history, images or feed".into(),
+                "expected controls, composers, changes, changes-history, images, hit-probe or feed".into(),
             );
         }
     };
@@ -131,6 +132,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(
             "graphics-worker needs DIRECT_EGL, not PIPELINE; pause is bounded to 50000 us".into(),
         );
+    }
+    if section == Some(Section::HitProbe) && !(sdl && graphics_worker && live_ms != 0) {
+        return Err("hit-probe needs a live SDL graphics worker".into());
     }
     let graphics_wake = Arc::new(std::sync::OnceLock::<ev_host::Waker>::new());
     let atlas = Atlas::default();

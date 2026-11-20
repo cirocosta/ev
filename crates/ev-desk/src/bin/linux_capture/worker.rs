@@ -16,6 +16,9 @@ pub struct Worker {
     width: usize,
     height: usize,
     newest: u64,
+    swapped: u64,
+    swap_ack: Option<Instant>,
+    has_current_packet: bool,
     retry: bool,
     queued: usize,
     pub measuring: bool,
@@ -42,6 +45,9 @@ impl Worker {
             width,
             height,
             newest: 0,
+            swapped: 0,
+            swap_ack: None,
+            has_current_packet: false,
             retry: false,
             queued: 0,
             measuring: false,
@@ -89,15 +95,40 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
+    pub fn hit_serials(&self) -> (u64, u64) {
+        (self.swapped, self.newest)
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn new_gesture_is_current(&self, stamped: Option<Instant>) -> bool {
+        self.has_current_packet
+            && self.swapped == self.newest
+            && self
+                .swap_ack
+                .zip(stamped)
+                .is_some_and(|(ack, at)| ack <= at)
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn hold_probe(&mut self) {
+        self.renderer.hold_next(Duration::from_secs(4));
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
     pub fn native_dimensions(&self) -> Option<ev_draw::linux_egl::SdlSize> {
         self.renderer.native_dimensions()
     }
 
     #[cfg(feature = "linux-sdl-capture")]
     pub fn native_configure(&mut self, size: Option<(i32, i32)>) -> io::Result<bool> {
-        self.renderer
+        let changed = self
+            .renderer
             .native_configure(size)
-            .map_err(io::Error::other)
+            .map_err(io::Error::other)?;
+        if changed {
+            self.has_current_packet = false;
+        }
+        Ok(changed)
     }
 
     #[cfg(feature = "linux-sdl-capture")]
@@ -153,6 +184,10 @@ impl Worker {
     pub fn reap(&mut self) -> io::Result<()> {
         while let Some(mut report) = self.renderer.try_reap().map_err(io::Error::other)? {
             self.queued -= 1;
+            if let Some(ack) = report.swap_ack {
+                self.swapped = report.serial;
+                self.swap_ack = Some(ack);
+            }
             if self.capture_serial == Some(report.serial) {
                 self.capture_serial = None;
                 if report.discarded.is_some() || report.image_upload_pending {
@@ -228,6 +263,7 @@ impl Worker {
         {
             Some(serial) => {
                 self.newest = serial;
+                self.has_current_packet = true;
                 self.queued += 1;
                 if std::mem::take(&mut self.capture) {
                     self.capture_serial = Some(serial);
@@ -236,6 +272,7 @@ impl Worker {
                 false
             }
             None => {
+                self.has_current_packet = false;
                 self.retry = true;
                 if self.measuring {
                     self.busy += 1;
