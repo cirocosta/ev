@@ -20,6 +20,7 @@ pub(super) struct Notebook {
     pub(super) grant: Grant,
     members: Vec<BrowserId>,
     selecting: Option<Switch>,
+    closed_member: Option<(BrowserId, PaneId)>,
 }
 
 #[derive(Clone, Copy)]
@@ -59,6 +60,7 @@ impl Notebook {
             grant: Grant::default(),
             members: vec![first],
             selecting: None,
+            closed_member: None,
         }
     }
 
@@ -68,6 +70,12 @@ impl Notebook {
             .chain(self.members.iter().copied())
             .find(|&id| tab(views, id, self.id, &self.owner).is_some())
             .map(|id| id.0)
+    }
+
+    pub(super) fn member_closing(&mut self, id: BrowserId, pane: PaneId) {
+        if self.active == id {
+            self.closed_member = Some((id, pane));
+        }
     }
 
     pub(super) fn member_failed(&mut self, id: BrowserId) {
@@ -165,8 +173,13 @@ impl Notebook {
         panes: &Arrangement,
         eligible: impl Fn(BrowserId) -> bool,
     ) -> Option<BrowserId> {
+        let old_pane = self
+            .closed_member
+            .filter(|(id, _)| *id == self.active)
+            .map(|(_, pane)| pane);
         let selected = panes
             .placement(Resource::View(self.active.0))
+            .or(old_pane)
             .and_then(|pane| panes.pane(pane))
             .and_then(Pane::selected);
         if let Some(Resource::View(id)) = selected {
@@ -207,6 +220,7 @@ impl Notebook {
             return false;
         }
         self.active = next;
+        self.closed_member = None;
         cx.request_frame();
         true
     }
@@ -428,8 +442,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn close_tab_targets_the_tool_selected_browser() {
+    fn desk_with_session() -> (Desk, SessionKey) {
         use std::sync::{Arc, atomic::AtomicBool};
 
         use ev_draw::arena::{Arena, HeapBlocks};
@@ -464,8 +477,18 @@ mod tests {
             waker: Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {})),
             appearance: Appearance::Dark,
         };
-        let mut desk = Desk::new(&context, setup);
+        (Desk::new(&context, setup), owner)
+    }
+
+    #[test]
+    fn close_tab_targets_the_tool_selected_browser() {
+        let (mut desk, owner) = desk_with_session();
         let pane = desk.panes.command();
+        let session = desk
+            .tabs
+            .get(desk.tabs.find(&owner).unwrap())
+            .unwrap()
+            .serial;
         let open = |desk: &mut Desk| {
             let body = Body::Browser(Box::new(BrowserTab::at(
                 ev_host::BROWSER_REVIEW_URL,
@@ -492,6 +515,46 @@ mod tests {
         desk.run(crate::keys::Action::CloseTab);
         assert!(desk.views.get(first).is_some());
         assert!(desk.views.get(second).is_none());
+        assert_eq!(desk.command_resource(), Some(Resource::Session(session)));
+    }
+
+    #[test]
+    fn human_close_prefers_the_survivor_in_the_same_browser_split() {
+        let (mut desk, owner) = desk_with_session();
+        let conversation = desk.panes.command();
+        let open = |desk: &mut Desk| {
+            let tab = BrowserTab::at(ev_host::BROWSER_REVIEW_URL, Some(5));
+            BrowserId(desk.add_view(&owner, Body::Browser(Box::new(tab))))
+        };
+        let a = open(&mut desk);
+        let b = open(&mut desk);
+        let c = open(&mut desk);
+        let origin = desk
+            .panes
+            .beside(conversation, Resource::View(a.0))
+            .unwrap();
+        assert!(desk.panes.beside(origin, Resource::View(b.0)).is_some());
+        desk.register_view_in(origin, c.0);
+        desk.native_browsers.add_notebook(5, owner, a);
+        desk.native_browsers
+            .notebook_mut(5)
+            .unwrap()
+            .members
+            .extend([b, c]);
+
+        desk.show_view(a.0);
+        desk.run(crate::keys::Action::CloseTab);
+        assert_eq!(desk.panes.placement(Resource::View(a.0)), None);
+        assert_eq!(
+            desk.panes.pane(origin).and_then(Pane::selected),
+            Some(Resource::View(c.0))
+        );
+        let book = desk.native_browsers.notebook_mut(5).unwrap();
+        book.members.retain(|&id| id != a);
+        assert_eq!(
+            book.replacement(&desk.panes, |id| id == b || id == c),
+            Some(c)
+        );
     }
 
     #[test]
