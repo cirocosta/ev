@@ -45,9 +45,7 @@ pub(super) enum Queued {
     BrowserReply {
         window: WindowId,
         id: crate::BrowserId,
-        document: u64,
-        visibility: u64,
-        request: u64,
+        ticket: super::browser::Ticket,
         result: Result<crate::BrowserReply, crate::BrowserError>,
     },
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
@@ -173,20 +171,23 @@ impl Core {
                     Queued::BrowserReply {
                         window,
                         id,
-                        document,
-                        visibility,
-                        request,
+                        ticket,
                         result,
                     } => {
-                        if let Some(visible) = host.windows.get(&window).and_then(|window| {
-                            window.browser_reply_visible(id, document, visibility)
-                        }) {
+                        if let Some(visible) = host
+                            .windows
+                            .get(&window)
+                            .and_then(|window| window.browser_reply_visible(id, ticket))
+                        {
                             let result = if visible {
                                 result
                             } else {
                                 Err(crate::BrowserError::OutcomeUnknown)
                             };
-                            let kind = crate::BrowserEventKind::Reply { request, result };
+                            let kind = crate::BrowserEventKind::Reply {
+                                request: ticket.request,
+                                result,
+                            };
                             handler.event(
                                 host,
                                 window,

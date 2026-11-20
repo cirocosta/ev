@@ -57,6 +57,12 @@ pub enum BrowserCommand {
     TakeControl,
     /// Enable typed actions after the viewer grants a specific session access.
     ReturnToAgent,
+    /// Move within the shared notebook and issue a fresh document ID.
+    History {
+        request: u64,
+        document: u64,
+        movement: BrowserHistory,
+    },
     /// Observe rendered fixture text and issue current element references.
     Snapshot { request: u64 },
     /// Read the rendered label of a previously observed control.
@@ -155,6 +161,14 @@ pub enum BrowserShortcut {
     Reload,
 }
 
+/// History traversal inside a shared offline browser grant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserHistory {
+    Back,
+    Forward,
+    Reload,
+}
+
 /// The location and history controls of a browser tab.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BrowserNavigation {
@@ -212,6 +226,9 @@ pub struct BrowserSnapshot {
 /// Result of a typed operation in the lease that dispatched it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BrowserReply {
+    Opened {
+        document: u64,
+    },
     Snapshot(BrowserSnapshot),
     Read {
         document: u64,

@@ -398,12 +398,9 @@ impl MacWindow {
     pub(super) fn browser_reply_visible(
         &self,
         id: crate::BrowserId,
-        document: u64,
-        visibility: u64,
+        ticket: super::browser::Ticket,
     ) -> Option<bool> {
-        self.browsers
-            .as_ref()?
-            .reply_visible(id, document, visibility)
+        self.browsers.as_ref()?.reply_visible(id, ticket)
     }
 
     #[cfg(feature = "native-browser")]
