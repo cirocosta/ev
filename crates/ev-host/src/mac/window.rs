@@ -386,6 +386,13 @@ impl MacWindow {
         &self.shared
     }
 
+    #[cfg(feature = "native-browser")]
+    pub(super) fn browser_document_matches(&self, id: crate::BrowserId, document: u64) -> bool {
+        self.browsers
+            .as_ref()
+            .is_some_and(|tabs| tabs.document_matches(id, document))
+    }
+
     /// The window's Metal layer. The renderer sets its device before it
     /// asks the layer for a drawable.
     pub fn metal_layer(&self) -> Retained<CAMetalLayer> {
@@ -407,7 +414,7 @@ impl MacWindow {
     }
 }
 
-/// Gets the Metal canvas from either supported AppKit content roots.
+/// Gets the Metal canvas from either supported `AppKit` content roots.
 pub(super) fn view_for_window(window: &NSWindow) -> Option<Retained<EvView>> {
     match window.contentView()?.downcast::<EvView>() {
         Ok(canvas) => Some(canvas),
@@ -559,13 +566,16 @@ impl Window for MacWindow {
         id: crate::BrowserId,
         command: crate::BrowserCommand,
     ) -> Result<(), crate::BrowserError> {
-        use crate::{BROWSER_REVIEW_URL, BrowserCommand, BrowserError};
+        use crate::{BROWSER_REVIEW_URL, BrowserCommand, BrowserError, native_browser_available};
 
         if id.0 == 0 {
             return Err(BrowserError::InvalidId);
         }
         match command {
             BrowserCommand::Open { url } => {
+                if !native_browser_available() {
+                    return Err(BrowserError::Unsupported);
+                }
                 if url != BROWSER_REVIEW_URL {
                     return Err(BrowserError::OriginDenied);
                 }
@@ -584,6 +594,11 @@ impl Window for MacWindow {
                 .as_ref()
                 .ok_or(BrowserError::Missing)?
                 .focus(id, &self.window),
+            command => self
+                .browsers
+                .as_ref()
+                .ok_or(BrowserError::Missing)?
+                .command(id, command, &self.window),
         }
     }
 
