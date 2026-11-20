@@ -843,6 +843,43 @@ impl SdlWake {
         ] {
             raw.bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
         }
+        self.push_replay(raw)
+    }
+
+    /// Inject a synthetic left button event into this diagnostic window.
+    pub fn push_replay_button(&self, (x, y): (i32, i32), down: bool, clicks: u8) -> bool {
+        if !self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut raw = RawEvent::default();
+        let kind = if down { 0x401u32 } else { 0x402 };
+        raw.bytes[..4].copy_from_slice(&kind.to_ne_bytes());
+        raw.bytes[8..12].copy_from_slice(&self.window.to_ne_bytes());
+        raw.bytes[16] = 1;
+        raw.bytes[17] = u8::from(down);
+        raw.bytes[18] = clicks;
+        raw.bytes[20..24].copy_from_slice(&x.to_ne_bytes());
+        raw.bytes[24..28].copy_from_slice(&y.to_ne_bytes());
+        self.push_replay(raw)
+    }
+
+    /// Queue the diagnostic Ctrl+C without changing desktop keyboard state.
+    pub fn push_replay_copy(&self, down: bool) -> bool {
+        if !self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut raw = RawEvent::default();
+        let kind = if down { 0x300u32 } else { 0x301 };
+        raw.bytes[..4].copy_from_slice(&kind.to_ne_bytes());
+        raw.bytes[8..12].copy_from_slice(&self.window.to_ne_bytes());
+        raw.bytes[12] = u8::from(down);
+        raw.bytes[16..20].copy_from_slice(&6u32.to_ne_bytes()); // SDL_SCANCODE_C
+        raw.bytes[20..24].copy_from_slice(&u32::from(b'c').to_ne_bytes());
+        raw.bytes[24..26].copy_from_slice(&(if down { 0x0040u16 } else { 0 }).to_ne_bytes());
+        self.push_replay(raw)
+    }
+
+    fn push_replay(&self, mut raw: RawEvent) -> bool {
         // SAFETY: the event queue copies the initialized SDL2 buffer.
         let queued = unsafe { SDL_PushEvent(&mut raw) == 1 };
         if queued && let Some(signal) = &self.signal {

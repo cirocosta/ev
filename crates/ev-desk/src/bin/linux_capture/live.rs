@@ -5,6 +5,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use ev_desk::app::Desk;
+use ev_draw::geom::Point;
 use ev_draw::linux_egl::{SdlEvent, SdlSize};
 use ev_host::{
     Button, Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Script, Scroll,
@@ -15,6 +16,8 @@ use ev_ui::Driver;
 use super::presenter::{Backend, LiveStats};
 
 // Lab fallback only: this is a CPU demand clock, not a display mode.
+const SELECTION_WORDS: [&str; 2] = ["server", "write"];
+
 const DEMAND_INTERVAL: Duration = Duration::from_nanos(8_333_333);
 
 /// Keep a fixed phase across late wakes. Do not replay missed deadlines:
@@ -77,11 +80,12 @@ pub fn run(
     span: Duration,
     capture: std::path::PathBuf,
     terminal_busy: bool,
+    selection_replay: bool,
 ) -> io::Result<()> {
     let replay_settings = super::replay::Settings::read(span)?;
-    if terminal_busy && replay_settings.is_some() {
+    if (terminal_busy || selection_replay) && replay_settings.is_some() {
         return Err(io::Error::other(
-            "terminal workload cannot use feed wheel replay",
+            "terminal and selection workloads cannot use feed wheel replay together",
         ));
     }
     let term_start = terminal_busy
@@ -95,8 +99,10 @@ pub fn run(
     let trace_on = trace.is_some();
     let trace_cpu = trace_on && std::env::var_os("EV_LINUX_SDL_TRACE_THREAD_CPU").is_some();
     let mut trace_demand = super::timeline::InputDemand::default();
-    let measure =
-        trace_on || replay_settings.is_some() || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
+    let measure = trace_on
+        || selection_replay
+        || replay_settings.is_some()
+        || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
     let observer = std::env::var_os("EV_LINUX_X11_OBSERVER_DIR").map(|path| Observer(path.into()));
     if observer.is_some() && (!trace_on || replay_settings.is_none()) {
         return Err(io::Error::other(
@@ -141,6 +147,18 @@ pub fn run(
         && matches!(script.handler().presenter(), Backend::Worker(_));
     let mut start_fence = StartFence([false; 256]);
     let mut copied = script.host().clipboard_writes();
+    let mut copy_checks = 0u32;
+    let mut copy_mismatches = 0u32;
+    let selection = if selection_replay {
+        let targets = selection_targets(script)?;
+        let wake = script
+            .handler_mut()
+            .presenter_mut()
+            .enable_window_events()?;
+        Some(super::replay::Replay::start_selection(wake, targets)?)
+    } else {
+        None
+    };
     if let Some(settings) = replay_settings {
         replay_initial = feed_anchor(script);
         if replay_initial.is_none() {
@@ -449,8 +467,19 @@ pub fn run(
             let host = script.host();
             let writes = host.clipboard_writes();
             if writes != copied {
+                if selection_replay {
+                    let expected = SELECTION_WORDS[copy_checks as usize % 2];
+                    copy_mismatches += u32::from(
+                        writes.wrapping_sub(copied) != 1
+                            || host.clipboard.as_deref() != Some(expected),
+                    );
+                    copy_checks += 1;
+                }
                 copied = writes;
-                if let Some(text) = &host.clipboard
+                // The fixture is an internal exact-text assertion, not a
+                // desktop pasteboard test. Never overwrite the user's copy.
+                if !selection_replay
+                    && let Some(text) = &host.clipboard
                     && let Err(error) = script.handler().presenter().publish_copy(text)
                 {
                     // Don't print source text (a real session can be private).
@@ -536,7 +565,74 @@ pub fn run(
     if let (Some(ui), Some(gfx)) = (timing.as_ref(), stats.timing.as_ref()) {
         ui.report(gfx);
     }
+    if let Some(selection) = selection {
+        let queued = selection.finish()?;
+        let rounds = super::replay::SELECTION_ROUNDS;
+        println!(
+            "SDL selection replay: queued={queued}/{} copy_checks={copy_checks}/{rounds} mismatches={copy_mismatches}; local fixture clipboard, not system clipboard",
+            rounds * 6
+        );
+        if queued != rounds * 6 || copy_checks != rounds || copy_mismatches != 0 {
+            return Err(io::Error::other(
+                "selection replay did not copy all exact fixture words",
+            ));
+        }
+    }
     Ok(())
+}
+
+fn selection_targets(script: &mut Script<Driver<Desk, Backend>>) -> io::Result<[(i32, i32); 2]> {
+    let feed =
+        script.handler_mut().app_mut().feed().ok_or_else(|| {
+            io::Error::other("selection replay requires a visible synthetic feed")
+        })?;
+    let clip = feed.view().presented_clip();
+    let surface = feed.view().surface();
+    let target = |word: &str| {
+        for row in surface.shown_rows() {
+            let Some(chunk) = row.chunk else { continue };
+            for text in chunk.texts() {
+                let Some(src) = text.shaped.source() else {
+                    continue;
+                };
+                if text.selection_start.is_none() {
+                    continue;
+                }
+                for (start, _) in src.match_indices(word) {
+                    let end = start + word.len();
+                    let bytes = src.as_bytes();
+                    let word_byte = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+                    if start
+                        .checked_sub(1)
+                        .and_then(|i| bytes.get(i))
+                        .is_some_and(word_byte)
+                        || bytes.get(end).is_some_and(word_byte)
+                    {
+                        continue;
+                    }
+                    let caret = text.lines.caret(
+                        &text.shaped,
+                        (start + 1) as u32,
+                        ev_draw::text::Affinity::Downstream,
+                    );
+                    let point = Point::new(
+                        row.rect.x + text.origin.x + caret.x + 1.0,
+                        row.rect.y + text.origin.y + caret.y + caret.h * 0.5,
+                    );
+                    if clip.contains(point) && row.rect.contains(point) {
+                        return Some((point.x.round() as i32, point.y.round() as i32));
+                    }
+                }
+            }
+        }
+        None
+    };
+    let [Some(first), Some(second)] = SELECTION_WORDS.map(target) else {
+        return Err(io::Error::other(
+            "expected both selectable fixture words in the visible feed",
+        ));
+    };
+    Ok([first, second])
 }
 
 fn feed_anchor(script: &mut Script<Driver<Desk, Backend>>) -> Option<usize> {
