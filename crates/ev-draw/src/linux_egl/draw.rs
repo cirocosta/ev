@@ -573,11 +573,20 @@ impl RetainedGl {
     /// Submits one production Frame if an independently buffered slot is
     /// free. None does not touch uploads, draw serials or retained memory.
     /// The caller preserves its latest dirty state and schedules a retry.
-    #[allow(clippy::cast_precision_loss)]
     pub fn try_draw(
         &mut self,
         frame: &Frame,
         palette: &Palette,
+    ) -> Result<Option<(RenderStats, TimedFrame)>, String> {
+        self.try_draw_reserved(frame, palette, None)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn try_draw_reserved(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        serial: Option<u64>,
     ) -> Result<Option<(RenderStats, TimedFrame)>, String> {
         let Some(index) = self.flight.next_slot() else {
             return Ok(None);
@@ -613,7 +622,7 @@ impl RetainedGl {
             buf.write(gl, 0, bytes);
         }
         let before_draw = Instant::now();
-        let serial = self.arena.begin_frame();
+        let serial = serial.unwrap_or_else(|| self.arena.begin_frame());
         let color = rgba(frame.clear());
         // SAFETY: validated counts/scopes and initialized buffers with current GL context.
         unsafe {

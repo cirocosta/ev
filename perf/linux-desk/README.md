@@ -504,3 +504,29 @@ graphics owner separate from input and layout, test surface changes and
 newest-frame recovery with the final frame frozen, measure native
 presentation on a hardware-backed host, and verify real app input and
 other platform services. No GPU device was available in this VM.
+
+### Graphics-worker lifetime test (headless geometry only)
+
+This opt-in EGL experiment starts, uses, and destroys the GL context on
+its own thread. Two recycled packets are the combined queue and in-flight
+budget. On admission the foreground reserves an arena serial, copies
+only metadata that will change in the next frame, then publishes the
+packet without waiting for GL. The worker waits for actual completion
+before retiring that serial and returning the packet. Neither a full
+queue nor a caller visually detaching a soon-to-be-presented frame can
+authorize early reuse. Callers have to keep the newest frame dirty when
+admission fails and retry after a completion wake.
+
+```sh
+cargo test --locked -p ev-draw --features linux-egl --lib held_worker -- --ignored
+```
+
+On the VM this test held the renderer, admitted two frames, dropped a
+retained chunk on the producer, and allocated another instance without
+reusing the queued range. The third admission refused without consuming a
+serial. After release, real GL readback verified both ordered frames, the
+original arena range became reusable, and retry without new input produced
+serial 3 and the exact final pixels. This is not a latency benchmark.
+It deliberately rejects glyph/image frames until delayed packets carry a
+consistent atlas/image epoch. The tested X11 window still uses synchronous
+thread ownership; this experiment does **not** yet remove its swap stalls.

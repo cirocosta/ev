@@ -184,6 +184,24 @@ fn mix(hash: u64, a: u64, b: u64) -> u64 {
 }
 
 impl Frame {
+    // Copies only submission metadata, not the instances in the Arena.
+    // Caller must reserve their lifetime before it hands this away.
+    #[cfg(all(target_os = "linux", feature = "linux-egl"))]
+    pub(crate) fn copy_submission_from(&mut self, src: &Self) {
+        self.size = src.size;
+        self.scale = src.scale;
+        self.clear = src.clear;
+        self.slots.clone_from(&src.slots);
+        self.back.clone_from(&src.back);
+        self.fore.clone_from(&src.fore);
+        self.mid.clone_from(&src.mid);
+        self.over.clone_from(&src.over);
+        self.images.clone_from(&src.images);
+        self.starts.clone_from(&src.starts);
+        self.signature = src.signature;
+        self.slot_limit = src.slot_limit;
+    }
+
     pub fn new() -> Self {
         Self {
             size: Size::default(),
