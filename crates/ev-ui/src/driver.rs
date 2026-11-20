@@ -182,9 +182,17 @@ pub struct EventCx<'a> {
     request_at: Option<(Time, &'static Location<'static>)>,
     disposition: InputDisposition,
     theme: Option<Theme>,
-    focus: Option<Id>,
+    focus: Option<FocusRequest>,
     geometry: Geometry<'a>,
     primary_click: Option<Id>,
+    #[cfg(feature = "native-browser")]
+    tab_destination: Option<Id>,
+}
+
+enum FocusRequest {
+    NextFrame(Id),
+    #[cfg(feature = "native-browser")]
+    Presented(Id),
 }
 
 impl EventCx<'_> {
@@ -255,7 +263,23 @@ impl EventCx<'_> {
     /// Moves keyboard focus to a node; it takes effect when the next
     /// frame commits, which finds a node declared in that frame too.
     pub fn focus(&mut self, id: Id) {
-        self.focus = Some(id);
+        self.focus = Some(FocusRequest::NextFrame(id));
+    }
+
+    /// The destination of the current Tab key in the committed focus order.
+    #[cfg(feature = "native-browser")]
+    pub fn tab_destination(&self) -> Option<Id> {
+        self.tab_destination
+    }
+
+    /// Transfers focus at a native keyboard boundary without waiting for a
+    /// frame. The following key must already see the new focus owner.
+    #[cfg(feature = "native-browser")]
+    pub fn focus_presented(&mut self, id: Id) {
+        if self.geometry.get(id).is_some_and(|node| node.focusable()) {
+            self.focus = Some(FocusRequest::Presented(id));
+            self.request_frame();
+        }
     }
 
     /// Replaces the theme before the next frame: appearance changes are
@@ -618,6 +642,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             focus: None,
             geometry: Geometry::new(&self.core.prev),
             primary_click: None,
+            #[cfg(feature = "native-browser")]
+            tab_destination: None,
         };
         call(&mut self.app, &mut cx);
         let EventCx {
@@ -631,8 +657,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if let Some(theme) = theme {
             self.core.theme = theme;
         }
-        if let Some(id) = focus {
-            self.core.inter.pending_focus = Some((id, 1));
+        match focus {
+            Some(FocusRequest::NextFrame(id)) => {
+                self.core.inter.pending_focus = Some((id, 1));
+            }
+            #[cfg(feature = "native-browser")]
+            Some(FocusRequest::Presented(id)) => {
+                self.core.inter.focus = Some(id);
+                self.core.inter.focus_visible = true;
+                self.core.inter.pending_focus = None;
+            }
+            None => {}
         }
         if let Some(at) = request_at {
             self.schedule(host, at);
@@ -910,8 +945,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
             }
             _ => None,
         };
+        #[cfg(feature = "native-browser")]
+        let tab_destination = match event {
+            Event::Key(key) => self.core.inter.tab_destination(&self.core.prev, key),
+            _ => None,
+        };
         let handled = self.with_cx(host, (window, "pre_input"), false, |app, cx| {
             cx.primary_click = primary_click;
+            #[cfg(feature = "native-browser")]
+            {
+                cx.tab_destination = tab_destination;
+            }
             app.pre_input(cx, target, event);
             disposition = cx.disposition;
             requested = cx.request || cx.request_at.is_some_and(|(at, _)| at <= cx.now());
