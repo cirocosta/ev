@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 description = "ev's desktop viewer"
+default-run = "ev-view"
 
 [lib]
 doctest = false
@@ -15,6 +16,7 @@ name = "ev-view"
 path = "src/main.rs"
 
 [features]
+linux-capture = ["ev-draw/linux-fonts"]
 # the other crates' cases join this list; `ev-desk perf` runs them all.
 perf = ["probe", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
 # counters that tests and the perf cases read, on paths that run per
@@ -81,3 +83,7 @@ workspace = true
 [[example]]
 name = "term_demo"
 path = "examples/term_demo.rs"
+
+[[bin]]
+name = "linux_capture"
+required-features = ["linux-capture"]
