@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub const ATTACH_QUERY: &str = "url";
+pub const VERSION_HEADER: &str = "ev-viewer-browser-version";
+pub const CURRENT_VERSION: &str = "2";
 pub const REVIEW_URL: &str = "ev-browser://review";
 pub const MAX_TABS: usize = 8;
 pub const MAX_TEXT: usize = 4096;
@@ -15,6 +17,61 @@ pub const MAX_SCROLL: u16 = 10_000;
 pub const MAX_JSON: usize = 64 << 10;
 pub const MAX_PNG: usize = 2 << 20;
 pub const MAX_REPLY: usize = MAX_PNG + 8;
+
+/// The browser attachment's capabilities, negotiated independently of Ready.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Version {
+    #[default]
+    Legacy,
+    Current,
+}
+
+impl Version {
+    pub fn negotiate<'a>(mut values: impl Iterator<Item = &'a [u8]>) -> Self {
+        if values.next() == Some(CURRENT_VERSION.as_bytes()) && values.next().is_none() {
+            Self::Current
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub fn supports(self, command: &Command) -> bool {
+        self == Self::Current
+            || matches!(
+                command,
+                Command::Open { .. }
+                    | Command::Snapshot
+                    | Command::Read { .. }
+                    | Command::Wait { .. }
+                    | Command::Fill { .. }
+                    | Command::Click { .. }
+                    | Command::Select { .. }
+                    | Command::Scroll { .. }
+                    | Command::Screenshot { .. }
+            )
+    }
+
+    pub fn admits(self, command: &Command, reply: &Reply) -> bool {
+        if self == Self::Legacy
+            && let Command::Scroll { document, .. } = command
+        {
+            match reply {
+                Reply::Changed { document: returned } => {
+                    return document == returned && *document != 0;
+                }
+                Reply::Scrolled { .. } => return false,
+                _ => (),
+            }
+        }
+        reply.matches(command)
+    }
+}
+
+#[derive(Clone)]
+pub struct Grant {
+    pub target: String,
+    pub version: Version,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -226,6 +283,24 @@ pub enum Reply {
 }
 
 impl Reply {
+    #[must_use]
+    pub fn into_legacy(self) -> Self {
+        match self {
+            Self::Scrolled { document, .. } => Self::Changed { document },
+            Self::Opened { .. }
+            | Self::Snapshot { .. }
+            | Self::Read { .. }
+            | Self::Changed { .. }
+            | Self::Screenshot(_)
+            | Self::Failed {
+                outcome: Outcome::NotDispatched | Outcome::Unknown | Outcome::TimedOut,
+            } => self,
+            _ => Self::Failed {
+                outcome: Outcome::Unknown,
+            },
+        }
+    }
+
     pub fn matches(&self, command: &Command) -> bool {
         match (command, self) {
             (

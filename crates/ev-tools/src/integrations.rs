@@ -28,7 +28,7 @@ const VIEWER_NOT_DISPATCHED: &str =
     "viewer browser action not dispatched: check the grant and use a current reference";
 
 struct ViewerBrowser {
-    target: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    grant: Box<dyn Fn() -> Option<wire::Grant> + Send + Sync>,
     execute: Box<ViewerExecute>,
 }
 
@@ -117,18 +117,18 @@ impl BrowserTools {
     #[must_use]
     pub fn with_viewer(
         mut self,
-        target: impl Fn() -> Option<String> + Send + Sync + 'static,
+        grant: impl Fn() -> Option<wire::Grant> + Send + Sync + 'static,
         execute: impl Fn(&str, &wire::Command, &AtomicBool) -> wire::Reply + Send + Sync + 'static,
     ) -> Self {
         self.viewer = Some(ViewerBrowser {
-            target: Box::new(target),
+            grant: Box::new(grant),
             execute: Box::new(execute),
         });
         self
     }
 
-    fn viewer_target(&self) -> Option<String> {
-        self.viewer.as_ref().and_then(|viewer| (viewer.target)())
+    fn viewer_grant(&self) -> Option<wire::Grant> {
+        self.viewer.as_ref().and_then(|viewer| (viewer.grant)())
     }
 
     fn viewer_result(
@@ -154,6 +154,9 @@ impl BrowserTools {
             }
             wire::Reply::Failed { outcome: wire::Outcome::LastTab } => Err(ToolError("the notebook's last tab can only be closed in Desk".into())),
             wire::Reply::Screenshot(png) => Ok(screenshot_result("Viewer browser screenshot".into(), &png, "Viewer browser screenshot", &self.blobs)),
+            wire::Reply::Changed { document } if matches!(command, wire::Command::Scroll { .. }) => Ok(ToolResult::text(
+                json!({"type":"scrolled","document":document,"moved":null}).to_string(),
+            )),
             reply => Ok(ToolResult::text(serde_json::to_string(&reply)?)),
         }
     }
@@ -166,12 +169,17 @@ impl ToolExtension for BrowserTools {
             json!({"action":{"type":"string","enum":["open","snapshot","click","fill","select","press","scroll","wait","read","screenshot","tabs","tab_new","tab_switch","tab_close","viewport","back","forward","reload","console","errors","close"]},"url":{"type":"string"},"selector":{"type":"string"},"text":{"type":"string"},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":10000},"tab":{"type":"string"},"width":{"type":"integer","minimum":240,"maximum":2560},"height":{"type":"integer","minimum":240,"maximum":2560},"snapshot":{"type":"boolean"},"interactive":{"type":"boolean"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000}}),
             &["action"],
         );
-        if let Some(target) = self.viewer_target() {
+        if let Some(wire::Grant { target, version }) = self.viewer_grant() {
             let _ = write!(
                 tool.description,
-                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), wait(ref,timeout_ms,text?), fill(ref,text), click(ref), select(ref,text), scroll(document,direction,amount), screenshot(document), back(document), forward(document), or reload(document). Read and wait use visible labels, never editable values. Wait takes up to 5000 ms. Select takes an exact option label from the snapshot. Refs and document IDs come from the current viewer snapshot. History actions are limited to this offline fixture. Use tabs to list only the granted notebook, tab_new to create a background notebook tab, tab_switch(tab) to select a tab, and tab_close(tab) to close it. The last tab can only be closed in Desk. Take a fresh snapshot after switching tabs or moving through page history. The grant belongs to the notebook and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
+                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), wait(ref,timeout_ms,text?), fill(ref,text), click(ref), select(ref,text), scroll(document,direction,amount), or screenshot(document). Read and wait use visible labels, never editable values. Wait takes up to 5000 ms. Select takes an exact option label from the snapshot. Refs and document IDs come from the current viewer snapshot. Viewer actions never fall back to headless Chrome.",
                 wire::REVIEW_URL
             );
+            if version == wire::Version::Current {
+                tool.description.push_str(" History actions back(document), forward(document), and reload(document) are limited to this offline fixture. Use tabs to list only the granted notebook, tab_new to create a background notebook tab, tab_switch(tab) to select a tab, and tab_close(tab) to close it. The last tab can only be closed in Desk. Take a fresh snapshot after switching tabs or moving through page history. The grant belongs to the notebook and ends when the human takes control.");
+            } else {
+                tool.description.push_str(" The viewer's scroll result reports moved=null because movement is unknown. The grant ends when the human takes control.");
+            }
             tool.parameters["properties"]["backend"] =
                 json!({"type":"string","enum":["execution_host","viewer"]});
             tool.parameters["properties"]["target"] = json!({"type":"string"});
@@ -183,8 +191,10 @@ impl ToolExtension for BrowserTools {
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
         (call.name == "browser").then(|| {
             let request = BrowserRequest::parse(&call.arguments)?;
-            if let BrowserRequest::Viewer { target, .. } = &request
-                && self.viewer_target().as_deref() != Some(target.as_str())
+            if let BrowserRequest::Viewer { target, command } = &request
+                && !self
+                    .viewer_grant()
+                    .is_some_and(|grant| grant.target == *target && grant.version.supports(command))
             {
                 return Err(ToolError(VIEWER_NOT_DISPATCHED.into()));
             }
@@ -715,7 +725,12 @@ mod browser_tests {
             Arc::new(|_| panic!("tab actions do not store a blob")),
         )
         .with_viewer(
-            move || Some(target.into()),
+            move || {
+                Some(wire::Grant {
+                    target: target.into(),
+                    version: wire::Version::Current,
+                })
+            },
             move |actual, command, _| {
                 assert_eq!(actual, target);
                 match command {

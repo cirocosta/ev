@@ -9,7 +9,11 @@ use ev_protocol::viewer_browser as wire;
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::{Message, http::Request, protocol::WebSocketConfig};
+use tokio_tungstenite::tungstenite::{
+    Message,
+    http::{HeaderValue, Request},
+    protocol::WebSocketConfig,
+};
 use tokio_util::sync::CancellationToken;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -78,11 +82,18 @@ impl Client {
                 let connector =
                     matches!(endpoint, Endpoint::Remote { .. }).then(websocket::tls_connector);
                 let connect = websocket::connect(endpoint, request, config, connector);
-                let (socket, _) = tokio::time::timeout(Duration::from_secs(5), connect)
+                let (socket, response) = tokio::time::timeout(Duration::from_secs(5), connect)
                     .await
                     .map_err(|_| "browser attachment timed out")?
                     .map_err(|_| "server refused the browser attachment")?;
-                exchange(socket, pending, &events, &revoking).await
+                let version = wire::Version::negotiate(
+                    response
+                        .headers()
+                        .get_all(wire::VERSION_HEADER)
+                        .iter()
+                        .map(HeaderValue::as_bytes),
+                );
+                exchange(socket, pending, &events, &revoking, version).await
             };
             let result = tokio::select! {
                 () = stopping.cancelled() => return,
@@ -119,11 +130,15 @@ fn request(
         wire::ATTACH_QUERY,
         crate::escape(allowed_url)
     );
-    let request = websocket::request(endpoint, client, &path)?;
+    let mut request = websocket::request(endpoint, client, &path)?;
     if matches!(endpoint, Endpoint::Socket(_))
         || (request.uri().scheme_str() == Some("wss")
             && request.headers().contains_key("Authorization"))
     {
+        request.headers_mut().insert(
+            wire::VERSION_HEADER,
+            HeaderValue::from_static(wire::CURRENT_VERSION),
+        );
         Ok(request)
     } else {
         Err(Error::Invalid("the viewer browser needs a private Unix socket or a saved HTTPS server with a bearer token".into()))
@@ -138,7 +153,15 @@ fn text(message: &wire::ViewerMessage) -> Result<Message, String> {
     Ok(Message::Text(text.into()))
 }
 
-fn result_message(ticket: u64, reply: wire::Reply) -> Result<Message, String> {
+fn result_message(
+    ticket: u64,
+    reply: wire::Reply,
+    version: wire::Version,
+) -> Result<Message, String> {
+    let reply = match version {
+        wire::Version::Legacy => reply.into_legacy(),
+        wire::Version::Current => reply,
+    };
     match reply {
         wire::Reply::Screenshot(png) => {
             let mut bytes = Vec::with_capacity(png.len() + 8);
@@ -162,6 +185,7 @@ async fn exchange(
     mut pending: mpsc::Receiver<(u64, wire::Reply)>,
     events: &async_channel::Sender<Result<wire::ViewerEvent, String>>,
     revoke: &CancellationToken,
+    version: wire::Version,
 ) -> Result<(), String> {
     let mut last_frame = tokio::time::Instant::now();
     let mut ping = tokio::time::interval(LIVENESS / 3);
@@ -186,6 +210,12 @@ async fn exchange(
                         match event {
                             wire::ViewerEvent::Ready { ref target } if !ready && ev_protocol::is_lower_hex(target, 32) => ready = true,
                             wire::ViewerEvent::Dispatch(_) if revoking => continue,
+                            wire::ViewerEvent::Dispatch(dispatch) if ready && !version.supports(&dispatch.command) => {
+                                send(&mut socket, result_message(dispatch.ticket, wire::Reply::Failed {
+                                    outcome: wire::Outcome::NotDispatched,
+                                }, version)?).await?;
+                                continue;
+                            }
                             wire::ViewerEvent::Dispatch(_) if ready => (),
                             wire::ViewerEvent::Revoked if revoking => {
                                 let _ = events.try_send(Ok(event));
@@ -203,7 +233,7 @@ async fn exchange(
             () = &mut revoke_timeout, if revoking => return Err("browser grant revocation was not confirmed".into()),
             reply = pending.recv(), if ready && !revoking => {
                 let Some((ticket, reply)) = reply else { return Ok(()); };
-                send(&mut socket, result_message(ticket, reply)?).await?;
+                send(&mut socket, result_message(ticket, reply, version)?).await?;
             }
             _ = ping.tick() => {
                 if last_frame.elapsed() >= LIVENESS {

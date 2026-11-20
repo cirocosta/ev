@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     body::{Body, Bytes},
-    http::Request,
+    http::{HeaderValue, Request},
     response::Response,
 };
 use ev_protocol::viewer_browser as wire;
@@ -71,8 +71,21 @@ pub(crate) fn attach(mut call: Call) -> Pending {
         {
             return Err(ServerError::forbidden("browser page requests are refused"));
         }
-        let handshake = tungstenite::handshake::server::create_response(&request)
+        let version = wire::Version::negotiate(
+            request
+                .headers()
+                .get_all(wire::VERSION_HEADER)
+                .iter()
+                .map(HeaderValue::as_bytes),
+        );
+        let mut handshake = tungstenite::handshake::server::create_response(&request)
             .map_err(|_| ServerError::invalid("invalid viewer browser WebSocket handshake"))?;
+        if version == wire::Version::Current {
+            handshake.headers_mut().insert(
+                wire::VERSION_HEADER,
+                HeaderValue::from_static(wire::CURRENT_VERSION),
+            );
+        }
         let permit = call
             .app
             .viewer_browsers
@@ -92,7 +105,7 @@ pub(crate) fn attach(mut call: Call) -> Pending {
             let _permit = permit;
             tokio::select! {
                 () = crate::wait_shutdown(stop) => {},
-                () = upgraded(upgrade, sessions, session, client) => {},
+                () = upgraded(upgrade, sessions, session, client, version) => {},
             }
         });
         let (head, ()) = handshake.into_parts();
@@ -105,6 +118,7 @@ async fn upgraded(
     sessions: Arc<ev_session::Manager>,
     session: String,
     client: String,
+    version: wire::Version,
 ) {
     let Ok(Ok(io)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await else {
         return;
@@ -122,9 +136,12 @@ async fn upgraded(
     .await;
     // Reading a dormant session may require I/O. A cancelled upgrade's result
     // loses the attachment handle and cannot leave an active grant behind.
-    let attachment =
-        tokio::task::spawn_blocking(move || sessions.get(&session)?.attach_viewer_browser(&client))
-            .await;
+    let attachment = tokio::task::spawn_blocking(move || {
+        sessions
+            .get(&session)?
+            .attach_viewer_browser(&client, version)
+    })
+    .await;
     match attachment {
         Ok(Ok(attachment)) => exchange(socket, attachment).await,
         Ok(Err(error)) => {

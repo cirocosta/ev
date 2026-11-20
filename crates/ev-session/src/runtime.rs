@@ -359,7 +359,7 @@ impl Session {
                     move || {
                         describe_browser
                             .upgrade()
-                            .and_then(|session| session.viewer_browser_target())
+                            .and_then(|session| session.viewer_browser_grant())
                     },
                     move |target, command, cancelled| {
                         use ev_protocol::viewer_browser::{Outcome, Reply};

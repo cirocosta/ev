@@ -93,6 +93,8 @@ fn browser_and_computer_validate_effects_before_execution() {
 }
 #[test]
 fn viewer_history_checks_target_before_requesting_navigation() {
+    use ev_protocol::viewer_browser::{Grant, Version};
+
     let dir = tempfile::tempdir().unwrap();
     let target = "a".repeat(32);
     let live_target = target.clone();
@@ -104,7 +106,12 @@ fn viewer_history_checks_target_before_requesting_navigation() {
         blobs(),
     )
     .with_viewer(
-        move || Some(live_target.clone()),
+        move || {
+            Some(Grant {
+                target: live_target.clone(),
+                version: Version::Current,
+            })
+        },
         |_, _, _| panic!("approvals must not dispatch"),
     );
     for (action, description) in [
