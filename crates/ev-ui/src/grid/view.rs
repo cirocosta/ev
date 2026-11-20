@@ -280,6 +280,11 @@ impl GridView {
         self.id
     }
 
+    /// The grid node's full, scoped identity from its last declaration.
+    pub fn presented_id(&self) -> Id {
+        self.full
+    }
+
     /// Sets the colors. A change builds the lines in view again.
     pub fn set_colors(&mut self, colors: GridColors) {
         if colors != self.colors {
