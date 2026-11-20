@@ -163,14 +163,6 @@ impl Desk {
             tab.history_buttons(ui, &mut self.marks);
             tab.address_bar(ui, &self.styles);
         });
-        ui.container(Id::new("ownership"), &row, |ui| {
-            ui.label(
-                Id::new("location"),
-                "On this Mac",
-                &self.styles.label,
-                false,
-            );
-        });
         status_line(ui, &self.styles, Id::new("status"), tab.status);
         let id = Id::new("web-content");
         tab.viewport = Some(ui.scoped(id));

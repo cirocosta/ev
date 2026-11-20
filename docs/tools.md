@@ -400,8 +400,8 @@ browser and removes its state; the next `open` starts a fresh one.
 
 On macOS 15.6 or later, a standard Desk install offers **+ > Browser**
 beside a session. Enter an HTTP or HTTPS address in the tab's address bar.
-**On this Mac** identifies the tab's WebKit browser, so `localhost` refers
-to your Mac. The tab keeps its browsing data until you close it.
+In Desk's Browser tab, `localhost` refers to your Mac. The tab keeps its
+browsing data until you close it.
 
 ev looks for the Chrome binary in this order:
 
