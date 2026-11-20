@@ -385,6 +385,7 @@ impl Sdl {
                 0x300 if raw.i32(20) == (1 << 30) | 68 && raw.bytes[13] == 0 => SdlEvent::HitProbe,
                 0x300 | 0x301 => SdlEvent::Key {
                     down: kind == 0x300,
+                    scancode: raw.i32(16),
                     symbol: raw.i32(20),
                     modifiers: input.modifiers,
                     repeat: raw.bytes[13] != 0,
@@ -529,6 +530,7 @@ pub enum SdlEvent {
     Text(SdlText),
     Key {
         down: bool,
+        scancode: i32,
         symbol: i32,
         modifiers: u16,
         repeat: bool,
