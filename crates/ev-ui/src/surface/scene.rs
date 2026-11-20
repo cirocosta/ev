@@ -1,14 +1,11 @@
 //! Equality proof for the selectable mapping from one paint to the next.
-//! Keep weak identities only: scene history must not retain row payloads.
+//! Keep numeric identities only: scene history must not retain row allocations.
 use std::num::NonZeroU64;
-use std::sync::{
-    Arc, Weak,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_draw::geom::{Rect, Scale};
 
-use super::{Prepare, RowList, Surface, state::Held};
+use super::{Prepare, RowList, Surface};
 
 const MAX_ROWS: usize = 128;
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -32,7 +29,7 @@ struct Row {
     id: u64,
     index: usize,
     rect: Rect,
-    held: Weak<Held>,
+    preparation: NonZeroU64,
 }
 
 impl SelectionScene {
@@ -73,9 +70,14 @@ impl SelectionScene {
                 id: row.id,
                 index: row.index,
                 rect: row.rect,
-                held: Arc::downgrade(row.held.as_ref()?),
+                preparation: row.held.as_ref()?.stamp_preparation()?,
             })
         }));
+        if self.rows.len() != shown.len() {
+            self.key = None;
+            self.token = None;
+            return None;
+        }
         self.key = Some(key);
         self.token = NEXT_TOKEN
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -90,26 +92,38 @@ impl SelectionScene {
                 a.id == b.id
                     && a.index == b.index
                     && a.rect == b.rect
-                    && b.held
-                        .as_ref()
-                        .is_some_and(|held| Arc::as_ptr(held) == a.held.as_ptr())
+                    && b.held.as_ref().and_then(|held| held.preparation()) == Some(a.preparation)
             })
     }
 
-    // Check only laid-out rows after an index change, never the whole
-    // transcript. A tail append need not change any selectable row.
+    // Compare the ordered visible run, not just whether its endpoints still
+    // exist. Unfolding between two shown rows changes what a copy would read.
+    // A change strictly after the last shown row need not change this run.
     fn current_rows<L: RowList, P: Prepare<Row = L::Row>>(
         surface: &Surface<L, P>,
         atlas: u64,
     ) -> bool {
-        surface.shown.iter().all(|row| {
+        let mut rows = surface.shown.iter();
+        let Some(first) = rows.next().filter(|row| row.index < surface.index.len()) else {
+            return false;
+        };
+        let mut cursor = surface.index.cursor(first.index);
+        for (i, row) in std::iter::once(first).chain(rows).enumerate() {
+            if i != 0 && !surface.index.skip(&mut cursor) {
+                return false;
+            }
+            let current = surface.index.row(&cursor);
             let Some(held) = &row.held else { return false };
-            held.chunk.atlas_epoch().is_none_or(|epoch| epoch == atlas)
-                && surface.index.find_cursor(row.id).is_some_and(|cursor| {
-                    let current = surface.index.row(&cursor);
-                    cursor.index() == row.index && !current.hidden && current.data.rev == held.rev
-                })
-        })
+            if cursor.index() != row.index
+                || current.id != row.id
+                || current.hidden
+                || current.data.rev != held.rev
+                || held.chunk.atlas_epoch().is_some_and(|epoch| epoch != atlas)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     // App build can replace, fold or move rows before consuming input.

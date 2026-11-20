@@ -212,17 +212,18 @@ impl SceneGuard {
         interaction: &Interaction,
         threshold: f32,
     ) -> Route {
-        if !matches!(
-            p.kind,
-            PointerKind::Down | PointerKind::Moved | PointerKind::Up
-        ) || p
+        // The packet's button can describe a more recent secondary edge.
+        // Motion still advances the toolkit's held primary drag.
+        let primary = p
             .button
-            .is_some_and(|button| button != ev_host::Button::Left)
-        {
-            return Route::Ordinary;
-        }
-        if p.kind == PointerKind::Moved && p.button.is_none() {
-            return Route::Ordinary; // passive hover never activates a control
+            .is_none_or(|button| button == ev_host::Button::Left);
+        match p.kind {
+            PointerKind::Down | PointerKind::Up if primary => {}
+            PointerKind::Moved | PointerKind::Entered
+                if self.press.is_some()
+                    || interaction.pressed.is_some()
+                    || p.kind == PointerKind::Moved && p.button == Some(ev_host::Button::Left) => {}
+            _ => return Route::Ordinary, // passive hover / independent secondary edges
         }
         if !p.position.0.is_finite() || !p.position.1.is_finite() {
             self.press = None;
@@ -285,6 +286,7 @@ impl SceneGuard {
             {
                 Route::Ordinary
             } else if same_scene
+                && p.kind != PointerKind::Entered
                 && pressed.modal == modal(table)
                 && Some(hit) == live_hit()
                 && interaction.pressed == Some(hit.id)

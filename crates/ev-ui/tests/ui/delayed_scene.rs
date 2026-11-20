@@ -384,7 +384,7 @@ mod selectable {
         }
 
         fn depth(&self) -> u8 {
-            0
+            u8::from(self.id == 4)
         }
     }
 
@@ -463,7 +463,8 @@ mod selectable {
         _: bool,
         out: &mut String,
     ) -> bool {
-        let Some(text) = row.text.get(bytes.start as usize..bytes.end as usize) else {
+        let end = bytes.end.min(u32::try_from(row.text.len()).unwrap());
+        let Some(text) = row.text.get(bytes.start as usize..end as usize) else {
             return false;
         };
         out.push_str(text);
@@ -478,6 +479,7 @@ mod selectable {
         public_held: usize,
         clicks: usize,
         canceled: usize,
+        awaiting_release: bool,
     }
 
     impl App for Reader {
@@ -505,14 +507,22 @@ mod selectable {
         }
 
         fn pre_input(&mut self, _: &mut EventCx, _: Option<Id>, e: &Event) {
-            if matches!(e, Event::Pointer(p) if p.kind == PointerKind::Moved || p.kind == PointerKind::Up)
-            {
-                self.early_held += 1;
+            if let Event::Pointer(p) = e {
+                match p.kind {
+                    PointerKind::Down => self.awaiting_release = true,
+                    PointerKind::Moved | PointerKind::Entered => self.early_held += 1,
+                    PointerKind::Up => {
+                        self.early_held += 1;
+                        self.awaiting_release = false;
+                    }
+                    _ => {}
+                }
             }
         }
 
         fn pointer_gesture_canceled(&mut self, _: &mut EventCx) {
             self.canceled += 1;
+            self.awaiting_release = false;
         }
     }
 
@@ -564,6 +574,7 @@ mod selectable {
                     public_held: 0,
                     clicks: 0,
                     canceled: 0,
+                    awaiting_release: false,
                 },
                 Delayed::default(),
                 shaper.clone(),
@@ -649,10 +660,20 @@ mod selectable {
         }
 
         fn pointer_absolute(&mut self, kind: PointerKind, at: u64, pos: (f32, f32)) {
-            let p = Pointer::new(kind, pos)
-                .with_button(Button::Left)
+            self.pointer_with_button(kind, at, pos, Some(Button::Left));
+        }
+
+        fn pointer_with_button(
+            &mut self,
+            kind: PointerKind,
+            at: u64,
+            pos: (f32, f32),
+            button: Option<Button>,
+        ) {
+            let mut p = Pointer::new(kind, pos)
                 .with_clicks(1)
                 .with_time(Time::from_nanos(at));
+            p.button = button;
             self.script.send(self.window, Event::Pointer(p));
         }
 
@@ -734,8 +755,81 @@ mod selectable {
         let app = rig.script.handler().app();
         assert_eq!(
             (app.canceled, app.clicks, app.early_held, app.public_held),
-            (0, 0, 0, 0)
+            (1, 0, 0, 0)
         );
+    }
+
+    #[test]
+    fn private_release_ends_app_capture_without_losing_selection() {
+        let mut rig = Test::new();
+        rig.pointer(PointerKind::Down, 12, FROM);
+        assert!(rig.script.handler().app().awaiting_release);
+        rig.redraw(false);
+        rig.drag_end(21);
+        let app = rig.script.handler().app();
+        assert!(!app.awaiting_release);
+        assert_eq!((app.canceled, app.early_held), (1, 0));
+        assert_eq!(rig.copy(), ("alpha", 1));
+        rig.display(25);
+        rig.pointer(PointerKind::Down, 26, FROM);
+        rig.pointer(PointerKind::Up, 27, FROM);
+        assert!(rig.script.frame_now(rig.window));
+        let app = rig.script.handler().app();
+        assert_eq!((app.clicks, app.canceled), (1, 1));
+        assert!(!app.awaiting_release);
+    }
+
+    #[test]
+    fn stale_motion_during_primary_capture_cannot_bypass_scene_check() {
+        for (kind, button) in [
+            (PointerKind::Moved, None),
+            (PointerKind::Moved, Some(Button::Right)),
+            (PointerKind::Entered, None),
+        ] {
+            let mut rig = Test::new();
+            let to = rig.absolute(TO);
+            rig.pointer(PointerKind::Down, 12, FROM);
+            rig.redraw(false);
+            rig.pointer_with_button(kind, 15, to, button);
+            assert_eq!(rig.copy(), ("untouched", 0));
+            let app = rig.script.handler().app();
+            assert_eq!(
+                (app.canceled, app.early_held),
+                (1, 0),
+                "{kind:?} {button:?}"
+            );
+        }
+        let mut rig = Test::new();
+        let to = rig.absolute(TO);
+        rig.pointer_with_button(PointerKind::Moved, 11, to, None);
+        assert_eq!(
+            rig.script.handler().app().early_held,
+            1,
+            "passive hover reaches the app"
+        );
+    }
+
+    #[test]
+    fn private_selection_keeps_queued_moves_in_order() {
+        for moves in [1, 64] {
+            let mut rig = ready_tail_fixture();
+            rig.pointer(PointerKind::Down, 12, FROM);
+            rig.redraw(false);
+            for i in 0..moves {
+                let to = if i + 1 == moves {
+                    TO
+                } else {
+                    (TO.0 + 30.0, TO.1)
+                };
+                rig.pointer(PointerKind::Moved, 21 + i, to);
+            }
+            append_below_unchanged_view(&mut rig);
+            // Copy before Up so the test observes the last move, not the
+            // release's position. Both use exactly the same private route.
+            assert_eq!(rig.copy(), ("alpha", 1));
+            let app = rig.script.handler().app();
+            assert_eq!((app.early_held, app.public_held, app.clicks), (0, 0, 0));
+        }
     }
 
     #[test]
@@ -800,7 +894,7 @@ mod selectable {
         rig.pointer(PointerKind::Moved, 21, to);
         rig.pointer(PointerKind::Up, 22, to);
         let app = rig.script.handler_mut().app_mut();
-        assert_eq!(app.canceled, 0, "the move and release were admitted");
+        assert_eq!((app.canceled, app.early_held), (1, 0), "private release");
         app.view.surface_mut().set_rows(
             Rows(
                 TextRow {
@@ -831,7 +925,7 @@ mod selectable {
         rig.redraw(false);
         rig.drag_end(21);
         let app = rig.script.handler_mut().app_mut();
-        assert_eq!(app.canceled, 0, "the move and release were admitted");
+        assert_eq!((app.canceled, app.early_held), (1, 0), "private release");
         let surface = app.view.surface_mut();
         let rect = surface.shown_viewport().translate(12.0, 0.0);
         surface.layout(rect, Scale(1.0), Duration::ZERO);
@@ -886,6 +980,74 @@ mod selectable {
     }
 
     #[test]
+    fn queued_drag_does_not_copy_a_child_unfolded_after_dispatch() {
+        for unfold in [false, true] {
+            let mut rig = Test::with_rows(true);
+            let surface = rig.script.handler_mut().app_mut().view.surface_mut();
+            surface.set_rows(
+                Rows(
+                    TextRow {
+                        id: 1,
+                        revision: 0,
+                        text: "alpha beta",
+                    },
+                    Some(TextRow {
+                        id: 4,
+                        revision: 0,
+                        text: "HIDDEN CHILD",
+                    }),
+                    Some(TextRow {
+                        id: 2,
+                        revision: 0,
+                        text: "delta beta",
+                    }),
+                ),
+                &[Change {
+                    old: 1..1,
+                    new: 1..2,
+                }],
+            );
+            surface.set_folded(1, true);
+            for now in 3..12 {
+                rig.pool.run_pending(16);
+                rig.script.wake_pending();
+                rig.script.send(rig.window, Event::Visibility(true));
+                rig.script.frame_now(rig.window);
+                rig.display(now);
+            }
+            let surface = rig.script.handler().app().view.surface();
+            assert_eq!(
+                surface
+                    .shown_rows()
+                    .map(|r| (r.id, r.chunk.is_some()))
+                    .collect::<Vec<_>>(),
+                [(1, true), (2, true)],
+            );
+            rig.pointer(PointerKind::Down, 12, FROM);
+            rig.redraw(false);
+            let to = (TO.0, TO.1 + 40.0);
+            rig.pointer(PointerKind::Moved, 21, to);
+            rig.pointer(PointerKind::Up, 22, to);
+            if unfold {
+                rig.script
+                    .handler_mut()
+                    .app_mut()
+                    .view
+                    .surface_mut()
+                    .set_folded(1, false);
+            }
+            assert_eq!(
+                rig.copy(),
+                if unfold {
+                    ("untouched", 0)
+                } else {
+                    ("alpha betadelta", 1)
+                }
+            );
+        }
+    }
+
+    #[test]
     fn selectable_drag_survives_offscreen_tail_append_before_present() {
         let mut rig = ready_tail_fixture();
         let before = rig.presented_row();
@@ -917,8 +1079,8 @@ mod selectable {
         rig.drag_end(21);
         assert_eq!(
             rig.script.handler().app().canceled,
-            0,
-            "guard admitted move/up"
+            1,
+            "private release cleaned up app capture"
         );
         append_below_unchanged_view(&mut rig);
         assert_eq!(rig.copy(), ("alpha", 1));
