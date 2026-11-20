@@ -1,7 +1,8 @@
-//! Viewer-owned browser grants ride the existing private Unix API listener.
+//! Viewer-owned browser grants ride the existing authenticated listeners.
 
 use crate::{
     ServerError,
+    auth::Admission,
     routes::{Call, Pending},
 };
 use axum::{body::Body, http::Request, response::Response};
@@ -43,6 +44,14 @@ impl Default for Connections {
 
 pub(crate) fn attach(mut call: Call) -> Pending {
     Box::pin(async move {
+        if !matches!(
+            call.admission,
+            Admission::TrustedUnix | Admission::LoopbackBearer
+        ) {
+            return Err(ServerError::forbidden(
+                "the viewer browser requires a private Unix socket or an HTTPS frontend on the loopback API listener",
+            ));
+        }
         if call.query(wire::ATTACH_QUERY) != wire::REVIEW_URL {
             return Err(ServerError::invalid(
                 "only the bundled viewer browser fixture is available",

@@ -8,6 +8,9 @@ use crate::{App, error::ServerError};
 pub(crate) enum Admission {
     TrustedUnix,
     Bearer,
+    /// A bearer on the explicitly loopback-bound TCP listener, where an
+    /// external HTTPS endpoint can terminate TLS on the same host.
+    LoopbackBearer,
     OwnerDevice,
 }
 
@@ -30,7 +33,19 @@ pub(crate) async fn authenticate(
         .get("Authorization")
         .map_or(&[][..], HeaderValue::as_bytes);
     if !app.bearer.is_empty() && bool::from(supplied.ct_eq(app.bearer.as_bytes())) {
-        return Ok(Admission::Bearer);
+        return Ok(
+            if app.admission.is_none()
+                && app
+                    .config
+                    .listen
+                    .is_some_and(|listen| listen.ip().is_loopback())
+                && remote.is_some_and(|peer| peer.ip().is_loopback())
+            {
+                Admission::LoopbackBearer
+            } else {
+                Admission::Bearer
+            },
+        );
     }
     let unauthorized =
         |message| ServerError::new(StatusCode::UNAUTHORIZED, "unauthorized", message);

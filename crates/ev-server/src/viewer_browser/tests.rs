@@ -5,13 +5,16 @@ use ev_provider::{Progress, Provider, Request, Response};
 use ev_session::{Input, RuntimeFactory, Settings, new_id};
 use serde_json::json;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Mutex, atomic::AtomicBool},
 };
 use tower::ServiceExt;
 
 #[derive(Clone, Default)]
-struct Script(Arc<Mutex<VecDeque<Message>>>);
+struct Script {
+    replies: Arc<Mutex<VecDeque<Message>>>,
+    browser_descriptions: Arc<Mutex<BTreeMap<String, String>>>,
+}
 
 impl RuntimeFactory for Script {
     fn provider(&self, _: &Settings) -> Result<Box<dyn Provider>, ev_provider::Error> {
@@ -26,13 +29,19 @@ impl Provider for Script {
 
     fn complete(
         &self,
-        _: &Request,
+        request: &Request,
         _: &AtomicBool,
         _: &mut dyn FnMut(Progress),
     ) -> Result<Response, ev_provider::Error> {
+        if let Some(browser) = request.tools.iter().find(|tool| tool.name == "browser") {
+            self.browser_descriptions
+                .lock()
+                .unwrap()
+                .insert(request.session.clone(), browser.description.clone());
+        }
         Ok(Response {
             message: self
-                .0
+                .replies
                 .lock()
                 .unwrap()
                 .pop_front()
@@ -51,7 +60,7 @@ fn send_capture(session: &Arc<ev_session::Session>, script: &Script, target: &st
     let source = format!(
         r#"(call "browser" (object "backend" "viewer" "target" "{target}" "action" "screenshot" "document" 1))"#
     );
-    script.0.lock().unwrap().push_back(Message {
+    script.replies.lock().unwrap().push_back(Message {
         role: "assistant".into(),
         tool_calls: vec![ToolCall {
             id: call.into(),
@@ -167,6 +176,7 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
                 ))
                 .header("Authorization", "Bearer secret")
                 .header("X-Ev-Client", "viewer-test")
+                .header("X-Forwarded-Proto", "https")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -234,9 +244,156 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
     assert!(renewed.events.is_empty());
     assert_eq!(session.blob(reference).unwrap(), PNG);
 
+    let second_id = new_id();
+    let second_session = manager
+        .create(
+            &second_id,
+            root.path().to_str().unwrap(),
+            Vec::new(),
+            Settings {
+                provider: "test".into(),
+                model: "browser-test".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let second_viewer = client
+        .attach_viewer_browser(&second_id, wire::REVIEW_URL)
+        .unwrap();
+    let wire::ViewerEvent::Ready {
+        target: second_target,
+    } = next(&second_viewer).await.unwrap()
+    else {
+        panic!("missing second session grant")
+    };
+    wait_idle(&session).await;
+    send_capture(&second_session, &script, &current, "cross-session");
+    let denied = nested_result(&second_session, "cross-session").await;
+    assert_eq!(denied["failed"], true);
+    assert!(denied["text"].as_str().unwrap().contains("not dispatched"));
+    let descriptions = script.browser_descriptions.lock().unwrap();
+    assert!(descriptions[&id].contains(&current));
+    assert!(descriptions[&second_id].contains(&second_target));
+    assert!(!descriptions[&second_id].contains(&current));
+    drop(descriptions);
+    assert!(second_viewer.events.is_empty());
+    assert!(renewed.events.is_empty());
+    assert!(!sessions_path.join(format!("{second_id}.blobs")).exists());
+
     app.shutdown.send_replace(true);
     server.await.unwrap().unwrap();
     app.viewer_browsers.tasks.close();
     app.viewer_browsers.tasks.wait().await;
     manager.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn remote_https_backhaul_requires_local_binding_bearer_and_no_origin() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let root = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut config = crate::Config::new(
+        root.path().join("state"),
+        root.path().join("home"),
+        root.path().into(),
+    );
+    config.listen = Some(address);
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let mut app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
+    app.trusted = false;
+    let id = new_id();
+    app.sessions
+        .create(
+            &id,
+            root.path().to_str().unwrap(),
+            Vec::new(),
+            Settings {
+                permissions: "ask".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    let server = tokio::spawn(crate::transport::serve(
+        listener,
+        crate::network_router(app.clone()),
+        app.shutdown.subscribe(),
+        Some,
+    ));
+    // The public client dials WSS. This faces the TLS frontend and tests the
+    // same-host cleartext hop that must never be exposed as a public listener.
+    let request = |token: &str, origin: Option<&'static str>| {
+        let mut request =
+            format!("ws://{address}/v1/sessions/{id}/viewer-browser?url=ev-browser%3A%2F%2Freview")
+                .into_client_request()
+                .unwrap();
+        request
+            .headers_mut()
+            .insert("X-Ev-Client", "proxy-test".parse().unwrap());
+        request
+            .headers_mut()
+            .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("Origin", origin.parse().unwrap());
+        }
+        request
+    };
+    for (token, origin, status) in [
+        ("bad", None, 401),
+        ("secret", Some("https://example.invalid"), 403),
+    ] {
+        let upstream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let result = tokio_tungstenite::client_async(request(token, origin), upstream).await;
+        assert!(
+            matches!(result, Err(tungstenite::Error::Http(response)) if response.status().as_u16() == status)
+        );
+    }
+    let upstream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request("secret", None), upstream)
+        .await
+        .unwrap();
+    let receive = async |socket: &mut WebSocketStream<tokio::net::TcpStream>| {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                tungstenite::Message::Text(text) => {
+                    break serde_json::from_str::<wire::ViewerEvent>(&text).unwrap();
+                }
+                tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_) => (),
+                message => panic!("unexpected WebSocket event {message:?}"),
+            }
+        }
+    };
+    let ready = tokio::time::timeout(Duration::from_secs(5), receive(&mut socket))
+        .await
+        .unwrap();
+    assert!(matches!(ready, wire::ViewerEvent::Ready { .. }));
+    socket
+        .send(tungstenite::Message::Text(
+            serde_json::to_string(&wire::ViewerMessage::Revoke)
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let revoked = tokio::time::timeout(Duration::from_secs(5), receive(&mut socket))
+        .await
+        .unwrap();
+    assert_eq!(revoked, wire::ViewerEvent::Revoked);
+    app.shutdown.send_replace(true);
+    server.await.unwrap().unwrap();
+    app.viewer_browsers.tasks.close();
+    app.viewer_browsers.tasks.wait().await;
+    app.sessions.shutdown().unwrap();
 }
