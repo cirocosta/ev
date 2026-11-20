@@ -23,6 +23,12 @@ pub struct Direct {
     pub measuring: bool,
     pub frames: Vec<ev_draw::linux_egl::TimedFrame>,
     pub allocations: [u64; 2],
+    pub pipelined: bool,
+    pub test_hold: u8,
+    pub retry: bool,
+    pub skipped: usize,
+    pub high_water: usize,
+    pub completions: Vec<std::time::Duration>,
 }
 
 pub struct Snapshot<'a> {
@@ -42,13 +48,67 @@ impl Backend {
         }
     }
 
+    pub fn pipeline(&mut self, enabled: bool) {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Gl(direct) = self {
+            direct.pipelined = enabled;
+        }
+        #[cfg(not(feature = "linux-egl-capture"))]
+        let _ = enabled;
+    }
+
     pub fn start_measure(&mut self) {
         #[cfg(feature = "linux-egl-capture")]
         if let Self::Gl(direct) = self {
+            direct
+                .renderer
+                .finish_pending()
+                .expect("warmed diagnostic renderer");
             direct.measuring = true;
             direct.frames.clear();
             direct.allocations = [0; 2];
+            direct.skipped = 0;
+            direct.high_water = 0;
+            direct.completions.clear();
         }
+    }
+
+    pub fn retry_pending(&self) -> bool {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Gl(direct) = self {
+            return direct.retry;
+        }
+        false
+    }
+
+    pub fn finish_pending(&mut self) -> io::Result<()> {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Gl(direct) = self {
+            if direct.retry {
+                return Err(io::Error::other(
+                    "cannot flush with newest redraw still pending",
+                ));
+            }
+            let reports = direct.renderer.finish_pending().map_err(io::Error::other)?;
+            direct.record(reports);
+        }
+        Ok(())
+    }
+
+    pub fn stop_measure(&mut self) {
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Gl(direct) = self {
+            direct.measuring = false;
+        }
+    }
+
+    pub fn hold_test_fences(&mut self) -> io::Result<()> {
+        self.finish_pending()?;
+        #[cfg(feature = "linux-egl-capture")]
+        if let Self::Gl(direct) = self {
+            direct.test_hold = 3;
+        }
+        Ok(())
     }
 
     pub fn report(&self) {
@@ -76,7 +136,31 @@ impl Backend {
                     );
                 };
             report("GL retained issue", |f| f.issue);
-            report("GL retained complete", |f| f.complete);
+            report("GL retained-page staging/upload", |f| f.retained_upload);
+            report("GL atlas upload", |f| f.atlas_upload);
+            report("GL frame-local upload", |f| f.frame_local_upload);
+            report("GL draw/fence/flush", |f| f.draw_flush);
+            if direct.pipelined {
+                let mut t: Vec<_> = direct.completions.iter().map(|t| t.as_micros()).collect();
+                t.sort_unstable();
+                if !t.is_empty() {
+                    let p = |k: usize| t[(t.len() * k).div_ceil(100) - 1];
+                    println!(
+                        "GL fence observed us n={} p50={} p95={} p99={} max={}",
+                        t.len(),
+                        p(50),
+                        p(95),
+                        p(99),
+                        p(100)
+                    );
+                }
+                println!(
+                    "in-flight high-water={}; saturated attempts={} (including retry frames)",
+                    direct.high_water, direct.skipped
+                );
+            } else {
+                report("GL retained complete", |f| f.complete);
+            }
             let counts = direct.frames.iter().fold([0; 5], |a, f| {
                 [
                     a[0] + f.retained_bytes,
@@ -143,6 +227,20 @@ impl Backend {
     }
 }
 
+#[cfg(feature = "linux-egl-capture")]
+impl Direct {
+    fn record(&mut self, reports: [Option<ev_draw::linux_egl::FenceReport>; 2]) {
+        if self.measuring {
+            self.completions.extend(
+                reports
+                    .into_iter()
+                    .flatten()
+                    .map(|r| r.observed_after_issue_start),
+            );
+        }
+    }
+}
+
 impl Presenter for Backend {
     fn present(
         &mut self,
@@ -156,10 +254,36 @@ impl Presenter for Backend {
             #[cfg(feature = "linux-egl-capture")]
             Self::Gl(d) => {
                 let before = d.measuring.then(ev_gauge::alloc::thread_counts);
-                let (stats, measurement) = d
-                    .renderer
-                    .draw(frame, palette)
-                    .expect("rendered real Desk frame");
+                let outcome = if d.pipelined {
+                    if !d.measuring || d.test_hold == 0 {
+                        let completed = d.renderer.poll_fences().expect("polled EGL fences");
+                        d.record(completed);
+                    } else {
+                        d.test_hold -= 1;
+                    }
+                    d.renderer.try_draw(frame, palette)
+                } else {
+                    d.renderer.draw(frame, palette).map(Some)
+                }
+                .expect("rendered real Desk frame");
+                let Some((stats, measurement)) = outcome else {
+                    d.retry = true;
+                    if let Some(before) = before {
+                        let after = ev_gauge::alloc::thread_counts();
+                        d.allocations[0] += after.0 - before.0;
+                        d.allocations[1] += after.1 - before.1;
+                    }
+                    if d.measuring {
+                        d.skipped += 1;
+                    }
+                    window.request_frame();
+                    return RenderStats {
+                        skipped: true,
+                        ..RenderStats::default()
+                    };
+                };
+                d.retry = false;
+                d.high_water = d.high_water.max(d.renderer.in_flight());
                 if let Some(before) = before {
                     let after = ev_gauge::alloc::thread_counts();
                     d.allocations[0] += after.0 - before.0;

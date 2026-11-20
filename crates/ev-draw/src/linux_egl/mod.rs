@@ -4,7 +4,8 @@
 
 mod blocks;
 mod context;
+mod flight;
 pub use blocks::RetainedBlocks;
 
 mod draw;
-pub use draw::{RetainedGl, TimedFrame};
+pub use draw::{FenceReport, RetainedGl, TimedFrame};
