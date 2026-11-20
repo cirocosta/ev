@@ -1,4 +1,4 @@
-//! Mesa surfaceless EGL, used only by the Linux renderer diagnostic.
+//! Drawable ownership for the Linux diagnostic. No system objects leak into the renderer.
 
 use core::ffi::{c_char, c_void};
 use glow::HasContext;
@@ -50,9 +50,15 @@ impl Drop for Egl {
     }
 }
 
+enum Target {
+    Pbuffer(Egl),
+    #[cfg(feature = "linux-sdl")]
+    Sdl(super::sdl::Sdl),
+}
+
 pub(super) struct Gl {
     pub(super) gl: glow::Context,
-    egl: Egl,
+    target: Target,
 }
 
 impl Gl {
@@ -99,12 +105,39 @@ impl Gl {
                 let symbol = CString::new(symbol).expect("GL symbol");
                 eglGetProcAddress(symbol.as_ptr())
             });
-            Ok(Self { gl, egl })
+            Ok(Self {
+                gl,
+                target: Target::Pbuffer(egl),
+            })
+        }
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    pub(super) fn window(w: i32, h: i32) -> Result<(Self, String), String> {
+        let (sdl, gl, driver) = super::sdl::Sdl::new(w, h)?;
+        Ok((
+            Self {
+                gl,
+                target: Target::Sdl(sdl),
+            },
+            driver,
+        ))
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    pub(super) fn swap_window(&self) -> Result<(), String> {
+        match &self.target {
+            Target::Sdl(sdl) => sdl.swap(),
+            Target::Pbuffer(_) => Err("SDL window swap requested for EGL pbuffer".into()),
         }
     }
 
     pub(super) fn make_current(&self) -> Result<(), String> {
-        let e = &self.egl;
+        let e = match &self.target {
+            Target::Pbuffer(e) => e,
+            #[cfg(feature = "linux-sdl")]
+            Target::Sdl(sdl) => return sdl.make_current(),
+        };
         // SAFETY: this struct owns the valid handle on the context thread.
         if unsafe { eglMakeCurrent(e.display, e.surface, e.surface, e.context) } == 0 {
             Err("cannot restore the EGL pbuffer context".into())

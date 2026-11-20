@@ -391,3 +391,36 @@ saw 85 → 35 allocator stacks; most eliminated traces were in Rustybuzz.
 Requested bytes are allocation traffic, not retained memory or RSS.
 Fewer allocations did **not** reliably reduce latency, so these results
 do not justify making the experiment default.
+
+### SDL drawable smoke test
+
+The same retained renderer can also target an SDL2 OpenGL window drawable
+(with the system's `libSDL2-2.0.so.0`). This is an opt-in diagnostic, not
+an SDL dependency of ordinary EV. It needs an explicitly enabled feature.
+SDL owns the window and GL context; the Desk Driver, arena, atlas,
+shader, and retained frame submission are unchanged. See SDL2's
+[video header](https://github.com/libsdl-org/SDL/blob/SDL2/include/SDL_video.h),
+[offscreen GL implementation](https://github.com/libsdl-org/SDL/blob/SDL2/src/video/offscreen/SDL_offscreenopengles.c),
+and [swap API](https://wiki.libsdl.org/SDL2/SDL_GL_SwapWindow).
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+export EV_LINUX_DIRECT_EGL=1 EV_LINUX_NEUTRAL_SNAPSHOT=1
+target/release/linux_capture /tmp/pbuffer.png feed dark 1200
+SDL_VIDEODRIVER=offscreen EV_LINUX_SDL=1 \
+  target/release/linux_capture /tmp/sdl.png feed dark 1200
+python3 perf/linux-desk/compare.py /tmp/pbuffer.png /tmp/sdl.png
+```
+
+Five matched runs (wide light/dark Controls, narrow light Controls, dark
+Composers, and the scrolled Desk feed) matched every RGB value, no mask.
+The feed again moved from row 8,088 to 7,870. SDL's offscreen driver
+created the requested drawable on Mesa llvmpipe, rendered the actual
+view and took the same GL readback before issuing one final swap per run.
+The pbuffer path still works in the same compiled binary.
+
+A swap call is not a presentation timestamp. This lab uses scripted input,
+a fixed-size drawable, and software OpenGL. It does not implement native
+input, resize, high-DPI handling or frame callbacks and provides **no**
+evidence of hardware FPS, scanout, or native responsiveness. Do not use this
+smoke test to compare swap latency or choose a production compositor backend.

@@ -179,6 +179,44 @@ impl RetainedGl {
             return Err("pbuffer dimensions out of range".into());
         }
         let context = Gl::new(width, height)?;
+        Self::with_context(context, blocks, arena, atlas, width, height)
+    }
+
+    /// Opens an SDL drawable at the given device pixel size. This is
+    /// a diagnostic target; a swap is not presentation feedback.
+    #[cfg(feature = "linux-sdl")]
+    pub fn new_sdl(
+        blocks: Arc<RetainedBlocks>,
+        arena: Arena,
+        atlas: Atlas,
+        width: i32,
+        height: i32,
+    ) -> Result<(Self, String), String> {
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            return Err("SDL target dimensions out of range".into());
+        }
+        let (context, driver) = Gl::window(width, height)?;
+        Ok((
+            Self::with_context(context, blocks, arena, atlas, width, height)?,
+            driver,
+        ))
+    }
+
+    /// Issues one swap. Call after draw (and any final readback).
+    #[cfg(feature = "linux-sdl")]
+    pub fn swap_window(&self) -> Result<(), String> {
+        self.context.make_current()?;
+        self.context.swap_window()
+    }
+
+    fn with_context(
+        context: Gl,
+        blocks: Arc<RetainedBlocks>,
+        arena: Arena,
+        atlas: Atlas,
+        width: i32,
+        height: i32,
+    ) -> Result<Self, String> {
         let gl = &context.gl;
         let adapter = context.adapter();
         let program = program(gl)?;
