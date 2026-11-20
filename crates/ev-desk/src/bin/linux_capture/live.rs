@@ -74,15 +74,35 @@ impl Observer {
     }
 }
 
+pub enum Mode {
+    Diagnostic {
+        span: Duration,
+        capture: std::path::PathBuf,
+        terminal_busy: bool,
+        selection_replay: bool,
+    },
+    Preview,
+}
+
 pub fn run(
     script: &mut Script<Driver<Desk, Backend>>,
     window: WindowId,
-    span: Duration,
-    capture: std::path::PathBuf,
-    terminal_busy: bool,
-    selection_replay: bool,
+    mode: Mode,
 ) -> io::Result<()> {
-    let replay_settings = super::replay::Settings::read(span)?;
+    let (span, capture, terminal_busy, selection_replay) = match mode {
+        Mode::Diagnostic {
+            span,
+            capture,
+            terminal_busy,
+            selection_replay,
+        } => (Some(span), Some(capture), terminal_busy, selection_replay),
+        Mode::Preview => (None, None, false, false),
+    };
+    let diagnostic = span.is_some();
+    let replay_settings = span
+        .map(super::replay::Settings::read)
+        .transpose()?
+        .flatten();
     if (terminal_busy || selection_replay) && replay_settings.is_some() {
         return Err(io::Error::other(
             "terminal and selection workloads cannot use feed wheel replay together",
@@ -95,15 +115,21 @@ pub fn run(
     let mut adopt = super::metrics::Histogram::default();
     let mut adopted = 0u64;
 
-    let trace = std::env::var_os("EV_LINUX_SDL_TRACE").map(std::path::PathBuf::from);
+    let trace = diagnostic
+        .then(|| std::env::var_os("EV_LINUX_SDL_TRACE"))
+        .flatten()
+        .map(std::path::PathBuf::from);
     let trace_on = trace.is_some();
     let trace_cpu = trace_on && std::env::var_os("EV_LINUX_SDL_TRACE_THREAD_CPU").is_some();
     let mut trace_demand = super::timeline::InputDemand::default();
     let measure = trace_on
         || selection_replay
         || replay_settings.is_some()
-        || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
-    let observer = std::env::var_os("EV_LINUX_X11_OBSERVER_DIR").map(|path| Observer(path.into()));
+        || (diagnostic && std::env::var_os("EV_LINUX_SDL_MEASURE").is_some());
+    let observer = diagnostic
+        .then(|| std::env::var_os("EV_LINUX_X11_OBSERVER_DIR"))
+        .flatten()
+        .map(|path| Observer(path.into()));
     if observer.is_some() && (!trace_on || replay_settings.is_none()) {
         return Err(io::Error::other(
             "X Present observation requires traced fixture replay",
@@ -132,7 +158,7 @@ pub fn run(
         observer.mark("replay-start")?;
     }
     let mut last = Instant::now();
-    let end = last + span;
+    let end = span.map(|span| last + span);
     let mut next_frame = last;
     let mut visible = true;
     let mut events = 0u64;
@@ -143,7 +169,8 @@ pub fn run(
     let mut waits = 0u64;
     let mut held = None;
     let mut hit_probe = false;
-    let fence_hits = std::env::var_os("EV_LINUX_X11_FENCE_HITS").is_some()
+    let fence_hits = diagnostic
+        && std::env::var_os("EV_LINUX_X11_FENCE_HITS").is_some()
         && matches!(script.handler().presenter(), Backend::Worker(_));
     let mut start_fence = StartFence([false; 256]);
     let mut copied = script.host().clipboard_writes();
@@ -177,11 +204,11 @@ pub fn run(
         replay = Some(super::replay::Replay::start(settings, wake, at)?);
     }
 
-    while last < end {
+    while end.is_none_or(|end| last < end) {
         let wants = visible
             && can_build(script.handler().presenter())
             && script.window(window).is_some_and(|w| w.frame_requested());
-        let mut wake_at = end;
+        let mut wake_at = end.unwrap_or(last + Duration::from_secs(300));
         if let Some(delay) = script.next_timer_delay() {
             wake_at = wake_at.min(last + delay);
         }
@@ -215,7 +242,8 @@ pub fn run(
             let translated = match native.event {
                 SdlEvent::Close => break,
                 SdlEvent::HitProbe => {
-                    if matches!(script.handler().presenter(), Backend::Worker(_))
+                    if diagnostic
+                        && matches!(script.handler().presenter(), Backend::Worker(_))
                         && script.handler_mut().app_mut().toggle_linux_hit_probe()
                         && let Backend::Worker(worker) = script.handler_mut().presenter_mut()
                     {
@@ -227,7 +255,8 @@ pub fn run(
                     }
                     None
                 }
-                SdlEvent::Capture => {
+                SdlEvent::Capture if capture.is_some() => {
+                    let capture = capture.as_ref().unwrap();
                     if let Some(m) = &mut timing {
                         m.captures += 1;
                     }
@@ -246,6 +275,7 @@ pub fn run(
                     }
                     None
                 }
+                SdlEvent::Capture => None,
                 SdlEvent::Reveal => {
                     visible = true;
                     script.send(window, Event::Visibility(true));

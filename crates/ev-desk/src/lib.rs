@@ -119,3 +119,10 @@ mod timeline_ops;
 pub mod window;
 pub mod wiring;
 pub mod zone;
+
+#[cfg(all(target_os = "linux", feature = "linux-capture"))]
+extern crate self as ev_desk;
+
+#[cfg(all(target_os = "linux", feature = "linux-capture"))]
+#[doc(hidden)]
+pub mod linux_desk;
