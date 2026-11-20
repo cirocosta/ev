@@ -332,15 +332,31 @@ impl Grant {
             }),
             _ => None,
         };
-        if self.pending.is_none() && command.is_some_and(|c| cx.browser_command(id, c).is_ok()) {
-            self.pending = Some((id, dispatch));
-        } else {
-            self.respond(
-                request,
-                wire::Reply::Failed {
-                    outcome: wire::Outcome::NotDispatched,
-                },
-            );
+        let Some(command) = command.filter(|_| self.pending.is_none()) else {
+            self.refuse(request, wire::Outcome::NotDispatched);
+            return;
+        };
+        match cx.browser_command(id, command) {
+            Ok(()) => self.pending = Some((id, dispatch)),
+            Err(error) => self.refuse(request, Self::dispatch_failure(error)),
+        }
+    }
+
+    fn dispatch_failure(error: BrowserError) -> wire::Outcome {
+        // only preflight rejections prove that WebKit never received the command.
+        match error {
+            BrowserError::Unsupported
+            | BrowserError::InvalidId
+            | BrowserError::OriginDenied
+            | BrowserError::Limit
+            | BrowserError::Missing
+            | BrowserError::Hidden
+            | BrowserError::Loading
+            | BrowserError::Denied
+            | BrowserError::Busy
+            | BrowserError::Stale
+            | BrowserError::InvalidInput => wire::Outcome::NotDispatched,
+            _ => wire::Outcome::Unknown,
         }
     }
 
@@ -467,6 +483,20 @@ mod tests {
     use wire::Outcome::{NotDispatched, Unknown};
 
     #[test]
+    fn synchronous_dispatch_failures_preserve_uncertain_effects() {
+        for (error, outcome) in [
+            (ExecutionFailed, Unknown),
+            (OutcomeUnknown, Unknown),
+            (OpenFailed, Unknown),
+            (Stale, NotDispatched),
+            (InvalidInput, NotDispatched),
+            (BrowserError::Hidden, NotDispatched),
+        ] {
+            assert_eq!(Grant::dispatch_failure(error), outcome, "{error:?}");
+        }
+    }
+
+    #[test]
     fn native_rejections_preserve_known_and_uncertain_outcomes() {
         let target = wire::ElementRef {
             document: 2,
@@ -480,15 +510,14 @@ mod tests {
             r#ref: target,
             text: "missing".into(),
         };
+        let click = wire::Command::Click { r#ref: target };
         for (command, error, outcome) in [
             (fill.clone(), Stale, NotDispatched),
             (select, InvalidInput, NotDispatched),
             (fill, OutcomeUnknown, Unknown),
-            (
-                wire::Command::Click { r#ref: target },
-                ExecutionFailed,
-                Unknown,
-            ),
+            (click.clone(), Stale, NotDispatched),
+            (click.clone(), OutcomeUnknown, Unknown),
+            (click, ExecutionFailed, Unknown),
             (wire::Command::Reload { document: 2 }, OpenFailed, Unknown),
         ] {
             assert_eq!(
