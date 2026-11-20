@@ -59,7 +59,7 @@ impl Desk {
                         },
                         extra,
                     },
-                    Body::Prompt(_) => return None,
+                    Body::Prompt(_) | Body::Browser(_) => return None,
                 })
             }
         }

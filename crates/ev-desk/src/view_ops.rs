@@ -156,6 +156,7 @@ impl Desk {
             | Body::Details
             | Body::Prompt(_)
             | Body::Review(_)
+            | Body::Browser(_)
             | Body::Timeline(_) => {}
         }
         self.set_settings_open(false);
@@ -247,7 +248,7 @@ impl Desk {
             .filter(|view| {
                 matches!(
                     view.body,
-                    Body::Details | Body::Prompt(_) | Body::Timeline(_)
+                    Body::Details | Body::Prompt(_) | Body::Timeline(_) | Body::Browser(_)
                 )
             })
             .map(|view| view.serial)
@@ -265,6 +266,7 @@ impl Desk {
             Some(Body::Details) => self.details_page(ui, serial),
             Some(Body::Prompt(_)) => self.prompt_page(ui, serial),
             Some(Body::Timeline(_)) => self.timeline_page(ui, serial),
+            Some(Body::Browser(_)) => self.browser_page(ui, serial),
             _ => {}
         }
     }
@@ -435,6 +437,12 @@ impl Desk {
                 key: key("app.terminal"),
                 enabled,
             },
+            #[cfg(all(target_os = "macos", feature = "native-browser"))]
+            Item {
+                label: "Browser",
+                key: String::new(),
+                enabled,
+            },
         ]);
     }
 
@@ -497,8 +505,25 @@ impl Desk {
             self.open_repository_review(origin, owner);
             return;
         }
-        if choice >= 4 {
+        if choice == 5 && cfg!(all(target_os = "macos", feature = "native-browser")) {
+            let existing = self
+                .views
+                .of(owner)
+                .find(|view| matches!(view.body, Body::Browser(_)))
+                .map(|view| view.serial);
+            let serial = if let Some(serial) = existing {
+                serial
+            } else {
+                self.push_companion_view(origin, owner, Body::Browser(Box::default()))
+            };
+            self.show_view(serial);
+            return;
+        }
+        if choice == 4 {
             self.open_terminal_in(origin, owner, false);
+            return;
+        }
+        if choice > 3 {
             return;
         }
         let root = self.session_root(owner);
