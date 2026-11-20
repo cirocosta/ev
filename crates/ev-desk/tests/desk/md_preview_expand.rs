@@ -990,17 +990,118 @@ fn no_store_open_resize_close_churn_stays_idle_without_demanding_any_modal_tiles
     }
 }
 
+fn open_settled(
+    rig: &mut crate::common::Rig,
+) -> Vec<(ev_draw::image::ImageDraw, ev_draw::frame::Slot)> {
+    let point = body(rig);
+    pointer(rig, PointerKind::Down, Button::Left, point);
+    pointer(rig, PointerKind::Up, Button::Left, point);
+    let started = std::time::Instant::now();
+    loop {
+        rig.pump();
+        let images = modal_images(rig);
+        if !images.is_empty() && rig.desk().pictures_pending() == 0 {
+            return images;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "no presented modal overview"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn warmed_detail_stays_registered_until_retirement_worker() {
+    use ev_draw::image::ImageState;
+    let mut rig = fixture();
+    let overview = open_settled(&mut rig);
+    let clip = overview[0].1.clip;
+    rig.send(Event::Magnify(ev_host::Magnify::new(
+        7.0,
+        (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0),
+    )));
+    rig.pump();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    let keys: Vec<_> = modal_images(&rig)
+        .into_iter()
+        .map(|(draw, _)| draw.key)
+        .filter(|key| !overview.iter().any(|(draw, _)| draw.key == *key))
+        .collect();
+    assert!(keys.len() > 1, "expected multiple ready detail tiles");
+    rig.desk().hold_preview_retirement(true);
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert!(
+        keys.iter()
+            .all(|key| matches!(rig.images.peek(*key), ImageState::Ready(_))),
+        "ready registrations dropped before retirement"
+    );
+    let before = rig.desk().preview_retirement_stats();
+    rig.desk().hold_preview_retirement(false);
+    rig.settle("worker drops warmed modal", |desk| {
+        desk.preview_retirement_stats().worker_drops > before.worker_drops
+    });
+    assert!(
+        keys.iter()
+            .all(|key| !matches!(rig.images.peek(*key), ImageState::Ready(_)))
+    );
+}
+
+#[test]
+fn permit_release_only_redraws_a_reopened_modal_with_denied_demand() {
+    let mut rig = fixture();
+    open_settled(&mut rig);
+    let release = rig.desk().hold_refinement_admissions();
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    let overview = open_settled(&mut rig);
+    assert_rests(&mut rig, "unrelated reopened modal");
+    let frames = rig.frames();
+    release();
+    rig.pump();
+    assert_eq!(
+        rig.frames(),
+        frames,
+        "release woke a modal with no denied demand"
+    );
+
+    let release = rig.desk().hold_refinement_admissions();
+    let clip = overview[0].1.clip;
+    rig.send(Event::Magnify(ev_host::Magnify::new(
+        7.0,
+        (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0),
+    )));
+    rig.pump();
+    assert!(
+        modal_images(&rig)
+            .iter()
+            .all(|(draw, _)| overview.iter().any(|(old, _)| old.key == draw.key))
+    );
+    assert_rests(&mut rig, "denied modal");
+    let frames = rig.frames();
+    release();
+    rig.pump();
+    assert!(rig.frames() > frames, "denied modal did not retry");
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    assert!(
+        modal_images(&rig)
+            .iter()
+            .any(|(draw, _)| !overview.iter().any(|(old, _)| old.key == draw.key))
+    );
+    assert_rests(&mut rig, "retried modal");
+}
+
 #[test]
 fn held_visible_refinement_finishing_after_close_stays_idle() {
     use ev_host::Magnify;
     use std::time::Duration;
     let mut rig = fixture();
-    let point = body(&mut rig);
-    pointer(&mut rig, PointerKind::Down, Button::Left, point);
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
-    rig.wait("overview", |desk| desk.pictures_pending() == 0);
-    assert!(rig.images.wait_idle(Duration::from_secs(20)));
-    rig.pump();
+    open_settled(&mut rig);
+    let entries = rig.images.stats().entries;
     let gate = rig.desk().refinement_gate();
     gate.hold(true);
     let entered = gate.entered();
@@ -1011,18 +1112,21 @@ fn held_visible_refinement_finishing_after_close_stays_idle() {
         !modal_images(&rig).is_empty(),
         "overview survives held refinement"
     );
+    assert!(rig.images.stats().entries > entries);
+    rig.desk().hold_preview_retirement(true);
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
     rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert!(
+        rig.images.stats().entries <= entries,
+        "pending owners retire synchronously"
+    );
     let frames = rig.frames();
     gate.hold(false);
     assert!(rig.images.wait_idle(Duration::from_secs(20)));
     rig.pump();
-    assert_eq!(
-        rig.frames(),
-        frames,
-        "retired detail wakes cannot revive drawing"
-    );
-    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_eq!(rig.frames(), frames, "closed detail must stay idle");
+    rig.desk().hold_preview_retirement(false);
     assert_rests(&mut rig, "closed refinement");
 }
 

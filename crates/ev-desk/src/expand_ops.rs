@@ -515,11 +515,13 @@ impl Desk {
         let overview = self.pictures.sample_expanded(&self.cx.waker);
         let overview_changed = matches!(self.expansion.owner,
             Some(Resource::Session(owner) | Resource::View(owner)) if Some(owner) == overview);
-        if overview_changed && let Some(view) = self.expanded_mut() {
+        let Some(view) = self.expanded_mut() else {
+            return false;
+        };
+        if overview_changed {
             view.changed();
-            return true;
         }
-        false
+        overview_changed || view.admission_changed()
     }
 
     pub(crate) fn paint_expansion(&mut self, cx: &mut PaintCx, float: Id) {

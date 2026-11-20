@@ -222,10 +222,14 @@ impl Expanded {
             return;
         }
         self.closed = true;
-        self.refinement.clear();
         self.closed_keys = self.observer.close();
         self.scene.pictures.clear_expanded(&self.observer);
         self.declared = None;
+        self.refinement.close(&self.scene.pictures);
+    }
+
+    pub(crate) fn admission_changed(&self) -> bool {
+        !self.closed && self.refinement.admission_changed(&self.scene.pictures)
     }
 
     pub(crate) fn changed(&mut self) {

@@ -145,6 +145,29 @@ pub struct CloseStats {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "probe")]
+    #[test]
+    fn a_saturated_retirement_queue_records_a_caller_drop() {
+        let retirement = Retirement::default();
+        let _held: Vec<_> = (0..ev_live::hub::RETIRE_BACKLOG)
+            .map(|_| retirement.reserve().unwrap())
+            .collect();
+        let hub = Hub::new(
+            Arc::new(ev_live::Firehose::new(ev_live::Params {
+                sessions: 0,
+                ..Default::default()
+            })),
+            ev_live::Wakes::new(|| {}),
+            ev_live::Config::default(),
+        );
+        let keys = Arc::new(super::super::expanded::observe::Keys(Vec::new()));
+        let weak = Arc::downgrade(&keys);
+        retirement.keys(&hub, keys);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(retirement.stats().caller_drops, 1);
+        assert_eq!(retirement.stats().worker_drops, 0);
+    }
+
     #[test]
     fn permits_bound_close_work_and_return_after_owner_drop_panic_and_cancel() {
         let retirement = Retirement::default();

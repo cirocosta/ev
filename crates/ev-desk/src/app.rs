@@ -444,7 +444,7 @@ impl Desk {
     /// Redraws ready SVGs and prepares again only the rows the store reports
     /// for changed geometry or failures. `O(changed keys)`.
     fn pictures_changed(&mut self) -> bool {
-        let redraw = self.pictures.take_svg_redraw() | self.pictures.refinement_changed();
+        let redraw = self.pictures.take_svg_redraw();
         let changed = self.pictures.changed();
         if changed.is_empty() {
             return redraw;
@@ -455,6 +455,11 @@ impl Desk {
         }
         any |= self.previews_pictures_changed(&changed);
         any
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn hold_refinement_admissions(&self) -> impl FnOnce() + 'static {
+        self.pictures.refinement.hold_all(&self.cx.waker)
     }
 
     #[cfg(feature = "probe")]

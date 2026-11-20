@@ -376,10 +376,6 @@ impl Pictures {
         }
     }
 
-    pub(crate) fn refinement_changed(&self) -> bool {
-        self.refinement.changed() && self.expanded.lock().upgrade().is_some()
-    }
-
     pub(crate) fn sample_expanded(&self, waker: &ev_host::Waker) -> Option<u64> {
         let observer = self.expanded.lock().upgrade()?;
         observer.sample(&self.store, waker)
