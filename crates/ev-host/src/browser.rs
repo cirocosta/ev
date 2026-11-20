@@ -59,6 +59,11 @@ pub enum BrowserCommand {
     ReturnToAgent,
     /// Observe rendered fixture text and issue current element references.
     Snapshot { request: u64 },
+    /// Read the rendered label of a previously observed control.
+    Read {
+        request: u64,
+        target: BrowserElementRef,
+    },
     /// Fill an observed text field.
     Fill {
         request: u64,
@@ -69,6 +74,26 @@ pub enum BrowserCommand {
     Click {
         request: u64,
         target: BrowserElementRef,
+    },
+    /// Wait for an observed control to be visible with an optional exact label.
+    Wait {
+        request: u64,
+        target: BrowserElementRef,
+        text: Option<String>,
+        timeout_ms: u32,
+    },
+    /// Pick the enabled option with this exact label in an observed select.
+    Select {
+        request: u64,
+        target: BrowserElementRef,
+        text: String,
+    },
+    /// Scroll the document in CSS pixels.
+    Scroll {
+        request: u64,
+        document: u64,
+        direction: BrowserDirection,
+        amount: u16,
     },
     /// Capture the visible viewport in the current lease.
     Screenshot { request: u64, document: u64 },
@@ -92,6 +117,8 @@ pub enum BrowserError {
     ExecutionFailed,
     /// A dispatched operation lost its visible pane before its reply.
     OutcomeUnknown,
+    /// The observed condition did not match before its deadline.
+    TimedOut,
 }
 
 /// A browser event, delivered even when the view is hidden.
@@ -150,6 +177,16 @@ pub struct BrowserElementRef {
 pub enum BrowserControlKind {
     Fill,
     Click,
+    Select,
+}
+
+/// Direction of a semantic page scroll.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserDirection {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 /// An observed labeled control. Field values are excluded.
@@ -157,7 +194,9 @@ pub enum BrowserControlKind {
 pub struct BrowserControl {
     pub target: BrowserElementRef,
     pub kind: BrowserControlKind,
-    pub name: &'static str,
+    pub name: String,
+    /// Allowed option labels, present only for Select.
+    pub options: Vec<String>,
 }
 
 /// Bounded, user-visible fixture content.
@@ -167,13 +206,17 @@ pub struct BrowserSnapshot {
     pub url: &'static str,
     pub title: String,
     pub text: String,
-    pub controls: [BrowserControl; 2],
+    pub controls: Vec<BrowserControl>,
 }
 
 /// Result of a typed operation in the lease that dispatched it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BrowserReply {
     Snapshot(BrowserSnapshot),
+    Read {
+        document: u64,
+        text: String,
+    },
     Changed,
     Screenshot {
         png: std::sync::Arc<[u8]>,

@@ -25,8 +25,8 @@ use std::time::Duration;
 #[cfg(feature = "native-browser")]
 pub use browser::{
     BROWSER_BLANK_URL, BROWSER_REVIEW_URL, BrowserCommand, BrowserControl, BrowserControlKind,
-    BrowserElementRef, BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserNavigation,
-    BrowserPlacement, BrowserReply, BrowserShortcut, BrowserSnapshot, MAX_BROWSER_TABS,
+    BrowserDirection, BrowserElementRef, BrowserError, BrowserEvent, BrowserEventKind, BrowserId,
+    BrowserNavigation, BrowserPlacement, BrowserReply, BrowserShortcut, BrowserSnapshot, MAX_BROWSER_TABS,
     native_browser_available,
 };
 pub use event::{
