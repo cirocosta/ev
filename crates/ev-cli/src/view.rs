@@ -13,6 +13,10 @@ pub struct Directory {
     pub resume: String,
 }
 
+pub fn linux_preview(input: &[String]) -> bool {
+    cfg!(target_os = "linux") && input.first().is_some_and(|word| word == "--linux-preview")
+}
+
 pub fn directory(input: &[String]) -> Result<Option<Directory>> {
     if input.first().is_none_or(|word| {
         [
