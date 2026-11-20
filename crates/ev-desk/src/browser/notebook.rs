@@ -10,7 +10,7 @@ use ev_ui::EventCx;
 use super::{BrowserTab, Load, grant::Grant};
 use crate::app::Desk;
 use crate::pane_ops::pane_node;
-use crate::panes::{PaneId, Resource};
+use crate::panes::{Arrangement, Pane, PaneId, Resource};
 use crate::views::{Body, Views};
 
 pub(super) struct Notebook {
@@ -44,7 +44,7 @@ impl Switch {
         let (pane, previous) = self.previous;
         let destination = Resource::View(self.destination.0);
         previous != destination
-            && desk.panes.pane(pane).and_then(crate::panes::Pane::selected) == Some(destination)
+            && desk.panes.pane(pane).and_then(Pane::selected) == Some(destination)
             && desk.select_browser_tab(pane, previous)
     }
 }
@@ -86,26 +86,24 @@ impl Notebook {
         // Desk reconciled the bounded native ID list before placement.
         self.members
             .retain(|id| desk.native_browsers.open.contains(id));
-        let Some(&first) = self.members.first() else {
+        if self.members.is_empty() {
             return false;
-        };
+        }
         let visible = |id| window_visible && placements.iter().any(|p| p.id == id);
         self.grant.suppress_hidden(visible);
 
         let selection = self.selecting.take();
-        // A human may have selected a different member of the same pane.
-        // An explicit tool switch is checked against its own committed frame.
-        if selection.is_none() && !visible(self.active) {
-            let next = self.members.iter().copied().find(|&id| {
+        // A tool switch resolves its exact destination after placement.
+        if selection.is_none()
+            && !visible(self.active)
+            && let Some(next) = self.replacement(&desk.panes, |id| {
                 visible(id)
                     && tab(&desk.views, id, self.id, &self.owner)
                         .is_some_and(|tab| tab.load == Load::Ready)
-            });
-            if let Some(next) = next {
-                self.activate(cx, next);
-            } else if !self.members.contains(&self.active) {
-                self.active = first;
-            }
+            })
+        {
+            // Even a hidden survivor needs a new lease before its reveal.
+            self.activate(cx, next);
         }
         let ready = || {
             visible(self.active)
@@ -160,6 +158,34 @@ impl Notebook {
             }
         }
         true
+    }
+
+    fn replacement(
+        &self,
+        panes: &Arrangement,
+        eligible: impl Fn(BrowserId) -> bool,
+    ) -> Option<BrowserId> {
+        let selected = panes
+            .placement(Resource::View(self.active.0))
+            .and_then(|pane| panes.pane(pane))
+            .and_then(Pane::selected);
+        if let Some(Resource::View(id)) = selected {
+            let id = BrowserId(id);
+            if self.members.contains(&id) && eligible(id) {
+                return Some(id);
+            }
+        }
+        self.members
+            .iter()
+            .copied()
+            .find(|&id| eligible(id))
+            .or_else(|| {
+                if self.members.contains(&self.active) {
+                    None
+                } else {
+                    self.members.first().copied()
+                }
+            })
     }
 
     fn activate(&mut self, cx: &mut EventCx, next: BrowserId) -> bool {
@@ -437,6 +463,49 @@ mod tests {
         desk.run(crate::keys::Action::CloseTab);
         assert!(desk.views.get(first).is_some());
         assert!(desk.views.get(second).is_none());
+    }
+
+    #[test]
+    fn prefers_the_member_selected_in_the_previous_active_pane() {
+        let owner = SessionKey::new("local", "one");
+        let [a, b, c] = [BrowserId(1), BrowserId(2), BrowserId(3)];
+        let mut book = Notebook::new(5, owner, a);
+        book.members.extend([b, c]);
+
+        let mut panes = Arrangement::default();
+        let origin = panes.command();
+        let a_resource = Resource::View(a.0);
+        let c_resource = Resource::View(c.0);
+        assert!(panes.insert_after(origin, a_resource, None));
+        assert!(panes.beside(origin, Resource::View(b.0)).is_some());
+        assert!(panes.insert_after(origin, c_resource, Some(a_resource)));
+        assert!(panes.select_in(origin, c_resource));
+
+        assert_eq!(book.replacement(&panes, |id| id == b || id == c), Some(c));
+    }
+
+    #[test]
+    fn closing_the_active_member_returns_a_hidden_replacement() {
+        let owner = SessionKey::new("local", "one");
+        let [a, b] = [BrowserId(1), BrowserId(2)];
+        let mut book = Notebook::new(5, owner, a);
+        book.members.push(b);
+        book.active = b;
+
+        let mut panes = Arrangement::default();
+        let pane = panes.command();
+        assert!(panes.insert_after(pane, Resource::Session(1), None));
+        assert!(panes.insert_after(pane, Resource::View(a.0), None));
+        assert!(panes.insert_after(pane, Resource::View(b.0), None));
+        assert!(panes.select_in(pane, Resource::View(b.0)));
+        assert!(panes.select_in(pane, Resource::Session(1)));
+        assert!(panes.remove(Resource::View(b.0)));
+        book.members.retain(|&id| id != b);
+
+        // A hidden tab isn't eligible for dispatch, but it still needs an
+        // activation (and a new lease) before a later reveal.
+        assert_eq!(book.replacement(&panes, |_| false), Some(a));
+        assert_eq!(book.active, b);
     }
 
     #[test]
