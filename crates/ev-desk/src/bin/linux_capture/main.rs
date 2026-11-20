@@ -135,6 +135,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if live_ms > 300_000 || (live_ms != 0 && (!sdl || step_us != 0 || trace_at != 0)) {
         return Err("SDL live mode requires its drawable, no scorer, and at most 300000 ms".into());
     }
+    let skip_start_capture = std::env::var_os("EV_LINUX_SDL_NO_START_CAPTURE").is_some();
+    if skip_start_capture && live_ms == 0 {
+        return Err("no-start-capture requires native live mode".into());
+    }
     let pipelined = std::env::var_os("EV_LINUX_EGL_PIPELINE").is_some();
     let test_hold = std::env::var_os("EV_LINUX_EGL_TEST_HOLD").is_some();
     if (pipelined && !direct) || (test_hold && !pipelined) {
@@ -688,60 +692,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     settle(&mut script)?;
-    #[cfg(feature = "linux-sdl-capture")]
-    if sdl && graphics_worker {
-        use ev_host::Host;
-        if let presenter::Backend::Worker(worker) = script.handler_mut().presenter_mut() {
-            worker.request_capture();
+    // Keep witness generation separate from the measurement-only
+    // native path. F12 still requests an explicit capture from the UI.
+    let evidence_begin = std::time::Instant::now();
+    if !skip_start_capture {
+        #[cfg(feature = "linux-sdl-capture")]
+        if sdl && graphics_worker {
+            use ev_host::Host;
+            if let presenter::Backend::Worker(worker) = script.handler_mut().presenter_mut() {
+                worker.request_capture();
+            }
+            if let Some(w) = script.host_mut().window(window) {
+                w.request_frame();
+            }
+            script.frame_now(window);
+            settle(&mut script)?;
         }
-        if let Some(w) = script.host_mut().window(window) {
-            w.request_frame();
+        let handler = script.handler();
+        if image_fixture {
+            handler.presenter().report_images();
         }
-        script.frame_now(window);
-        settle(&mut script)?;
+        let image = handler.presenter().snapshot()?;
+        assert_eq!(
+            (image.width, image.height),
+            (
+                usize::try_from(pixel_width)?,
+                usize::try_from(pixel_height)?
+            )
+        );
+        assert!(
+            image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]),
+            "nonuniform screenshot"
+        );
+        write_png(std::path::Path::new(path), &image)?;
+        if let Some(replay) = replay {
+            handler
+                .presenter()
+                .export(std::io::BufWriter::new(std::fs::File::create(replay)?))?;
+        }
+        std::fs::write(format!("{path}.json"), handler.layout_json())?;
+        println!(
+            "actual Desk, {}×{} render target; {} non-atlas images omitted; no display timing",
+            image.width, image.height, image.images_omitted
+        );
+        if let Some(n) = image.reference_segments {
+            if history {
+                assert!(
+                    n > 0,
+                    "Changes History must contain the actual commit graph"
+                );
+            }
+            println!("CPU reference rendered {n} segments");
+        }
+    }
+    if live_ms != 0 {
+        println!(
+            "native lab startup witness: enabled={} duration_us={}",
+            !skip_start_capture,
+            evidence_begin.elapsed().as_micros()
+        );
     }
     if let Some(edge) = atlas_page {
         println!("atlas page lab at startup edge={edge}: {:?}", atlas.stats());
     }
-    let handler = script.handler();
-    if image_fixture {
-        handler.presenter().report_images();
-    }
-    let image = handler.presenter().snapshot()?;
-    assert_eq!(
-        (image.width, image.height),
-        (
-            usize::try_from(pixel_width)?,
-            usize::try_from(pixel_height)?
-        )
-    );
-    assert!(
-        image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]),
-        "nonuniform screenshot"
-    );
-    write_png(std::path::Path::new(path), &image)?;
-    if let Some(replay) = replay {
-        handler
-            .presenter()
-            .export(std::io::BufWriter::new(std::fs::File::create(replay)?))?;
-    }
-    std::fs::write(format!("{path}.json"), handler.layout_json())?;
-    println!(
-        "actual Desk, {}×{} render target; {} non-atlas images omitted; no display timing",
-        image.width, image.height, image.images_omitted
-    );
-    if let Some(n) = image.reference_segments {
-        if history {
-            assert!(
-                n > 0,
-                "Changes History must contain the actual commit graph"
-            );
-        }
-        println!("CPU reference rendered {n} segments");
-    }
     #[cfg(feature = "linux-sdl-capture")]
     if sdl {
-        handler.presenter().swap_window()?;
+        script.handler().presenter().swap_window()?;
         println!("SDL accepted final swap; not proof of scanout");
     }
     #[cfg(feature = "linux-sdl-capture")]

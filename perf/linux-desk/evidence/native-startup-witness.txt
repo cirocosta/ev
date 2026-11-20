@@ -1,0 +1,14 @@
+Native startup witness comparison: same release binary, order AB BA AB.
+1200x800 real Desk/long-feed fixture; SDL default X11, Mesa llvmpipe.
+Phase elapsed covers extra frame admission/settle, readback, PNG and layout witness only.
+Peak RSS covers entire process lifetime; callback excludes startup proof.
+
+pair witness_phase_us with_witness_peak_rss_kib without_peak_rss_kib with_callback_p95_us without_callback_p95_us
+1 61361 143208 137408 750 500
+2 43837 144216 138036 500 500
+3 57335 144064 137256 750 500
+
+Native History opened without an initial capture; F12 generated a 1200x800 drawable.
+It byte-matched the previously verified native History capture:
+040be5f624e71ee5c4c461f99e8f9187de95b361d04460d065e6ec6865172517
+No witness startup time implies neither instant launch nor physical scanout.
