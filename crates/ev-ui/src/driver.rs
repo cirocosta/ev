@@ -445,6 +445,8 @@ pub struct Driver<A: App, P: Presenter> {
     cause: Option<Cause>,
     input_nanos: u64,
     oldest_input: Option<ev_host::Time>,
+    #[cfg(feature = "input-trace")]
+    input_demand: u64,
     #[cfg(feature = "async-pointer-scene")]
     scene_guard: Option<Box<crate::scene_guard::SceneGuard>>,
 }
@@ -492,6 +494,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             cause: None,
             input_nanos: 0,
             oldest_input: None,
+            #[cfg(feature = "input-trace")]
+            input_demand: 0,
             #[cfg(feature = "async-pointer-scene")]
             scene_guard,
         }
@@ -798,8 +802,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
     }
 
+    /// Diagnostic count of input events for which the Driver noted demand.
+    /// It does not establish which input changed pixels.
+    #[cfg(feature = "input-trace")]
+    pub fn input_demand(&self) -> u64 {
+        self.input_demand
+    }
+
     /// Keeps the time of the oldest input a frame will show.
     fn note_input(&mut self, event: &Event) {
+        #[cfg(feature = "input-trace")]
+        {
+            self.input_demand = self.input_demand.wrapping_add(1);
+        }
         if let Some(t) = event.time() {
             self.oldest_input = Some(self.oldest_input.map_or(t, |oldest| oldest.min(t)));
         }

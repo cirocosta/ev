@@ -2,8 +2,8 @@
 
 **Working scope:** an opt-in Linux X11 diagnostic running the real EV Desk
 application and existing design system. It is not a replacement for
-`ev view`, a default macOS change, a connected session client, or a verified
-120 Hz release. Its fixtures exercise production widgets with synthetic
+`ev view`, a default macOS change, or a verified 120 Hz release.
+The optional real-session launcher is not yet end-to-end validated. Its fixtures exercise production widgets with synthetic
 sessions. Renderer and test evidence below come from the feature branch.
 Read the [overnight result and release blockers](RESULTS.md) first.
 
@@ -48,6 +48,23 @@ do not publish screenshots of real sessions. Provider credentials remain
 with the server, not the viewer. The Linux VM build and launcher guards
 were verified; live EV provider and terminal traffic still require a
 host where local Unix sockets work.
+
+### Attribute input demand to render submissions
+
+Live native mode defaults to two background preparation workers; set
+`EV_LINUX_PREPARE_WORKERS=0` only as an explicit inline comparison. The
+headless capture default is unchanged. With `EV_LINUX_SDL_TRACE` enabled,
+translated inputs carry monotonic IDs and a Driver demand flag. The first
+successful admission records the bounds, count and oldest dequeue time of
+pending demand; a skipped callback does not claim it. Neither those tags
+nor an SDL swap establish when pixels became visible.
+
+```sh
+python3 perf/linux-desk/verify-input-trace.py perf/linux-desk/evidence/input-demand-*.json.gz
+```
+
+See the [paired native trace summary](evidence/input-demand.txt), with
+startup PNG work disabled and an injected graphics delay on one run.
 
 | Question | Evidence |
 | --- | --- |

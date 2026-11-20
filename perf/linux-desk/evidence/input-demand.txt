@@ -1,0 +1,37 @@
+# Native X11 demand trace, one controlled smoke pair
+Linux VM with software-rendered desktop. 1120×800 dark feed fixture.
+Interactive default of two preparation workers, no override. Startup PNG
+and screenshot work disabled. Same release binary in both runs; only the
+fixed graphics delay changes. 240 synthetic SDL wheel events at 8.333 ms
+plus one translated pointer input. Demand means the Driver requested visual
+work, not proof pixels changed. The oldest dequeue timestamp isn't the
+device or compositor clock. These are event, admission and swap milestones;
+displayed FPS is unknown.
+
+## Worker delay 0 microseconds
+SDL swap interval: requested=0 set_result=-1 reported=0; not display feedback
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+native trace spans=1609 dropped=0
+SDL live: events=250 inputs=241 wakes=428 waits=887 callbacks=228 slot-gated-checks=33 swaps=228 saturated=0 longest_swap_us=18563; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=4000 p99_upper=12000 max=21000
+native lab foreground frame callback us n=228 p50_upper=250 p95_upper=750 p99_upper=3000 max=27402
+native lab Rust foreground allocations input=1/1024 B frame=5/4640 B; no driver counts; no scanout timestamps
+
+## Worker delay 30000 microseconds
+SDL swap interval: requested=0 set_result=-1 reported=0; not display feedback
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+native trace spans=637 dropped=0
+SDL live: events=250 inputs=241 wakes=125 waits=417 callbacks=66 slot-gated-checks=249 swaps=66 saturated=0 longest_swap_us=14655; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=1000 p99_upper=3000 max=10000
+native lab foreground frame callback us n=66 p50_upper=250 p95_upper=1000 p99_upper=2015 max=2015
+native lab Rust foreground allocations input=1/1024 B frame=5/4128 B; no driver counts; no scanout timestamps
+
+input-demand-0.json.gz: translated=241 demand=241 no-demand=0 attributed=241 pending=0 admitted-frames=228 max-batch=6
+input-demand-30000.json.gz: translated=241 demand=241 no-demand=0 attributed=241 pending=0 admitted-frames=66 max-batch=7
+
+Before changing the default, an exploratory same-binary configuration
+contrast with no preparation workers made 26,143 / 25,513 warmed foreground
+frame allocations, versus 4 / 3 with two preparation workers. A single
+pair is not a distribution. Interactive native mode now defaults to two
+workers, explicit 0 still reproduces the control, and noninteractive
+capture retains its default of 0.
