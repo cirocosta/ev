@@ -1,5 +1,6 @@
 //! Production Frame consumer, currently offscreen and single-mask-page.
 
+use super::image::{ImageWork, Images};
 use super::{
     RetainedBlocks,
     context::Gl,
@@ -9,6 +10,7 @@ use crate::arena::{Arena, Completed};
 use crate::atlas::{Atlas, BatchLimits, UploadBatch};
 use crate::color::{Palette, Rgba};
 use crate::frame::{Frame, Slot, SlotId, Span};
+use crate::image::ImageStore;
 use crate::instance::Instance;
 use crate::render::RenderStats;
 use glow::HasContext;
@@ -90,6 +92,8 @@ pub struct TimedFrame {
     pub references_bytes: usize,
     pub scope_bytes: usize,
     pub transient_bytes: usize,
+    pub image_upload_bytes: usize,
+    pub image_upload_pending: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -132,6 +136,12 @@ struct Group {
     count: usize,
 }
 
+#[derive(Clone, Copy)]
+enum DrawGroup {
+    Quads(Group),
+    Images(usize),
+}
+
 /// Actual retained Frame to pixels. Diagnostic source only: the exposed
 /// completion is GL, not a compositor or display report.
 pub struct RetainedGl {
@@ -161,7 +171,9 @@ pub struct RetainedGl {
     dirty_runs: Vec<(usize, Range<usize>)>,
     synced: Vec<u16>,
     refs: Vec<[u32; 2]>,
-    groups: Vec<Group>,
+    groups: Vec<DrawGroup>,
+    image_store: Option<ImageStore>,
+    images: Option<Images>,
     transient: Vec<Instance>,
     palette: Option<Palette>,
     adapter: String,
@@ -253,7 +265,7 @@ impl RetainedGl {
     ) -> Result<Self, String> {
         let gl = &context.gl;
         let adapter = context.adapter();
-        let program = program(gl)?;
+        let program = program(gl, include_str!("quad.vert"), include_str!("quad.frag"))?;
         // SAFETY: setup owns all resources and GL context is current.
         let (vao, first_ref, glyph_base, glyph_count, pixel_scale, palette_location, viewport) = unsafe {
             gl.use_program(Some(program));
@@ -310,6 +322,8 @@ impl RetainedGl {
             synced: Vec::new(),
             refs: Vec::new(),
             groups: Vec::new(),
+            image_store: None,
+            images: None,
             transient: Vec::new(),
             palette: None,
             adapter,
@@ -355,16 +369,28 @@ impl RetainedGl {
         (buffers, self.mask.map_or(0, |_| side * side))
     }
 
+    /// The same decoded-image source used by Desk. Do not attach a GPU
+    /// texture factory; the current GL owner stages immutable CPU pixels.
+    #[must_use]
+    pub fn with_images(mut self, store: ImageStore) -> Self {
+        self.image_store = Some(store);
+        self
+    }
+
+    pub fn allocated_image_bytes(&self) -> usize {
+        self.images.as_ref().map_or(0, Images::resident_bytes)
+    }
+
     fn references(&mut self, frame: &Frame) -> Result<(), String> {
         self.refs.clear();
         self.groups.clear();
         self.transient.clear();
-        if !frame.image_draws().is_empty() {
-            return Err("Linux EGL diagnostic does not draw separate images".into());
-        }
         let scope_count = frame.slots().len();
-        for layer in frame.layers() {
+        for (index, layer) in frame.layers().enumerate() {
             self.spans(layer.back, scope_count)?;
+            if !layer.images.is_empty() {
+                self.groups.push(DrawGroup::Images(index));
+            }
             self.transients(layer.mid, scope_count)?;
             self.spans(layer.fore, scope_count)?;
             self.transients(layer.over, scope_count)?;
@@ -413,16 +439,16 @@ impl RetainedGl {
         if count == 0 {
             return;
         }
-        if let Some(last) = self.groups.last_mut()
+        if let Some(DrawGroup::Quads(last)) = self.groups.last_mut()
             && last.block == block
         {
             last.count += count;
         } else {
-            self.groups.push(Group {
+            self.groups.push(DrawGroup::Quads(Group {
                 block,
                 start,
                 count,
-            });
+            }));
         }
     }
 
@@ -433,7 +459,12 @@ impl RetainedGl {
         // Dirty data is consumed on the first group in a block, later
         // groups can reference it without uploading again.
         for group in &self.groups {
-            let Some(id) = group.block else { continue };
+            let DrawGroup::Quads(Group {
+                block: Some(id), ..
+            }) = *group
+            else {
+                continue;
+            };
             if self.synced.contains(&id) {
                 continue;
             }
@@ -602,6 +633,9 @@ impl RetainedGl {
                 gl.delete_sync(done.fence);
             }
             self.arena.collect(Completed::new(done.serial));
+            if let Some(images) = &mut self.images {
+                images.complete(done.serial);
+            }
             *report = Some(FenceReport {
                 serial: done.serial,
                 observed_after_issue_start: done.start.elapsed(),
@@ -644,6 +678,9 @@ impl RetainedGl {
     pub(super) fn discard_reserved(&mut self, serial: u64) {
         assert_eq!(self.flight.len(), 0);
         self.arena.collect(Completed::new(serial));
+        if let Some(images) = &mut self.images {
+            images.complete(serial);
+        }
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -666,6 +703,17 @@ impl RetainedGl {
         }
         self.context.make_current()?;
         self.references(frame)?;
+        let mut images = if frame.image_draws().is_empty() {
+            ImageWork::default()
+        } else {
+            if self.images.is_none() {
+                self.images = Some(Images::new(&self.context.gl)?);
+            }
+            self.images
+                .as_mut()
+                .expect("image pipeline")
+                .resolve(self.image_store.as_ref(), frame)
+        };
         let before_retained = Instant::now();
         let retained_bytes = self.sync_blocks()?;
         let before_atlas = Instant::now();
@@ -688,7 +736,13 @@ impl RetainedGl {
         }
         let before_draw = Instant::now();
         let serial = serial.unwrap_or_else(|| self.arena.begin_frame());
+        if !frame.image_draws().is_empty()
+            && let Some(pass) = &mut self.images
+        {
+            pass.protect(serial);
+        }
         let color = rgba(frame.clear());
+        let mut calls = 0u32;
         // SAFETY: validated counts/scopes and initialized buffers with current GL context.
         unsafe {
             gl.use_program(Some(self.program));
@@ -710,6 +764,25 @@ impl RetainedGl {
                 self.palette = Some(palette.clone());
             }
             for group in &self.groups {
+                let group = match *group {
+                    DrawGroup::Images(layer) => {
+                        let old_draws = images.draws;
+                        self.images.as_mut().expect("image pipeline").draw_layer(
+                            gl,
+                            self.image_store.as_ref(),
+                            layer,
+                            scale,
+                            (self.width, self.height),
+                            serial,
+                            &mut images,
+                        )?;
+                        calls += images.draws - old_draws;
+                        gl.use_program(Some(self.program));
+                        continue;
+                    }
+                    DrawGroup::Quads(group) => group,
+                };
+                calls += 1;
                 let buf = group.block.map_or(&dynamic.transient, |id| {
                     self.block_buffers[usize::from(id)]
                         .as_ref()
@@ -745,7 +818,9 @@ impl RetainedGl {
         let as32 = |n: usize| n.try_into().unwrap_or(u32::MAX);
         Ok(Some((
             RenderStats {
-                draw_calls: as32(self.groups.len()),
+                draw_calls: calls,
+                images: images.draws,
+                images_missing: images.missing,
                 instances: as32(self.refs.len()),
                 index_bytes: as32(refs.len()),
                 slot_bytes: as32(scopes.len()),
@@ -764,6 +839,8 @@ impl RetainedGl {
                 references_bytes: refs.len(),
                 scope_bytes: scopes.len(),
                 transient_bytes: transient.len(),
+                image_upload_bytes: images.bytes,
+                image_upload_pending: images.pending,
             },
         )))
     }
@@ -790,14 +867,18 @@ impl RetainedGl {
     }
 }
 
-fn program(gl: &glow::Context) -> Result<glow::Program, String> {
+pub(super) fn program(
+    gl: &glow::Context,
+    vertex: &str,
+    fragment: &str,
+) -> Result<glow::Program, String> {
     // SAFETY: tied to the current dedicated diagnostic context. That owner
     // tears down all GL names when it is dropped after a failed init.
     unsafe {
         let program = gl.create_program()?;
         for (kind, source) in [
-            (glow::VERTEX_SHADER, include_str!("quad.vert")),
-            (glow::FRAGMENT_SHADER, include_str!("quad.frag")),
+            (glow::VERTEX_SHADER, vertex),
+            (glow::FRAGMENT_SHADER, fragment),
         ] {
             let shader = gl.create_shader(kind)?;
             gl.shader_source(shader, source);
@@ -926,5 +1007,117 @@ mod tests {
                 .chunks_exact(4)
                 .all(|pixel| pixel == [0, 0, 0x33, 0xff])
         );
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn image_upload_is_bounded_preserves_layer_order_and_reuses_texture() {
+        use crate::atlas::GlyphKey;
+        use crate::chunk::ChunkBuilder;
+        use crate::image::{ImageDraw, ImageKey};
+        use crate::text::FontId;
+
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), 256);
+        let atlas = Atlas::default();
+        let store = ImageStore::new();
+        let key = ImageKey(0x1442);
+        let mut rgba = Vec::with_capacity(512 * 384 * 4);
+        for y in 0..384 {
+            let pixel = if y < 192 {
+                [255, 0, 0, 128]
+            } else {
+                [255, 255, 0, 128]
+            };
+            for _ in 0..512 {
+                rgba.extend_from_slice(&pixel);
+            }
+        }
+        store.insert_rgba(key, 512, 384, rgba).unwrap();
+        let glyph = atlas.glyph(
+            GlyphKey {
+                font: FontId(0),
+                glyph: 77,
+                size_q: 16,
+                subpixel: 0,
+            },
+            &mut |b| {
+                b.width = 2;
+                b.height = 2;
+                b.data.resize(4, 255);
+            },
+        );
+        let mut renderer = RetainedGl::new(blocks, arena.clone(), atlas, 64, 48)
+            .unwrap()
+            .with_images(store.clone());
+        let size = Size::new(64.0, 48.0);
+        let mut frame = Frame::new();
+        let c = |n| Rgba::hex(n);
+        frame.begin(size, Scale(1.0), c(0x000000ff));
+        let normal = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        let clipped = frame.slot(Slot::new(
+            Point::new(3.0, 4.0),
+            Rect::new(10.0, 8.0, 40.0, 32.0),
+            1.0,
+        ));
+        let mut builder = ChunkBuilder::new();
+        builder.back(Instance::quad(
+            Rect::new(0.0, 0.0, 64.0, 48.0),
+            c(0x0000ffff).into(),
+        ));
+        builder.fore(Instance::glyph(
+            Rect::new(22.0, 13.0, 2.0, 2.0),
+            glyph,
+            c(0xffffffff).into(),
+        ));
+        let chunk = builder.finish(size, &arena);
+        frame.draw(&chunk, normal);
+        frame.image(
+            ImageDraw::new(Rect::new(0.0, 0.0, 40.0, 32.0), key).radius(5.0),
+            clipped,
+        );
+        frame.mid(
+            Instance::quad(Rect::new(16.0, 10.0, 8.0, 8.0), c(0x00ff00ff).into()),
+            normal,
+        );
+        frame.layer();
+        frame.image(
+            ImageDraw::new(Rect::new(18.0, 20.0, 14.0, 8.0), key)
+                .source(Rect::new(0.0, 0.0, 1.0, 0.25)),
+            normal,
+        );
+
+        let palette = Palette::default();
+        let (pending, t) = renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(pending.images, 0);
+        assert_eq!(pending.images_missing, 2);
+        assert!(t.image_upload_pending);
+        assert_eq!(t.image_upload_bytes, 512 * 1024);
+        let (drawn, t) = renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(drawn.images, 2);
+        assert_eq!(drawn.images_missing, 0);
+        assert_eq!(t.image_upload_bytes, 512 * 128 * 4);
+        assert!(!t.image_upload_pending);
+        let (_, t) = renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(t.image_upload_bytes, 0);
+        assert_eq!(renderer.allocated_image_bytes(), 512 * 384 * 4);
+        let mut pixels = [0u8; 64 * 48 * 4];
+        renderer.read_rgba(&mut pixels).unwrap();
+        for (x, y, want) in [
+            (8, 12, [0, 0, 255, 255]),
+            (12, 13, [128, 0, 127, 255]),
+            (35, 30, [128, 128, 127, 255]),
+            (17, 12, [0, 255, 0, 255]),
+            (22, 13, [255, 255, 255, 255]),
+            (38, 22, [128, 128, 127, 255]),
+            (24, 24, [192, 64, 63, 255]),
+        ] {
+            let at = ((47 - y) * 64 + x) * 4;
+            let got = &pixels[at..at + 4];
+            assert!(
+                got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
+                "{x},{y}: {got:?} != {want:?}"
+            );
+        }
     }
 }

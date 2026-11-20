@@ -189,6 +189,18 @@ impl Backend {
         Ok(())
     }
 
+    pub fn report_images(&self) {
+        #[cfg(feature = "linux-egl-capture")]
+        match self {
+            Self::Gl(direct) => println!(
+                "image GL resident bytes={}",
+                direct.renderer.allocated_image_bytes()
+            ),
+            Self::Worker(w) => w.report_images(),
+            Self::Cpu(_) => (),
+        }
+    }
+
     pub fn report(&self) {
         #[cfg(feature = "linux-egl-capture")]
         if let Self::Worker(worker) = self {
@@ -381,7 +393,10 @@ impl Presenter for Backend {
                         ..RenderStats::default()
                     };
                 };
-                d.retry = false;
+                d.retry = measurement.image_upload_pending;
+                if d.retry {
+                    window.request_frame();
+                }
                 d.high_water = d.high_water.max(d.renderer.in_flight());
                 if let Some(before) = before {
                     let after = ev_gauge::alloc::thread_counts();

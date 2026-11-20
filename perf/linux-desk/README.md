@@ -741,3 +741,36 @@ allocations, and other threads. Worker swap still sometimes took
 48–69 ms on llvmpipe. The tests establish that foreground work no
 longer inherits most of those waits on this X11 VM, **not** that EV
 meets the native hardware FPS or input-to-photon gate.
+
+### Standalone image textures in real native Desk
+
+The retained EGL paths now consume ordinary `FrameImages` in paint order,
+rather than dropping standalone images. The attachment lab feeds an existing
+837 × 812 PNG through EV's image decoder/store. The detached X11 renderer does
+GL texture allocation, upload and sampling off the UI thread. It admits at most
+four new textures and 512 KiB of pixel uploads per accepted frame, limits
+resident textures to 64 and requested GPU storage to 32 MiB, and protects
+visible retained textures from eviction during submission. A texture is only
+sampled once all of its rows arrive. Warm reuse has no upload. These are
+application caps, not a bound on driver RSS, allocation time, or fence time.
+The bounded GPU cache can also keep up to 32 MiB of decoded CPU backing alive;
+the image store's own memory is accounted separately.
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+EV_LINUX_CAPTURE_HEIGHT=980 SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 \
+  EV_LINUX_DIRECT_EGL=1 EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 \
+  EV_LINUX_SDL_LIVE_MS=90000 target/release/linux_capture attachment.png images dark 1200
+# Press F12 for the same native drawable before swap; Esc closes.
+```
+
+With X11/llvmpipe the 2,718,576-byte attachment uploaded over six frames.
+Native F12, native startup readback, detached surfaceless EGL, and direct
+surfaceless EGL all produced byte-identical 1200 × 980 captures. See the
+[native capture](evidence/native-attachment-preview.png) and
+[run and EGL regression output](evidence/native-attachment-preview.txt).
+The EGL regression verifies partial uploads are not drawn, warmed textures
+are reused without uploading, and translucent rounded cropping, layer order,
+and glyph rendering agree with expected pixels. This doesn't measure animation
+FPS, GPU scanout, or input-to-photon. Linux CPU/fallback and standard platform
+application shipping paths have not changed.

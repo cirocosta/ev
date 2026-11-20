@@ -14,6 +14,7 @@ use crate::arena::Arena;
 use crate::atlas::Atlas;
 use crate::color::Palette;
 use crate::frame::Frame;
+use crate::image::ImageStore;
 
 const SLOTS: usize = 2;
 
@@ -52,6 +53,11 @@ pub struct SubmissionReport {
     /// Why an obsolete packet was not published.
     pub discarded: Option<DiscardCause>,
     pub pixel_size: (i32, i32),
+    pub image_upload_pending: bool,
+    pub image_upload_bytes: usize,
+    pub image_draws: u32,
+    pub image_missing: u32,
+    pub image_resident_bytes: usize,
     pub queue: Duration,
     pub issue: Duration,
     pub complete_from_admission: Duration,
@@ -73,6 +79,11 @@ impl SubmissionReport {
             serial: packet.serial,
             discarded: Some(reason),
             pixel_size: packet.configure.pixels().unwrap_or((0, 0)),
+            image_upload_pending: false,
+            image_upload_bytes: 0,
+            image_draws: 0,
+            image_missing: 0,
+            image_resident_bytes: 0,
             queue,
             issue: Duration::ZERO,
             complete_from_admission: packet.submitted.elapsed(),
@@ -97,24 +108,56 @@ pub struct GraphicsWorker {
     native: Option<super::sdl::Sdl>,
 }
 
+#[derive(Clone)]
+pub struct GraphicsConfig {
+    pub blocks: Arc<RetainedBlocks>,
+    pub arena: Arena,
+    pub atlas: Atlas,
+    pub pixel_size: (i32, i32),
+    pub delay: Duration,
+    pub images: Option<ImageStore>,
+}
+
+fn pause(delay: Duration) {
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
+}
+
 impl GraphicsWorker {
     /// The same arena must not have another active renderer, since
     /// this worker is the sole producer of ordered completion evidence.
     pub fn start(
-        blocks: Arc<RetainedBlocks>,
-        arena: Arena,
-        atlas: Atlas,
-        pixel_size: (i32, i32),
-        delay: Duration,
+        config: GraphicsConfig,
         notify: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
-        Self::start_inner(blocks, arena, atlas, pixel_size, notify, move || {
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
-            }
-        })
+        let GraphicsConfig {
+            blocks,
+            arena,
+            atlas,
+            pixel_size,
+            delay,
+            images,
+        } = config;
+        let graphics_arena = arena.clone();
+        Self::launch(
+            arena,
+            pixel_size,
+            notify,
+            move || pause(delay),
+            false,
+            move || {
+                let mut renderer =
+                    RetainedGl::new(blocks, graphics_arena, atlas, pixel_size.0, pixel_size.1)?;
+                if let Some(images) = images {
+                    renderer = renderer.with_images(images);
+                }
+                Ok(renderer)
+            },
+        )
     }
 
+    #[cfg(test)]
     fn start_inner(
         blocks: Arc<RetainedBlocks>,
         arena: Arena,
@@ -139,13 +182,17 @@ impl GraphicsWorker {
     /// path, not a generic SDL or Wayland threading contract.
     #[cfg(feature = "linux-sdl")]
     pub unsafe fn start_x11(
-        blocks: Arc<RetainedBlocks>,
-        arena: Arena,
-        atlas: Atlas,
-        pixel_size: (i32, i32),
-        delay: Duration,
+        config: GraphicsConfig,
         notify: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
+        let GraphicsConfig {
+            blocks,
+            arena,
+            atlas,
+            pixel_size,
+            delay,
+            images,
+        } = config;
         // SAFETY: caller provides the fresh-process native video contract above.
         let (window, checkout) =
             unsafe { super::sdl::Sdl::new_x11_checkout(pixel_size.0, pixel_size.1)? };
@@ -154,21 +201,21 @@ impl GraphicsWorker {
             arena,
             pixel_size,
             notify,
-            move || {
-                if !delay.is_zero() {
-                    std::thread::sleep(delay);
-                }
-            },
+            move || pause(delay),
             true,
             move || {
-                RetainedGl::new_x11_worker(
+                let mut renderer = RetainedGl::new_x11_worker(
                     checkout,
                     blocks,
                     graphics_arena,
                     atlas,
                     pixel_size.0,
                     pixel_size.1,
-                )
+                )?;
+                if let Some(images) = images {
+                    renderer = renderer.with_images(images);
+                }
+                Ok(renderer)
             },
         )?;
         worker.native = Some(window);
@@ -275,7 +322,7 @@ impl GraphicsWorker {
                             .pixels()
                             .ok_or("admitted only with a drawable")?;
                         renderer.configure(size)?;
-                        let (_, timings) = renderer
+                        let (stats, timings) = renderer
                             .try_draw_reserved(&packet.frame, &packet.palette, Some(packet.serial))?
                             .ok_or("worker slot invariant")?;
                         let done = renderer.finish_pending()?;
@@ -283,7 +330,7 @@ impl GraphicsWorker {
                             return Err("unexpected retirement serial".to_owned());
                         }
                         let complete_from_admission = packet.submitted.elapsed();
-                        let pixels = if packet.capture {
+                        let pixels = if packet.capture && !timings.image_upload_pending {
                             // Renderer already validated these dimensions.
                             let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
                             renderer.read_rgba(&mut pixels)?;
@@ -313,6 +360,11 @@ impl GraphicsWorker {
                             serial: packet.serial,
                             discarded: None,
                             pixel_size: size,
+                            image_upload_pending: timings.image_upload_pending,
+                            image_upload_bytes: timings.image_upload_bytes,
+                            image_draws: stats.images,
+                            image_missing: stats.images_missing,
+                            image_resident_bytes: renderer.allocated_image_bytes(),
                             queue,
                             issue: timings.issue,
                             complete_from_admission,
@@ -362,9 +414,6 @@ impl GraphicsWorker {
         palette: &Palette,
         capture: bool,
     ) -> Result<Option<u64>, String> {
-        if !frame.image_draws().is_empty() {
-            return Err("worker proof does not yet support separate images".into());
-        }
         let configure = self.surface.current();
         let Some((w, h)) = configure.pixels() else {
             return Ok(None);

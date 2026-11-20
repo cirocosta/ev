@@ -35,15 +35,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, section, theme, width] = args.as_slice() else {
         return Err(
-            "usage: linux_capture OUT.png controls|composers|changes|changes-history|feed light|dark WIDTH".into(),
+            "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|feed light|dark WIDTH".into(),
         );
     };
     let section = match section.as_str() {
         "controls" => Some(Section::Buttons),
         "composers" => Some(Section::Composers),
         "changes" | "changes-history" => Some(Section::Changes),
+        "images" => Some(Section::Images),
         "feed" => None,
-        _ => return Err("expected controls, composers, changes, changes-history or feed".into()),
+        _ => {
+            return Err(
+                "expected controls, composers, changes, changes-history, images or feed".into(),
+            );
+        }
     };
     let (dark, appearance) = match theme.as_str() {
         "light" => (false, Appearance::Light),
@@ -129,6 +134,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let graphics_wake = Arc::new(std::sync::OnceLock::<ev_host::Waker>::new());
     let atlas = Atlas::default();
+    let image_fixture = section == Some(Section::Images);
+    if image_fixture && !direct {
+        return Err("the separate-image gallery needs the direct or worker GL backend".into());
+    }
+    let images = if image_fixture {
+        use ev_desk::chrome::gallery::LAB_IMAGE_KEY;
+        use ev_draw::image::{ImageState, ImageStore, Pixels};
+        use ev_raster::decode::{Limits, Target, decode};
+        let store = ImageStore::new();
+        let bytes =
+            include_bytes!("../../../../../perf/linux-desk/evidence/native-resize-narrow.png");
+        store.request(LAB_IMAGE_KEY, move |ctx| {
+            let image = decode(bytes, &Limits::default(), Target::default(), |w, h| {
+                ctx.set_size(w, h)
+            })?;
+            if image.premultiplied {
+                Pixels::from_premultiplied(image.width, image.height, image.rgba)
+            } else {
+                Pixels::from_straight(image.width, image.height, image.rgba)
+            }
+        });
+        // Proof only: all builds start with the same ready decoded
+        // asset. ImageStore did the decode on its workers, before opening
+        // the interactive window.
+        if !store.wait_idle(std::time::Duration::from_secs(2))
+            || !matches!(store.peek(LAB_IMAGE_KEY), ImageState::Ready(_))
+        {
+            return Err("lab image fixture did not decode".into());
+        }
+        Some(store)
+    } else {
+        None
+    };
     let (arena, mut backend) = if direct {
         #[cfg(feature = "linux-egl-capture")]
         {
@@ -138,7 +176,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if graphics_worker {
                 let signal = graphics_wake.clone();
                 let size = (i32::from(width), i32::from(height));
-                let delay = std::time::Duration::from_micros(fault_us);
+                let config = ev_draw::linux_egl::GraphicsConfig {
+                    blocks,
+                    arena: arena.clone(),
+                    atlas: atlas.clone(),
+                    pixel_size: size,
+                    delay: std::time::Duration::from_micros(fault_us),
+                    images: images.clone(),
+                };
                 let notify = move || {
                     if let Some(wake) = signal.get() {
                         wake.wake();
@@ -151,11 +196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     #[allow(unsafe_code)]
                     let native = unsafe {
                         ev_draw::linux_egl::GraphicsWorker::start_x11(
-                            blocks.clone(),
-                            arena.clone(),
-                            atlas.clone(),
-                            size,
-                            delay,
+                            config.clone(),
                             notify.clone(),
                         )
                     }
@@ -168,15 +209,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let renderer = None;
                 let renderer = match renderer {
                     Some(renderer) => renderer,
-                    None => ev_draw::linux_egl::GraphicsWorker::start(
-                        blocks,
-                        arena.clone(),
-                        atlas.clone(),
-                        size,
-                        delay,
-                        notify,
-                    )
-                    .map_err(std::io::Error::other)?,
+                    None => ev_draw::linux_egl::GraphicsWorker::start(config, notify)
+                        .map_err(std::io::Error::other)?,
                 };
                 let target = if sdl {
                     "native SDL/X11"
@@ -223,6 +257,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         i32::from(height),
                     )
                     .map_err(std::io::Error::other)?,
+                };
+                let renderer = if let Some(images) = images.clone() {
+                    renderer.with_images(images)
+                } else {
+                    renderer
                 };
                 println!("direct retained EGL: {}", renderer.adapter());
                 let backend = presenter::Backend::Gl(Box::new(presenter::Direct {
@@ -273,6 +312,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     firehose.pause_live();
     setup.gallery = section;
+    setup.images = images;
     setup.forced_dark = Some(dark);
     let size = (f32::from(width), f32::from(height));
     // Without a live frontend the scripted runner keeps its original
@@ -615,6 +655,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settle(&mut script)?;
     }
     let handler = script.handler();
+    if image_fixture {
+        handler.presenter().report_images();
+    }
     let image = handler.presenter().snapshot()?;
     assert_eq!(
         (image.width, image.height),
