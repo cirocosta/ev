@@ -16,7 +16,7 @@ use ev_draw::color::{Paint, Palette, PaletteIndex};
 use ev_draw::geom::{Point, Rect, Scale, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::FontId;
-use support::{BLACK, GREEN, env_with_page_limit, null_scene, oracle, text_chunk};
+use support::{BLACK, BLUE, GREEN, RED, env_with_page_limit, null_scene, oracle, text_chunk};
 
 /// The text of round `round`: ten characters nobody drew before.
 fn fresh_text(round: u32) -> String {
@@ -29,6 +29,66 @@ fn green_palette() -> Palette {
     let mut palette = Palette::default();
     palette.set(PaletteIndex(7), GREEN);
     palette
+}
+
+#[test]
+fn tight_and_shared_mask_and_color_runs_draw_correctly_on_first_use() {
+    let Some(mut env) = env_with_page_limit(1 << 12, 512, 16) else {
+        return;
+    };
+    env.renderer.set_atlas_quota(0);
+    for count in [1_u8, 2] {
+        let mut builder = ChunkBuilder::new();
+        for column in 0..count {
+            let mask = env.atlas.glyph(
+                GlyphKey {
+                    font: FontId(1),
+                    glyph: u32::from(count * 2 + column),
+                    size_q: 40,
+                    subpixel: 0,
+                },
+                &mut |b| {
+                    b.width = 4;
+                    b.height = 3;
+                    b.data.extend_from_slice(&[255; 12]);
+                    b.data[4..8].fill(0);
+                },
+            );
+            let color = env.atlas.image(4, 3, &[0, 0, 255, 255].repeat(12));
+            let x = 2.0 + 6.0 * f32::from(column);
+            builder.fore(Instance::glyph(
+                Rect::new(x, 2.0, 4.0, 3.0),
+                mask,
+                GREEN.into(),
+            ));
+            builder.fore(
+                Instance::glyph(Rect::new(x, 6.0, 4.0, 3.0), color, RED.into()).color_bitmap(),
+            );
+        }
+        let chunk = builder.finish(Size::new(16.0, 10.0), &env.arena);
+        env.begin(16.0, 10.0, 1.0, BLACK);
+        let slot = env.slot(0.0, 0.0);
+        env.frame.draw(&chunk, slot);
+
+        let (pixels, _) = env.render(&Palette::default());
+        for y in 0..10 {
+            for x in 0..16 {
+                let in_glyph = (0..usize::from(count)).any(|column| {
+                    let start = 2 + 6 * column;
+                    (start..start + 4).contains(&x)
+                });
+                let expected = match (in_glyph, y) {
+                    (true, 2 | 4) => GREEN,
+                    (true, 6..=8) => BLUE,
+                    _ => BLACK,
+                };
+                assert_eq!(pixels.at(x, y), expected, "{count} per run at ({x}, {y})");
+            }
+        }
+        let (warm, _) = env.render(&Palette::default());
+        warm.assert_same(&pixels, "unchanged frame");
+        assert_eq!(env.renderer.last_atlas_cost().uploaded_bytes, 0);
+    }
 }
 
 /// Rasterizes distinct 10 by 12 glyphs of its own font until told to stop,
@@ -136,7 +196,7 @@ fn frames_without_glyphs_upload_the_backlog_a_quota_at_a_time() {
         env.render(&Palette::default());
         uploaded.push(env.renderer.last_atlas_cost().uploaded_bytes);
     }
-    // 88 KB staged per glyph: a 256 KiB quota takes three, 4800 pixel bytes
+    // 88 KB charged per glyph: a 256 KiB quota takes three, or 4800 pixel bytes
     assert!(
         uploaded.iter().all(|&bytes| bytes <= 3 * 1600),
         "{uploaded:?}"

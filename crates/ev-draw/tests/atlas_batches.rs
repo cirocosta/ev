@@ -1,6 +1,6 @@
 //! Upload batches: what `Atlas::take_batches` hands a renderer for a frame.
-//! A 40 by 40 mask stages a 2 KiB row run of 43 rows (88 KB), which is over
-//! the seal size, so each glyph below is a batch of its own.
+//! A 40 by 40 mask occupies a 2 KiB row run of 43 rows (88 KB) for quota
+//! purposes, so each such glyph below is a sealed batch of its own.
 
 use ev_draw::atlas::{Atlas, AtlasUpdates, BatchLimits, Bitmap, GlyphKey, GlyphSlot, UploadBatch};
 use ev_draw::text::FontId;
@@ -48,6 +48,57 @@ fn slots(batches: &[UploadBatch]) -> Vec<u32> {
 }
 
 #[test]
+fn a_single_bitmap_stages_only_its_pixels() {
+    let atlas = Atlas::new(4096);
+    let slot = atlas.glyph(key(1), &mut filled(10, 10, 9));
+    let got = take(&atlas, slot.0 + 1, 0);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].rects.len(), 1);
+    assert_eq!(got[0].rects[0].stride, 10);
+    assert_eq!(got[0].bytes, vec![9; 100]);
+}
+
+#[test]
+fn interleaved_runs_keep_their_pixels_and_zero_holes_when_they_widen() {
+    let atlas = Atlas::new(4096);
+    let first_mask = atlas.glyph(key(1), &mut filled(10, 6, 9));
+    let first_color = atlas.image(3, 2, &[17; 24]);
+    let last_mask = atlas.glyph(key(2), &mut filled(4, 8, 23));
+    let last_color = atlas.image(2, 1, &[31; 8]);
+    let got = take(&atlas, last_color.0 + 1, 0);
+    assert_eq!(got.len(), 1);
+    let batch = &got[0];
+    assert_eq!(batch.rects.len(), 2);
+    for (rect, first, last, bpp, before, after) in [
+        (&batch.rects[0], first_mask, last_mask, 1, 9, 23),
+        (&batch.rects[1], first_color, last_color, 4, 17, 31),
+    ] {
+        let first = atlas.entry(first);
+        let last = atlas.entry(last);
+        assert_eq!((rect.x, rect.y), (first.x, first.y));
+        assert_eq!(rect.y, last.y);
+        assert_eq!(rect.stride, 2048 / bpp);
+        for y in 0..rect.h {
+            for x in rect.x..rect.x + rect.w {
+                let value = if x < first.x + first.w && y < first.h {
+                    before
+                } else if x >= last.x && y < last.h {
+                    after
+                } else {
+                    0
+                };
+                let offset =
+                    rect.offset + usize::from(y * rect.stride + x - rect.x) * usize::from(bpp);
+                assert_eq!(
+                    batch.bytes[offset..offset + usize::from(bpp)],
+                    vec![value; usize::from(bpp)]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_frame_gets_every_batch_up_to_its_slot_whatever_the_quota() {
     let atlas = Atlas::new(4096);
     let made = backlog(&atlas, 6);
@@ -73,10 +124,8 @@ fn a_frame_that_draws_no_glyphs_is_bounded_by_the_quota_not_the_backlog() {
     let mut left = 40;
     while left > 0 {
         let got = take(&atlas, 0, quota);
-        let bytes: usize = got.iter().map(|b| b.bytes.len()).sum();
         assert!(!got.is_empty(), "the backlog drains");
-        // under the quota, plus the one batch that crossed it
-        assert!(bytes < quota + 100_000, "{bytes} bytes in frame {frames}");
+        assert!(got.len() <= 3, "{} batches in frame {frames}", got.len());
         left -= got.len();
         frames += 1;
     }
@@ -89,7 +138,7 @@ fn a_frame_that_draws_no_glyphs_is_bounded_by_the_quota_not_the_backlog() {
 #[test]
 fn the_open_batch_joins_when_a_frame_needs_its_slot() {
     let atlas = Atlas::new(4096);
-    // 5x5 stages one 2 KiB row run of 8 rows: well under the seal size
+    // a 5x5 mask fits within the open batch
     let small = atlas.glyph(key(1), &mut filled(5, 5, 9));
     // no slot named and no quota: it stays where the workers fill it
     assert!(take(&atlas, 0, 0).is_empty());

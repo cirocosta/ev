@@ -44,14 +44,14 @@
 //! rasterize build, so that the render thread copies nothing and holds the
 //! atlas lock only to swap pointers:
 //!
-//! - A bitmap is copied once, by the thread that rasterized it, into the
-//!   open batch's staging rows (`UploadBatch`): one run of a shelf's rows
-//!   per `DirtyRect`, `stride` pixels apart, so neighbors on a shelf are one
-//!   upload. The CPU keeps no page pixels. The slot entry goes into the same
-//!   batch, so a slot never reaches a renderer without its pixels.
-//! - A batch is sealed (queued, immutable) when it holds 64 KiB, or when a
-//!   renderer takes it. Slot ids grow with batches, so a batch covers the
-//!   ids from `first_slot` up to the next batch's.
+//! - The rasterizing thread copies a bitmap into the open batch's staging
+//!   rows (`UploadBatch`). A run starts tight and widens when a neighbor
+//!   shares its upload region. The CPU keeps no page pixels. The slot entry
+//!   goes into the same batch, so a slot never reaches a renderer without
+//!   its pixels.
+//! - A batch is sealed (queued, immutable) when its runs account for 64 KiB,
+//!   or when a renderer takes it. Slot ids grow with batches, so a batch
+//!   covers the ids from `first_slot` up to the next batch's.
 //! - [`Atlas::take_batches`] is what a renderer calls each frame. The frame
 //!   names the highest slot its instances use ([`BatchLimits::needed`]; a
 //!   `Frame` tracks it for every chunk and transient handed to it). The
@@ -79,9 +79,9 @@
 //!   lock); threads that ask for other keys, and `take_updates`, never see
 //!   it, so one rasterization happens per key.
 //! - packing and copying into the open batch happen under one `core` mutex,
-//!   after the rasterizer has finished. That section copies one bitmap, so
-//!   `take_batches` and `entry` wait at most for that, and a renderer's own
-//!   section is a handful of pointer moves.
+//!   after the rasterizer has finished. That section stages one bitmap and
+//!   may widen an existing run. A renderer's own section is a handful of
+//!   pointer moves.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -255,6 +255,8 @@ pub struct UploadBatch {
     pub slot_base: u32,
     /// The id of the first entry the batch holds, or would hold.
     first_slot: u32,
+    /// The size of the full shelf runs, including those still stored tight.
+    quota_bytes: usize,
 }
 
 impl UploadBatch {
@@ -263,12 +265,17 @@ impl UploadBatch {
         self.new_pages.is_empty() && self.rects.is_empty() && self.entries.is_empty() && !self.reset
     }
 
+    pub(crate) fn quota_bytes(&self) -> usize {
+        self.quota_bytes
+    }
+
     fn clear(&mut self) {
         self.new_pages.clear();
         self.rects.clear();
         self.bytes.clear();
         self.entries.clear();
         self.reset = false;
+        self.quota_bytes = 0;
     }
 }
 
@@ -279,20 +286,17 @@ pub struct BatchLimits {
     /// when they name none (`Frame::atlas_slot_limit`). Every batch up to
     /// the one holding that slot is handed over.
     pub needed: u32,
-    /// Past that, batches are handed over while fewer staged bytes
-    /// (`UploadBatch::bytes`) than this were taken in all. Staged bytes,
-    /// not pixels: the cost of an upload is mostly one `replaceRegion` per
-    /// region (about 4.5 us each on an M4 Pro, whatever its size), and a
-    /// run of rows stages at least one 2 KiB row per shelf row, so the
-    /// staged bytes bound the regions and the copies together.
+    /// Past that, batches are handed over while fewer bytes than this were
+    /// charged for the full shelf runs. Paying for each full run keeps the
+    /// number of uploads bounded even when the staging rows are tight.
     pub quota: usize,
 }
 
-/// Bytes of staged pixels after which the open batch is sealed.
+/// Full shelf run bytes after which the open batch is sealed.
 const SEAL_BYTES: usize = 64 * 1024;
-/// Staged bytes per row of a run, unless one bitmap is wider. A wider run
+/// Bytes per row of a shared run, unless one bitmap is wider. A wider run
 /// holds more neighbors of a shelf in one region, but costs more to
-/// zero when it opens; measured with `draw.metal.atlas_contention`, 512
+/// initialize; measured with `draw.metal.atlas_contention`, 512
 /// bytes gave p99 frames 66 us over idle ones, 2048 gave 30 us.
 const RUN_ROW_BYTES: usize = 2048;
 /// Spent batches kept for reuse.
@@ -578,7 +582,7 @@ impl Atlas {
         let mut taken = 0;
         for _ in 0..required {
             if let Some(batch) = core.sealed.pop_front() {
-                taken += batch.bytes.len();
+                taken += batch.quota_bytes();
                 out.push(batch);
             }
         }
@@ -590,7 +594,7 @@ impl Atlas {
             let Some(batch) = core.sealed.pop_front() else {
                 break;
             };
-            taken += batch.bytes.len();
+            taken += batch.quota_bytes();
             out.push(batch);
         }
         waited
@@ -764,7 +768,7 @@ impl Inner {
     }
 
     fn seal_if_full(&self, core: &mut Core) {
-        if core.open.bytes.len() >= SEAL_BYTES {
+        if core.open.quota_bytes() >= SEAL_BYTES {
             self.seal(core);
         }
     }
@@ -844,8 +848,8 @@ impl Core {
 
     /// Copies a placed bitmap's rows into the open batch: into the run of
     /// its shelf that has room for it, else into a new run starting at it.
-    /// A run stages `stride` pixels for each of the shelf's rows, and the
-    /// region to upload covers only what the bitmaps used.
+    /// The run's first bitmap stages tight rows. A second member widens the
+    /// run to its reserved shelf window, initialized to zero between glyphs.
     fn stage(
         &mut self,
         page_size: u16,
@@ -855,35 +859,52 @@ impl Core {
         let bpp = bytes_per_pixel(bitmap.kind);
         let (w, h) = (usize::from(bitmap.w), usize::from(bitmap.h));
         let batch = &mut self.open;
+        let run_stride = |x, width| {
+            (RUN_ROW_BYTES / bpp)
+                .max(width)
+                .min(usize::from(page_size - x))
+        };
         let found = batch.rects.iter().rposition(|r| {
             r.page == page
                 && r.y == y
                 && x >= r.x
-                && usize::from(x) + w <= usize::from(r.x) + usize::from(r.stride)
+                && usize::from(x) + w <= usize::from(r.x) + run_stride(r.x, usize::from(r.stride))
         });
-        let at = if let Some(at) = found {
-            at
-        } else {
-            let room = usize::from(page_size - x);
-            let stride = (RUN_ROW_BYTES / bpp).max(w).min(room);
+        let Some(at) = found else {
+            let stride = run_stride(x, w);
             let offset = batch.bytes.len();
-            batch
-                .bytes
-                .resize(offset + stride * bpp * usize::from(shelf_h), 0);
+            batch.bytes.extend_from_slice(&bitmap.data[..w * h * bpp]);
+            batch.quota_bytes += stride * bpp * usize::from(shelf_h);
             batch.rects.push(DirtyRect {
                 page,
                 x,
                 y,
-                w: 0,
-                h: 0,
+                w: bitmap.w,
+                h: bitmap.h,
                 offset,
-                stride: u16::try_from(stride).unwrap_or(u16::MAX),
+                stride: bitmap.w,
                 kind: bitmap.kind,
             });
-            batch.rects.len() - 1
+            return;
         };
         let run = &mut batch.rects[at];
-        let stride = usize::from(run.stride);
+        let stored_stride = usize::from(run.stride);
+        let stride = run_stride(run.x, stored_stride);
+        if stored_stride < stride {
+            let offset = batch.bytes.len();
+            batch
+                .bytes
+                .resize(offset + stride * bpp * usize::from(shelf_h), 0);
+            let row = stored_stride * bpp;
+            for r in 0..usize::from(run.h) {
+                let src = run.offset + r * row;
+                batch
+                    .bytes
+                    .copy_within(src..src + row, offset + r * stride * bpp);
+            }
+            run.offset = offset;
+            run.stride = u16::try_from(stride).unwrap_or(u16::MAX);
+        }
         let column = usize::from(x - run.x);
         for r in 0..h {
             let dst = run.offset + (r * stride + column) * bpp;
