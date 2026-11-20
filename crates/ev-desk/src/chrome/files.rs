@@ -317,6 +317,7 @@ impl Presentation {
         let keys = self.find_keys(ui);
         let (mut next, mut previous, mut close, mut submit) =
             (keys.next, keys.previous, keys.close, keys.submitted);
+        let mut refocus = false;
         if std::mem::take(&mut self.start) {
             if let Some(find) = &mut self.find {
                 find.field.select(0, find.field.text().len());
@@ -356,6 +357,7 @@ impl Presentation {
             );
             next |= out.next;
             previous |= out.previous;
+            refocus = out.next || out.previous;
             close |= out.close;
             submit |= out.submitted;
             if out.changed {
@@ -366,8 +368,8 @@ impl Presentation {
         }
         if next || previous {
             find.step(next);
-            // keep Return as commit after a pointer click on a step button
-            find.focus = true;
+            // pointer buttons return to the field; tree n/N keep tree focus.
+            find.focus |= refocus;
             ui.request_frame();
         }
         if find.reveal > 0 {
@@ -939,7 +941,7 @@ pub fn view(
         state.cursor = tree
             .rows
             .iter()
-            .find(|r| matches!(r.kind, Kind::File | Kind::Folder { .. }))
+            .find(|r| matches!(r.kind, Kind::File | Kind::Folder { .. } | Kind::Retry))
             .map(|r| r.id);
     }
     if grab && state.find.is_some() {
@@ -993,11 +995,7 @@ fn line(
         .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     if cursor {
-        style = style.fill(ev_draw::color::Paint::indexed(if preview {
-            slots::MATCH_CURRENT
-        } else {
-            slots::SELECTED
-        }));
+        style = style.fill(ev_draw::color::Paint::indexed(slots::SELECTED));
     }
     let id = row.id;
     let git = badge(row.git);

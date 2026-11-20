@@ -193,6 +193,129 @@ fn find_previews_wraps_and_return_selects_without_opening() {
     assert_eq!(bus.file_calls()[0].0, "b.txt");
 }
 
+struct FocusTree(Option<ev_ui::Id>);
+
+impl ev_desk::meter::Script for FocusTree {
+    fn frame(
+        &mut self,
+        _: &mut ev_desk::app::Desk,
+        ui: &mut ev_ui::Ui,
+        _: Option<&ev_desk::meter::FrameSample>,
+    ) {
+        if let Some(id) = self.0.take() {
+            assert!(ui.focus_node(id));
+        }
+    }
+}
+
+#[test]
+fn find_tree_steps_keep_focus_and_query_across_repeated_n_and_shift_n() {
+    let (mut rig, bus) = listed(&["a.txt", "b.txt", "c.txt"]);
+    slash(&mut rig);
+    rig.type_text(".txt");
+    let geometry = rig.script.handler().geometry();
+    let row = geometry
+        .iter()
+        .find(|n| n.label() == "a.txt" && n.role() == ev_ui::Role::Button)
+        .unwrap();
+    let column = geometry.node(row.parent().unwrap()).unwrap();
+    let viewport = geometry.node(column.parent().unwrap()).unwrap().id();
+    rig.desk().set_script(Box::new(FocusTree(Some(viewport))));
+    rig.nudge();
+    for (typed, modifiers, count) in [
+        ('n', Modifiers::NONE, "2 of 3"),
+        ('n', Modifiers::NONE, "3 of 3"),
+        ('N', Modifiers::SHIFT, "2 of 3"),
+        ('N', Modifiers::SHIFT, "1 of 3"),
+    ] {
+        rig.key(Key::Char { base: 'n', typed }, modifiers, code::N);
+        rig.type_text(&typed.to_string());
+        find_count(&rig, count);
+    }
+    rig.enter(false);
+    assert!(tree_node(&rig, "Find in files").is_none());
+    assert_eq!(bus.file_calls().len(), 0);
+    rig.enter(false);
+    rig.settle("selected file opened", |_| !bus.file_calls().is_empty());
+    assert_eq!(bus.file_calls()[0].0, "a.txt");
+}
+
+#[test]
+fn a_failed_root_is_initially_selected_for_return_to_retry() {
+    let (mut rig, bus) = rig();
+    rig.desk().show_files(&[]);
+    rig.settle("root requested", |_| bus.dir_calls().len() == 1);
+    bus.answer_dir(0, Err("denied"));
+    rig.settle("failure shown", |desk| desk.listings_consumed() == 1);
+    rig.pump();
+    rig.enter(false);
+    rig.settle("Return retries root", |_| bus.dir_calls().len() == 2);
+    bus.answer_dir(1, Ok(&["replacement.txt"]));
+    rig.settle("retry listing shown", |desk| desk.listings_consumed() == 2);
+    rig.enter(false);
+    assert_eq!(
+        bus.file_calls().len(),
+        0,
+        "stale retry cannot open replacement"
+    );
+    rig.key(Key::Home, Modifiers::NONE, code::HOME);
+    rig.enter(false);
+    rig.settle("explicitly selected replacement opened", |_| {
+        !bus.file_calls().is_empty()
+    });
+    assert_eq!(bus.file_calls()[0].0, "replacement.txt");
+}
+
+#[test]
+fn find_current_row_uses_neutral_selection_and_substring_highlight() {
+    let (mut rig, _) = listed(&["prefix-needle-suffix.txt"]);
+    slash(&mut rig);
+    rig.type_text("needle");
+    let row = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|n| n.label() == "prefix-needle-suffix.txt" && n.role() == ev_ui::Role::Button)
+        .unwrap()
+        .rect();
+    let paints: Vec<_> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .map(|(instance, _)| instance)
+        .filter(|i| i.glyph_slot().is_none())
+        .filter(|i| {
+            let at = i.rect();
+            (at.w - row.w).abs() < 0.5 && (at.h - row.h).abs() < 0.5
+        })
+        .map(|i| i.fill_paint())
+        .collect();
+    assert!(
+        paints.contains(&ev_draw::color::Paint::indexed(
+            ev_desk::theme::slots::SELECTED
+        )),
+        "current row uses neutral selection: {paints:?}"
+    );
+    assert!(
+        !paints.contains(&ev_draw::color::Paint::indexed(
+            ev_desk::theme::slots::MATCH_CURRENT
+        )),
+        "amber is confined to the substring"
+    );
+    assert!(
+        rig.script.handler().presenter().0.resolved().any(|(i, _)| {
+            i.glyph_slot().is_none()
+                && i.rect().w < row.w
+                && i.fill_paint()
+                    == ev_draw::color::Paint::indexed(ev_desk::theme::slots::MATCH_CURRENT)
+        }),
+        "current substring remains highlighted"
+    );
+}
+
 #[test]
 fn find_reveals_offscreen_and_cancel_restores_scroll_and_cursor() {
     let names: Vec<_> = (0..200).map(|n| format!("file-{n:03}.txt")).collect();
