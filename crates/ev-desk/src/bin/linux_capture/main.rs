@@ -39,9 +39,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, section, theme, width] = args.as_slice() else {
         return Err(
-            "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|hit-probe|feed|terminal|terminal-top light|dark WIDTH".into(),
+            "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|hit-probe|feed|terminal|terminal-top|session light|dark WIDTH".into(),
         );
     };
+    let real_session = section == "session";
     let terminal_busy = section == "terminal-top";
     let terminal = terminal_busy || section == "terminal";
     let section = match section.as_str() {
@@ -50,10 +51,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "changes" | "changes-history" => Some(Section::Changes),
         "images" => Some(Section::Images),
         "hit-probe" => Some(Section::HitProbe),
-        "feed" | "terminal" | "terminal-top" => None,
+        "feed" | "terminal" | "terminal-top" | "session" => None,
         _ => {
             return Err(
-                "expected controls, composers, changes, changes-history, images, hit-probe, feed, terminal or terminal-top"
+                "expected controls, composers, changes, changes-history, images, hit-probe, feed, terminal, terminal-top or session"
                     .into(),
             );
         }
@@ -135,7 +136,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if live_ms > 300_000 || (live_ms != 0 && (!sdl || step_us != 0 || trace_at != 0)) {
         return Err("SDL live mode requires its drawable, no scorer, and at most 300000 ms".into());
     }
-    let skip_start_capture = std::env::var_os("EV_LINUX_SDL_NO_START_CAPTURE").is_some();
+    // The live session can contain private output. No startup image or
+    // layout export; F12 is a deliberate capture to a local path.
+    let skip_start_capture =
+        real_session || std::env::var_os("EV_LINUX_SDL_NO_START_CAPTURE").is_some();
+    let socket = if real_session {
+        if live_ms == 0
+            || series.is_some()
+            || replay.is_some()
+            || std::env::var_os("EV_LINUX_SDL_REPLAY_COUNT").is_some()
+            || std::env::var_os("EV_LINUX_SDL_TRACE").is_some()
+        {
+            return Err("session requires live SDL and no replay, trace, or packet export".into());
+        }
+        let socket = std::path::PathBuf::from(
+            std::env::var_os("EV_LINUX_SESSION_SOCKET")
+                .ok_or("session requires EV_LINUX_SESSION_SOCKET")?,
+        );
+        use std::os::unix::fs::FileTypeExt;
+        if !socket.is_absolute()
+            || !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket())
+        {
+            return Err(
+                "EV_LINUX_SESSION_SOCKET must name an existing absolute Unix socket".into(),
+            );
+        }
+        Some(socket)
+    } else {
+        None
+    };
     if skip_start_capture && live_ms == 0 {
         return Err("no-start-capture requires native live mode".into());
     }
@@ -205,6 +234,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("lab image fixture did not decode".into());
         }
         Some(store)
+    } else if real_session {
+        Some(ev_draw::image::ImageStore::new())
     } else {
         None
     };
@@ -341,19 +372,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let reuse = std::env::var_os("EV_LINUX_SHAPE_REUSE").is_some();
     let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new().with_plan_reuse(reuse));
-    let feed = section.is_none() && !terminal;
+    let feed = section.is_none() && !terminal && !real_session;
     let follows = usize::from(feed || terminal);
-    let (mut setup, firehose) = ev_desk::showcase::setup(
-        ev_live::Params {
-            sessions: follows,
-            replay_events: if feed { 5_000 } else { 0 },
-            summary_changes_per_sec: 0.0,
-            events_per_sec: 0.0,
-            ..ev_live::Params::default()
-        },
-        follows,
-    );
-    firehose.pause_live();
+    let mut setup = if let Some(socket) = socket {
+        let config = ev_live::ClientConfig::default().socket(socket);
+        let client = config.client_id.clone();
+        let terminals = ev_live::ClientTerminals::new(&config);
+        let mut setup = ev_desk::app::Setup::new(Arc::new(ev_live::ClientSource::new(config)));
+        setup.config.client = client.into();
+        setup.terminals = Some(Arc::new(terminals));
+        if let Ok(id) = std::env::var("EV_LINUX_SESSION_ID")
+            && !id.is_empty()
+        {
+            setup.launch = ev_desk::cli::Launch::Local(id);
+        }
+        setup
+    } else {
+        let (setup, firehose) = ev_desk::showcase::setup(
+            ev_live::Params {
+                sessions: follows,
+                replay_events: if feed { 5_000 } else { 0 },
+                summary_changes_per_sec: 0.0,
+                events_per_sec: 0.0,
+                ..ev_live::Params::default()
+            },
+            follows,
+        );
+        firehose.pause_live();
+        setup
+    };
     setup.gallery = section;
     setup.images = images;
     setup.forced_dark = Some(dark);
@@ -682,7 +729,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             script.frame(window);
             assert_eq!(row(&mut script), after, "neutral hover never scrolls");
         }
-    } else if !terminal {
+    } else if !terminal && !real_session {
         assert!(
             script
                 .handler()
