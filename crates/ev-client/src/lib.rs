@@ -52,8 +52,6 @@ mod stop;
 pub use stop::Stop;
 mod terminal;
 pub use terminal::{TerminalConnection, TerminalInput};
-mod viewer_browser;
-pub use viewer_browser::ViewerBrowserConnection;
 mod voice;
 mod websocket;
 pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};

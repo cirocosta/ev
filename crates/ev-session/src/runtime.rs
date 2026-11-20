@@ -346,30 +346,12 @@ impl Session {
                     return self.pod_toolset(&description, cwd, skills);
                 }
                 let blobs = self.blob_store();
-                let describe_browser = Arc::downgrade(self);
-                let use_browser = Arc::downgrade(self);
                 let browser = ev_tools::integrations::BrowserTools::new(
                     ev_browser::Config {
                         directory: cwd.clone(),
                         environment: environment.clone(),
                     },
                     blobs.clone(),
-                )
-                .with_viewer(
-                    move || {
-                        describe_browser
-                            .upgrade()
-                            .and_then(|session| session.viewer_browser_grant())
-                    },
-                    move |target, command, cancelled| {
-                        use ev_protocol::viewer_browser::{Outcome, Reply};
-                        use_browser.upgrade().map_or(
-                            Reply::Failed {
-                                outcome: Outcome::NotDispatched,
-                            },
-                            |session| session.execute_viewer_browser(target, command, cancelled),
-                        )
-                    },
                 );
                 let computer = ev_tools::integrations::ComputerTools::new(&id, blobs.clone());
                 let recorder = ev_tools::recording::RecordingTools::new(&id, cwd.clone());

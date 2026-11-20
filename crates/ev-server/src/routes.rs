@@ -246,7 +246,6 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions", CLIENT, Empty, Blocking(sessions::list)),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
         route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
-        route(M::GET, "/v1/sessions/{}/viewer-browser", CLIENT, Empty, Async(crate::viewer_browser::attach)),
         // every command a client sends a session; each takes any client.
         route(M::POST, "/v1/sessions/{}/commands", CLIENT, JSON, Blocking(sessions::command)),
         route(M::PUT, "/v1/sessions/{}/archive", CLIENT, JSON, Blocking(sessions::archive)),

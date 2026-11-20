@@ -547,18 +547,6 @@ impl Hub {
         self.spawn_task(make(self.inner.cancel.child_token()));
     }
 
-    /// Begin a browser grant for this exact session's machine, with no reconnect.
-    pub fn attach_viewer_browser(
-        &self,
-        session: &SessionKey,
-        allowed_url: String,
-    ) -> crate::source::BoxFuture<'static, Result<ev_client::ViewerBrowserConnection, RequestError>>
-    {
-        self.inner
-            .source
-            .attach_viewer_browser(session.clone(), allowed_url)
-    }
-
     /// The archived sessions the library lists, filtered by the search
     /// [`Hub::set_archives`] set: see [`ArchiveSnap`](crate::ArchiveSnap).
     /// Empty while the library is closed.

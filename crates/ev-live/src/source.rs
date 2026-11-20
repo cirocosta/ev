@@ -105,21 +105,6 @@ pub type Relisted = Result<Option<Vec<(Arc<str>, Vec<crate::directory::Summary>)
 
 /// A source of sessions and of the directory.
 pub trait Source: Send + Sync + 'static {
-    /// Begins one browser grant on the session's server. Call after local
-    /// consent and keep the returned connection with the granting pane.
-    fn attach_viewer_browser(
-        &self,
-        session: SessionKey,
-        allowed_url: String,
-    ) -> BoxFuture<'static, Result<ev_client::ViewerBrowserConnection, RequestError>> {
-        let _ = (session, allowed_url);
-        Box::pin(async {
-            Err(RequestError::new(
-                "this source cannot attach a viewer browser",
-            ))
-        })
-    }
-
     /// Streams one session from `after`: batches of signals, each stamped
     /// with when the source received it, until cancelled. Reconnection is
     /// the source's job. Sending awaits when the folder is behind.

@@ -32,17 +32,6 @@ fn browser_and_computer_validate_effects_before_execution() {
         .with_extension(Arc::new(ComputerTools::new("fixture", blobs())));
     assert!(tools.specs().iter().any(|spec| spec.name == "browser"));
     assert!(tools.specs().iter().any(|spec| spec.name == "computer"));
-    let stale = call(
-        "browser",
-        json!({"backend":"viewer","target":"0".repeat(32),"action":"open","url":ev_protocol::viewer_browser::REVIEW_URL}),
-    );
-    assert!(
-        tools
-            .effect(&stale)
-            .unwrap_err()
-            .to_string()
-            .contains("not dispatched")
-    );
     assert!(
         tools
             .effect(&call(
@@ -92,53 +81,34 @@ fn browser_and_computer_validate_effects_before_execution() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 #[test]
-fn viewer_history_checks_target_before_requesting_navigation() {
-    use ev_protocol::viewer_browser::{Grant, Version};
-
+fn browser_accepts_only_the_execution_host_backend() {
     let dir = tempfile::tempdir().unwrap();
-    let target = "a".repeat(32);
-    let live_target = target.clone();
     let browser = BrowserTools::new(
         ev_browser::Config {
             directory: dir.path().into(),
             environment: std::collections::BTreeMap::new(),
         },
         blobs(),
-    )
-    .with_viewer(
-        move || {
-            Some(Grant {
-                target: live_target.clone(),
-                version: Version::Current,
-            })
-        },
-        |_, _, _| panic!("approvals must not dispatch"),
     );
-    for (action, description) in [
-        ("back", "go back a page"),
-        ("forward", "go forward a page"),
-        ("reload", "reload the page"),
-    ] {
-        let approved = call(
-            "browser",
-            json!({"backend":"viewer","target":target,"action":action,"document":7}),
-        );
-        let effect = browser.effect(&approved).unwrap().unwrap().unwrap();
-        assert_eq!(effect, format!("viewer browser {target}: {description}"));
+    let implicit = call("browser", json!({"action":"close"}));
+    let explicit = call(
+        "browser",
+        json!({"backend":"execution_host","action":"close"}),
+    );
+    let retired = call("browser", json!({"backend":"viewer","action":"close"}));
+    assert_eq!(
+        browser.effect(&explicit).unwrap().unwrap(),
+        browser.effect(&implicit).unwrap().unwrap(),
+    );
+    assert!(browser.effect(&retired).unwrap().is_err());
 
-        let stale = call(
-            "browser",
-            json!({"backend":"viewer","target":"b".repeat(32),"action":action,"document":7}),
-        );
-        assert!(
-            browser
-                .effect(&stale)
-                .unwrap()
-                .unwrap_err()
-                .to_string()
-                .contains("not dispatched")
-        );
+    let cancelled = AtomicBool::new(false);
+    for request in [implicit, explicit] {
+        assert!(!browser.execute(&request, &cancelled).unwrap().failed);
     }
+    let result = browser.execute(&retired, &cancelled).unwrap();
+    assert!(result.failed);
+    assert!(result.text.contains("viewer backend has been removed"));
 }
 
 #[test]
