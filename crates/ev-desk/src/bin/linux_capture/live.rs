@@ -316,11 +316,14 @@ pub fn run(
                 )),
                 SdlEvent::Key {
                     down,
+                    scancode,
                     symbol,
                     repeat,
-                    ..
+                    modifiers: raw_modifiers,
                 } => {
-                    let special = edit_key(symbol).map(|(key, code)| (key, code, modifiers));
+                    let special = edit_key(symbol)
+                        .or_else(|| terminal_shortcut(symbol, scancode, raw_modifiers))
+                        .map(|(key, code)| (key, code, modifiers));
                     let decoded = special.or_else(|| {
                         if !copy_symbol(symbol, modifiers) {
                             return None;
@@ -763,6 +766,28 @@ fn edit_key(symbol: i32) -> Option<(Key, u16)> {
     Some(special)
 }
 
+fn terminal_shortcut(symbol: i32, scancode: i32, modifiers: u16) -> Option<(Key, u16)> {
+    const SDL_SCANCODE_GRAVE: i32 = 53;
+    const KMOD_MODE: u16 = 0x4000;
+    let physical_grave = scancode == SDL_SCANCODE_GRAVE;
+    if (!physical_grave && symbol != i32::from(b'`'))
+        || modifiers & KMOD_MODE != 0
+        || sdl_modifiers(modifiers) != Modifiers::CTRL
+    {
+        return None;
+    }
+    // Desk tries the layout character first, then the physical key.
+    let code = if physical_grave {
+        code::BACKQUOTE
+    } else {
+        code::UNKNOWN
+    };
+    let key = char::from_u32(symbol as u32)
+        .filter(|c| !c.is_control())
+        .map_or(Key::Other(code), Key::char);
+    Some((key, code))
+}
+
 fn copy_symbol(symbol: i32, modifiers: Modifiers) -> bool {
     matches!(symbol, 67 | 99)
         && (modifiers == Modifiers::META
@@ -810,6 +835,7 @@ mod tests {
         for down in [true, false] {
             let escape = SdlEvent::Key {
                 symbol: 27,
+                scancode: 41,
                 down,
                 modifiers: 0,
                 repeat: false,
