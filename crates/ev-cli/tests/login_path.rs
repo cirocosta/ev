@@ -109,6 +109,43 @@ impl Fixture {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_preview_forwards_the_socket_and_preserves_viewer_exit_status() {
+    let fixture = Fixture::new(BARE);
+    let root = fixture.root.path();
+    let bin = root.join("bin");
+    script(
+        &bin.join("ev-view"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 42\n",
+    );
+    // A server launch against this path would fail before reaching the viewer.
+    let state = root.join("not a directory");
+    fs::write(&state, "").unwrap();
+    for args in [
+        &["--linux-preview", "--demo"][..],
+        &["--linux-preview", "--socket", "/tmp/a b.sock"],
+    ] {
+        let output = Command::new(bin.join("ev"))
+            .arg("view")
+            .args(args)
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", BARE)
+            .env("EV_STATE", &state)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(42), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            args
+        );
+    }
+}
+
 #[test]
 fn an_app_launch_gives_the_viewer_the_login_path() {
     let fixture = Fixture::new("/login/bin:/usr/bin:/login/tools");
