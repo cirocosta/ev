@@ -9,6 +9,8 @@ static NEXT_DOCUMENT: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Ticket {
     pub document: u64,
+    pub request: u64,
+    pub visibility: u64,
     sequence: u64,
 }
 
@@ -18,12 +20,14 @@ pub(super) struct Lease {
     sequence: u64,
     pending: Option<Ticket>,
     observed: bool,
+    visibility: u64,
 }
 
 impl Lease {
     pub(super) fn grant(&mut self) -> Result<(), BrowserError> {
         if self.document.is_none() {
             self.observed = false;
+            self.visibility = 0;
             self.document = NEXT_DOCUMENT
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .ok();
@@ -45,7 +49,15 @@ impl Lease {
         self.document == Some(document)
     }
 
-    pub(super) fn begin(&mut self, target_document: Option<u64>) -> Result<Ticket, BrowserError> {
+    pub(super) fn visibility_matches(&self, visibility: u64) -> bool {
+        self.visibility == visibility
+    }
+
+    pub(super) fn begin(
+        &mut self,
+        request: u64,
+        target_document: Option<u64>,
+    ) -> Result<Ticket, BrowserError> {
         let document = self.document.ok_or(BrowserError::Denied)?;
         if target_document.is_some_and(|target| target != document || !self.observed) {
             return Err(BrowserError::Stale);
@@ -56,6 +68,8 @@ impl Lease {
         self.sequence = self.sequence.checked_add(1).ok_or(BrowserError::Denied)?;
         let ticket = Ticket {
             document,
+            request,
+            visibility: self.visibility,
             sequence: self.sequence,
         };
         self.pending = Some(ticket);
@@ -75,8 +89,16 @@ impl Lease {
         self.observed = true;
     }
 
-    pub(super) fn cancel(&mut self) {
-        self.pending = None;
+    pub(super) fn suspend(&mut self) -> Option<Ticket> {
+        if !self.permitted() {
+            return None;
+        }
+        let Some(next) = self.visibility.checked_add(1) else {
+            self.revoke();
+            return None;
+        };
+        self.visibility = next;
+        self.pending.take()
     }
 }
 
@@ -87,23 +109,40 @@ mod tests {
     #[test]
     fn takeover_fences_the_old_reply_and_reference_after_return() {
         let mut lease = Lease::default();
-        assert_eq!(lease.begin(None), Err(BrowserError::Denied));
+        assert_eq!(lease.begin(1, None), Err(BrowserError::Denied));
         lease.grant().unwrap();
-        let old = lease.begin(None).unwrap();
-        assert_eq!(lease.begin(None), Err(BrowserError::Busy));
+        let old = lease.begin(1, None).unwrap();
+        assert_eq!(lease.begin(2, None), Err(BrowserError::Busy));
 
         lease.revoke();
         lease.grant().unwrap();
-        assert_eq!(lease.begin(Some(old.document)), Err(BrowserError::Stale));
-        let current = lease.begin(None).unwrap();
+        assert_eq!(lease.begin(2, Some(old.document)), Err(BrowserError::Stale));
+        let current = lease.begin(2, None).unwrap();
         assert!(!lease.finish(old));
         assert!(lease.finish(current));
         assert!(!lease.finish(current));
         assert_eq!(
-            lease.begin(Some(current.document)),
+            lease.begin(3, Some(current.document)),
             Err(BrowserError::Stale)
         );
         lease.observed();
-        assert!(lease.begin(Some(current.document)).is_ok());
+        assert!(lease.begin(3, Some(current.document)).is_ok());
+    }
+
+    #[test]
+    fn hiding_preserves_the_lease_and_retires_in_flight_or_queued_replies() {
+        let mut lease = Lease::default();
+        lease.grant().unwrap();
+        let queued = lease.begin(1, None).unwrap();
+        assert!(lease.finish(queued));
+        assert!(lease.visibility_matches(queued.visibility));
+
+        let in_flight = lease.begin(2, None).unwrap();
+        assert_eq!(lease.suspend(), Some(in_flight));
+        assert!(!lease.finish(in_flight));
+        assert!(!lease.visibility_matches(queued.visibility));
+        assert!(lease.permits_document(queued.document));
+        let resumed = lease.begin(3, None).unwrap();
+        assert!(lease.visibility_matches(resumed.visibility));
     }
 }

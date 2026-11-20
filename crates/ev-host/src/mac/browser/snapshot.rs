@@ -35,7 +35,11 @@ impl Tab {
             return Err(BrowserError::ExecutionFailed);
         }
 
-        let ticket = self.state.lease.borrow_mut().begin(Some(document))?;
+        let ticket = self
+            .state
+            .lease
+            .borrow_mut()
+            .begin(request, Some(document))?;
         let state = Rc::downgrade(&self.state);
         let done = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
             guard(|| {
@@ -50,7 +54,7 @@ impl Tab {
                     .and_then(|image| try_appkit("browser screenshot pixels", || png(image)))
                     .flatten()
                     .ok_or(BrowserError::ExecutionFailed);
-                state.notify_reply(ticket.document, request, result);
+                state.notify_reply(ticket, result);
             });
         });
 

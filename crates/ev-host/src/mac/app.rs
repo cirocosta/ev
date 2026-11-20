@@ -40,10 +40,15 @@ pub(super) enum Queued {
     Start,
     Event(WindowId, Event),
     #[cfg(feature = "native-browser")]
+    BrowserHidden(WindowId),
+    #[cfg(feature = "native-browser")]
     BrowserReply {
         window: WindowId,
-        event: crate::BrowserEvent,
+        id: crate::BrowserId,
         document: u64,
+        visibility: u64,
+        request: u64,
+        result: Result<crate::BrowserReply, crate::BrowserError>,
     },
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
     Command(Command),
@@ -159,15 +164,34 @@ impl Core {
                         }
                     }
                     #[cfg(feature = "native-browser")]
+                    Queued::BrowserHidden(window) => {
+                        if let Some(window) = host.windows.get(&window) {
+                            window.suspend_browsers();
+                        }
+                    }
+                    #[cfg(feature = "native-browser")]
                     Queued::BrowserReply {
                         window,
-                        event,
+                        id,
                         document,
+                        visibility,
+                        request,
+                        result,
                     } => {
-                        if host.windows.get(&window).is_some_and(|window| {
-                            window.browser_document_matches(event.id, document)
+                        if let Some(visible) = host.windows.get(&window).and_then(|window| {
+                            window.browser_reply_visible(id, document, visibility)
                         }) {
-                            handler.event(host, window, Event::Browser(event));
+                            let result = if visible {
+                                result
+                            } else {
+                                Err(crate::BrowserError::OutcomeUnknown)
+                            };
+                            let kind = crate::BrowserEventKind::Reply { request, result };
+                            handler.event(
+                                host,
+                                window,
+                                Event::Browser(crate::BrowserEvent { id, kind }),
+                            );
                         }
                     }
                     Queued::Command(command) => {

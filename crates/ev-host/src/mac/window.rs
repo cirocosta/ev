@@ -242,7 +242,15 @@ impl WindowDelegate {
         let Some(window) = object.and_then(|o| o.downcast::<NSWindow>().ok()) else {
             return;
         };
-        self.with(|shared| shared.set_visible(window_visible(&window)));
+        self.with(|shared| {
+            #[cfg(feature = "native-browser")]
+            if !window.isVisible() || window.isMiniaturized() {
+                // minimization may follow an occlusion event that already
+                // set the portable visibility flag to false.
+                post(Queued::BrowserHidden(shared.id));
+            }
+            shared.set_visible(window_visible(&window));
+        });
     }
 }
 
@@ -387,10 +395,22 @@ impl MacWindow {
     }
 
     #[cfg(feature = "native-browser")]
-    pub(super) fn browser_document_matches(&self, id: crate::BrowserId, document: u64) -> bool {
+    pub(super) fn browser_reply_visible(
+        &self,
+        id: crate::BrowserId,
+        document: u64,
+        visibility: u64,
+    ) -> Option<bool> {
         self.browsers
-            .as_ref()
-            .is_some_and(|tabs| tabs.document_matches(id, document))
+            .as_ref()?
+            .reply_visible(id, document, visibility)
+    }
+
+    #[cfg(feature = "native-browser")]
+    pub(super) fn suspend_browsers(&self) {
+        if let Some(tabs) = &self.browsers {
+            tabs.suspend();
+        }
     }
 
     /// The window's Metal layer. The renderer sets its device before it
@@ -513,6 +533,8 @@ impl Window for MacWindow {
 
     fn hide(&mut self) {
         self.window.orderOut(None);
+        #[cfg(feature = "native-browser")]
+        self.suspend_browsers();
         self.shared.set_visible(false);
     }
 
