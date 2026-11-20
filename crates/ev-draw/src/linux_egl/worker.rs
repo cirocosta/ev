@@ -6,7 +6,10 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{RetainedBlocks, RetainedGl};
+use super::{
+    RetainedBlocks, RetainedGl,
+    surface::{Configure, Surface},
+};
 use crate::arena::Arena;
 use crate::atlas::Atlas;
 use crate::color::Palette;
@@ -19,6 +22,7 @@ struct Packet {
     palette: Palette,
     submitted: Instant,
     serial: u64,
+    configure: Configure,
     capture: bool,
     report: Option<Result<SubmissionReport, String>>,
 }
@@ -30,6 +34,7 @@ impl Packet {
             palette: Palette::default(),
             submitted: Instant::now(),
             serial: 0,
+            configure: Configure::default(),
             capture: false,
             report: None,
         }
@@ -44,8 +49,9 @@ enum Work {
 /// Report only after real GL completion. Not a compositor measurement.
 pub struct SubmissionReport {
     pub serial: u64,
-    /// An atlas reset made the queued packet obsolete; nothing was drawn.
-    pub discarded: bool,
+    /// Why an obsolete packet was not published.
+    pub discarded: Option<DiscardCause>,
+    pub pixel_size: (i32, i32),
     pub queue: Duration,
     pub issue: Duration,
     pub complete_from_admission: Duration,
@@ -55,12 +61,34 @@ pub struct SubmissionReport {
     pub pixels: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscardCause {
+    Atlas,
+    Surface,
+}
+
+impl SubmissionReport {
+    fn discarded(packet: &Packet, queue: Duration, reason: DiscardCause) -> Self {
+        Self {
+            serial: packet.serial,
+            discarded: Some(reason),
+            pixel_size: packet.configure.pixels().unwrap_or((0, 0)),
+            queue,
+            issue: Duration::ZERO,
+            complete_from_admission: packet.submitted.elapsed(),
+            swap: None,
+            pixels: None,
+        }
+    }
+}
+
 /// Single producer and single exclusive rendering context. The two
 /// reusable packets are either free, queued, rendering or returning. The
 /// producer never waits for EGL and does not copy retained instances.
 /// Shutdown joins the worker; it is not a frame-operation.
 pub struct GraphicsWorker {
     arena: Arena,
+    surface: Arc<Surface>,
     tx: Option<mpsc::SyncSender<Work>>,
     rx: mpsc::Receiver<Box<Packet>>,
     open: Option<JoinHandle<()>>,
@@ -163,6 +191,17 @@ impl GraphicsWorker {
             .event(wait_ms)
     }
 
+    #[cfg(feature = "linux-sdl")]
+    pub fn native_dimensions(&self) -> Option<super::SdlSize> {
+        self.native.as_ref().map(super::sdl::Sdl::dimensions)
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    pub fn native_configure(&mut self, size: Option<(i32, i32)>) -> Result<bool, String> {
+        self.native.as_ref().ok_or("no native worker window")?;
+        self.surface.publish(size)
+    }
+
     fn launch(
         arena: Arena,
         pixel_size: (i32, i32),
@@ -171,6 +210,8 @@ impl GraphicsWorker {
         native: bool,
         init: impl FnOnce() -> Result<RetainedGl, String> + Send + 'static,
     ) -> Result<Self, String> {
+        let surface = Arc::new(Surface::new(pixel_size)?);
+        let published = surface.clone();
         let (tx, incoming) = mpsc::sync_channel::<Work>(SLOTS);
         let (outgoing, rx) = mpsc::sync_channel::<Box<Packet>>(SLOTS);
         let (boot, checked) = mpsc::sync_channel(1);
@@ -209,18 +250,27 @@ impl GraphicsWorker {
                     let result = (|| {
                         let queue = packet.submitted.elapsed();
                         before_draw();
+                        if published.current() != packet.configure {
+                            renderer.discard_reserved(packet.serial);
+                            return Ok(SubmissionReport::discarded(
+                                &packet,
+                                queue,
+                                DiscardCause::Surface,
+                            ));
+                        }
                         if !renderer.checkout_reserved_atlas(&packet.frame) {
                             renderer.discard_reserved(packet.serial);
-                            return Ok(SubmissionReport {
-                                serial: packet.serial,
-                                discarded: true,
+                            return Ok(SubmissionReport::discarded(
+                                &packet,
                                 queue,
-                                issue: Duration::ZERO,
-                                complete_from_admission: packet.submitted.elapsed(),
-                                swap: None,
-                                pixels: None,
-                            });
+                                DiscardCause::Atlas,
+                            ));
                         }
+                        let size = packet
+                            .configure
+                            .pixels()
+                            .ok_or("admitted only with a drawable")?;
+                        renderer.configure(size)?;
                         let (_, timings) = renderer
                             .try_draw_reserved(&packet.frame, &packet.palette, Some(packet.serial))?
                             .ok_or("worker slot invariant")?;
@@ -231,12 +281,20 @@ impl GraphicsWorker {
                         let complete_from_admission = packet.submitted.elapsed();
                         let pixels = if packet.capture {
                             // Renderer already validated these dimensions.
-                            let mut pixels = vec![0; w as usize * h as usize * 4];
+                            let mut pixels = vec![0; size.0 as usize * size.1 as usize * 4];
                             renderer.read_rgba(&mut pixels)?;
                             Some(pixels)
                         } else {
                             None
                         };
+                        if published.current() != packet.configure {
+                            // Fence already observed; no obsolete window swap.
+                            return Ok(SubmissionReport::discarded(
+                                &packet,
+                                queue,
+                                DiscardCause::Surface,
+                            ));
+                        }
                         #[cfg(feature = "linux-sdl")]
                         let swap = if native {
                             let at = Instant::now();
@@ -249,7 +307,8 @@ impl GraphicsWorker {
                         let swap = None;
                         Ok(SubmissionReport {
                             serial: packet.serial,
-                            discarded: false,
+                            discarded: None,
+                            pixel_size: size,
                             queue,
                             issue: timings.issue,
                             complete_from_admission,
@@ -274,6 +333,7 @@ impl GraphicsWorker {
         match checked.recv() {
             Ok(Ok(())) => Ok(Self {
                 arena,
+                surface,
                 tx: Some(tx),
                 rx,
                 open: Some(open),
@@ -301,6 +361,15 @@ impl GraphicsWorker {
         if !frame.image_draws().is_empty() {
             return Err("worker proof does not yet support separate images".into());
         }
+        let configure = self.surface.current();
+        let Some((w, h)) = configure.pixels() else {
+            return Ok(None);
+        };
+        let size = frame.size();
+        let scale = frame.scale().0;
+        if (size.w * scale).round() != w as f32 || (size.h * scale).round() != h as f32 {
+            return Ok(None);
+        }
         let Some(slot) = self.free.iter_mut().find(|s| s.is_some()) else {
             return Ok(None);
         };
@@ -311,6 +380,7 @@ impl GraphicsWorker {
         let serial = self.arena.begin_frame();
         packet.submitted = Instant::now();
         packet.serial = serial;
+        packet.configure = configure;
         packet.frame.copy_submission_from(frame);
         packet.palette.clone_from(palette);
         packet.capture = capture;
@@ -541,7 +611,7 @@ mod tests {
             let packet = worker.rx.recv_timeout(Duration::from_secs(2)).unwrap();
             let report = worker.reclaim(packet).unwrap();
             assert_eq!(report.serial, serial);
-            assert!(report.discarded && report.pixels.is_none());
+            assert!(report.discarded == Some(DiscardCause::Atlas) && report.pixels.is_none());
         }
         f.begin(size, Scale(1.0), black);
         let slot = f.slot(Slot::new(Point::default(), Rect::default(), 1.0));
@@ -549,9 +619,68 @@ mod tests {
         assert_eq!(worker.try_submit(&f, &p, true).unwrap(), Some(3));
         let packet = worker.rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let report = worker.reclaim(packet).unwrap();
-        assert!(!report.discarded);
+        assert_eq!(report.discarded, None);
         let pixels = report.pixels.unwrap();
         let at = ((15 - 5) * 16 + 5) * 4;
         assert_eq!(&pixels[at..at + 4], &[255, 0, 0, 255]);
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn queued_surface_serials_do_not_revive_after_resize_a_b_a() {
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), 256);
+        let (hold, entered) = mpsc::sync_channel(1);
+        let (release, gate) = mpsc::sync_channel(1);
+        let calls = AtomicUsize::new(0);
+        let mut worker = GraphicsWorker::start_inner(
+            blocks,
+            arena,
+            Atlas::default(),
+            (16, 16),
+            || {},
+            move || {
+                if calls.fetch_add(1, Ordering::Relaxed) == 0 && hold.send(()).is_ok() {
+                    gate.recv_timeout(Duration::from_secs(3))
+                        .expect("test configure");
+                }
+            },
+        )
+        .unwrap();
+        let palette = Palette::default();
+        let mut frame = Frame::new();
+        frame.begin(Size { w: 16.0, h: 16.0 }, Scale(1.0), Rgba::hex(0x771100ff));
+        let r = worker.try_submit(&frame, &palette, true);
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.surface.publish(Some((12, 10))).unwrap();
+        let wrong_dimensions = worker.try_submit(&frame, &palette, true);
+        worker.surface.publish(Some((16, 16))).unwrap();
+        let replacement = worker.try_submit(&frame, &palette, true);
+        release.send(()).unwrap();
+        assert_eq!(r.unwrap(), Some(1));
+        assert_eq!(
+            wrong_dimensions.unwrap(),
+            None,
+            "old dimensions did not consume a serial"
+        );
+        assert_eq!(replacement.unwrap(), Some(2));
+        let packet = worker.rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let report = worker.reclaim(packet).unwrap();
+        assert_eq!(report.discarded, Some(DiscardCause::Surface));
+        assert!(report.pixels.is_none());
+        let packet = worker.rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let report = worker.reclaim(packet).unwrap();
+        assert_eq!(
+            (report.serial, report.pixel_size, report.discarded),
+            (2, (16, 16), None)
+        );
+        assert!(
+            report
+                .pixels
+                .unwrap()
+                .chunks_exact(4)
+                .all(|p| p == [0x77, 0x11, 0, 0xff])
+        );
     }
 }

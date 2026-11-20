@@ -16,6 +16,7 @@ static VIDEO: AtomicBool = AtomicBool::new(false);
 const INIT_VIDEO: u32 = 0x20;
 const WINDOW_OPENGL: u32 = 0x2;
 const WINDOW_SHOWN: u32 = 0x4;
+const WINDOW_RESIZABLE: u32 = 0x20;
 const WINDOWPOS_CENTERED: i32 = 0x2fff_0000;
 const GL_DOUBLEBUFFER: i32 = 5;
 const GL_CONTEXT_MAJOR_VERSION: i32 = 17;
@@ -41,6 +42,9 @@ unsafe extern "C" {
     fn SDL_GL_GetProcAddress(procname: *const c_char) -> *const c_void;
     fn SDL_GL_SwapWindow(window: Handle);
     fn SDL_GetWindowID(window: Handle) -> u32;
+    fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32);
+    fn SDL_SetWindowMinimumSize(window: Handle, w: i32, h: i32);
+    fn SDL_SetWindowMaximumSize(window: Handle, w: i32, h: i32);
     fn SDL_GetMouseState(x: *mut i32, y: *mut i32) -> u32;
     fn SDL_GL_SetSwapInterval(interval: i32) -> i32;
     fn SDL_RegisterEvents(num: i32) -> u32;
@@ -114,6 +118,10 @@ pub(super) struct Sdl {
 
 impl Sdl {
     pub(super) fn new(w: i32, h: i32) -> Result<(Self, glow::Context, String), String> {
+        Self::with_flags(w, h, 0)
+    }
+
+    fn with_flags(w: i32, h: i32, flags: u32) -> Result<(Self, glow::Context, String), String> {
         if VIDEO.swap(true, Ordering::AcqRel) {
             return Err("the SDL diagnostic only owns one video target".into());
         }
@@ -147,7 +155,7 @@ impl Sdl {
                 WINDOWPOS_CENTERED,
                 w,
                 h,
-                WINDOW_OPENGL | WINDOW_SHOWN,
+                WINDOW_OPENGL | WINDOW_SHOWN | flags,
             );
             if out.window.is_null() {
                 return Err(error());
@@ -184,7 +192,12 @@ impl Sdl {
         if unsafe { XInitThreads() } == 0 {
             return Err("X11 did not enable threaded use".into());
         }
-        let (mut owner, _, driver) = Self::new(w, h)?;
+        let (mut owner, _, driver) = Self::with_flags(w, h, WINDOW_RESIZABLE)?;
+        // SAFETY: frontend owns the shown SDL window and its event pump.
+        unsafe {
+            SDL_SetWindowMinimumSize(owner.window, 420, 360);
+            SDL_SetWindowMaximumSize(owner.window, 4096, 4096);
+        }
         if driver != "x11" {
             return Err("SDL context checkout requires x11".into());
         }
@@ -234,6 +247,19 @@ impl Sdl {
         Ok(wake)
     }
 
+    pub(super) fn dimensions(&self) -> SdlSize {
+        // SAFETY: queries initialized scalar output parameters; no GL call.
+        unsafe {
+            let (mut w, mut h, mut dw, mut dh) = (0, 0, 0, 0);
+            SDL_GetWindowSize(self.window, &mut w, &mut h);
+            SDL_GL_GetDrawableSize(self.window, &mut dw, &mut dh);
+            SdlSize {
+                logical: (w, h),
+                pixels: (dw, dh),
+            }
+        }
+    }
+
     pub(super) fn event(&self, timeout_ms: i32) -> Result<Option<SdlEvent>, String> {
         let wake = self.wake.as_ref().ok_or("SDL events not enabled")?;
         // SAFETY: owned video thread. RawEvent matches SDL2's 56-byte
@@ -275,6 +301,7 @@ impl Sdl {
                 0x200 => match raw.bytes[12] {
                     1 | 3 | 9 => SdlEvent::Reveal,
                     2 | 7 => SdlEvent::Hide,
+                    6 => SdlEvent::Resize(self.dimensions()),
                     12 => SdlEvent::Focus(true),
                     13 => SdlEvent::Focus(false),
                     14 => SdlEvent::Close,
@@ -384,6 +411,7 @@ pub enum SdlEvent {
     Capture,
     Reveal,
     Hide,
+    Resize(SdlSize),
     Focus(bool),
     Motion(i32, i32),
     Button {
@@ -396,6 +424,12 @@ pub enum SdlEvent {
         delta: (f32, f32),
         at: (i32, i32),
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SdlSize {
+    pub logical: (i32, i32),
+    pub pixels: (i32, i32),
 }
 
 /// Cloneable wake signal with no window or context handle. SDL documents

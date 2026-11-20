@@ -45,6 +45,7 @@ pub struct LiveStats {
     pub capture: Option<std::path::PathBuf>,
 }
 
+#[derive(Clone)]
 pub struct Snapshot<'a> {
     pub rgba: std::borrow::Cow<'a, [u8]>,
     pub width: usize,
