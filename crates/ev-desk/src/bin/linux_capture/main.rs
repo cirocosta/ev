@@ -1,4 +1,4 @@
-//! Offscreen diagnostic: real Desk Controls and Composers on Linux.
+//! Offscreen diagnostic: real Desk Controls, Composers and a scripted feed on Linux.
 
 #[cfg(target_os = "linux")]
 mod packet;
@@ -18,12 +18,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, section, theme, width] = args.as_slice() else {
-        return Err("usage: linux_capture OUT.png controls|composers light|dark WIDTH".into());
+        return Err("usage: linux_capture OUT.png controls|composers|feed light|dark WIDTH".into());
     };
     let section = match section.as_str() {
-        "controls" => Section::Buttons,
-        "composers" => Section::Composers,
-        _ => return Err("expected controls or composers".into()),
+        "controls" => Some(Section::Buttons),
+        "composers" => Some(Section::Composers),
+        "feed" => None,
+        _ => return Err("expected controls, composers or feed".into()),
     };
     let (dark, appearance) = match theme.as_str() {
         "light" => (false, Appearance::Light),
@@ -41,16 +42,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let atlas = Atlas::default();
     let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new());
     let pool = Arc::new(Pool::inline(shaper.clone(), atlas.clone(), arena.clone()));
-    let (mut setup, _firehose) = ev_desk::showcase::setup(
+    let feed = section.is_none();
+    let (mut setup, firehose) = ev_desk::showcase::setup(
         ev_live::Params {
-            sessions: 0,
+            sessions: usize::from(feed),
+            replay_events: if feed { 5_000 } else { 0 },
             summary_changes_per_sec: 0.0,
             events_per_sec: 0.0,
             ..ev_live::Params::default()
         },
-        0,
+        usize::from(feed),
     );
-    setup.gallery = Some(section);
+    firehose.pause_live();
+    setup.gallery = section;
     setup.forced_dark = Some(dark);
     let size = (f32::from(width), 800.0);
     let mut script = Script::with_waker(|waker| {
@@ -88,13 +92,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
     }
+    if feed {
+        use ev_host::{Pointer, PointerKind, Scroll, ScrollUnit};
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        loop {
+            script.wake_pending();
+            script.frame(window);
+            if script
+                .handler_mut()
+                .app_mut()
+                .feed()
+                .is_some_and(|tab| tab.snapshot().events >= 5_000 && tab.view().layout().is_some())
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "waiting for real feed replay"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let point = (f32::from(width) * 0.7, 400.0);
+        script.send(
+            window,
+            Event::Pointer(Pointer::new(PointerKind::Moved, point)),
+        );
+        script.frame(window);
+        let row = |s: &mut Script<Driver<Desk, raster::Raster>>| {
+            s.handler_mut()
+                .app_mut()
+                .feed()
+                .unwrap()
+                .view()
+                .layout()
+                .unwrap()
+                .rows_in_view
+                .start
+        };
+        let before = row(&mut script);
+        for _ in 0..24 {
+            script.send(
+                window,
+                Event::Scroll(Scroll::new((0.0, 196.0), ScrollUnit::Pixels).with_position(point)),
+            );
+            script.frame(window);
+        }
+        let after = row(&mut script);
+        assert!(
+            after < before,
+            "wheel reached older actual feed rows: {before} -> {after}"
+        );
+        println!("real feed after 24 wheel steps: visible first row {before} -> {after}");
+    } else {
+        assert!(
+            script
+                .handler()
+                .geometry()
+                .iter()
+                .any(|n| n.label() == "Synthetic component states")
+        );
+    }
     let handler = script.handler();
-    assert!(
-        handler
-            .geometry()
-            .iter()
-            .any(|n| n.label() == "Synthetic component states")
-    );
     let image = handler.presenter();
     assert_eq!((image.width, image.height), (usize::from(width), 800));
     assert!(
@@ -117,7 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::write(format!("{path}.json"), handler.layout_json())?;
     println!(
-        "actual Desk gallery, {}×{} offscreen; {} non-atlas images and {} segments omitted; no display timing",
+        "actual Desk, {}×{} offscreen; {} non-atlas images and {} segments omitted; no display timing",
         image.width, image.height, image.images_omitted, image.segments_omitted
     );
     Ok(())
