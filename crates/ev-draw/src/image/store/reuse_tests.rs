@@ -381,11 +381,85 @@ fn a_retired_scoped_loader_can_finish_without_touching_a_replacement() {
 }
 
 #[test]
+fn close_unlinks_queued_reupload_without_freeing_kept_pixels() {
+    let store = stepped();
+    let mut owner = store
+        .register_scoped(key(), Some(SIZE), replacement)
+        .unwrap();
+    store.demand(key());
+    step(&store);
+    store.set_budgets(Budgets {
+        decoded: BYTES,
+        textures: 0,
+    });
+    assert!(store.resolve(key()).is_none());
+    let kept = Arc::downgrade(
+        store.shared().table.read().map[&key()]
+            .decoded
+            .as_ref()
+            .unwrap(),
+    );
+    assert_eq!(store.stats().decoded_bytes, BYTES);
+    store.set_budgets(Budgets::default());
+    store.demand(key());
+    assert_eq!(store.shared().queue.lock().jobs.len(), 1);
+    let mut retired = Vec::new();
+    let uploads = store.stats().uploads;
+    assert!(!owner.retain_ready(&mut retired));
+    assert!(!store.contains(key()));
+    assert!(store.shared().queue.lock().jobs.is_empty());
+    assert_eq!(store.stats().decoded_bytes, 0);
+    assert_eq!(store.stats().uploads, uploads);
+    assert!(
+        kept.upgrade().is_some(),
+        "close must hand kept pixels to retirement"
+    );
+    drop(owner);
+    std::thread::spawn(move || drop(retired)).join().unwrap();
+    assert!(kept.upgrade().is_none());
+}
+
+#[test]
+fn closing_one_pending_owner_keeps_the_other_owners_job() {
+    let store = stepped();
+    let mut closing = store
+        .register_scoped(key(), Some(SIZE), replacement)
+        .unwrap();
+    let live = store
+        .register_scoped(key(), Some(SIZE), replacement)
+        .unwrap();
+    store.demand(key());
+    let mut retired = Vec::new();
+    assert!(!closing.retain_ready(&mut retired));
+    assert!(retired.is_empty());
+    drop(closing);
+    step(&store);
+    assert!(matches!(store.peek(key()), ImageState::Ready(_)));
+    drop(live);
+    assert!(!store.contains(key()));
+}
+
+#[test]
 fn close_and_publication_order_decides_who_retires_the_registration() {
-    struct DropThread(mpsc::Sender<std::thread::ThreadId>);
+    struct DropThread(
+        mpsc::Sender<(std::thread::ThreadId, bool)>,
+        std::sync::Weak<Shared>,
+    );
     impl Drop for DropThread {
         fn drop(&mut self) {
-            let _ = self.0.send(std::thread::current().id());
+            let shared = self.1.upgrade().unwrap();
+            let unlocked = shared.table.try_read().is_some();
+            let _ = self.0.send((std::thread::current().id(), unlocked));
+        }
+    }
+
+    struct Factory(
+        mpsc::Sender<(std::thread::ThreadId, bool)>,
+        std::sync::Weak<Shared>,
+    );
+    impl TextureFactory for Factory {
+        fn create(&self, _: &Pixels) -> Result<Box<dyn Any + Send + Sync>, String> {
+            Ok(Box::new(DropThread(self.0.clone(), self.1.clone())))
         }
     }
 
@@ -393,10 +467,14 @@ fn close_and_publication_order_decides_who_retires_the_registration() {
         let store = stepped();
         let (paused, mut release, entered) = Pause::new();
         let (send, dropped) = mpsc::channel();
-        let marker = DropThread(send);
+        if publish_first {
+            store.attach_textures(Arc::new(Factory(
+                send.clone(),
+                Arc::downgrade(&store.handle.shared),
+            )));
+        }
         let mut owner = store
             .register_scoped(key(), Some(SIZE), move |cx| {
-                let _keep = &marker;
                 paused.wait();
                 replacement(cx)
             })
@@ -407,26 +485,28 @@ fn close_and_publication_order_decides_who_retires_the_registration() {
             let store = store.clone();
             move || store.shared().run(job)
         });
-        let worker_id = worker.thread().id();
         entered.recv_timeout(WAIT).unwrap();
+        let mut retired = Vec::new();
         if publish_first {
             release.open();
             worker.join().unwrap();
-            assert!(owner.retain_ready());
+            assert!(owner.retain_ready(&mut retired));
+            assert!(retired.is_empty());
             assert!(matches!(store.peek(key()), ImageState::Ready(_)));
             assert!(dropped.try_recv().is_err());
             let retire = std::thread::spawn(move || drop(owner));
             let retire_id = retire.thread().id();
             retire.join().unwrap();
-            assert_eq!(dropped.recv_timeout(WAIT).unwrap(), retire_id);
+            assert_eq!(dropped.recv_timeout(WAIT).unwrap(), (retire_id, true));
             assert_eq!(store.scoped_ready_generation(), 1);
         } else {
-            assert!(!owner.retain_ready());
+            assert!(!owner.retain_ready(&mut retired));
+            assert!(retired.is_empty());
             assert!(!store.contains(key()), "close cancels before retirement");
             drop(owner);
             release.open();
             worker.join().unwrap();
-            assert_eq!(dropped.recv_timeout(WAIT).unwrap(), worker_id);
+            assert!(dropped.try_recv().is_err());
             assert_eq!(store.scoped_ready_generation(), 0);
         }
         assert!(!store.contains(key()));

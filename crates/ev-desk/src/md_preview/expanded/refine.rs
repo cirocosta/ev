@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use ev_draw::geom::Rect;
-use ev_draw::image::{ImageDraw, ImageKey, ImageRegistration, ImageState};
+use ev_draw::image::{ImageDraw, ImageKey, ImageRegistration, ImageState, RetiredImage};
 use ev_raster::diagram::{Colors, Diagram, Themed};
 
 use super::viewport::Viewport;
@@ -101,11 +101,11 @@ impl Refinement {
             .is_some_and(|seen| seen != pictures.refinement.release_generation())
     }
 
-    pub(super) fn close(&mut self) {
+    pub(super) fn close(&mut self, retired: &mut Vec<RetiredImage>) {
         self.denied_at = None;
         // cancel pending registrations before handing ready ones to retirement.
-        let ready = |tile: &mut Tile| tile.registration.retain_ready();
-        self.current.retain_mut(ready);
+        let mut ready = |tile: &mut Tile| tile.registration.retain_ready(retired);
+        self.current.retain_mut(&mut ready);
         self.fallback.retain_mut(ready);
     }
 

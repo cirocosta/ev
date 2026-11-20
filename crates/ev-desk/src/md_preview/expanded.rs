@@ -7,7 +7,7 @@ use std::time::Duration;
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
-use ev_draw::image::{ImageDraw, ImageKey, ImageState};
+use ev_draw::image::{ImageDraw, ImageKey, ImageState, RetiredImage};
 use ev_draw::instance::Instance;
 use ev_live::row::document::Document;
 use ev_raster::diagram::Diagram;
@@ -36,6 +36,7 @@ pub(crate) struct Expanded {
     pub(crate) observer: Arc<Observer>,
     // close takes the last published set into this complete retired owner.
     closed_keys: Option<Arc<Keys>>,
+    retired_images: Vec<RetiredImage>,
     geometry: Option<(u32, u32, u32, u64)>,
     pub(crate) declared: Option<Id>,
     panel: Option<Id>,
@@ -115,6 +116,7 @@ impl Expanded {
             row,
             observer,
             closed_keys: None,
+            retired_images: Vec::new(),
             geometry: None,
             declared: None,
             panel: None,
@@ -225,7 +227,7 @@ impl Expanded {
         self.closed_keys = self.observer.close();
         self.scene.pictures.clear_expanded(&self.observer);
         self.declared = None;
-        self.refinement.close();
+        self.refinement.close(&mut self.retired_images);
     }
 
     pub(crate) fn admission_changed(&self) -> bool {
