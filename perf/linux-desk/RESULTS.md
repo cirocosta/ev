@@ -68,9 +68,9 @@ default.
 
 ## What still blocks a release
 
-1. **Measured presentation on real hardware.** The [X Present probe](evidence/native-x11-present.txt)
-   got positive NotifyMSC controls but zero drawable Pixmap
-   completions on the software VM. SDL swap accepted a buffer; it did
+1. **Measured presentation on real hardware.** The [synchronized X Present probe](evidence/native-x11-present-synchronized.txt)
+   verified both timing and known-Pixmap controls before the replay, but
+   saw zero Desk drawable Pixmap completions on either VM binding. SDL swap accepted a buffer; it did
    not prove a display presented it. No defensible measured hardware
    FPS, missed-refresh or input-to-light number is available. Follow
    the [GPU-backed X11 test and Wayland fallback](ACCEPTANCE.md).

@@ -42,6 +42,35 @@ impl StartFence {
     }
 }
 
+/// Opt-in diagnostic handshake with the external X11 observer. All
+/// file I/O is before timed input or after the graphics worker drains.
+struct Observer(std::path::PathBuf);
+
+impl Observer {
+    fn wait(&self, name: &str, timeout: Duration) -> io::Result<()> {
+        let file = self.0.join(name);
+        let deadline = Instant::now() + timeout;
+        while !file.try_exists()? {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("X Present observer did not signal {name}"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    fn mark(&self, name: &str) -> io::Result<()> {
+        std::fs::write(
+            self.0.join(name),
+            b"
+",
+        )
+    }
+}
+
 pub fn run(
     script: &mut Script<Driver<Desk, Backend>>,
     window: WindowId,
@@ -67,6 +96,12 @@ pub fn run(
     let mut trace_demand = super::timeline::InputDemand::default();
     let measure =
         trace_on || replay_settings.is_some() || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
+    let observer = std::env::var_os("EV_LINUX_X11_OBSERVER_DIR").map(|path| Observer(path.into()));
+    if observer.is_some() && (!trace_on || replay_settings.is_none()) {
+        return Err(io::Error::other(
+            "X Present observation requires traced fixture replay",
+        ));
+    }
     let mut replay = None;
     let mut replay_observed = 0u32;
     let mut replay_requested = 0u32;
@@ -85,6 +120,10 @@ pub fn run(
         Backend::Cpu(_) => return Err(io::Error::other("native diagnostic needs GL")),
     }
     script.set_refresh_interval(DEMAND_INTERVAL);
+    if let Some(observer) = &observer {
+        observer.wait("ready", Duration::from_secs(15))?;
+        observer.mark("replay-start")?;
+    }
     let mut last = Instant::now();
     let end = last + span;
     let mut next_frame = last;
@@ -478,6 +517,10 @@ pub fn run(
         }
         Backend::Cpu(_) => unreachable!(),
     };
+    if let Some(observer) = &observer {
+        observer.mark("replay-drained")?;
+        observer.wait("observed", Duration::from_secs(3))?;
+    }
     println!(
         "SDL live: events={events} inputs={input} wakes={wakes} waits={waits} callbacks={frames} slot-gated-checks={slot_gated_checks} swaps={} saturated={} longest_swap_us={}; not presentation timing",
         stats.swaps,

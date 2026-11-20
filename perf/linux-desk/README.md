@@ -963,17 +963,19 @@ cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin lin
 sh perf/linux-desk/native-present.sh /tmp/ev-desk-present
 ```
 
-[Observed on the software X11 VM](evidence/native-x11-present.txt):
-X Present advertised and accepted the subscription; the exact control
-round-tripped. On the same window the 240-event Desk replay finished with
-189 acknowledged SDL swap calls, but the observer saw **zero Pixmap
-completions**. For this route, drawable completion cadence is unavailable.
-This does not mean zero visible frames. Even on hardware where Pixmap
-notifications exist, a redirected drawable may complete before the
-desktop compositor presents; never call this physical input-to-photon.
-The packaged runner repeated this with its default SDL session (233 swap
-returns) and with the SDL X11 force-EGL hint (234 returns). Both consumed all
-240 inputs, saw the exact NotifyMSC marker, and reported zero Pixmap events.
+[Synchronized VM runs](evidence/native-x11-present-synchronized.txt) supersede the original timing
+window. The sidecar subscribes, verifies a NotifyMSC completion and a
+known Pixmap completion on its own disposable window, then signals ready.
+Desk starts the replay only after that signal, drains all worker reports,
+and keeps its window alive through the observer's tail drain. The control
+does not change the Desk drawable. Both runs consumed 240 replay inputs.
+Across 239 default-binding and 250 forced-EGL SDL swap returns with no
+trace overflow, the sidecar saw zero Pixmap completions for Desk's
+drawable. This X11/llvmpipe setup did not supply the signal. A compositor
+can still present a redirected buffer at another time; neither a
+drawable completion nor a swap API return proves physical input-to-light.
+The [original unsynchronized logs](evidence/native-x11-present.txt)
+are retained, but did not prove this overlap.
 
 ### EGL versus the default SDL X11 binding
 

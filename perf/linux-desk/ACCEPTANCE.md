@@ -51,8 +51,10 @@ That mode omits the initial PNG; save visual proof in a dedicated run.
 1. **Get real presentation feedback.** X11: first run
    [native-present.sh](native-present.sh) and confirm you see *drawable
    Pixmap* completions correlated with your rendered frames. A positive
-   NotifyMSC control only tells you the extension is live; a successful
-   SDL swap tells you it accepted a buffer. If the GL path does not expose
+   NotifyMSC control only tells you the extension is live; the disposable
+   window's Pixmap control verifies that event decoder, not the Desk path.
+   The runner brackets replay with observer readiness and worker drain.
+   A successful SDL swap tells you it accepted a buffer. If the GL path does not expose
    Pixmap events, use a backend/driver facility with documented timing or
    external capture. On Wayland, attach `wp_presentation` feedback to
    each committed buffer and report presented/discarded plus its clock
