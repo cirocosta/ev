@@ -74,3 +74,6 @@ mod text_field_switch;
 mod text_field_view;
 mod toolkit_api;
 mod truncate;
+
+#[cfg(feature = "async-pointer-scene")]
+mod delayed_scene;
