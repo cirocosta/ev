@@ -1,0 +1,15 @@
+Native harness validation, two alternating A/A repetitions per fixture
+This is the same release binary on both sides, to expose VM variance.
+SDL default binding (non-EGL), Mesa llvmpipe LLVM 19.1.7, 1200x800.
+Binary SHA-256: 68a85ae577ad4c6c84e19174d2dfae7c0cd454c54e5f5708f44baf7939e9f504
+Neither GL timing nor SDL swap return qualifies as presentation.
+
+fixture label repeat foreground_callback_p95_us gl_draw_p95_ns foreground_frame_allocs peak_rss_kib swaps
+feed baseline 1 2500 3639758 3 144080 188
+feed candidate 1 500 1060485 3 140980 223
+feed candidate 2 500 600123 5 144820 224
+feed baseline 2 500 797680 3 143232 223
+terminal-top baseline 1 500 2401600 0 110176 327
+terminal-top candidate 1 250 721792 0 111344 327
+terminal-top candidate 2 500 1124003 0 110168 326
+terminal-top baseline 2 500 848964 0 111208 327

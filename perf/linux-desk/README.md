@@ -26,7 +26,7 @@ Use 980 points of height for the full attachment fixture.
 
 | Question | Evidence |
 | --- | --- |
-| Does it render the real UI? | [Native History](evidence/native-resize-narrow.png), [attachment](evidence/native-attachment-preview.png), [terminal](evidence/native-terminal-top.png), [editing](evidence/native-text-edit.png) |
+| Does it render the real UI? | [Native History](evidence/native-resize-narrow.png), [attachment](evidence/native-attachment-preview.png), [terminal](evidence/native-terminal-top.png), [terminal input](evidence/native-terminal-input.png), [editing](evidence/native-text-edit.png) |
 | Does it retain the design at different scales? | [125%, 150% and 200% CPU/GL comparisons](#smaller-atlas-pages-and-125200-offscreen-validation) |
 | What happens when graphics fall behind? | [Bounded native worker](#native-x11-interaction-diagnostic), [held-frame input case](#native-hit-ownership-under-a-held-frame), [linked native traces](#inspect-a-frame-in-a-native-trace) |
 | What has actually been measured? | [Terminal workload](#the-real-desk-terminal-under-a-60-hz-synthetic-producer), [native binding A/B](#egl-versus-the-default-sdl-x11-binding), [X11 feedback limitation](#x11-presentation-observability-checked-with-an-unavailable-signal) |
@@ -38,7 +38,7 @@ captures take a separate bounded PNG-writing path. Swap API return is
 not presentation; the X11 VM exposed no usable drawable completion events.
 The next production gates are a GPU-backed X11/Wayland device, a
 compositor-calibrated cadence and input test, and presentation-aware
-interaction on dynamic scenes. The following sections preserve each
+interaction on dynamic scenes. See the [hardware acceptance procedure](ACCEPTANCE.md). The following sections preserve each
 earlier experiment, including the parts that were deliberately not enabled.
 
 ## First milestone: isolated primitive probe
@@ -1084,7 +1084,10 @@ grid with all rows visible. A separate static boxes/colors capture on native
 X11 and surfaceless direct EGL was byte-identical. The busy run uses no
 readback in the measured interval. [Native busy terminal](evidence/native-terminal-top.png) ·
 [native static check](evidence/native-terminal-static.png) ·
+[native prompt input](evidence/native-terminal-input.png) ·
 [actual logs](evidence/native-terminal-workload.txt).
+The prompt capture uses native keyboard input to run `title Native Linux`
+in the synthetic shell, verifying the echo and Desk chrome title update.
 
 ```sh
 SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
