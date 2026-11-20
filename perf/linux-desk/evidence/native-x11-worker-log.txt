@@ -1,0 +1,15 @@
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL live: events=60 inputs=25 wakes=23 waits=69 callbacks=25 swaps=22 saturated=3 longest_swap_us=28370; not presentation timing
+separate graphics worker: native SDL/X11; diagnostic delay=30000 us
+whole scripted gesture us n=24 p50=66 p95=724 max=2111; thread allocations=537 requested bytes=158119
+worker foreground admission us n=25 p50=0 p95=3 p99=16 max=16
+worker queued us n=3 p50=34524 p95=37357 p99=37357 max=37357
+worker GL issue us n=3 p50=1604 p95=1916 p99=1916 max=1916
+worker accepted-to-completed us n=3 p50=70645 p95=71518 p99=71518 max=71518
+worker completed=3 atlas-discarded=0 busy attempts=22; foreground admission Rust allocations=6 bytes=5376; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL live: events=150 inputs=22 wakes=92 waits=232 callbacks=110 swaps=82 saturated=28 longest_swap_us=36148; not presentation timing

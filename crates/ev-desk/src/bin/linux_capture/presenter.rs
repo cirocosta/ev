@@ -58,6 +58,7 @@ impl Backend {
     pub fn enable_window_events(&mut self) -> io::Result<ev_draw::linux_egl::SdlWake> {
         match self {
             Self::Gl(d) => d.renderer.enable_window_events().map_err(io::Error::other),
+            Self::Worker(w) => w.enable_window_events(),
             _ => Err(io::Error::other("SDL requires direct GL")),
         }
     }
@@ -66,6 +67,7 @@ impl Backend {
     pub fn window_event(&self, ms: i32) -> io::Result<Option<ev_draw::linux_egl::SdlEvent>> {
         match self {
             Self::Gl(d) => d.renderer.window_event(ms).map_err(io::Error::other),
+            Self::Worker(w) => w.window_event(ms),
             _ => Err(io::Error::other("SDL requires direct GL")),
         }
     }
@@ -74,6 +76,7 @@ impl Backend {
     pub fn swap_window(&self) -> io::Result<()> {
         match self {
             Self::Gl(direct) => direct.renderer.swap_window().map_err(io::Error::other),
+            Self::Worker(_) => Ok(()), // Worker has already swapped the proof frame.
             _ => Err(io::Error::other("SDL requires direct GL")),
         }
     }

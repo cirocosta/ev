@@ -50,10 +50,65 @@ unsafe extern "C" {
     fn SDL_free(data: Handle);
 }
 
+#[link(name = "libX11.so.6", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    fn XInitThreads() -> i32;
+}
+
+// An exclusive GL checkout. Not an owner of either handle. It cannot be
+// constructed outside this module or returned from GraphicsWorker.
+pub(super) struct DetachedGl {
+    window: Handle,
+    context: Handle,
+    bound: bool,
+}
+
+// SAFETY: creation detaches on the window thread, then moves this
+// exclusive access to one thread. GraphicsWorker joins it before the
+// window/context owner is destroyed, even on construction failure.
+unsafe impl Send for DetachedGl {}
+
+impl DetachedGl {
+    pub(super) fn bind(&mut self) -> Result<glow::Context, String> {
+        self.make_current()?;
+        self.bound = true;
+        // SAFETY: current context exclusively belongs to this worker.
+        unsafe {
+            SDL_GL_SetSwapInterval(0);
+        }
+        Ok(load_gl())
+    }
+
+    pub(super) fn make_current(&self) -> Result<(), String> {
+        // SAFETY: valid borrowed handles, no competing GL owner.
+        if unsafe { SDL_GL_MakeCurrent(self.window, self.context) } != 0 {
+            return Err(error());
+        }
+        Ok(())
+    }
+
+    pub(super) fn swap(&self) -> Result<(), String> {
+        swap(self.window)
+    }
+}
+
+impl Drop for DetachedGl {
+    fn drop(&mut self) {
+        if self.bound {
+            // SAFETY: release only this thread's current binding. The
+            // window thread still owns destruction after it joins us.
+            unsafe {
+                SDL_GL_MakeCurrent(self.window, null_mut());
+            }
+        }
+    }
+}
+
 pub(super) struct Sdl {
     window: Handle,
     context: Handle,
     initialized: bool,
+    detached: bool,
     wake: Option<SdlWake>,
 }
 
@@ -66,6 +121,7 @@ impl Sdl {
             window: null_mut(),
             context: null_mut(),
             initialized: false,
+            detached: false,
             wake: None,
         };
         // SAFETY: atomic claim owns the subsystem. Output pointers and
@@ -113,12 +169,35 @@ impl Sdl {
                 return Err(error());
             }
             let driver = CStr::from_ptr(name).to_string_lossy().into_owned();
-            let gl = glow::Context::from_loader_function(|symbol| {
-                let symbol = CString::new(symbol).expect("GL symbol");
-                SDL_GL_GetProcAddress(symbol.as_ptr())
-            });
-            Ok((out, gl, driver))
+            Ok((out, load_gl(), driver))
         }
+    }
+
+    // Lab only: this constructor must be the process's first Xlib use.
+    // Reject other SDL backends rather than assuming the X11 handoff is
+    // valid on Wayland or a future platform.
+    pub(super) unsafe fn new_x11_checkout(w: i32, h: i32) -> Result<(Self, DetachedGl), String> {
+        if std::env::var_os("SDL_VIDEODRIVER").as_deref() != Some(std::ffi::OsStr::new("x11")) {
+            return Err("explicit SDL_VIDEODRIVER=x11 required for GL handoff".into());
+        }
+        // SAFETY: requested before the SDL video subsystem initializes.
+        if unsafe { XInitThreads() } == 0 {
+            return Err("X11 did not enable threaded use".into());
+        }
+        let (mut owner, _, driver) = Self::new(w, h)?;
+        if driver != "x11" {
+            return Err("SDL context checkout requires x11".into());
+        }
+        if unsafe { SDL_GL_MakeCurrent(owner.window, null_mut()) } != 0 {
+            return Err(error());
+        }
+        owner.detached = true;
+        let checkout = DetachedGl {
+            window: owner.window,
+            context: owner.context,
+            bound: false,
+        };
+        Ok((owner, checkout))
     }
 
     pub(super) fn make_current(&self) -> Result<(), String> {
@@ -141,8 +220,10 @@ impl Sdl {
         }
         // For the lab, pace demand explicitly rather than asking SwapWindow
         // for a second pacing policy. Some offscreen drivers reject this.
-        unsafe {
-            SDL_GL_SetSwapInterval(0);
+        if !self.detached {
+            unsafe {
+                SDL_GL_SetSwapInterval(0);
+            }
         }
         let wake = SdlWake {
             kind,
@@ -232,17 +313,32 @@ impl Sdl {
     }
 
     pub(super) fn swap(&self) -> Result<(), String> {
-        // SAFETY: caller made our owned GL context current on this thread.
-        unsafe {
-            SDL_ClearError();
-            SDL_GL_SwapWindow(self.window);
-            let msg = SDL_GetError();
-            if !msg.is_null() && *msg != 0 {
-                return Err(error());
-            }
-        }
-        Ok(())
+        swap(self.window)
     }
+}
+
+fn load_gl() -> glow::Context {
+    // SAFETY: the caller bound a context on this thread and the SDL video
+    // subsystem stays initialized for the returned context's lifetime.
+    unsafe {
+        glow::Context::from_loader_function(|symbol| {
+            let symbol = CString::new(symbol).expect("GL symbol");
+            SDL_GL_GetProcAddress(symbol.as_ptr())
+        })
+    }
+}
+
+fn swap(window: Handle) -> Result<(), String> {
+    // SAFETY: caller made the window's checked-out GL context current.
+    unsafe {
+        SDL_ClearError();
+        SDL_GL_SwapWindow(window);
+        let msg = SDL_GetError();
+        if !msg.is_null() && *msg != 0 {
+            return Err(error());
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Sdl {

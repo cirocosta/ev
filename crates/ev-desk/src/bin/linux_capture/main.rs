@@ -106,12 +106,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fault_us: u64 = std::env::var("EV_LINUX_GRAPHICS_PAUSE_US")
         .ok()
         .map_or(Ok(0), |v| v.parse())?;
-    if (graphics_worker && (!direct || sdl || pipelined))
+    if (graphics_worker && (!direct || pipelined))
         || fault_us > 50_000
         || (fault_us != 0 && !graphics_worker)
     {
         return Err(
-            "the graphics-worker lab needs DIRECT_EGL only; pause is bounded to 50000 us".into(),
+            "graphics-worker needs DIRECT_EGL, not PIPELINE; pause is bounded to 50000 us".into(),
         );
     }
     let graphics_wake = Arc::new(std::sync::OnceLock::<ev_host::Waker>::new());
@@ -124,28 +124,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let arena = Arena::new(blocks.clone(), ev_draw::arena::DEFAULT_BLOCK_CAPACITY);
             if graphics_worker {
                 let signal = graphics_wake.clone();
-                let renderer = ev_draw::linux_egl::GraphicsWorker::start(
-                    blocks,
-                    arena.clone(),
-                    atlas.clone(),
-                    (i32::from(width), 800),
-                    std::time::Duration::from_micros(fault_us),
-                    move || {
-                        if let Some(wake) = signal.get() {
-                            wake.wake();
-                        }
-                    },
-                )
-                .map_err(std::io::Error::other)?;
-                println!(
-                    "separate graphics worker: surfaceless EGL; diagnostic delay={fault_us} us"
-                );
+                let size = (i32::from(width), 800);
+                let delay = std::time::Duration::from_micros(fault_us);
+                let notify = move || {
+                    if let Some(wake) = signal.get() {
+                        wake.wake();
+                    }
+                };
+                #[cfg(feature = "linux-sdl-capture")]
+                let renderer = if sdl {
+                    // SAFETY: this dedicated diagnostic main has not used
+                    // SDL or Xlib; the worker's owner is the only window.
+                    #[allow(unsafe_code)]
+                    let native = unsafe {
+                        ev_draw::linux_egl::GraphicsWorker::start_x11(
+                            blocks.clone(),
+                            arena.clone(),
+                            atlas.clone(),
+                            size,
+                            delay,
+                            notify.clone(),
+                        )
+                    }
+                    .map_err(std::io::Error::other)?;
+                    Some(native)
+                } else {
+                    None
+                };
+                #[cfg(not(feature = "linux-sdl-capture"))]
+                let renderer = None;
+                let renderer = match renderer {
+                    Some(renderer) => renderer,
+                    None => ev_draw::linux_egl::GraphicsWorker::start(
+                        blocks,
+                        arena.clone(),
+                        atlas.clone(),
+                        size,
+                        delay,
+                        notify,
+                    )
+                    .map_err(std::io::Error::other)?,
+                };
+                let target = if sdl {
+                    "native SDL/X11"
+                } else {
+                    "surfaceless EGL"
+                };
+                println!("separate graphics worker: {target}; diagnostic delay={fault_us} us");
                 (
                     arena,
                     presenter::Backend::Worker(Box::new(worker::Worker::new(
                         renderer,
                         usize::from(width),
                         800,
+                        sdl,
                     ))),
                 )
             } else {
@@ -553,6 +585,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     settle(&mut script)?;
+    #[cfg(feature = "linux-sdl-capture")]
+    if sdl && graphics_worker {
+        use ev_host::Host;
+        if let presenter::Backend::Worker(worker) = script.handler_mut().presenter_mut() {
+            worker.request_capture();
+        }
+        if let Some(w) = script.host_mut().window(window) {
+            w.request_frame();
+        }
+        script.frame_now(window);
+        settle(&mut script)?;
+    }
     let handler = script.handler();
     let image = handler.presenter().snapshot()?;
     assert_eq!((image.width, image.height), (usize::from(width), 800));
