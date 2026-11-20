@@ -131,13 +131,23 @@ impl SelectionScene {
     pub fn model_matches<L: RowList, P: Prepare<Row = L::Row>>(
         &mut self,
         token: NonZeroU64,
+        anchor: Option<u64>,
         surface: &Surface<L, P>,
     ) -> bool {
         if self.token != Some(token) || !self.shown_matches(surface) {
             return false;
         }
         let atlas = surface.atlas_epoch();
-        if !self.key.as_ref().is_some_and(|key| key.atlas == atlas) {
+        let Some(key) = self.key.as_ref().filter(|key| key.atlas == atlas) else {
+            return false;
+        };
+        // Shift may reuse a previous anchor outside the viewport. In that
+        // case we have no proof of the range preceding the visible run.
+        if !anchor.is_some_and(|anchor| {
+            self.rows
+                .iter()
+                .any(|row| row.id == anchor && !row.rect.intersect(key.clip).is_empty())
+        }) {
             return false;
         }
         let index = surface.external.index_revision();
