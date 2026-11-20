@@ -42,7 +42,7 @@
 //! ordinary uploads, releases and collects cost O(1) per range however
 //! many holes the arena has. An upload probes the request's own class or
 //! takes from the next nonempty larger one. Before growing, it checks the
-//! rest of the request's own class for a fit. A freed range merges with
+//! more of the request's own class for a fit. A freed range merges with
 //! free neighbors through the tags. The tags are
 //! 4 bytes of ordinary memory per instance (a 32-byte instance), allocated
 //! zeroed with the block.
@@ -50,7 +50,7 @@
 //! Locking: one mutex guards the allocator state (free ranges, pending
 //! list, counters). It is held for one allocation, one release, or at
 //! most [`COLLECT_BATCH`] frees of a `collect`, which lets go of it between
-//! batches. The growth recheck scans at most one size class under this
+//! batches. The growth recheck also has a fixed probe budget under this
 //! lock. Copying data into a block happens after the state lock is
 //! released, under the block's own synchronization, and blocks are read
 //! through a table that takes no lock. Opening a block calls the provider
@@ -443,7 +443,7 @@ impl Arena {
     /// Allocates a free range, writes `data`, and returns the lease that
     /// owns the range. Many threads may call it
     /// at once. The ordinary search is bounded. If it misses, the growth
-    /// path rechecks the request's class before asking the provider for
+    /// path makes a bounded recheck before asking the provider for
     /// memory outside the allocator lock, so uploads with an ordinary fit in
     /// blocks, `release`, `begin_frame` and `collect` do not wait for it.
     /// A block that becomes entirely free stays allocated (blocks are
@@ -605,6 +605,8 @@ const ROWS: usize = (32 - SUB_BITS + 1) as usize;
 /// it moves to a larger one: the class holds runs both too small and big
 /// enough for the request.
 const OWN_CLASS_SCAN: usize = 16;
+// keep the growth recheck bounded while it shares the render-state lock.
+const GROW_CLASS_SCAN: usize = 64;
 /// Tag marking the last position of a run longer than one; the low bits
 /// hold the length minus one. Any other nonzero tag is a run's first
 /// position and holds its node index plus one.
@@ -816,7 +818,7 @@ impl FreeList {
     }
 
     /// The ordinary search already checked the first nodes and the larger
-    /// classes. Search only its own-class suffix before growing.
+    /// classes. Check more of its own-class suffix before growing.
     fn take_hidden_fit(&mut self, len: u32) -> Option<Range> {
         let (row, sub) = class_of(len);
         let mut at = self.heads[row * SUBS as usize + sub];
@@ -826,7 +828,10 @@ impl FreeList {
             }
             at = self.nodes[at as usize].next;
         }
-        while at != NIL {
+        for _ in 0..GROW_CLASS_SCAN {
+            if at == NIL {
+                break;
+            }
             let node = self.nodes[at as usize];
             if node.len >= len {
                 return Some(self.take_at(at, len));
