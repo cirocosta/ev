@@ -179,21 +179,41 @@ async fn check_legacy_viewer(
     let target = ready["target"].as_str().unwrap();
     assert_eq!(ready, json!({"type":"ready","target":target}));
 
-    send_browser(session, script, target, "legacy-scroll", SCROLL);
-    let dispatch = legacy_event(&mut socket).await;
-    assert_eq!(dispatch["type"], "dispatch");
-    assert_eq!(
-        dispatch["command"],
-        json!({"action":"scroll","document":7,"direction":"down","amount":12})
-    );
-    socket.send(WsMessage::Text(json!({"type":"reply","ticket":dispatch["ticket"],"reply":{"type":"changed","document":7}}).to_string().into())).await.unwrap();
-    let result = nested_result(session, "legacy-scroll").await;
-    assert_eq!(result["failed"], false, "{result}");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(result["text"].as_str().unwrap()).unwrap(),
-        json!({"type":"scrolled","document":7,"moved":null})
-    );
-    wait_idle(session).await;
+    for (call, reply, moved) in [
+        (
+            "legacy-scroll",
+            json!({"type":"changed","document":7}),
+            json!(null),
+        ),
+        (
+            "unversioned-precise-scroll",
+            json!({"type":"scrolled","document":7,"moved":false}),
+            json!(false),
+        ),
+    ] {
+        send_browser(session, script, target, call, SCROLL);
+        let dispatch = legacy_event(&mut socket).await;
+        assert_eq!(dispatch["type"], "dispatch");
+        assert_eq!(
+            dispatch["command"],
+            json!({"action":"scroll","document":7,"direction":"down","amount":12})
+        );
+        socket
+            .send(WsMessage::Text(
+                json!({"type":"reply","ticket":dispatch["ticket"],"reply":reply})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let result = nested_result(session, call).await;
+        assert_eq!(result["failed"], false, "{result}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(result["text"].as_str().unwrap()).unwrap(),
+            json!({"type":"scrolled","document":7,"moved":moved})
+        );
+        wait_idle(session).await;
+    }
     {
         let descriptions = script.browser_descriptions.lock().unwrap();
         let tool = &descriptions[id];

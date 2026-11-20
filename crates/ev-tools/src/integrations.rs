@@ -178,7 +178,7 @@ impl ToolExtension for BrowserTools {
             if version == wire::Version::Current {
                 tool.description.push_str(" History actions back(document), forward(document), and reload(document) are limited to this offline fixture. Use tabs to list only the granted notebook, tab_new to create a background notebook tab, tab_switch(tab) to select a tab, and tab_close(tab) to close it. The last tab can only be closed in Desk. Take a fresh snapshot after switching tabs or moving through page history. The grant belongs to the notebook and ends when the human takes control.");
             } else {
-                tool.description.push_str(" The viewer's scroll result reports moved=null because movement is unknown. The grant ends when the human takes control.");
+                tool.description.push_str(" When an older viewer cannot report movement, scroll returns moved=null. The grant ends when the human takes control.");
             }
             tool.parameters["properties"]["backend"] =
                 json!({"type":"string","enum":["execution_host","viewer"]});

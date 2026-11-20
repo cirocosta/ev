@@ -53,15 +53,10 @@ impl Version {
 
     pub fn admits(self, command: &Command, reply: &Reply) -> bool {
         if self == Self::Legacy
-            && let Command::Scroll { document, .. } = command
+            && let (Command::Scroll { document, .. }, Reply::Changed { document: returned }) =
+                (command, reply)
         {
-            match reply {
-                Reply::Changed { document: returned } => {
-                    return document == returned && *document != 0;
-                }
-                Reply::Scrolled { .. } => return false,
-                _ => (),
-            }
+            return document == returned && *document != 0;
         }
         reply.matches(command)
     }
@@ -402,7 +397,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_versions_admit_only_their_scroll_shape() {
+    fn browser_versions_admit_document_matched_scroll_replies() {
         assert_eq!(
             Version::negotiate([b"2".as_slice()].into_iter()),
             Version::Current
@@ -429,7 +424,14 @@ mod tests {
         assert!(!Version::Legacy.admits(&scroll, &Reply::Changed { document: 9 }));
         assert!(!Version::Current.admits(&scroll, &legacy));
         assert!(Version::Current.admits(&scroll, &precise));
-        assert!(!Version::Legacy.admits(&scroll, &precise));
+        assert!(Version::Legacy.admits(&scroll, &precise));
+        assert!(!Version::Legacy.admits(
+            &scroll,
+            &Reply::Scrolled {
+                document: 9,
+                moved: true
+            }
+        ));
     }
 
     #[test]
