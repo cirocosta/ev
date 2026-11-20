@@ -13,6 +13,9 @@ The demo uses synthetic session data. No screenshots, traces or
 replays are written by the preview command. It does not change macOS launch
 behavior or make Linux support a default feature.
 
+With the viewer installed beside `ev` or on `PATH`, the equivalent CLI
+command is `ev view --linux-preview --demo`.
+
 To connect to a deliberately started EV server, replace `--demo` with
 `--socket /absolute/path/to/ev.sock`. This uses the normal Desk session and
 terminal clients. A live provider/PTY run and hardware display timing are
