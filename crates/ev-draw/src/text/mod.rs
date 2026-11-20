@@ -31,6 +31,10 @@ mod chars;
 pub mod coretext;
 mod fixed;
 mod lines;
+#[cfg(all(target_os = "linux", feature = "linux-fonts"))]
+mod linux;
+#[cfg(all(target_os = "linux", feature = "linux-fonts"))]
+pub use linux::LinuxShaper;
 mod shaped;
 
 use crate::atlas::{Bitmap, GlyphKey};
