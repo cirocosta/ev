@@ -153,27 +153,7 @@ impl StreamState {
                 next = row;
                 break (blocks, 0, self.tail_from);
             }
-            let prefix_len = match &self.resume {
-                Resume::Fence { opener, .. } => opener.len(),
-                _ => 0,
-            };
-            let src = match &self.resume {
-                Resume::Fence { opener, .. } => {
-                    Cow::Owned(format!("{opener}{}", &text[self.tail_from..]))
-                }
-                _ => Cow::Borrowed(&text[self.tail_from..]),
-            };
-            let before = match &self.resume {
-                Resume::Fence { lines, .. } => *lines,
-                _ => 0,
-            };
-            // an open fence is read without the parser, whose fixed cost
-            // would be paid again by every delta.
-            let mut parsed = open_fence_rows(&src, before).unwrap_or_else(|| {
-                let mut parsed = markdown::parse(&src, Role::Answer);
-                number_from(&mut parsed, before);
-                parsed
-            });
+            let (src, mut parsed, prefix_len) = parse_tail(&text[self.tail_from..], &self.resume);
             // the last top-level block that has rows (one just begun, such
             // as a `>` with no text yet, has none): the rows before it are
             // final.
@@ -232,6 +212,24 @@ impl StreamState {
         self.parsed = text.len();
         (changed.unwrap_or(self.rows.len()), old_len)
     }
+}
+
+/// Parses the suffix and reports how many bytes were prepended for a resumed fence.
+fn parse_tail<'a>(tail: &'a str, resume: &Resume) -> (Cow<'a, str>, Parsed, usize) {
+    let (src, before, prefix_len) = match resume {
+        Resume::Fence { opener, lines } => {
+            (Cow::Owned(format!("{opener}{tail}")), *lines, opener.len())
+        }
+        _ => (Cow::Borrowed(tail), 0, 0),
+    };
+    // an open fence is read without the parser, whose fixed cost would
+    // be paid again by every delta.
+    let parsed = open_fence_rows(&src, before).unwrap_or_else(|| {
+        let mut parsed = markdown::parse(&src, Role::Answer);
+        number_from(&mut parsed, before);
+        parsed
+    });
+    (src, parsed, prefix_len)
 }
 
 /// Numbers the code rows of the block a resumed fence continues from
