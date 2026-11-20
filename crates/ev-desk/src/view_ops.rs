@@ -178,6 +178,16 @@ impl Desk {
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::File(_)) => return self.close_file(serial),
             Some(Body::Terminal(_)) => return self.close_terminal(serial),
+            #[cfg(feature = "native-browser")]
+            Some(Body::Browser(tab)) => {
+                if let (Some(notebook), Some(pane)) = (
+                    tab.notebook,
+                    self.panes.placement(crate::panes::Resource::View(serial)),
+                ) {
+                    self.native_browsers
+                        .member_closing(notebook, ev_host::BrowserId(serial), pane);
+                }
+            }
             Some(_) => {}
             None => return,
         }

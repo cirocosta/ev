@@ -2,13 +2,14 @@
 use ev_host::{
     BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserPlacement,
 };
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use ev_live::SessionKey;
 use ev_ui::EventCx;
 
 use super::{BrowserTab, Load, notebook::Notebook};
 
 use crate::app::Desk;
+use crate::panes::PaneId;
 use crate::views::Body;
 
 #[derive(Default)]
@@ -27,7 +28,7 @@ impl NativeBrowsers {
         self.next_notebook
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn add_notebook(&mut self, id: u64, owner: SessionKey, first: BrowserId) {
         self.notebooks.push(Notebook::new(id, owner, first));
     }
@@ -42,6 +43,12 @@ impl NativeBrowsers {
             .iter()
             .filter(|book| book.owner == *owner)
             .find_map(|book| book.live_view(views))
+    }
+
+    pub(crate) fn member_closing(&mut self, notebook: u64, id: BrowserId, pane: PaneId) {
+        if let Some(book) = self.notebook_mut(notebook) {
+            book.member_closing(id, pane);
+        }
     }
 
     pub(super) fn notebook_mut(&mut self, id: u64) -> Option<&mut Notebook> {
