@@ -14,7 +14,17 @@ use ev_ui::Driver;
 
 use super::presenter::{Backend, LiveStats};
 
-const DEMAND_INTERVAL: Duration = Duration::from_micros(8_333);
+// Lab fallback only: this is a CPU demand clock, not a display mode.
+const DEMAND_INTERVAL: Duration = Duration::from_nanos(8_333_333);
+
+/// Keep a fixed phase across late wakes. Do not replay missed deadlines:
+/// the live loop builds at most one frame and services input first.
+fn next_demand(previous: Instant, now: Instant) -> Instant {
+    let late = now.saturating_duration_since(previous);
+    let interval = DEMAND_INTERVAL.as_nanos();
+    let elapsed_in_slot = (late.as_nanos() % interval) as u64;
+    now + (DEMAND_INTERVAL - Duration::from_nanos(elapsed_in_slot))
+}
 
 /// If a press cannot start against the swap-acknowledged frame, don't
 /// reinterpret it on a later scene. Match its release even across a swap.
@@ -375,7 +385,7 @@ pub fn run(
                 adopt.record(sample.taken.elapsed());
             }
             frames += 1;
-            next_frame = now + DEMAND_INTERVAL;
+            next_frame = next_demand(next_frame, now);
             if let Backend::Gl(direct) = script.handler_mut().presenter_mut()
                 && let Some(error) = direct.live.as_mut().and_then(|live| live.error.take())
             {
@@ -543,7 +553,24 @@ fn sdl_modifiers(bits: u16) -> Modifiers {
 
 #[cfg(test)]
 mod tests {
-    use super::StartFence;
+    use super::{DEMAND_INTERVAL, StartFence, next_demand};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn late_demand_does_not_shift_phase_or_replay_missed_slots() {
+        let start = Instant::now();
+        let one = next_demand(start, start);
+        assert_eq!(one, start + DEMAND_INTERVAL);
+        let late = one + Duration::from_millis(1);
+        let two = next_demand(one, late);
+        assert_eq!(two, start + 2 * DEMAND_INTERVAL);
+        let after_idle = start + 10_000 * DEMAND_INTERVAL + Duration::from_millis(3);
+        assert_eq!(
+            next_demand(two, after_idle),
+            start + 10_001 * DEMAND_INTERVAL
+        );
+        assert_eq!(next_demand(two, two), start + 3 * DEMAND_INTERVAL);
+    }
 
     #[test]
     fn refused_press_cannot_replay_after_swap() {
