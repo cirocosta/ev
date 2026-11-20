@@ -10,7 +10,7 @@ doctest = false
 
 [features]
 linux-egl = ["dep:glow"]
-linux-sdl = ["linux-egl"]
+linux-sdl = ["linux-egl", "dep:ev-gauge"]
 linux-fonts = ["dep:ev-fonts", "dep:rustybuzz", "dep:tiny-skia"]
 native-measure = ["objc2-quartz-core/CABase"]
 perf = ["dep:ev-gauge"]

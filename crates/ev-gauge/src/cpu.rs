@@ -72,3 +72,31 @@ pub(crate) fn load_average() -> Option<f64> {
     let n = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
     (n == 1).then_some(load[0])
 }
+
+/// CPU time consumed by the calling Linux thread, excluding time asleep
+/// or descheduled. This is separate from wall-clock latency.
+#[cfg(target_os = "linux")]
+pub fn thread_cpu_time() -> Option<std::time::Duration> {
+    let mut sample = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: writable timespec on this stack; the kernel initializes it on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, sample.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the clock query succeeded and wrote the full timespec.
+    let sample = unsafe { sample.assume_init() };
+    let seconds = u64::try_from(sample.tv_sec).ok()?;
+    let nanos = u32::try_from(sample.tv_nsec).ok()?.min(999_999_999);
+    Some(std::time::Duration::new(seconds, nanos))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    #[test]
+    fn thread_cpu_clock_is_monotonic() {
+        let before = super::thread_cpu_time().unwrap();
+        for index in 0..10_000u32 {
+            std::hint::black_box(index.wrapping_mul(13));
+        }
+        assert!(super::thread_cpu_time().unwrap() >= before);
+    }
+}

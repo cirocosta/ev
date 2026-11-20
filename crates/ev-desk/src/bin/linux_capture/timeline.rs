@@ -53,6 +53,10 @@ struct Span {
     duration: Duration,
     draw_clock_ns: Option<u64>,
     detail: Detail,
+    thread_cpu: Option<Duration>,
+    thread_cpu_wall: Option<Duration>,
+    packet_cpu: Option<Duration>,
+    uploads: Option<[usize; 6]>,
 }
 
 pub struct Timeline {
@@ -83,9 +87,18 @@ impl Timeline {
         }
     }
 
-    pub fn admission(&mut self, serial: u64, start: Instant, span: Duration, inputs: InputDemand) {
+    pub fn admission(
+        &mut self,
+        serial: u64,
+        start: Instant,
+        span: Duration,
+        inputs: InputDemand,
+        cpu: Option<Duration>,
+    ) {
         if let Some(event) = self.mark("Desk frame callback", 1, serial, start, span) {
             event.detail = Detail::Admission(inputs);
+            event.thread_cpu = cpu;
+            event.thread_cpu_wall = cpu.map(|_| span);
         }
     }
 
@@ -116,6 +129,10 @@ impl Timeline {
             duration,
             draw_clock_ns: None,
             detail: Detail::None,
+            thread_cpu: None,
+            thread_cpu_wall: None,
+            packet_cpu: None,
+            uploads: None,
         });
         self.spans.last_mut()
     }
@@ -131,6 +148,17 @@ impl Timeline {
             self.mark("Worker setup / hold", 2, serial, dequeue, draw - dequeue);
             if let Some(s) = self.mark("GL commands issued", 2, serial, draw, r.issue) {
                 s.draw_clock_ns = r.draw_clock_ns;
+                s.thread_cpu = r.draw_thread_cpu;
+                s.thread_cpu_wall = r.draw_cpu_wall;
+                s.packet_cpu = r.packet_thread_cpu;
+                s.uploads = Some([
+                    r.retained_instance_bytes,
+                    r.retained_index_bytes,
+                    r.transform_bytes,
+                    r.transient_upload_bytes,
+                    r.glyph_upload_bytes,
+                    r.image_upload_bytes,
+                ]);
             }
         }
         if let Some(at) = r.fence_at {
@@ -188,6 +216,28 @@ impl Timeline {
             let mut args = serde_json::json!({"serial": span.serial});
             if let Some(ns) = span.draw_clock_ns {
                 args["gl_draw_clock_ns"] = ns.into();
+            }
+            if let Some(cpu) = span.thread_cpu {
+                args["calling_thread_cpu_ns"] =
+                    u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX).into();
+            }
+            if let Some(wall) = span.thread_cpu_wall {
+                args["calling_thread_cpu_wall_ns"] =
+                    u64::try_from(wall.as_nanos()).unwrap_or(u64::MAX).into();
+            }
+            if let Some(cpu) = span.packet_cpu {
+                args["worker_packet_cpu_ns"] =
+                    u64::try_from(cpu.as_nanos()).unwrap_or(u64::MAX).into();
+            }
+            if let Some(uploads) = span.uploads {
+                args["upload_bytes"] = serde_json::json!({
+                    "retained_instance": uploads[0],
+                    "retained_index": uploads[1],
+                    "transform": uploads[2],
+                    "transient": uploads[3],
+                    "glyph": uploads[4],
+                    "image": uploads[5],
+                });
             }
             match span.detail {
                 Detail::Input { sequence, demanded } => {
