@@ -7,7 +7,7 @@ use std::time::Duration;
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
-use ev_draw::image::ImageKey;
+use ev_draw::image::{ImageDraw, ImageKey, ImageState};
 use ev_draw::instance::Instance;
 use ev_live::row::document::Document;
 use ev_raster::diagram::Diagram;
@@ -48,6 +48,7 @@ pub(crate) struct Expanded {
     layout: Option<ev_ui::surface::SurfaceLayout>,
     viewport: viewport::Viewport,
     refinement: refine::Refinement,
+    inline: Vec<ImageDraw>,
     waker: ev_host::Waker,
     focus: bool,
     styles: Styles,
@@ -124,6 +125,7 @@ impl Expanded {
             layout: None,
             viewport: viewport::Viewport::default(),
             refinement: refine::Refinement::default(),
+            inline: Vec::new(),
             waker: cx.waker.clone(),
             focus: true,
             styles: *styles,
@@ -131,6 +133,10 @@ impl Expanded {
             #[cfg(all(test, feature = "probe"))]
             dropped: tests::DropNote::default(),
         }
+    }
+
+    pub(crate) fn retain_inline(&mut self, inline: Vec<ImageDraw>) {
+        self.inline = inline;
     }
 
     pub(crate) fn input(&mut self, event: &ev_host::Event) {
@@ -333,6 +339,39 @@ impl Expanded {
             Size::new(w * self.row.fit, h * self.row.fit),
         );
         let slot = cx.frame().slot(Slot::new(rect.min(), self.clip, 1.0));
+        let overview_ready = self.view.surface().shown_rows().any(|row| {
+            row.chunk.is_some_and(|chunk| {
+                !chunk.images().is_empty()
+                    && chunk.images().iter().all(|image| {
+                        matches!(
+                            self.scene.pictures.store().peek(image.key),
+                            ImageState::Ready(_)
+                        )
+                    })
+            })
+        });
+        if overview_ready {
+            self.inline.clear();
+        }
+        for image in &self.inline {
+            let mut draw = *image;
+            draw.rect = Rect::new(
+                draw.rect.x * self.row.fit,
+                draw.rect.y * self.row.fit,
+                draw.rect.w * self.row.fit,
+                draw.rect.h * self.row.fit,
+            );
+            let draw = self.viewport.refinement(draw);
+            if draw.is_valid()
+                && !draw
+                    .rect
+                    .translate(rect.x, rect.y)
+                    .intersect(self.clip)
+                    .is_empty()
+            {
+                cx.frame().image(draw, slot);
+            }
+        }
         for row in self.view.surface().shown_rows() {
             if let Some(chunk) = row.chunk {
                 if !chunk.images().iter().any(|image| {

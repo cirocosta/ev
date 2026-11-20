@@ -79,6 +79,8 @@ pub struct Pictures {
     store: ImageStore,
     expanded: Mutex<Weak<crate::md_preview::expanded::observe::Observer>>,
     pub(crate) refinement: crate::md_preview::expanded::refine::Admissions,
+    #[cfg(feature = "probe")]
+    pub(crate) overview_gate: crate::md_preview::Gate,
     fetch: Mutex<Fetch>,
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
@@ -132,6 +134,8 @@ impl Pictures {
             store,
             expanded: Mutex::default(),
             refinement: crate::md_preview::expanded::refine::Admissions::default(),
+            #[cfg(feature = "probe")]
+            overview_gate: crate::md_preview::Gate::default(),
             fetch: Mutex::new(fetch),
             rows: Mutex::new(FxHashMap::default()),
             svg_ready_seen,
@@ -449,6 +453,29 @@ impl Pictures {
             let themed = pictures.themed(layout, dark)?;
             pixels_of(themed.tile(per_unit, col, row)?)
         });
+    }
+
+    pub(crate) fn register_overview(
+        self: &Arc<Self>,
+        layout: ImageKey,
+        key: ImageKey,
+        dark: bool,
+        per_unit: f32,
+        at: (u32, u32, u32, u32),
+    ) {
+        #[cfg(not(feature = "probe"))]
+        self.register_tile(layout, key, dark, per_unit, at);
+        #[cfg(feature = "probe")]
+        {
+            let pictures = Arc::downgrade(self);
+            let gate = self.overview_gate.clone();
+            let (col, row) = (at.0 / diagram::TILE, at.1 / diagram::TILE);
+            self.store.register(key, Some((at.2, at.3)), move |_| {
+                gate.wait();
+                let pictures = pictures.upgrade().ok_or("the diagrams are gone")?;
+                pixels_of(pictures.themed(layout, dark)?.tile(per_unit, col, row)?)
+            });
+        }
     }
 
     /// Registers the raster of the SVG `source` at `size` pixels. A

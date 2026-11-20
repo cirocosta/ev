@@ -458,6 +458,11 @@ impl Desk {
     }
 
     #[cfg(feature = "probe")]
+    pub fn overview_gate(&self) -> crate::md_preview::Gate {
+        self.pictures.overview_gate.clone()
+    }
+
+    #[cfg(feature = "probe")]
     pub fn refinement_gate(&self) -> crate::md_preview::Gate {
         self.pictures.refinement.gate.clone()
     }

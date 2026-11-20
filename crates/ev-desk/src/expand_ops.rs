@@ -25,6 +25,8 @@ pub(crate) struct Input {
     release: bool,
     barrier: bool,
     restore: Option<Resource>,
+    prior_focus: Option<Id>,
+    capture_focus: bool,
     events_owned: bool,
     scroll_tail: bool,
     pinch_tail: bool,
@@ -229,7 +231,25 @@ impl Desk {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return false;
         }
-        preview.expanded = Some(Box::new(Expanded::new(
+        let inline = inline_images(
+            preview
+                .view
+                .surface()
+                .shown_rows()
+                .find(|shown| shown.id == row),
+            preview
+                .view
+                .surface()
+                .row_index(row)
+                .and_then(|index| preview.view.surface().row_at(index))
+                .map_or(0.0, |row| match row {
+                    crate::md_preview::PreviewRow::Feed(row, _) => row.pan(),
+                    _ => 0.0,
+                }),
+            height,
+            &self.pictures,
+        );
+        let mut expanded = Expanded::new(
             &self.cx,
             &self.styles,
             &self.pictures,
@@ -237,7 +257,10 @@ impl Desk {
             key,
             diagram,
             Arc::clone(preview.document()),
-        )));
+        );
+        expanded.retain_inline(inline);
+        preview.expanded = Some(Box::new(expanded));
+        self.expansion.capture_focus = true;
         self.expansion.owner = Some(Resource::View(serial));
         self.expansion.barrier = true;
         true
@@ -274,7 +297,24 @@ impl Desk {
         if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
             return false;
         }
-        let view = Box::new(Expanded::new(
+        let inline = self
+            .tabs
+            .find_serial(serial)
+            .and_then(|index| self.tabs.get_mut(index))
+            .map(|tab| {
+                let surface = tab.data.view().surface();
+                inline_images(
+                    surface.shown_rows().find(|shown| shown.id == row),
+                    surface
+                        .row_index(row)
+                        .and_then(|index| surface.row_at(index))
+                        .map_or(0.0, |row| row.pan()),
+                    h,
+                    &self.pictures,
+                )
+            })
+            .unwrap_or_default();
+        let mut view = Box::new(Expanded::new(
             &self.cx,
             &self.styles,
             &self.pictures,
@@ -283,6 +323,8 @@ impl Desk {
             diagram,
             None,
         ));
+        view.retain_inline(inline);
+        self.expansion.capture_focus = true;
         self.expansion.feed = Some(FeedExpansion {
             serial,
             row,
@@ -398,6 +440,9 @@ impl Desk {
 
     pub(crate) fn declare_expansion(&mut self, ui: &mut Ui) {
         self.reconcile_expansion();
+        if std::mem::take(&mut self.expansion.capture_focus) {
+            self.expansion.prior_focus = ui.focused();
+        }
         if let Some(feed) = &mut self.expansion.feed {
             feed.view.declare(
                 ui,
@@ -428,9 +473,15 @@ impl Desk {
                     .and_then(|index| self.tabs.get(index))
                     .and_then(|tab| tab.data.presented_node),
             };
-            // explicit owner focus wins over modal-close fallback.
-            if let Some(id) = node {
-                ui.focus(id);
+            // a field or Find keeps its keyboard ownership when it still exists.
+            if !self
+                .expansion
+                .prior_focus
+                .take()
+                .is_some_and(|id| ui.focus_node(id))
+                && let Some(id) = node
+            {
+                ui.focus_node(id);
             }
         }
         self.expansion.barrier = false;
@@ -503,6 +554,52 @@ impl Desk {
             .and_then(|p| p.expanded.as_ref())
             .is_some_and(|v| v.waiting())
     }
+}
+
+// preserve clipped source fractions, but put inline destinations in diagram units.
+fn inline_images(
+    shown: Option<ev_ui::surface::ShownRow<'_>>,
+    pan: f32,
+    height: f32,
+    pictures: &crate::pictures::Pictures,
+) -> Vec<ev_draw::image::ImageDraw> {
+    let Some(chunk) = shown.and_then(|row| row.chunk) else {
+        return Vec::new();
+    };
+    let Some(area) = chunk.hit_rect(crate::feed::hit::EXPAND) else {
+        return Vec::new();
+    };
+    let fit = area.h / height;
+    if !fit.is_finite() || fit <= 0.0 {
+        return Vec::new();
+    }
+    chunk
+        .images()
+        .iter()
+        .filter_map(|image| {
+            let mut draw = *image;
+            if !matches!(
+                pictures.store().peek(draw.key),
+                ev_draw::image::ImageState::Ready(_)
+            ) {
+                if !matches!(
+                    pictures.store().peek(draw.fallback),
+                    ev_draw::image::ImageState::Ready(_)
+                ) {
+                    return None;
+                }
+                draw.key = draw.fallback;
+            }
+            draw.fallback = ev_draw::image::ImageKey::NONE;
+            draw.rect = ev_draw::geom::Rect::new(
+                (draw.rect.x - area.x + pan) / fit,
+                (draw.rect.y - area.y) / fit,
+                draw.rect.w / fit,
+                draw.rect.h / fit,
+            );
+            draw.is_valid().then_some(draw)
+        })
+        .collect()
 }
 
 fn primary(button: Option<Button>) -> bool {
