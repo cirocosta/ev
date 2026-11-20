@@ -669,3 +669,23 @@ size, rejects the old-size submission without consuming a serial, and
 returns to the original size. The original queued packet is still stale,
 and the replacement returns exact pixels. Mixed DPI, compositor feedback,
 and interaction geometry under delayed presentation remain open.
+
+### Do not build a frame that cannot be admitted
+
+The native event pump now checks the two-packet budget before delivering
+a frame callback. At capacity it leaves frame demand pending and does not
+schedule another frame-only deadline. It still dispatches real input and
+timers; a graphics completion wake admits the newest frame when room
+returns. This avoids expensive layout followed by a known failed submit
+and avoids advancing hit geometry for a frame that was never admitted.
+It does not associate hit geometry with observed display presentation.
+
+With the same 30 ms injected worker delay and actual wheel interaction,
+the software X11 feed displayed earlier turns without another scroll.
+The live loop logged 21 input events, 11 checks gated **before** layout,
+60 delivered frames and 60 swaps with zero saturated submissions. A
+previous live run still attempted 28 saturated submissions; these are
+interactive smoke tests, not a controlled A/B or an FPS comparison.
+The prelude deliberately continues measuring an unpaced, ungated
+synthetic burst separately. The worker's swap tail still exceeded a
+120 Hz budget on the software VM.

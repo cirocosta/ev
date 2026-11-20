@@ -37,11 +37,14 @@ pub fn run(
     let mut input = 0u64;
     let mut wakes = 0u64;
     let mut frames = 0u64;
+    let mut slot_gated_checks = 0u64;
     let mut waits = 0u64;
     let mut held = None;
 
     while last < end {
-        let wants = visible && script.window(window).is_some_and(|w| w.frame_requested());
+        let wants = visible
+            && can_build(script.handler().presenter())
+            && script.window(window).is_some_and(|w| w.frame_requested());
         let mut wake_at = end;
         if let Some(delay) = script.next_timer_delay() {
             wake_at = wake_at.min(last + delay);
@@ -172,7 +175,11 @@ pub fn run(
         let due = visible
             && now >= next_frame
             && script.window(window).is_some_and(|w| w.frame_requested());
-        if due && script.frame_now(window) {
+        let available = can_build(script.handler().presenter());
+        if due && !available {
+            slot_gated_checks += 1;
+        }
+        if due && available && script.frame_now(window) {
             frames += 1;
             next_frame = now + DEMAND_INTERVAL;
             if let Backend::Gl(direct) = script.handler_mut().presenter_mut()
@@ -195,12 +202,19 @@ pub fn run(
         Backend::Cpu(_) => unreachable!(),
     };
     println!(
-        "SDL live: events={events} inputs={input} wakes={wakes} waits={waits} callbacks={frames} swaps={} saturated={} longest_swap_us={}; not presentation timing",
+        "SDL live: events={events} inputs={input} wakes={wakes} waits={waits} callbacks={frames} slot-gated-checks={slot_gated_checks} swaps={} saturated={} longest_swap_us={}; not presentation timing",
         stats.swaps,
         stats.frames_saturated,
         stats.swap_max.as_micros()
     );
     Ok(())
+}
+
+fn can_build(backend: &Backend) -> bool {
+    match backend {
+        Backend::Worker(worker) => worker.can_admit_live_frame(),
+        _ => true,
+    }
 }
 
 fn configure(
