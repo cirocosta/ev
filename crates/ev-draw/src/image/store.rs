@@ -276,6 +276,7 @@ struct Shared {
     /// Counts frames of the renderer that draws from this store.
     clock: AtomicU64,
     generation: AtomicU64,
+    scoped_ready: AtomicU64,
     decoded_budget: AtomicUsize,
     texture_budget: AtomicUsize,
     factory: RwLock<Option<Arc<dyn TextureFactory>>>,
@@ -597,6 +598,10 @@ impl Shared {
             entry.decoded = Some(Arc::clone(pixels));
         }
         entry.used.store(now, Ordering::Relaxed);
+        // an existing chunk needs a frame even when its geometry stays the same
+        if entry.owners != 0 {
+            self.scoped_ready.fetch_add(1, Ordering::Release);
+        }
         if moved {
             table.changed_watched(key);
         }
@@ -653,6 +658,7 @@ impl ImageStore {
             idle: Condvar::new(),
             clock: AtomicU64::new(0),
             generation: AtomicU64::new(0),
+            scoped_ready: AtomicU64::new(0),
             decoded_budget: AtomicUsize::new(budgets.decoded),
             texture_budget: AtomicUsize::new(budgets.textures),
             factory: RwLock::new(None),

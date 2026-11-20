@@ -370,7 +370,9 @@ fn a_retired_scoped_loader_can_finish_without_touching_a_replacement() {
                 "the source outlived the worker"
             );
             assert_unchanged(&store, Replace::Recreate);
+            assert_eq!(store.scoped_ready_generation(), 0);
             step(&store);
+            assert_eq!(store.scoped_ready_generation(), 1);
             assert_eq!(store.resolve(key()).unwrap().size(), SIZE);
             drop(new);
             assert!(!store.contains(key()));
@@ -392,6 +394,40 @@ fn an_outdated_owner_cannot_retire_a_recreated_registration() {
     assert!(store.contains(fresh.key()));
     drop(fresh);
     assert!(!store.contains(key()));
+}
+
+#[test]
+fn a_queued_scoped_job_cannot_complete_a_recreated_same_size_raster() {
+    let store = stepped();
+    let old = store
+        .register_scoped(key(), Some(SIZE), |_| panic!("the old loader must not run"))
+        .unwrap();
+    store.demand(key());
+    let old_job = store.shared().queue.lock().jobs.pop().unwrap();
+    drop(old);
+    let new = store
+        .register_scoped(key(), Some(SIZE), replacement)
+        .unwrap();
+    store.demand(key());
+    store.watch(key());
+
+    let generation = store.generation();
+    store.shared().run(old_job);
+    assert_unchanged(&store, Replace::Recreate);
+    assert_eq!(store.generation(), generation);
+    assert_eq!(store.scoped_ready_generation(), 0);
+
+    step(&store);
+    assert_eq!(store.generation(), generation + 1);
+    assert_eq!(store.scoped_ready_generation(), 1);
+    let image = store.resolve(new.key()).expect("the replacement is ready");
+    assert_eq!(image.pixels().unwrap().data(), &[255; BYTES]);
+    let mut changed = Vec::new();
+    assert_eq!(
+        store.drain_changed(&mut changed),
+        0,
+        "same size needs no row reprepare"
+    );
 }
 
 #[test]
