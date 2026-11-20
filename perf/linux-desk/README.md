@@ -5,6 +5,7 @@ application and existing design system. It is not a replacement for
 `ev view`, a default macOS change, a connected session client, or a verified
 120 Hz release. Its fixtures exercise production widgets with synthetic
 sessions. Renderer and test evidence below come from the feature branch.
+Read the [overnight result and release blockers](RESULTS.md) first.
 
 ### Try it
 

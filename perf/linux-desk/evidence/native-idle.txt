@@ -1,0 +1,17 @@
+Native 48 s idle test on real Desk Changes History, 1200×800, 1×, X11 VM
+No replay, no user manipulation after launching, no startup evidence capture, 512 px atlas.
+Measured only the Desk process, not the compositor, other apps or whole system.
+X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits); native lab startup witness: enabled=false duration_us=0
+SDL live: events=10 inputs=1 wakes=4 waits=18 callbacks=3 slot-gated-checks=0 swaps=3 saturated=0 longest_swap_us=3079; not presentation timing
+The event/callback counters include initial window events and the timed exit.
+Warm external sample: 38.011 seconds between /proc reads, five seconds after the initial swap.
+Process user + system CPU tick motion: 0 tick(s) at 100 ticks/s, 0.000 measured CPU seconds.
+Tick precision does not prove exactly zero CPU; this is one run, not a drift or leak test.
+Warm RSS: 104236 KiB start, 104236 KiB end. Threads: 24 start, 24 end.
+
+Repeat with native-idle.sh (same native fixture and automatic timeout):
+warm interval: 38.002s
+process user + system: 0 ticks at 100 ticks/s (0.000s)
+process VmRSS: 103940 kB -> 103940 kB; threads: 24 -> 24
+Zero ticks is below the accounting resolution, not a proof of exactly zero CPU.
+SDL live: events=10 inputs=1 wakes=5 waits=19 callbacks=4 slot-gated-checks=0 swaps=4 saturated=0 longest_swap_us=4444; not presentation timing
