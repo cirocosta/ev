@@ -25,13 +25,60 @@ unsafe extern "C" {
     fn eglDestroyContext(d: Handle, ctx: Handle) -> u32;
     fn eglDestroySurface(d: Handle, surf: Handle) -> u32;
     fn eglTerminate(d: Handle) -> u32;
-    #[cfg(feature = "linux-sdl")]
     fn eglGetCurrentContext() -> Handle;
     fn eglGetProcAddress(name: *const c_char) -> *const c_void;
 }
 
+// Display lifetime is process-wide for this one Mesa surfaceless platform
+// key. EGL contexts and their current bindings remain thread-local.
+struct SharedDisplay {
+    handle: Handle,
+    owners: usize,
+}
+
+// SAFETY: EGLDisplay is a process-wide opaque EGL handle. Initialization
+// and termination run under the mutex; no thread-bound context is shared.
+unsafe impl Send for SharedDisplay {}
+
+static SURFACELESS: parking_lot::Mutex<SharedDisplay> = parking_lot::Mutex::new(SharedDisplay {
+    handle: null_mut(),
+    owners: 0,
+});
+
+struct DisplayLease(Handle);
+
+impl DisplayLease {
+    fn acquire() -> Result<Self, String> {
+        let mut shared = SURFACELESS.lock();
+        if shared.owners == 0 {
+            // SAFETY: no live lease; setup and teardown are serialized.
+            let display = unsafe { eglGetPlatformDisplay(0x31dd, null_mut(), std::ptr::null()) };
+            if display.is_null() || unsafe { eglInitialize(display, null_mut(), null_mut()) } == 0 {
+                return Err("cannot initialize EGL surfaceless display".into());
+            }
+            shared.handle = display;
+        }
+        shared.owners += 1;
+        Ok(Self(shared.handle))
+    }
+}
+
+impl Drop for DisplayLease {
+    fn drop(&mut self) {
+        let mut shared = SURFACELESS.lock();
+        debug_assert_eq!(shared.handle, self.0);
+        shared.owners -= 1;
+        if shared.owners == 0 {
+            // SAFETY: the last local owner destroyed its drawable and
+            // context before releasing this lease. No new owner can race.
+            unsafe { eglTerminate(self.0) };
+            shared.handle = null_mut();
+        }
+    }
+}
+
 struct Egl {
-    display: Handle,
+    display: DisplayLease,
     context: Handle,
     surface: Handle,
 }
@@ -40,14 +87,18 @@ impl Drop for Egl {
     fn drop(&mut self) {
         // SAFETY: owned EGL handles are destroyed once, on the owning thread.
         unsafe {
-            eglMakeCurrent(self.display, null_mut(), null_mut(), null_mut());
+            let display = self.display.0;
             if !self.context.is_null() {
-                eglDestroyContext(self.display, self.context);
+                // A failed setup or a different current context on this
+                // thread must not unbind someone else's context.
+                if eglGetCurrentContext() == self.context {
+                    eglMakeCurrent(display, null_mut(), null_mut(), null_mut());
+                }
+                eglDestroyContext(display, self.context);
             }
             if !self.surface.is_null() {
-                eglDestroySurface(self.display, self.surface);
+                eglDestroySurface(display, self.surface);
             }
-            eglTerminate(self.display);
         }
     }
 }
@@ -67,18 +118,15 @@ pub(super) struct Gl {
 
 impl Gl {
     pub(super) fn new(w: i32, h: i32) -> Result<Self, String> {
+        let mut egl = Egl {
+            display: DisplayLease::acquire()?,
+            surface: null_mut(),
+            context: null_mut(),
+        };
+        let display = egl.display.0;
         // SAFETY: EGL attrs are finite EGL_NONE-terminated scalar lists;
         // all pointers point to writable stack variables or owned handles.
         unsafe {
-            let display = eglGetPlatformDisplay(0x31dd, null_mut(), std::ptr::null());
-            if display.is_null() || eglInitialize(display, null_mut(), null_mut()) == 0 {
-                return Err("cannot initialize EGL surfaceless display".into());
-            }
-            let mut egl = Egl {
-                display,
-                surface: null_mut(),
-                context: null_mut(),
-            };
             if eglBindAPI(0x30a2) == 0 {
                 return Err("EGL cannot bind desktop GL".into());
             }
@@ -186,7 +234,7 @@ impl Gl {
             Target::X11Worker(checkout) => return checkout.make_current(),
         };
         // SAFETY: this struct owns the valid handle on the context thread.
-        if unsafe { eglMakeCurrent(e.display, e.surface, e.surface, e.context) } == 0 {
+        if unsafe { eglMakeCurrent(e.display.0, e.surface, e.surface, e.context) } == 0 {
             Err("cannot restore the EGL pbuffer context".into())
         } else {
             Ok(())
@@ -196,5 +244,65 @@ impl Gl {
     pub(super) fn adapter(&self) -> String {
         // SAFETY: callers make this context current before querying it.
         unsafe { self.gl.get_parameter_string(glow::RENDERER) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Gl, Target, eglMakeCurrent, null_mut};
+    use glow::HasContext;
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn one_owner_can_drop_without_invalidating_a_live_second_context() {
+        let a = Gl::new(4, 4).unwrap();
+        let (ready, alive) = std::sync::mpsc::sync_channel(0);
+        let (proceed, dropped) = std::sync::mpsc::sync_channel(0);
+        let b = std::thread::spawn(move || {
+            let b = Gl::new(4, 4).unwrap();
+            let Target::Pbuffer(ref b_handles) = b.target else {
+                panic!("expected pbuffer");
+            };
+            // SAFETY: b is owned and current on this thread. Release the
+            // binding, but leave B's context and surface alive.
+            assert_ne!(
+                unsafe { eglMakeCurrent(b_handles.display.0, null_mut(), null_mut(), null_mut()) },
+                0
+            );
+            ready.send(()).unwrap();
+            dropped.recv().unwrap();
+            b.make_current().unwrap();
+            // SAFETY: b is current, exclusively on this thread; the
+            // readback has enough storage for exactly one pixel.
+            unsafe {
+                b.gl.clear_color(0.0, 1.0, 0.0, 1.0);
+                b.gl.clear(glow::COLOR_BUFFER_BIT);
+                let mut pixel = [0u8; 4];
+                b.gl.read_pixels(
+                    0,
+                    0,
+                    1,
+                    1,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixel)),
+                );
+                assert_eq!(pixel, [0, 255, 0, 255]);
+            }
+        });
+        alive.recv().unwrap();
+        drop(a);
+        proceed.send(()).unwrap();
+        b.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn dropping_noncurrent_context_does_not_unbind_current_context() {
+        let a = Gl::new(4, 4).unwrap();
+        let b = Gl::new(4, 4).unwrap();
+        drop(a);
+        assert!(!b.adapter().is_empty());
+        assert!(b.make_current().is_ok());
     }
 }
