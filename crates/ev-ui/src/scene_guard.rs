@@ -128,9 +128,16 @@ impl Scene {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SelectionHit {
+    pub token: NonZeroU64,
+    /// Index in the live table, only valid for this private input event.
+    pub node: usize,
+}
+
 pub(crate) enum Route {
     Ordinary,
-    Selection(NonZeroU64),
+    Selection(SelectionHit),
     Reject,
 }
 
@@ -288,14 +295,18 @@ impl SceneGuard {
             } else if same_scene
                 && p.kind != PointerKind::Entered
                 && pressed.modal == modal(table)
-                && Some(hit) == live_hit()
                 && interaction.pressed == Some(hit.id)
                 && interaction.selection_drag_only(at, threshold, p.kind)
                 && let Some(selection) = self.selection_at(hit, at)
                 && Some(selection.token) == pressed.selection
                 && selection.tracking
+                && let Some(node) = table.hit(at)
+                && Hit::at(table, node) == hit
             {
-                Route::Selection(selection.token)
+                Route::Selection(SelectionHit {
+                    token: selection.token,
+                    node,
+                })
             } else {
                 Route::Reject
             }

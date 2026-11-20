@@ -33,6 +33,19 @@ struct Row {
 }
 
 impl SelectionScene {
+    pub fn eligible<L: RowList, P: Prepare<Row = L::Row>>(
+        surface: &Surface<L, P>,
+        clip: Rect,
+    ) -> bool {
+        !clip.is_empty() && (1..=MAX_ROWS).contains(&surface.shown.len())
+    }
+
+    pub fn invalidate(&mut self) {
+        self.key = None;
+        self.token = None;
+        self.rows.clear();
+    }
+
     pub fn update<L: RowList, P: Prepare<Row = L::Row>>(
         &mut self,
         surface: &Surface<L, P>,
@@ -40,12 +53,7 @@ impl SelectionScene {
         scale: Scale,
     ) -> Option<NonZeroU64> {
         let shown = &surface.shown;
-        if clip.is_empty() || shown.is_empty() || shown.len() > MAX_ROWS {
-            self.key = None;
-            self.token = None;
-            self.rows.clear();
-            return None;
-        }
+        debug_assert!(Self::eligible(surface, clip));
         let atlas = surface.atlas_epoch();
         let key = Key { clip, scale, atlas };
         let index = surface.external.index_revision();
@@ -54,9 +62,7 @@ impl SelectionScene {
             return self.token;
         }
         if !Self::current_rows(surface, atlas) {
-            self.key = None;
-            self.token = None;
-            self.rows.clear();
+            self.invalidate();
             return None;
         }
         self.index = index;
@@ -74,8 +80,7 @@ impl SelectionScene {
             })
         }));
         if self.rows.len() != shown.len() {
-            self.key = None;
-            self.token = None;
+            self.invalidate();
             return None;
         }
         self.key = Some(key);

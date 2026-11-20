@@ -620,14 +620,26 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
 
     #[cfg(feature = "async-pointer-scene")]
     fn note_selection_scene(&mut self, cx: &mut PaintCx) {
-        let scale = cx.scale();
-        if cx.scene.is_none() || cx.rect(self.full).is_none() {
+        use crate::surface::scene::SelectionScene;
+
+        if cx.scene.is_none() {
             return;
         }
-        let Some(guard) = cx.scene.as_mut() else {
+        let Some(selection) = &self.selection else {
             return;
         };
-        let Some(selection) = &self.selection else {
+        // An absent or clipped view cannot prove a hit. Retire its old token
+        // without spending one of the visible views' proof slots.
+        if !SelectionScene::eligible(&self.surface, self.presented_clip)
+            || cx.rect(self.full).is_none()
+        {
+            if let Some(scene) = &mut self.selection_scene {
+                scene.invalidate();
+            }
+            return;
+        }
+        let scale = cx.scale();
+        let Some(guard) = cx.scene.as_mut() else {
             return;
         };
         if !guard.reserve_selection() {

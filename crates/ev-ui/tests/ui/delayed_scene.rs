@@ -473,6 +473,8 @@ mod selectable {
 
     struct Reader {
         view: SurfaceView<Rows, Text>,
+        extra_views: Vec<SurfaceView<Rows, Text>>,
+        clip_extra_views: bool,
         other_height: f32,
         clip_height: f32,
         view_height: f32,
@@ -503,10 +505,26 @@ mod selectable {
                 }
             });
             ui.spacer(Sizing::Fixed(5.0), Sizing::Fixed(self.other_height));
+            if !self.extra_views.is_empty() {
+                let height = if self.clip_extra_views {
+                    Sizing::Fixed(0.0)
+                } else {
+                    Sizing::FIT
+                };
+                let style = Style::column().size(Sizing::Fixed(240.0), height).clip();
+                ui.container(Id::new("extra-clips"), &style, |ui| {
+                    for view in &mut self.extra_views {
+                        view.declare_sized(ui, Sizing::Fixed(240.0), Sizing::Fixed(4.0));
+                    }
+                });
+            }
         }
 
         fn paint(&mut self, cx: &mut PaintCx) {
             self.view.paint(cx);
+            for view in &mut self.extra_views {
+                view.paint(cx);
+            }
         }
 
         fn pre_input(&mut self, _: &mut EventCx, _: Option<Id>, e: &Event) {
@@ -529,6 +547,33 @@ mod selectable {
         }
     }
 
+    fn text_view(id: Id, pool: &Pool, two: bool) -> SurfaceView<Rows, Text> {
+        let mut surface = Surface::new(Arc::new(Text(ShapeCache::default())), pool);
+        surface.set_rows(
+            Rows(
+                TextRow {
+                    id: 1,
+                    revision: 0,
+                    text: "alpha beta",
+                },
+                two.then_some(TextRow {
+                    id: 2,
+                    revision: 0,
+                    text: "delta beta",
+                }),
+                None,
+            ),
+            &[Change {
+                old: 0..0,
+                new: 0..if two { 2 } else { 1 },
+            }],
+        );
+        surface.scroll_to_top();
+        let mut view = SurfaceView::new(id, surface);
+        view.enable_selection(Paint::indexed(4), copy);
+        view
+    }
+
     struct Test {
         script: Script<Driver<Reader, Delayed>>,
         window: ev_host::WindowId,
@@ -545,32 +590,12 @@ mod selectable {
             let atlas = Atlas::default();
             let shaper = Arc::new(FixedShaper);
             let pool = Pool::inline(shaper.clone(), atlas.clone(), arena.clone());
-            let mut surface = Surface::new(Arc::new(Text(ShapeCache::default())), &pool);
-            surface.set_rows(
-                Rows(
-                    TextRow {
-                        id: 1,
-                        revision: 0,
-                        text: "alpha beta",
-                    },
-                    two.then_some(TextRow {
-                        id: 2,
-                        revision: 0,
-                        text: "delta beta",
-                    }),
-                    None,
-                ),
-                &[Change {
-                    old: 0..0,
-                    new: 0..if two { 2 } else { 1 },
-                }],
-            );
-            surface.scroll_to_top();
-            let mut view = SurfaceView::new(FEED, surface);
-            view.enable_selection(Paint::indexed(4), copy);
+            let view = text_view(FEED, &pool, two);
             let mut script = Script::new(Driver::new(
                 Reader {
                     view,
+                    extra_views: Vec::new(),
+                    clip_extra_views: false,
                     other_height: 10.0,
                     clip_height: 80.0,
                     view_height: 80.0,
@@ -607,6 +632,16 @@ mod selectable {
             presenter
                 .displayed
                 .push((Time::from_nanos(at), presenter.submitted));
+        }
+
+        fn present_frames(&mut self, times: Range<u64>) {
+            for at in times {
+                self.pool.run_pending(64);
+                self.script.wake_pending();
+                self.script.send(self.window, Event::Visibility(true));
+                assert!(self.script.frame_now(self.window));
+                self.display(at);
+            }
         }
 
         fn redraw(&mut self, replacement: bool) {
@@ -750,30 +785,19 @@ mod selectable {
         let chunk = rig.presented_chunk();
         let serial = rig.script.handler().presenter().serial();
         rig.pointer(PointerKind::Down, 12, FROM);
+        assert!(rig.script.handler().app().awaiting_release);
         rig.redraw(false);
         assert_eq!(rig.presented_row(), before);
         assert_eq!(rig.presented_chunk(), chunk, "same retained caret geometry");
         assert_ne!(rig.script.handler().presenter().serial(), serial);
         rig.drag_end(21);
+        assert!(!rig.script.handler().app().awaiting_release);
         assert_eq!(rig.copy(), ("alpha", 1));
         let app = rig.script.handler().app();
         assert_eq!(
             (app.canceled, app.clicks, app.early_held, app.public_held),
             (1, 0, 0, 0)
         );
-    }
-
-    #[test]
-    fn private_release_ends_app_capture_without_losing_selection() {
-        let mut rig = Test::new();
-        rig.pointer(PointerKind::Down, 12, FROM);
-        assert!(rig.script.handler().app().awaiting_release);
-        rig.redraw(false);
-        rig.drag_end(21);
-        let app = rig.script.handler().app();
-        assert!(!app.awaiting_release);
-        assert_eq!((app.canceled, app.early_held), (1, 0));
-        assert_eq!(rig.copy(), ("alpha", 1));
         rig.display(25);
         rig.pointer(PointerKind::Down, 26, FROM);
         rig.pointer(PointerKind::Up, 27, FROM);
@@ -781,6 +805,41 @@ mod selectable {
         let app = rig.script.handler().app();
         assert_eq!((app.clicks, app.canceled), (1, 1));
         assert!(!app.awaiting_release);
+    }
+
+    #[test]
+    fn only_visible_candidates_count_toward_the_selection_proof_cap() {
+        for (extras, clipped, can_continue) in
+            [(16, true, true), (15, false, true), (16, false, false)]
+        {
+            let mut rig = Test::new();
+            let app = rig.script.handler_mut().app_mut();
+            app.clip_extra_views = clipped;
+            app.extra_views = (0..extras)
+                .map(|i| text_view(Id::new("another-reader").with(i), &rig.pool, false))
+                .collect();
+            rig.present_frames(11..18);
+            for view in &rig.script.handler().app().extra_views {
+                assert_eq!(view.presented_clip().is_empty(), clipped);
+                if !clipped {
+                    assert!(view.surface().shown_rows().any(|r| r.chunk.is_some()));
+                }
+            }
+
+            rig.pointer(PointerKind::Down, 18, FROM);
+            rig.redraw(false);
+            rig.drag_end(21);
+            let expected = if can_continue {
+                ("alpha", 1)
+            } else {
+                ("untouched", 0)
+            };
+            assert_eq!(
+                rig.copy(),
+                expected,
+                "{extras} other views, ancestor clip: {clipped}"
+            );
+        }
     }
 
     #[test]
@@ -983,42 +1042,43 @@ mod selectable {
         );
     }
 
+    fn folded_fixture(view_height: f32) -> Test {
+        let mut rig = Test::with_rows(true);
+        let app = rig.script.handler_mut().app_mut();
+        app.view_height = view_height;
+        let surface = app.view.surface_mut();
+        surface.set_rows(
+            Rows(
+                TextRow {
+                    id: 1,
+                    revision: 0,
+                    text: "alpha beta",
+                },
+                Some(TextRow {
+                    id: 4,
+                    revision: 0,
+                    text: "HIDDEN CHILD",
+                }),
+                Some(TextRow {
+                    id: 2,
+                    revision: 0,
+                    text: "delta beta",
+                }),
+            ),
+            &[Change {
+                old: 1..1,
+                new: 1..2,
+            }],
+        );
+        surface.set_folded(1, true);
+        rig.present_frames(3..12);
+        rig
+    }
+
     #[test]
     fn queued_drag_does_not_copy_a_child_unfolded_after_dispatch() {
         for unfold in [false, true] {
-            let mut rig = Test::with_rows(true);
-            let surface = rig.script.handler_mut().app_mut().view.surface_mut();
-            surface.set_rows(
-                Rows(
-                    TextRow {
-                        id: 1,
-                        revision: 0,
-                        text: "alpha beta",
-                    },
-                    Some(TextRow {
-                        id: 4,
-                        revision: 0,
-                        text: "HIDDEN CHILD",
-                    }),
-                    Some(TextRow {
-                        id: 2,
-                        revision: 0,
-                        text: "delta beta",
-                    }),
-                ),
-                &[Change {
-                    old: 1..1,
-                    new: 1..2,
-                }],
-            );
-            surface.set_folded(1, true);
-            for now in 3..12 {
-                rig.pool.run_pending(16);
-                rig.script.wake_pending();
-                rig.script.send(rig.window, Event::Visibility(true));
-                rig.script.frame_now(rig.window);
-                rig.display(now);
-            }
+            let mut rig = folded_fixture(80.0);
             let surface = rig.script.handler().app().view.surface();
             assert_eq!(
                 surface
@@ -1053,41 +1113,7 @@ mod selectable {
 
     #[test]
     fn private_drag_rejects_a_range_starting_outside_its_proof() {
-        let mut rig = Test::new();
-        let app = rig.script.handler_mut().app_mut();
-        app.view_height = 40.0;
-        let surface = app.view.surface_mut();
-        surface.set_rows(
-            Rows(
-                TextRow {
-                    id: 1,
-                    revision: 0,
-                    text: "alpha beta",
-                },
-                Some(TextRow {
-                    id: 4,
-                    revision: 0,
-                    text: "HIDDEN CHILD",
-                }),
-                Some(TextRow {
-                    id: 2,
-                    revision: 0,
-                    text: "delta beta",
-                }),
-            ),
-            &[Change {
-                old: 1..1,
-                new: 1..3,
-            }],
-        );
-        surface.set_folded(1, true);
-        for at in 8..12 {
-            rig.pool.run_pending(16);
-            rig.script.wake_pending();
-            rig.script.send(rig.window, Event::Visibility(true));
-            assert!(rig.script.frame_now(rig.window));
-            rig.display(at);
-        }
+        let mut rig = folded_fixture(40.0);
         rig.pointer(PointerKind::Down, 12, FROM);
         rig.pointer(PointerKind::Up, 13, FROM);
         assert!(rig.script.frame_now(rig.window));
@@ -1097,13 +1123,7 @@ mod selectable {
             .view
             .surface_mut()
             .scroll_to(ev_ui::surface::Anchor::Row { id: 2, offset: 0.0 });
-        for at in 15..20 {
-            rig.pool.run_pending(16);
-            rig.script.wake_pending();
-            rig.script.send(rig.window, Event::Visibility(true));
-            assert!(rig.script.frame_now(rig.window));
-            rig.display(at);
-        }
+        rig.present_frames(15..20);
         let surface = rig.script.handler().app().view.surface();
         assert_eq!(surface.shown_rows().map(|r| r.id).collect::<Vec<_>>(), [2]);
         let mut shift_down = Pointer::new(PointerKind::Down, rig.absolute(FROM))
