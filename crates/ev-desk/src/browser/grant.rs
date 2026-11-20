@@ -47,7 +47,7 @@ impl Grant {
 
     pub(super) fn controls(&mut self, ui: &mut Ui, styles: &Styles, ready: bool) {
         let (label, enabled) = match self.phase {
-            Phase::Human => ("Share with session", ready),
+            Phase::Human => ("Share with session…", ready),
             Phase::Confirm => ("Cancel", true),
             Phase::Connecting | Phase::Agent => ("Take control", true),
             Phase::Start | Phase::TakeControl | Phase::Revoking => ("Please wait…", false),
@@ -70,24 +70,35 @@ impl Grant {
         }
     }
 
-    pub(super) fn disclosure(&mut self, ui: &mut Ui, styles: &Styles, owner: &SessionKey) {
+    pub(super) fn disclosure(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        title: &str,
+        owner: &SessionKey,
+    ) {
         if self.phase == Phase::Confirm {
             let text = format!(
-                "Share this notebook with session {} on {}? It can read visible text, capture images, and operate the page, including changes you made here.",
-                owner.id, owner.machine
+                "Share this tab with “{title}” on {}? The session can read text, see screenshots, and interact with your current page.",
+                owner.machine
             );
-            ui.label(Id::new("consent"), &text, &styles.label, true);
-            if controls::text_button(
-                ui,
-                Id::new("share"),
-                "Share this tab",
-                &styles.ui,
-                Edges::xy(space::S8, space::S4),
-                true,
-            ) {
-                self.phase = Phase::Start;
-                ui.request_frame();
-            }
+            let layout = ev_ui::Style::column()
+                .size(ev_ui::Sizing::GROW, ev_ui::Sizing::FIT)
+                .padding(Edges::xy(space::S8, space::S4))
+                .gap(space::S8);
+            ui.container(Id::new("consent"), &layout, |ui| {
+                ui.label(Id::new("disclosure"), &text, &styles.label, true);
+                if controls::button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("share"),
+                    controls::Button::new(controls::Kind::Primary, "Share this tab"),
+                ) {
+                    self.phase = Phase::Start;
+                    ui.request_frame();
+                }
+            });
         } else {
             let status = match self.phase {
                 Phase::Connecting => "Connecting to session…",
