@@ -17,6 +17,7 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct SelectionScene {
     token: Option<NonZeroU64>,
     key: Option<Key>,
+    index: u64,
     rows: Vec<Row>,
 }
 
@@ -24,12 +25,12 @@ pub(crate) struct SelectionScene {
 struct Key {
     clip: Rect,
     scale: Scale,
-    index: u64,
     atlas: u64,
 }
 
 struct Row {
     id: u64,
+    index: usize,
     rect: Rect,
     held: Weak<Held>,
 }
@@ -49,35 +50,32 @@ impl SelectionScene {
             return None;
         }
         let atlas = surface.atlas_epoch();
-        let key = Key {
-            clip,
-            scale,
-            index: surface.external.index_revision(),
-            atlas,
-        };
-        if self.key.as_ref() == Some(&key) && self.shown_matches(surface) {
+        let key = Key { clip, scale, atlas };
+        let index = surface.external.index_revision();
+        let unchanged = self.key.as_ref() == Some(&key) && self.shown_matches(surface);
+        if unchanged && self.index == index {
+            return self.token;
+        }
+        if !Self::current_rows(surface, atlas) {
+            self.key = None;
+            self.token = None;
+            self.rows.clear();
+            return None;
+        }
+        self.index = index;
+        if unchanged {
             return self.token;
         }
 
-        self.token = None;
-        self.key = None;
         self.rows.clear();
-        for row in shown {
-            let Some(held) = &row.held else { return None };
-            if held.chunk.atlas_epoch().is_some_and(|epoch| epoch != atlas)
-                || !surface.index.find_cursor(row.id).is_some_and(|cursor| {
-                    let current = surface.index.row(&cursor);
-                    !current.hidden && current.data.rev == held.rev
-                })
-            {
-                return None;
-            }
-            self.rows.push(Row {
+        self.rows.extend(shown.iter().filter_map(|row| {
+            Some(Row {
                 id: row.id,
+                index: row.index,
                 rect: row.rect,
-                held: Arc::downgrade(held),
-            });
-        }
+                held: Arc::downgrade(row.held.as_ref()?),
+            })
+        }));
         self.key = Some(key);
         self.token = NEXT_TOKEN
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -90,6 +88,7 @@ impl SelectionScene {
         self.rows.len() == surface.shown.len()
             && self.rows.iter().zip(&surface.shown).all(|(a, b)| {
                 a.id == b.id
+                    && a.index == b.index
                     && a.rect == b.rect
                     && b.held
                         .as_ref()
@@ -97,17 +96,43 @@ impl SelectionScene {
             })
     }
 
-    // App build can replace (or fold) rows before it consumes queued input.
-    // The nearest-text fallback must not retarget that motion to another row.
+    // Check only laid-out rows after an index change, never the whole
+    // transcript. A tail append need not change any selectable row.
+    fn current_rows<L: RowList, P: Prepare<Row = L::Row>>(
+        surface: &Surface<L, P>,
+        atlas: u64,
+    ) -> bool {
+        surface.shown.iter().all(|row| {
+            let Some(held) = &row.held else { return false };
+            held.chunk.atlas_epoch().is_none_or(|epoch| epoch == atlas)
+                && surface.index.find_cursor(row.id).is_some_and(|cursor| {
+                    let current = surface.index.row(&cursor);
+                    cursor.index() == row.index && !current.hidden && current.data.rev == held.rev
+                })
+        })
+    }
+
+    // App build can replace, fold or move rows before consuming input.
+    // Do not let the nearest-caret search silently pick a different row.
     pub fn model_matches<L: RowList, P: Prepare<Row = L::Row>>(
-        &self,
+        &mut self,
         token: NonZeroU64,
         surface: &Surface<L, P>,
     ) -> bool {
-        self.token == Some(token)
-            && self.shown_matches(surface)
-            && self.key.as_ref().is_some_and(|key| {
-                key.index == surface.external.index_revision() && key.atlas == surface.atlas_epoch()
-            })
+        if self.token != Some(token) || !self.shown_matches(surface) {
+            return false;
+        }
+        let atlas = surface.atlas_epoch();
+        if !self.key.as_ref().is_some_and(|key| key.atlas == atlas) {
+            return false;
+        }
+        let index = surface.external.index_revision();
+        if self.index != index {
+            if !Self::current_rows(surface, atlas) {
+                return false;
+            }
+            self.index = index;
+        }
+        true
     }
 }

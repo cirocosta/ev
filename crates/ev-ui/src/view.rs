@@ -291,7 +291,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                             }
                             if !self
                                 .selection_scene
-                                .as_ref()
+                                .as_mut()
                                 .is_some_and(|stamp| stamp.model_matches(token, &self.surface))
                             {
                                 selection.stop_drag();
