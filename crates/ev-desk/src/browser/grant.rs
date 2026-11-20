@@ -154,7 +154,12 @@ impl Grant {
                     }
                 }
                 Message::Event(wire::ViewerEvent::Dispatch(dispatch)) => {
-                    if self.phase == Phase::Agent {
+                    if self.phase == Phase::Agent
+                        && self
+                            .connection
+                            .as_ref()
+                            .is_some_and(ViewerBrowserConnection::accepts_commands)
+                    {
                         self.dispatch(cx, id, dispatch);
                     }
                 }
