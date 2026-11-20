@@ -61,6 +61,27 @@ impl Viewport {
         self.pan.y = self.pan.y.clamp(-y, y);
     }
 
+    pub fn clip(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.size.w, self.size.h)
+    }
+
+    pub fn visible(&self) -> Rect {
+        let origin = self
+            .refinement(ImageDraw::new(Rect::default(), ev_draw::image::ImageKey(0)))
+            .rect;
+        Rect::new(
+            -origin.x / self.zoom,
+            -origin.y / self.zoom,
+            self.size.w / self.zoom,
+            self.size.h / self.zoom,
+        )
+    }
+
+    pub fn refinement(&self, mut image: ImageDraw) -> ImageDraw {
+        image.rect.x += (self.size.w - self.overview.w) / 2.0;
+        self.image(image)
+    }
+
     pub fn image(&self, mut image: ImageDraw) -> ImageDraw {
         // overview draws are centered horizontally by preparation, vertically here.
         image.rect = Rect::new(

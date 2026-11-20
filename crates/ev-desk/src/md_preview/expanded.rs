@@ -22,6 +22,7 @@ pub(crate) mod observe;
 #[cfg(any(target_os = "macos", feature = "perf"))]
 mod pose;
 mod prepare;
+pub(crate) mod refine;
 #[cfg(all(test, feature = "probe"))]
 mod tests;
 mod viewport;
@@ -46,6 +47,8 @@ pub(crate) struct Expanded {
     clip: Rect,
     layout: Option<ev_ui::surface::SurfaceLayout>,
     viewport: viewport::Viewport,
+    refinement: refine::Refinement,
+    waker: ev_host::Waker,
     focus: bool,
     styles: Styles,
     closed: bool,
@@ -120,6 +123,8 @@ impl Expanded {
             clip: Rect::default(),
             layout: None,
             viewport: viewport::Viewport::default(),
+            refinement: refine::Refinement::default(),
+            waker: cx.waker.clone(),
             focus: true,
             styles: *styles,
             closed: false,
@@ -169,6 +174,7 @@ impl Expanded {
             return;
         }
         self.closed = true;
+        self.refinement.clear();
         self.closed_keys = self.observer.close();
         self.scene.pictures.clear_expanded(&self.observer);
         self.declared = None;
@@ -201,6 +207,7 @@ impl Expanded {
         let geometry = (size.w.to_bits(), size.h.to_bits(), scale.to_bits(), theme);
         if self.geometry != Some(geometry) {
             self.geometry = Some(geometry);
+            self.refinement.clear();
             self.row.epoch = self.row.epoch.wrapping_add(1);
             if let Some(keys) = self.observer.advance(self.row.epoch) {
                 retirement.keys(hub, keys);
@@ -337,7 +344,7 @@ impl Expanded {
                     cx.frame().draw(chunk, slot);
                     continue;
                 }
-                // retain the overview's source crop and keys; gestures schedule no work.
+                // the overview remains below incomplete visible refinement.
                 for image in chunk.images() {
                     let draw = self.viewport.image(*image);
                     if draw.is_valid()
@@ -352,6 +359,19 @@ impl Expanded {
                 }
             }
         }
+        self.refinement.paint(
+            &self.scene.pictures,
+            &self.scene.diagram,
+            refine::Demand {
+                layout: self.scene.key,
+                dark: self.row.dark,
+                fit: self.row.fit,
+                factor: cx.scale().0,
+            },
+            &self.viewport,
+            &self.waker,
+            |draw| cx.frame().image(draw, slot),
+        );
         self.layout = Some(layout);
         true
     }

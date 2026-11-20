@@ -1,0 +1,375 @@
+//! Visible refinement is independent of the continuous overview pose.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use ev_draw::geom::Rect;
+use ev_draw::image::{ImageDraw, ImageKey, ImageRegistration, ImageState};
+use ev_raster::diagram::{Colors, Diagram, Themed};
+
+use super::viewport::Viewport;
+use crate::pictures::{Pictures, pixels_of};
+
+const VISIBLE: usize = 64;
+const ADMISSIONS: usize = VISIBLE * 2;
+
+fn raster_view(viewport: &Viewport, factor: f32, density: f32) -> [f32; 4] {
+    let bounds = viewport.visible();
+    [
+        bounds.x * factor * density,
+        bounds.y * factor * density,
+        (bounds.x + bounds.w) * factor * density,
+        (bounds.y + bounds.h) * factor * density,
+    ]
+}
+
+#[derive(Default)]
+pub(crate) struct Admissions {
+    used: Arc<AtomicUsize>,
+    released: Arc<AtomicUsize>,
+    seen: AtomicUsize,
+    #[cfg(feature = "probe")]
+    pub(crate) gate: crate::md_preview::Gate,
+}
+struct Permit {
+    used: Arc<AtomicUsize>,
+    released: Arc<AtomicUsize>,
+    waker: ev_host::Waker,
+}
+impl Admissions {
+    pub(crate) fn changed(&self) -> bool {
+        let released = self.released.load(Ordering::Acquire);
+        self.seen.swap(released, Ordering::AcqRel) != released
+    }
+
+    fn reserve(&self, waker: &ev_host::Waker) -> Option<Arc<Permit>> {
+        self.used
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < ADMISSIONS).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Arc::new(Permit {
+            used: Arc::clone(&self.used),
+            released: Arc::clone(&self.released),
+            waker: waker.clone(),
+        }))
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.used.fetch_sub(1, Ordering::AcqRel);
+        self.released.fetch_add(1, Ordering::Release);
+        self.waker.wake();
+    }
+}
+
+struct Tile {
+    registration: ImageRegistration,
+    draw: ImageDraw,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Demand {
+    pub layout: ImageKey,
+    pub dark: bool,
+    pub fit: f32,
+    pub factor: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Refinement {
+    density: f32,
+    themed: Option<Arc<Themed>>,
+    current: Vec<Tile>,
+    fallback: Vec<Tile>,
+}
+
+impl Refinement {
+    pub fn clear(&mut self) {
+        self.current.clear();
+        self.fallback.clear();
+        self.density = 1.0;
+        self.themed = None;
+    }
+
+    pub fn paint(
+        &mut self,
+        pictures: &Arc<Pictures>,
+        diagram: &Arc<Diagram>,
+        demand: Demand,
+        viewport: &Viewport,
+        waker: &ev_host::Waker,
+        paint: impl FnMut(ImageDraw),
+    ) {
+        let Demand {
+            layout,
+            dark,
+            fit,
+            factor,
+        } = demand;
+        let density = self.choose_density(diagram, demand, viewport);
+        if density <= 1.0 {
+            self.clear();
+            return;
+        }
+        self.density = density;
+        let per_unit = fit * factor * density;
+        let grid = diagram.grid(per_unit);
+        let view = raster_view(viewport, factor, density);
+        self.themed.get_or_insert_with(|| {
+            diagram.themed(if dark {
+                Colors::dark()
+            } else {
+                Colors::light()
+            })
+        });
+        let wanted: Vec<_> = grid
+            .near(view, 0.0)
+            .take(VISIBLE)
+            .map(|(col, row)| {
+                let key = Pictures::tile_key(layout, dark, per_unit, (col, row)).derive(&[1121]);
+                (key, col, row)
+            })
+            .collect();
+        self.admit(pictures, grid, per_unit, factor * density, wanted, waker);
+        self.draw(pictures, viewport, paint);
+        if self.current.iter().all(|tile| {
+            matches!(
+                pictures.store().peek(tile.registration.key()),
+                ImageState::Ready(_)
+            )
+        }) && self.current.len() == grid.near(view, 0.0).count()
+        {
+            self.fallback.clear();
+        }
+    }
+
+    fn choose_density(&self, diagram: &Diagram, demand: Demand, viewport: &Viewport) -> f32 {
+        let Demand { fit, factor, .. } = demand;
+        let mut density = self.density.max(1.0);
+        while viewport.zoom > density * 1.25 && density < 32.0 {
+            density *= 2.0;
+        }
+        while viewport.zoom < density * 0.6 && density > 1.0 {
+            density /= 2.0;
+        }
+        let bounds = viewport.visible();
+        let mut per_unit = fit * factor * density;
+        let mut grid = diagram.grid(per_unit);
+        let view = |density: f32| {
+            [
+                bounds.x * factor * density,
+                bounds.y * factor * density,
+                (bounds.x + bounds.w) * factor * density,
+                (bounds.y + bounds.h) * factor * density,
+            ]
+        };
+        // exceptionally large windows lower density instead of dropping visible coverage.
+        while grid.near(view(density), 0.0).take(VISIBLE + 1).count() > VISIBLE && density > 1.0 {
+            density /= 2.0;
+            per_unit = fit * factor * density;
+            grid = diagram.grid(per_unit);
+        }
+        density
+    }
+
+    fn admit(
+        &mut self,
+        pictures: &Pictures,
+        grid: ev_raster::diagram::Grid,
+        per_unit: f32,
+        pixels: f32,
+        wanted: Vec<(ImageKey, u32, u32)>,
+        waker: &ev_host::Waker,
+    ) {
+        let themed = self.themed.as_ref().expect("density has a theme");
+        let mut retained = Vec::with_capacity(wanted.len());
+        for tile in self.current.drain(..) {
+            if wanted
+                .iter()
+                .any(|(key, _, _)| *key == tile.registration.key())
+            {
+                retained.push(tile);
+            } else if matches!(
+                pictures.store().peek(tile.registration.key()),
+                ImageState::Ready(_)
+            ) {
+                if self.fallback.len() == VISIBLE {
+                    self.fallback.remove(0);
+                }
+                self.fallback.push(tile);
+            }
+        }
+        self.current = retained;
+        // discard superseded pending owners before admitting the newest visible demand.
+        for (key, col, row) in wanted {
+            if self
+                .current
+                .iter()
+                .any(|tile| tile.registration.key() == key)
+            {
+                continue;
+            }
+            let permit = pictures.refinement.reserve(waker).or_else(|| {
+                // retained detail must not occupy the last admissions needed by
+                // the newest demand; the overview remains available underneath.
+                self.fallback.clear();
+                pictures.refinement.reserve(waker)
+            });
+            let Some(permit) = permit else {
+                break;
+            };
+            let Some((x, y, w, h)) = grid.tile(col, row) else {
+                continue;
+            };
+            let themed = Arc::clone(themed);
+            #[cfg(feature = "probe")]
+            let gate = pictures.refinement.gate.clone();
+            let registration = pictures
+                .store()
+                .register_scoped(key, Some((w, h)), move |_| {
+                    // the permit stays with a held loader even after its modal/registration retires.
+                    let _permit = &permit;
+                    #[cfg(feature = "probe")]
+                    gate.wait();
+                    pixels_of(themed.tile(per_unit, col, row)?)
+                })
+                .expect("refinement keys use scoped ownership");
+            #[allow(clippy::cast_precision_loss)]
+            let draw = ImageDraw::new(
+                Rect::new(
+                    x as f32 / pixels,
+                    y as f32 / pixels,
+                    w as f32 / pixels,
+                    h as f32 / pixels,
+                ),
+                key,
+            );
+            self.current.push(Tile { registration, draw });
+            let _ = pictures.store().get(key);
+        }
+    }
+
+    fn draw(&self, pictures: &Pictures, viewport: &Viewport, mut paint: impl FnMut(ImageDraw)) {
+        for tile in &self.current {
+            let _ = pictures.store().get(tile.registration.key());
+        }
+        for tile in self.fallback.iter().chain(&self.current) {
+            if matches!(
+                pictures.store().peek(tile.registration.key()),
+                ImageState::Ready(_)
+            ) {
+                let draw = viewport.refinement(tile.draw);
+                if !draw.rect.intersect(viewport.clip()).is_empty() {
+                    paint(draw);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alternating_density_and_superseded_pan_keep_held_work_bounded() {
+        use ev_draw::geom::{Point, Size};
+        use std::time::Duration;
+        let pictures = Arc::new(Pictures::none());
+        let diagram =
+            Arc::new(ev_raster::diagram::layout("flowchart LR\nA-->B-->C-->D-->E-->F").unwrap());
+        let mut view = Viewport::default();
+        let (w, h) = diagram.size();
+        let fit = (600.0 / w).min(400.0 / h).min(1.0);
+        view.resize(Size::new(600.0, 400.0), Size::new(w * fit, h * fit));
+        let gate = pictures.refinement.gate.clone();
+        gate.hold(true);
+        let waker = ev_host::Waker::new(Arc::default(), Arc::new(|| {}));
+        let mut tiles = Refinement::default();
+        view.magnify(4.0, Point::new(300.0, 200.0));
+        let entered = gate.entered();
+        tiles.paint(
+            &pictures,
+            &diagram,
+            Demand {
+                layout: ImageKey(1),
+                dark: true,
+                fit,
+                factor: 2.0,
+            },
+            &view,
+            &waker,
+            |_| panic!("held"),
+        );
+        gate.wait_entered(entered);
+        for n in 0..1000 {
+            view.magnify(
+                if n % 2 == 0 { 0.01 } else { -0.01 / 1.01 },
+                Point::new(300.0, 200.0),
+            );
+            view.scroll((if n % 3 == 0 { 200.0 } else { -150.0 }, 0.0));
+            tiles.paint(
+                &pictures,
+                &diagram,
+                Demand {
+                    layout: ImageKey(1),
+                    dark: true,
+                    fit,
+                    factor: 2.0,
+                },
+                &view,
+                &waker,
+                |_| panic!("held"),
+            );
+            assert!(pictures.store().stats().entries <= VISIBLE * 2);
+            assert!(pictures.refinement.used.load(Ordering::Acquire) <= ADMISSIONS);
+        }
+        let pose = (view.zoom, view.pan);
+        tiles.clear();
+        assert_eq!(pictures.store().stats().entries, 0);
+        // a different modal can admit only the capacity not owned by held workers.
+        tiles.paint(
+            &pictures,
+            &diagram,
+            Demand {
+                layout: ImageKey(2),
+                dark: true,
+                fit,
+                factor: 2.0,
+            },
+            &view,
+            &waker,
+            |_| panic!("held"),
+        );
+        assert!(pictures.refinement.used.load(Ordering::Acquire) <= ADMISSIONS);
+        gate.hold(false);
+        assert!(pictures.store().wait_idle(Duration::from_secs(20)));
+        assert_eq!((view.zoom, view.pan), pose, "pixels never mutate pose");
+        tiles.clear();
+        assert_eq!(pictures.store().stats().entries, 0);
+        assert_eq!(pictures.refinement.used.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn held_loaders_keep_admissions_after_registration_retirement() {
+        let admissions = Admissions::default();
+        let waker = ev_host::Waker::new(Arc::default(), Arc::new(|| {}));
+        let owners: Vec<_> = (0..ADMISSIONS)
+            .map(|_| admissions.reserve(&waker).unwrap())
+            .collect();
+        let held = Arc::clone(&owners[0]);
+        assert!(admissions.reserve(&waker).is_none());
+        drop(owners);
+        let next: Vec<_> = (0..ADMISSIONS - 1)
+            .map(|_| admissions.reserve(&waker).unwrap())
+            .collect();
+        assert!(admissions.reserve(&waker).is_none());
+        drop(held);
+        assert!(admissions.reserve(&waker).is_some());
+        drop(next);
+        assert_eq!(admissions.used.load(Ordering::Acquire), 0);
+    }
+}

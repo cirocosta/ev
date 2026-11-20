@@ -73,6 +73,12 @@ impl Drop for ImageRegistration {
                 // completed with this registration still present.
                 table.changed.push(self.key);
             }
+            // retire queued work with its final owner, not just its pixels. running
+            // loaders retain their own handles and incarnation validation.
+            let mut queue = handle.shared.queue.lock();
+            queue
+                .jobs
+                .retain(|job| job.key != self.key || job.incarnation != self.incarnation);
             (table.remove(self.key), notify)
         };
         drop(removed);

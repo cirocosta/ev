@@ -451,7 +451,7 @@ impl Desk {
     /// Redraws ready SVGs and prepares again only the rows the store reports
     /// for changed geometry or failures. `O(changed keys)`.
     fn pictures_changed(&mut self) -> bool {
-        let redraw = self.pictures.take_svg_redraw();
+        let redraw = self.pictures.take_svg_redraw() | self.pictures.refinement_changed();
         let changed = self.pictures.changed();
         if changed.is_empty() {
             return redraw;
@@ -462,6 +462,11 @@ impl Desk {
         }
         any |= self.previews_pictures_changed(&changed);
         any
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn refinement_gate(&self) -> crate::md_preview::Gate {
+        self.pictures.refinement.gate.clone()
     }
 
     /// How many images the store is loading now: a screenshot waits for

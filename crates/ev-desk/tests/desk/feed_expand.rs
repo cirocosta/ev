@@ -123,8 +123,17 @@ fn feed_modal_pinch_pan_resize_and_fit_leave_the_reader_in_place() {
     ));
     rig.pump();
     assert!(modal_images(&rig)[0].rect.w > before[0].rect.w);
-    assert_eq!(rig.images.stats().entries, stats.entries);
-    assert_eq!(rig.images.stats().loads, stats.loads);
+    assert!(rig.images.stats().entries <= stats.entries + 128);
+    rig.wait("visible refinement", |desk| desk.pictures_pending() == 0);
+    assert!(rig.images.stats().loads > stats.loads);
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    assert!(
+        modal_images(&rig)
+            .iter()
+            .any(|image| !before.iter().any(|old| old.key == image.key)),
+        "sharper visible tiles overlay the overview"
+    );
     rig.resize(640.0, 800.0);
     rig.pump();
     let panel = rig.rect_of("Expanded diagram").unwrap();
