@@ -84,6 +84,7 @@ pub(super) struct Refinement {
     density: f32,
     themed: Option<Arc<Themed>>,
     current: Vec<Tile>,
+    scratch: Vec<Tile>, // empty between reconciliations
     fallback: Vec<Tile>,
 }
 
@@ -137,15 +138,21 @@ impl Refinement {
                 Colors::light()
             })
         });
-        let wanted: Vec<_> = grid
-            .near(view, 0.0)
-            .take(VISIBLE)
-            .map(|(col, row)| {
-                let key = Pictures::tile_key(layout, dark, per_unit, (col, row)).derive(&[1121]);
-                (key, col, row)
-            })
-            .collect();
-        self.admit(pictures, grid, per_unit, factor * density, wanted, waker);
+        let mut wanted = [(ImageKey(0), 0, 0); VISIBLE];
+        let mut count = 0;
+        for (entry, (col, row)) in wanted.iter_mut().zip(grid.near(view, 0.0)) {
+            let key = Pictures::tile_key(layout, dark, per_unit, (col, row)).derive(&[1121]);
+            *entry = (key, col, row);
+            count += 1;
+        }
+        self.admit(
+            pictures,
+            grid,
+            per_unit,
+            factor * density,
+            &wanted[..count],
+            waker,
+        );
         self.draw(pictures, viewport, paint);
         if self.current.iter().all(|tile| tile.painted_ready)
             && self.current.len() == grid.near(view, 0.0).count()
@@ -189,17 +196,17 @@ impl Refinement {
         grid: ev_raster::diagram::Grid,
         per_unit: f32,
         pixels: f32,
-        wanted: Vec<(ImageKey, u32, u32)>,
+        wanted: &[(ImageKey, u32, u32)],
         waker: &ev_host::Waker,
     ) {
         let themed = self.themed.as_ref().expect("density has a theme");
-        let mut retained = Vec::with_capacity(wanted.len());
+        self.scratch.reserve(wanted.len());
         for tile in self.current.drain(..) {
             if wanted
                 .iter()
                 .any(|(key, _, _)| *key == tile.registration.key())
             {
-                retained.push(tile);
+                self.scratch.push(tile);
             } else if matches!(
                 pictures.store().peek(tile.registration.key()),
                 ImageState::Ready(_)
@@ -210,9 +217,9 @@ impl Refinement {
                 self.fallback.push(tile);
             }
         }
-        self.current = retained;
+        std::mem::swap(&mut self.current, &mut self.scratch);
         // discard superseded pending owners before admitting the newest visible demand.
-        for (key, col, row) in wanted {
+        for &(key, col, row) in wanted {
             if self
                 .current
                 .iter()
@@ -288,6 +295,54 @@ impl Refinement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[global_allocator]
+    static ALLOCATOR: ev_gauge::alloc::Counting = ev_gauge::alloc::Counting;
+
+    #[test]
+    fn warm_refinement_reconciles_without_allocating() {
+        use ev_draw::geom::{Point, Size};
+        use ev_gauge::alloc::{installed, thread_counts};
+        use std::time::Duration;
+
+        assert!(installed());
+        let pictures = Arc::new(Pictures::none());
+        let diagram = Arc::new(ev_raster::diagram::layout("flowchart LR\nA-->B-->C").unwrap());
+        let (w, h) = diagram.size();
+        let mut view = Viewport::default();
+        view.resize(Size::new(100.0, 80.0), Size::new(w, h));
+        let center = Point::new(50.0, 40.0);
+        view.magnify(3.0, center);
+        let demand = Demand {
+            layout: ImageKey(123),
+            dark: false,
+            fit: 1.0,
+            factor: 1.0,
+        };
+        let waker = ev_host::Waker::new(Arc::default(), Arc::new(|| {}));
+        let mut tiles = Refinement::default();
+        let mut draw = None;
+        let mut paint = |view: &Viewport| {
+            draw = None;
+            tiles.paint(&pictures, &diagram, demand, view, &waker, |tile| {
+                draw = Some(tile);
+            });
+            draw
+        };
+        paint(&view);
+        assert!(pictures.store().wait_idle(Duration::from_secs(20)));
+        paint(&view);
+        let before = paint(&view).expect("warm tile");
+        view.scroll((-1.0, 0.0));
+        // count only the refinement pass; neither renderer nor draw sink allocates here.
+        let start = thread_counts().0;
+        let after = paint(&view);
+        let allocations = thread_counts().0 - start;
+        let after = after.expect("warm tile after pan");
+        assert_eq!(before.key, after.key);
+        assert!((before.rect.x - after.rect.x - 1.0).abs() < 0.01);
+        assert_eq!(allocations, 0, "warm refinement allocations");
+    }
 
     #[test]
     fn alternating_density_and_superseded_pan_keep_held_work_bounded() {
