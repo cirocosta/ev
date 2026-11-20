@@ -99,6 +99,7 @@ pub fn run(
     let fence_hits = std::env::var_os("EV_LINUX_X11_FENCE_HITS").is_some()
         && matches!(script.handler().presenter(), Backend::Worker(_));
     let mut start_fence = StartFence([false; 256]);
+    let mut copied = script.host().clipboard_writes();
     if let Some(settings) = replay_settings {
         replay_initial = feed_anchor(script);
         if replay_initial.is_none() {
@@ -229,15 +230,32 @@ pub fn run(
                     symbol,
                     repeat,
                     ..
-                } => edit_key(symbol).map(|(key, code)| {
-                    let mut key =
-                        KeyEvent::new(if down { KeyState::Down } else { KeyState::Up }, key)
-                            .with_code(code)
-                            .with_modifiers(modifiers)
-                            .with_time(stamped);
-                    key.repeat = repeat;
-                    Event::Key(key)
-                }),
+                } => {
+                    let special = edit_key(symbol).map(|(key, code)| (key, code, modifiers));
+                    let decoded = special.or_else(|| {
+                        if !copy_symbol(symbol, modifiers) {
+                            return None;
+                        }
+                        let driver = script.handler();
+                        let normal_copy = driver.focused_node_id().is_some_and(|focus| {
+                            !driver
+                                .app()
+                                .terms()
+                                .iter()
+                                .any(|tab| tab.view().presented_id() == focus)
+                        });
+                        copy_key(symbol, modifiers, normal_copy)
+                    });
+                    decoded.map(|(key, code, modifiers)| {
+                        let mut key =
+                            KeyEvent::new(if down { KeyState::Down } else { KeyState::Up }, key)
+                                .with_code(code)
+                                .with_modifiers(modifiers)
+                                .with_time(stamped);
+                        key.repeat = repeat;
+                        Event::Key(key)
+                    })
+                }
                 SdlEvent::Motion(x, y) => {
                     let mut pointer = Pointer::new(PointerKind::Moved, point((x, y)))
                         .with_modifiers(modifiers)
@@ -376,6 +394,17 @@ pub fn run(
             false
         };
         if built {
+            let host = script.host();
+            let writes = host.clipboard_writes();
+            if writes != copied {
+                copied = writes;
+                if let Some(text) = &host.clipboard
+                    && let Err(error) = script.handler().presenter().publish_copy(text)
+                {
+                    // Don't print source text (a real session can be private).
+                    eprintln!("Linux clipboard copy failed: {error}");
+                }
+            }
             if terminal_busy
                 && let Some(sample) = super::term_probe::sample(script.handler().app())
                 && taken_at != Some(sample.taken)
@@ -536,6 +565,26 @@ fn edit_key(symbol: i32) -> Option<(Key, u16)> {
     Some(special)
 }
 
+fn copy_symbol(symbol: i32, modifiers: Modifiers) -> bool {
+    matches!(symbol, 67 | 99)
+        && (modifiers == Modifiers::META
+            || modifiers == Modifiers::CTRL
+            || modifiers == Modifiers::CTRL | Modifiers::SHIFT)
+}
+
+fn copy_key(symbol: i32, modifiers: Modifiers, normal_copy: bool) -> Option<(Key, u16, Modifiers)> {
+    if !copy_symbol(symbol, modifiers) {
+        return None;
+    }
+    let modifiers = if modifiers == Modifiers::CTRL && !normal_copy {
+        // Keep the terminal interrupt, even when its grid has a selection.
+        Modifiers::CTRL
+    } else {
+        Modifiers::META
+    };
+    Some((Key::char('c'), code::C, modifiers))
+}
+
 fn sdl_modifiers(bits: u16) -> Modifiers {
     let mut modifiers = Modifiers::NONE;
     for (mask, flag) in [
@@ -553,7 +602,28 @@ fn sdl_modifiers(bits: u16) -> Modifiers {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEMAND_INTERVAL, StartFence, next_demand};
+    use super::{DEMAND_INTERVAL, Modifiers, StartFence, copy_key, next_demand};
+
+    #[test]
+    fn desktop_copy_preserves_terminal_interrupt_and_plain_text_events() {
+        let c = i32::from(b'c');
+        assert_eq!(
+            copy_key(c, Modifiers::CTRL, true).unwrap().2,
+            Modifiers::META
+        );
+        assert_eq!(
+            copy_key(c, Modifiers::CTRL, false).unwrap().2,
+            Modifiers::CTRL
+        );
+        assert_eq!(
+            copy_key(c, Modifiers::CTRL | Modifiers::SHIFT, false)
+                .unwrap()
+                .2,
+            Modifiers::META
+        );
+        assert!(copy_key(c, Modifiers::NONE, true).is_none());
+        assert!(copy_key(c, Modifiers::ALT, true).is_none());
+    }
     use std::time::{Duration, Instant};
 
     #[test]

@@ -84,6 +84,15 @@ impl Backend {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
+    pub fn publish_copy(&self, text: &str) -> io::Result<()> {
+        match self {
+            Self::Gl(direct) => direct.renderer.publish_copy(text).map_err(io::Error::other),
+            Self::Worker(worker) => worker.publish_copy(text),
+            _ => Err(io::Error::other("clipboard requires a native window")),
+        }
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
     pub fn window_event(
         &self,
         ms: i32,

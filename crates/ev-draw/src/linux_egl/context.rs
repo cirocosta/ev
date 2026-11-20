@@ -214,6 +214,14 @@ impl Gl {
     }
 
     #[cfg(feature = "linux-sdl")]
+    pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
+        match &self.target {
+            Target::Sdl(owner) => owner.publish_copy(text),
+            _ => Err("clipboard requires the window-owning thread".into()),
+        }
+    }
+
+    #[cfg(feature = "linux-sdl")]
     pub(super) fn event(
         &self,
         timeout_ms: i32,

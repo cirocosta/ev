@@ -88,6 +88,11 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
+    pub fn publish_copy(&self, text: &str) -> io::Result<()> {
+        self.renderer.publish_copy(text).map_err(io::Error::other)
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
     pub fn window_event(
         &self,
         ms: i32,
