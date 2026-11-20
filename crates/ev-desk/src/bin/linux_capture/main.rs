@@ -3,7 +3,13 @@
 #[cfg(target_os = "linux")]
 mod packet;
 #[cfg(target_os = "linux")]
+mod presenter;
+#[cfg(target_os = "linux")]
 mod raster;
+
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static COUNTER: ev_gauge::alloc::Counting = ev_gauge::alloc::Counting;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,9 +47,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("capture width must be 420..=1600 points".into());
     }
 
-    let blocks = Arc::new(HeapBlocks::new());
-    let arena = Arena::new(blocks.clone(), 1 << 18);
+    let direct = std::env::var_os("EV_LINUX_DIRECT_EGL").is_some();
+    if direct && (replay.is_some() || series.is_some()) {
+        return Err("direct EGL cannot be used as the CPU packet witness".into());
+    }
     let atlas = Atlas::default();
+    let (arena, backend) = if direct {
+        #[cfg(feature = "linux-egl-capture")]
+        {
+            use ev_draw::linux_egl::{RetainedBlocks, RetainedGl};
+            let blocks = Arc::new(RetainedBlocks::default());
+            let arena = Arena::new(blocks.clone(), ev_draw::arena::DEFAULT_BLOCK_CAPACITY);
+            let renderer =
+                RetainedGl::new(blocks, arena.clone(), atlas.clone(), i32::from(width), 800)
+                    .map_err(std::io::Error::other)?;
+            println!("direct retained EGL: {}", renderer.adapter());
+            let backend = presenter::Backend::Gl(Box::new(presenter::Direct {
+                renderer,
+                width: usize::from(width),
+                height: 800,
+                measuring: false,
+                frames: Vec::with_capacity(32),
+                allocations: [0; 2],
+            }));
+            (arena, backend)
+        }
+        #[cfg(not(feature = "linux-egl-capture"))]
+        return Err("EV_LINUX_DIRECT_EGL needs feature linux-egl-capture".into());
+    } else {
+        let blocks = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(blocks.clone(), 1 << 18);
+        (
+            arena,
+            presenter::Backend::Cpu(Box::new(raster::Raster::new(
+                blocks,
+                atlas.clone(),
+                replay.is_some() || series.is_some(),
+            ))),
+        )
+    };
     let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new());
     let pool = Arc::new(Pool::inline(shaper.clone(), atlas.clone(), arena.clone()));
     let feed = section.is_none();
@@ -76,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let theme = desk.theme();
         Driver::new(
             desk,
-            raster::Raster::new(blocks, atlas.clone(), replay.is_some() || series.is_some()),
+            backend,
             shaper,
             atlas,
             arena,
@@ -124,7 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::Pointer(Pointer::new(PointerKind::Moved, point)),
         );
         script.frame(window);
-        let row = |s: &mut Script<Driver<Desk, raster::Raster>>| {
+        let row = |s: &mut Script<Driver<Desk, presenter::Backend>>| {
             s.handler_mut()
                 .app_mut()
                 .feed()
@@ -138,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let before = row(&mut script);
         let emit = |frame: usize,
                     visible: usize,
-                    driver: &Driver<Desk, raster::Raster>|
+                    driver: &Driver<Desk, presenter::Backend>|
          -> std::io::Result<()> {
             if let Some(directory) = &series {
                 let path = directory.join(format!("{frame:03}.evgl"));
@@ -157,12 +199,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         emit(0, before, script.handler())?;
         let mut previous = before;
+        let mut allocs = [0u64; 24];
+        let mut bytes = [0u64; 24];
+        let mut wall = [0u128; 24];
+        script.handler_mut().presenter_mut().start_measure();
         for step in 1..=24 {
+            let initial = ev_gauge::alloc::thread_counts();
+            let start = Instant::now();
             script.send(
                 window,
                 Event::Scroll(Scroll::new((0.0, 196.0), ScrollUnit::Pixels).with_position(point)),
             );
             script.frame(window);
+            wall[step - 1] = start.elapsed().as_micros();
+            let after = ev_gauge::alloc::thread_counts();
+            allocs[step - 1] = after.0 - initial.0;
+            bytes[step - 1] = after.1 - initial.1;
             let visible = row(&mut script);
             if series.is_some() {
                 assert!(
@@ -172,6 +224,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             previous = visible;
             emit(step, visible, script.handler())?;
+        }
+        if direct {
+            wall.sort_unstable();
+            println!(
+                "whole scripted gesture us n=24 p50={} p95={} max={}; thread allocations={} requested bytes={}",
+                wall[11],
+                wall[22],
+                wall[23],
+                allocs.iter().sum::<u64>(),
+                bytes.iter().sum::<u64>()
+            );
+            script.handler().presenter().report();
         }
         let after = row(&mut script);
         assert!(
@@ -189,13 +253,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let handler = script.handler();
-    let image = handler.presenter();
+    let image = handler.presenter().snapshot()?;
     assert_eq!((image.width, image.height), (usize::from(width), 800));
     assert!(
-        image
-            .pixels
-            .chunks_exact(4)
-            .any(|p| p != &image.pixels[..4]),
+        image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]),
         "nonuniform screenshot"
     );
     let mut encoder = png::Encoder::new(
@@ -205,9 +266,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(&image.pixels)?;
+    encoder.write_header()?.write_image_data(&image.rgba)?;
     if let Some(replay) = replay {
-        image.export(std::io::BufWriter::new(std::fs::File::create(replay)?))?;
+        handler
+            .presenter()
+            .export(std::io::BufWriter::new(std::fs::File::create(replay)?))?;
     }
     std::fs::write(format!("{path}.json"), handler.layout_json())?;
     println!(

@@ -1,0 +1,587 @@
+//! Production Frame consumer, currently offscreen and single-mask-page.
+
+use super::{RetainedBlocks, context::Gl};
+use crate::arena::{Arena, Completed};
+use crate::atlas::{Atlas, BatchLimits, UploadBatch};
+use crate::color::{Palette, Rgba};
+use crate::frame::{Frame, Slot, SlotId, Span};
+use crate::instance::{Instance, SEGMENT};
+use crate::render::RenderStats;
+use glow::HasContext;
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SSBO: u32 = glow::SHADER_STORAGE_BUFFER;
+const WORDS: usize = 4;
+const _: () = assert!(size_of::<Slot>() == 32);
+
+struct Buffer {
+    name: glow::Buffer,
+    size: usize,
+}
+
+impl Buffer {
+    fn new(gl: &glow::Context) -> Result<Self, String> {
+        // SAFETY: context is current; owns returned buffer.
+        let name = unsafe { gl.create_buffer()? };
+        Ok(Self { name, size: 0 })
+    }
+
+    fn reserve(&mut self, gl: &glow::Context, len: usize) -> Result<bool, String> {
+        if self.size >= len {
+            return Ok(false);
+        }
+        let size = len
+            .checked_next_power_of_two()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or("OpenGL buffer too large")?;
+        // SAFETY: valid owned target. Subsequent uploads initialize the used prefix.
+        unsafe {
+            gl.bind_buffer(SSBO, Some(self.name));
+            gl.buffer_data_size(SSBO, size, glow::DYNAMIC_DRAW);
+        }
+        self.size = size as usize;
+        Ok(true)
+    }
+
+    fn write(&self, gl: &glow::Context, offset: usize, bytes: &[u8]) {
+        assert!(offset <= self.size && bytes.len() <= self.size - offset);
+        if bytes.is_empty() {
+            return;
+        }
+        // SAFETY: validated byte range and the buffer belongs to this current context.
+        unsafe {
+            gl.bind_buffer(SSBO, Some(self.name));
+            gl.buffer_sub_data_u8_slice(
+                SSBO,
+                i32::try_from(offset).expect("checked buffer"),
+                bytes,
+            );
+        }
+    }
+}
+
+/// Serialize only audited, padding-free records to GL.
+unsafe fn packed_bytes<T>(records: &[T]) -> &[u8] {
+    // SAFETY: caller guarantees no uninitialized padding. The byte slice
+    // borrows exactly the initialized input allocation, never mutably.
+    unsafe { std::slice::from_raw_parts(records.as_ptr().cast(), std::mem::size_of_val(records)) }
+}
+
+fn rgba(c: Rgba) -> [f32; 4] {
+    [c.r, c.g, c.b, c.a].map(|x| f32::from(x) / 255.0)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TimedFrame {
+    pub issue: Duration,
+    pub complete: Duration,
+    pub retained_bytes: usize,
+    pub atlas_bytes: usize,
+    pub references_bytes: usize,
+    pub scope_bytes: usize,
+    pub transient_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Group {
+    block: Option<u16>,
+    start: usize,
+    count: usize,
+}
+
+/// Actual retained Frame to pixels. Diagnostic source only: the exposed
+/// completion is GL, not a compositor or display report.
+pub struct RetainedGl {
+    context: Gl,
+    width: i32,
+    height: i32,
+    program: glow::Program,
+    vao: glow::VertexArray,
+    first_ref: glow::UniformLocation,
+    glyph_base: glow::UniformLocation,
+    glyph_count: glow::UniformLocation,
+    pixel_scale: glow::UniformLocation,
+    palette_location: glow::UniformLocation,
+    blocks: Arc<RetainedBlocks>,
+    arena: Arena,
+    atlas: Atlas,
+    batches: Vec<UploadBatch>,
+    mask: Option<glow::Texture>,
+    glyphs: Vec<[u32; WORDS]>,
+    base: u32,
+    glyph_buffer: Buffer,
+    scopes_buffer: Buffer,
+    refs_buffer: Buffer,
+    transient_buffer: Buffer,
+    block_buffers: Vec<Option<Buffer>>,
+    scratch: Vec<Instance>,
+    dirty_runs: Vec<(usize, Range<usize>)>,
+    synced: Vec<u16>,
+    refs: Vec<[u32; 2]>,
+    groups: Vec<Group>,
+    transient: Vec<Instance>,
+    palette: Option<Palette>,
+    adapter: String,
+}
+
+impl RetainedGl {
+    /// Opens a Mesa pbuffer for offscreen proof; no display needed.
+    pub fn new(
+        blocks: Arc<RetainedBlocks>,
+        arena: Arena,
+        atlas: Atlas,
+        width: i32,
+        height: i32,
+    ) -> Result<Self, String> {
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            return Err("pbuffer dimensions out of range".into());
+        }
+        let context = Gl::new(width, height)?;
+        let gl = &context.gl;
+        let adapter = context.adapter();
+        let program = program(gl)?;
+        // SAFETY: setup owns all resources and GL context is current.
+        let (vao, first_ref, glyph_base, glyph_count, pixel_scale, palette_location) = unsafe {
+            gl.use_program(Some(program));
+            let vao = gl.create_vertex_array()?;
+            gl.bind_vertex_array(Some(vao));
+            gl.viewport(0, 0, width, height);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            gl.disable(glow::DITHER);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            let uniform = |n| {
+                gl.get_uniform_location(program, n)
+                    .ok_or_else(|| format!("missing shader uniform {n}"))
+            };
+            gl.uniform_2_f32(Some(&uniform("viewport")?), width as f32, height as f32);
+            (
+                vao,
+                uniform("first_ref")?,
+                uniform("glyph_base")?,
+                uniform("glyph_count")?,
+                uniform("pixel_scale")?,
+                uniform("palette[0]")?,
+            )
+        };
+        let (glyph_buffer, scopes_buffer, refs_buffer, transient_buffer) = (
+            Buffer::new(gl)?,
+            Buffer::new(gl)?,
+            Buffer::new(gl)?,
+            Buffer::new(gl)?,
+        );
+        Ok(Self {
+            context,
+            width,
+            height,
+            program,
+            vao,
+            first_ref,
+            glyph_base,
+            glyph_count,
+            pixel_scale,
+            palette_location,
+            blocks,
+            arena,
+            atlas,
+            batches: Vec::new(),
+            mask: None,
+            glyphs: Vec::new(),
+            base: 0,
+            glyph_buffer,
+            scopes_buffer,
+            refs_buffer,
+            transient_buffer,
+            block_buffers: Vec::new(),
+            scratch: Vec::new(),
+            dirty_runs: Vec::new(),
+            synced: Vec::new(),
+            refs: Vec::new(),
+            groups: Vec::new(),
+            transient: Vec::new(),
+            palette: None,
+            adapter,
+        })
+    }
+
+    pub fn adapter(&self) -> &str {
+        &self.adapter
+    }
+
+    /// Storage requested from GL (not reported physical memory usage).
+    pub fn allocated_gl_bytes(&self) -> (usize, usize) {
+        let buffers = self
+            .block_buffers
+            .iter()
+            .flatten()
+            .map(|buffer| buffer.size)
+            .sum::<usize>()
+            + self.glyph_buffer.size
+            + self.scopes_buffer.size
+            + self.refs_buffer.size
+            + self.transient_buffer.size;
+        let side = usize::from(self.atlas.page_size());
+        (buffers, self.mask.map_or(0, |_| side * side))
+    }
+
+    fn references(&mut self, frame: &Frame) -> Result<(), String> {
+        self.refs.clear();
+        self.groups.clear();
+        self.transient.clear();
+        if !frame.image_draws().is_empty() {
+            return Err("Linux EGL diagnostic does not draw separate images".into());
+        }
+        let scope_count = frame.slots().len();
+        for layer in frame.layers() {
+            self.spans(layer.back, scope_count)?;
+            self.transients(layer.mid, scope_count)?;
+            self.spans(layer.fore, scope_count)?;
+            self.transients(layer.over, scope_count)?;
+        }
+        Ok(())
+    }
+
+    fn spans(&mut self, spans: &[Span], scope_count: usize) -> Result<(), String> {
+        for span in spans {
+            let end = span
+                .range
+                .start
+                .checked_add(span.range.len)
+                .ok_or("span overflow")?;
+            if span.slot.0 as usize >= scope_count || end > self.arena.block_capacity() {
+                return Err("span or slot outside the frame arena".into());
+            }
+            let at = self.refs.len();
+            self.refs
+                .extend((span.range.start..end).map(|i| [i, span.slot.0]));
+            self.group(Some(span.range.block), at);
+        }
+        Ok(())
+    }
+
+    fn transients(
+        &mut self,
+        draws: &[(Instance, SlotId)],
+        scope_count: usize,
+    ) -> Result<(), String> {
+        let start = self.refs.len();
+        for &(item, slot) in draws {
+            if slot.0 as usize >= scope_count || item.flags() & SEGMENT != 0 {
+                return Err("unsupported transient primitive or invalid slot".into());
+            }
+            let at = u32::try_from(self.transient.len()).map_err(|_| "too many transients")?;
+            self.transient.push(item);
+            self.refs.push([at, slot.0]);
+        }
+        self.group(None, start);
+        Ok(())
+    }
+
+    fn group(&mut self, block: Option<u16>, start: usize) {
+        let count = self.refs.len() - start;
+        if count == 0 {
+            return;
+        }
+        if let Some(last) = self.groups.last_mut()
+            && last.block == block
+        {
+            last.count += count;
+        } else {
+            self.groups.push(Group {
+                block,
+                start,
+                count,
+            });
+        }
+    }
+
+    fn sync_blocks(&mut self) -> Result<usize, String> {
+        let gl = &self.context.gl;
+        let mut total = 0;
+        self.synced.clear();
+        // Dirty data is consumed on the first group in a block, later
+        // groups can reference it without uploading again.
+        for group in &self.groups {
+            let Some(id) = group.block else { continue };
+            if self.synced.contains(&id) {
+                continue;
+            }
+            self.synced.push(id);
+            let at = usize::from(id);
+            let mem = self
+                .blocks
+                .block(id)
+                .ok_or("frame names a missing retained block")?;
+            if self.block_buffers.len() <= at {
+                self.block_buffers.resize_with(at + 1, || None);
+            }
+            let buf = if let Some(buf) = &mut self.block_buffers[at] {
+                buf
+            } else {
+                let mut buf = Buffer::new(gl)?;
+                buf.reserve(gl, mem.capacity() as usize * size_of::<Instance>())?;
+                self.block_buffers[at].insert(buf)
+            };
+            mem.drain(&mut self.scratch, &mut self.dirty_runs);
+            if self.scratch.iter().any(|item| item.flags() & SEGMENT != 0) {
+                return Err("Linux EGL diagnostic does not draw segments".into());
+            }
+            for (offset, data) in &self.dirty_runs {
+                // SAFETY: Instance is repr(C) with exactly 32 initialized bytes.
+                let bytes = unsafe { packed_bytes(&self.scratch[data.clone()]) };
+                buf.write(gl, offset * size_of::<Instance>(), bytes);
+                total += bytes.len();
+            }
+        }
+        Ok(total)
+    }
+
+    fn atlas(&mut self, needed: u32) -> Result<usize, String> {
+        self.atlas
+            .take_batches(BatchLimits { needed, quota: 0 }, &mut self.batches);
+        let gl = &self.context.gl;
+        let mut total = 0;
+        let mut first = self.glyphs.len();
+        for batch in &self.batches {
+            if batch.reset {
+                self.glyphs.clear();
+                self.base = batch.slot_base;
+                first = 0;
+                if let Some(mask) = self.mask.take() {
+                    // SAFETY: destroys only our previous epoch's texture.
+                    unsafe {
+                        gl.delete_texture(mask);
+                    }
+                }
+            }
+            for page in &batch.new_pages {
+                if page.page != 0 || page.kind != 0 || self.mask.is_some() {
+                    return Err("Linux EGL diagnostic supports one monochrome mask page".into());
+                }
+                // SAFETY: creates a bounded texture in the current EGL context.
+                unsafe {
+                    let mask = gl.create_texture()?;
+                    gl.bind_texture(glow::TEXTURE_2D, Some(mask));
+                    let side = i32::from(page.size);
+                    gl.tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::R8 as i32,
+                        side,
+                        side,
+                        0,
+                        glow::RED,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(None),
+                    );
+                    for param in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, param, glow::NEAREST as i32);
+                    }
+                    self.mask = Some(mask);
+                }
+            }
+            for rect in &batch.rects {
+                if self.mask.is_none() || rect.kind != 0 || rect.page != 0 {
+                    return Err("missing monochrome mask texture".into());
+                }
+                let last = rect.offset
+                    + usize::from(rect.h.saturating_sub(1)) * usize::from(rect.stride)
+                    + usize::from(rect.w);
+                let bytes = batch
+                    .bytes
+                    .get(rect.offset..last)
+                    .ok_or("bad atlas upload range")?;
+                // SAFETY: exact validated byte range, texture and valid upstream batch layout.
+                unsafe {
+                    gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, i32::from(rect.stride));
+                    gl.tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        i32::from(rect.x),
+                        i32::from(rect.y),
+                        i32::from(rect.w),
+                        i32::from(rect.h),
+                        glow::RED,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(Some(bytes)),
+                    );
+                    gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                }
+                total += usize::from(rect.w) * usize::from(rect.h);
+            }
+            for (id, entry) in &batch.entries {
+                if id.0.checked_sub(self.base).map(|n| n as usize) != Some(self.glyphs.len()) {
+                    return Err("noncontiguous atlas slots".into());
+                }
+                self.glyphs
+                    .push([entry.x, entry.y, entry.w, entry.h].map(u32::from));
+            }
+        }
+        let item = size_of::<[u32; WORDS]>();
+        if self
+            .glyph_buffer
+            .reserve(gl, (self.glyphs.len() * item).max(item))?
+        {
+            first = 0;
+        }
+        // SAFETY: arrays of u32 contain no padding.
+        let bytes = unsafe { packed_bytes(&self.glyphs[first..]) };
+        self.glyph_buffer.write(gl, first * item, bytes);
+        self.atlas.recycle(&mut self.batches);
+        Ok(total)
+    }
+
+    /// Runs one real production frame. The wait here is intentionally for a
+    /// lab sample, not an interactive presentation or native frame clock.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn draw(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+    ) -> Result<(RenderStats, TimedFrame), String> {
+        let start = Instant::now();
+        let scale = frame.scale().0;
+        let rect = frame.size();
+        if (rect.w * scale).round() != self.width as f32
+            || (rect.h * scale).round() != self.height as f32
+        {
+            return Err("frame geometry does not match offscreen pbuffer".into());
+        }
+        self.context.make_current()?;
+        self.references(frame)?;
+        let retained_bytes = self.sync_blocks()?;
+        let atlas_bytes = self.atlas(frame.atlas_slot_limit())?;
+        let gl = &self.context.gl;
+        // SAFETY: arrays, Instance and Slot are repr(C) initialized records;
+        // Slot.offset + clip + opacity + explicit pad total 32 bytes.
+        let scopes = unsafe { packed_bytes(frame.slots()) };
+        let refs = unsafe { packed_bytes(&self.refs) };
+        let transient = unsafe { packed_bytes(&self.transient) };
+        for (buf, bytes) in [
+            (&mut self.scopes_buffer, scopes),
+            (&mut self.refs_buffer, refs),
+            (&mut self.transient_buffer, transient),
+        ] {
+            buf.reserve(gl, bytes.len().max(16))?;
+            buf.write(gl, 0, bytes);
+        }
+        let serial = self.arena.begin_frame();
+        let color = rgba(frame.clear());
+        // SAFETY: validated counts/scopes and initialized buffers with current GL context.
+        unsafe {
+            gl.use_program(Some(self.program));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.clear_color(color[0], color[1], color[2], color[3]);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.bind_buffer_base(SSBO, 1, Some(self.scopes_buffer.name));
+            gl.bind_buffer_base(SSBO, 2, Some(self.refs_buffer.name));
+            gl.bind_buffer_base(SSBO, 3, Some(self.glyph_buffer.name));
+            gl.uniform_1_u32(Some(&self.glyph_base), self.base);
+            gl.uniform_1_u32(
+                Some(&self.glyph_count),
+                self.glyphs.len().try_into().unwrap(),
+            );
+            gl.uniform_1_f32(Some(&self.pixel_scale), scale);
+            if self.palette.as_ref() != Some(palette) {
+                let colors: [[f32; 4]; 256] = palette.colors.map(rgba);
+                gl.uniform_4_f32_slice(Some(&self.palette_location), colors.as_flattened());
+                self.palette = Some(palette.clone());
+            }
+            for group in &self.groups {
+                let buf = group.block.map_or(&self.transient_buffer, |id| {
+                    self.block_buffers[usize::from(id)]
+                        .as_ref()
+                        .expect("synced block")
+                });
+                gl.bind_buffer_base(SSBO, 0, Some(buf.name));
+                gl.uniform_1_u32(Some(&self.first_ref), group.start.try_into().unwrap());
+                gl.draw_arrays_instanced(
+                    glow::TRIANGLE_STRIP,
+                    0,
+                    4,
+                    group.count.try_into().unwrap(),
+                );
+            }
+        }
+        let issue = start.elapsed();
+        // SAFETY: completion makes every submitted read safe to retire.
+        unsafe {
+            gl.finish();
+        }
+        self.arena.collect(Completed::new(serial));
+        let complete = start.elapsed();
+        // SAFETY: read the status of this thread's current GL context.
+        if unsafe { gl.get_error() } != glow::NO_ERROR {
+            return Err("OpenGL reported a render error".into());
+        }
+        let as32 = |n: usize| n.try_into().unwrap_or(u32::MAX);
+        Ok((
+            RenderStats {
+                draw_calls: as32(self.groups.len()),
+                instances: as32(self.refs.len()),
+                index_bytes: as32(refs.len()),
+                slot_bytes: as32(scopes.len()),
+                atlas_bytes: as32(atlas_bytes),
+                ..RenderStats::default()
+            },
+            TimedFrame {
+                issue,
+                complete,
+                retained_bytes,
+                atlas_bytes,
+                references_bytes: refs.len(),
+                scope_bytes: scopes.len(),
+                transient_bytes: transient.len(),
+            },
+        ))
+    }
+
+    /// Reads one final frame (bottom-up actual EGL RGBA).
+    pub fn read_rgba(&self, out: &mut [u8]) -> Result<(), String> {
+        if out.len() != self.width as usize * self.height as usize * 4 {
+            return Err("wrong readback length".into());
+        }
+        self.context.make_current()?;
+        // SAFETY: exact output size; context and bounded pbuffer are current.
+        unsafe {
+            self.context.gl.read_pixels(
+                0,
+                0,
+                self.width,
+                self.height,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(out)),
+            );
+        }
+        Ok(())
+    }
+}
+
+fn program(gl: &glow::Context) -> Result<glow::Program, String> {
+    // SAFETY: tied to the current dedicated diagnostic context. That owner
+    // tears down all GL names when it is dropped after a failed init.
+    unsafe {
+        let program = gl.create_program()?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, include_str!("quad.vert")),
+            (glow::FRAGMENT_SHADER, include_str!("quad.frag")),
+        ] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                return Err(gl.get_shader_info_log(shader));
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            return Err(gl.get_program_info_log(program));
+        }
+        Ok(program)
+    }
+}
