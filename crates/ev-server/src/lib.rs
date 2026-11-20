@@ -28,6 +28,7 @@ mod stream;
 mod targets;
 mod terminal;
 mod transport;
+mod viewer_browser;
 mod voice;
 mod volumes;
 
@@ -133,6 +134,7 @@ struct Shared {
     targets: Arc<targets::Targets>,
     voice: Arc<OnceLock<voice::Service>>,
     terminals: Arc<terminal::Manager>,
+    viewer_browsers: Arc<viewer_browser::Connections>,
     shutdown: watch::Sender<bool>,
     owner_domain: ev_protocol::OwnerDomain,
     /// Admits blocking handlers, at most [`api::BLOCKING_HANDLERS`] at once.
@@ -298,6 +300,8 @@ where
     }
     app.terminals.tasks.close();
     app.terminals.tasks.wait().await;
+    app.viewer_browsers.tasks.close();
+    app.viewer_browsers.tasks.wait().await;
     for result in [
         terminals_result,
         background_result,
@@ -482,6 +486,7 @@ fn make_app(
         targets,
         voice: Arc::new(OnceLock::new()),
         terminals: Arc::default(),
+        viewer_browsers: Arc::default(),
         handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
         transfers: Arc::new(tokio::sync::Semaphore::new(api::LONG_WORKERS)),
         requests: &routes::REQUESTS,
