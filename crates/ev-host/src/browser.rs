@@ -87,6 +87,8 @@ pub enum BrowserError {
     Stale,
     InvalidInput,
     ExecutionFailed,
+    /// A dispatched operation lost its visible pane before its reply.
+    OutcomeUnknown,
 }
 
 /// A browser event, delivered even when the view is hidden.

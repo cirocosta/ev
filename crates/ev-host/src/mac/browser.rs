@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use block2::DynBlock;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView, NSWindow};
 use objc2_foundation::{
@@ -38,7 +38,7 @@ use crate::{
 use self::action::Action;
 use self::input::Monitor;
 pub(super) use self::input::{focused_from_canvas, restore_canvas};
-use self::lease::Lease;
+use self::lease::{Lease, Ticket};
 pub(super) use self::navigation::Mode;
 use self::navigation::{Move, show_location};
 
@@ -125,6 +125,17 @@ define_class!(
         fn accessibility_hidden(&self) -> bool {
             guard(|| self.ivars().lease.borrow().permitted())
         }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray<AnyObject>>> {
+            guard(|| {
+                if self.ivars().lease.borrow().permitted() {
+                    return None;
+                }
+                // SAFETY: forwards the documented accessibility selector.
+                unsafe { msg_send![super(self), accessibilityChildren] }
+            })
+        }
     }
 );
 
@@ -154,20 +165,22 @@ impl State {
         ));
     }
 
-    fn notify_reply(
-        &self,
-        document: u64,
-        request: u64,
-        result: Result<crate::BrowserReply, BrowserError>,
-    ) {
+    fn notify_reply(&self, ticket: Ticket, result: Result<crate::BrowserReply, BrowserError>) {
         post(Queued::BrowserReply {
             window: self.window,
-            document,
-            event: BrowserEvent {
-                id: self.id,
-                kind: BrowserEventKind::Reply { request, result },
-            },
+            id: self.id,
+            document: ticket.document,
+            visibility: ticket.visibility,
+            request: ticket.request,
+            result,
         });
+    }
+
+    fn suspend(&self) {
+        let ticket = self.lease.borrow_mut().suspend();
+        if let Some(ticket) = ticket {
+            self.notify_reply(ticket, Err(BrowserError::OutcomeUnknown));
+        }
     }
 
     fn failed(&self, kind: BrowserEventKind) {
@@ -467,7 +480,7 @@ impl Tab {
             self.shield.setFrame(self.clip.bounds());
             self.clip.setHidden(false);
         } else {
-            self.state.lease.borrow_mut().cancel();
+            self.state.suspend();
             self.restore_canvas_focus(window, canvas);
             self.clip.setHidden(true);
         }
@@ -475,7 +488,7 @@ impl Tab {
 
     fn take_control(&self) {
         self.state.lease.borrow_mut().revoke();
-        self.shield.setHidden(true);
+        self.set_agent_input(false);
     }
 
     fn return_to_agent(&self, window: &NSWindow, canvas: &EvView) -> Result<(), BrowserError> {
@@ -487,8 +500,14 @@ impl Tab {
             return Err(BrowserError::Denied);
         }
         self.state.lease.borrow_mut().grant()?;
-        self.shield.setHidden(false);
+        self.set_agent_input(true);
         Ok(())
+    }
+
+    fn set_agent_input(&self, agent: bool) {
+        self.shield.setHidden(!agent);
+        // SAFETY: NSView implements the public NSAccessibility setter.
+        let _: () = unsafe { msg_send![&*self.clip, setAccessibilityHidden: agent] };
     }
 
     fn require_ready(&self) -> Result<(), BrowserError> {
@@ -624,10 +643,27 @@ impl Tabs {
         Ok(())
     }
 
-    pub(super) fn document_matches(&self, id: BrowserId, document: u64) -> bool {
-        self.views.get(&id).is_some_and(|tab| {
-            tab.require_ready().is_ok() && tab.state.lease.borrow().permits_document(document)
-        })
+    pub(super) fn reply_visible(
+        &self,
+        id: BrowserId,
+        document: u64,
+        visibility: u64,
+    ) -> Option<bool> {
+        let tab = self.views.get(&id)?;
+        let (permitted, same_visibility) = {
+            let lease = tab.state.lease.borrow();
+            (
+                lease.permits_document(document),
+                lease.visibility_matches(visibility),
+            )
+        };
+        permitted.then(|| same_visibility && tab.require_ready().is_ok())
+    }
+
+    pub(super) fn suspend(&self) {
+        for tab in self.views.values() {
+            tab.state.suspend();
+        }
     }
 
     pub(super) fn place(&mut self, placements: &[BrowserPlacement], window: &NSWindow) {

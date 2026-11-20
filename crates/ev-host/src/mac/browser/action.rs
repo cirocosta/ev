@@ -88,7 +88,11 @@ impl Action {
 impl Tab {
     pub(super) fn run(&self, request: u64, action: &Action) -> Result<(), BrowserError> {
         self.require_ready()?;
-        let ticket = self.state.lease.borrow_mut().begin(action.target()?)?;
+        let ticket = self
+            .state
+            .lease
+            .borrow_mut()
+            .begin(request, action.target()?)?;
         let is_snapshot = matches!(action, Action::Snapshot);
         let body = NSString::from_str(action.body());
         let arguments = action.arguments();
@@ -105,7 +109,7 @@ impl Tab {
                 // the completion callback on the main thread.
                 let value = unsafe { Retained::retain(value) };
                 let result = decode(&state, ticket.document, is_snapshot, value, error.is_null());
-                state.notify_reply(ticket.document, request, result);
+                state.notify_reply(ticket, result);
             });
         });
         let dispatched = try_appkit("browser fixture action", || {
