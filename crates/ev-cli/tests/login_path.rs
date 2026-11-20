@@ -117,25 +117,31 @@ fn linux_preview_forwards_the_socket_and_preserves_viewer_exit_status() {
     let bin = root.join("bin");
     script(
         &bin.join("ev-view"),
-        "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 42\n",
+        "#!/bin/sh\nprintf '%s' \"$SDL_VIDEODRIVER\" >&2\nprintf '%s\\n' \"$@\"\nexit 42\n",
     );
     // A server launch against this path would fail before reaching the viewer.
     let state = root.join("not a directory");
     fs::write(&state, "").unwrap();
-    for args in [
-        &["--linux-preview", "--demo"][..],
-        &["--linux-preview", "--socket", "/tmp/a b.sock"],
+    for (args, driver) in [
+        (&["--linux-preview", "--demo"][..], None),
+        (
+            &["--linux-preview", "--socket", "/tmp/a b.sock"],
+            Some("wayland"),
+        ),
     ] {
-        let output = Command::new(bin.join("ev"))
-            .arg("view")
+        let mut cli = Command::new(bin.join("ev"));
+        cli.arg("view")
             .args(args)
             .env_clear()
             .env("HOME", root)
             .env("PATH", BARE)
-            .env("EV_STATE", &state)
-            .output()
-            .unwrap();
+            .env("EV_STATE", &state);
+        if let Some(value) = driver {
+            cli.env("SDL_VIDEODRIVER", value);
+        }
+        let output = cli.output().unwrap();
         assert_eq!(output.status.code(), Some(42), "{output:?}");
+        assert_eq!(output.stderr, driver.unwrap_or("x11").as_bytes());
         assert_eq!(
             String::from_utf8(output.stdout)
                 .unwrap()

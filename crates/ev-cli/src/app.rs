@@ -692,8 +692,7 @@ impl App {
     fn view(mut self, input: &[String]) -> Result<()> {
         let replace = input.first().is_some_and(|word| word == "--exec");
         let input = if replace { &input[1..] } else { input };
-        let preview = cfg!(target_os = "linux")
-            && input.first().is_some_and(|word| word == "--linux-preview");
+        let preview = crate::view::linux_preview(input);
         let launch = if preview {
             None
         } else {
@@ -741,6 +740,9 @@ impl App {
         };
         let mut command = Command::new(&path);
         self.paths.export(&mut command);
+        if crate::view::linux_preview(args) && std::env::var_os("SDL_VIDEODRIVER").is_none() {
+            command.env("SDL_VIDEODRIVER", "x11");
+        }
         command
             .args(args)
             .env("EV_BIN", &executable)
