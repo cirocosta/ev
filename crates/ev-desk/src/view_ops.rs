@@ -505,7 +505,8 @@ impl Desk {
             self.open_repository_review(origin, owner);
             return;
         }
-        if choice == 5 && cfg!(all(target_os = "macos", feature = "native-browser")) {
+        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        if choice == 5 {
             let existing = self
                 .views
                 .of(owner)
@@ -514,7 +515,9 @@ impl Desk {
             let serial = if let Some(serial) = existing {
                 serial
             } else {
-                self.push_companion_view(origin, owner, Body::Browser(Box::default()))
+                let serial = self.push_companion_view(origin, owner, Body::Browser(Box::default()));
+                self.native_browsers.open.push(ev_host::BrowserId(serial));
+                serial
             };
             self.show_view(serial);
             return;
