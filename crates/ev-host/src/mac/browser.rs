@@ -7,12 +7,15 @@ mod navigation;
 mod notebook;
 mod snapshot;
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr;
 use std::rc::Rc;
 
 use block2::DynBlock;
+use objc2::ffi::{
+    OBJC_ASSOCIATION_RETAIN_NONATOMIC, objc_getAssociatedObject, objc_setAssociatedObject,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
@@ -44,6 +47,8 @@ pub(super) use self::lease::Ticket;
 pub(super) use self::navigation::Mode;
 use self::navigation::show_location;
 use self::notebook::Page;
+
+static UNDO_MANAGER_KEY: u8 = 0;
 
 pub(crate) fn available() -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
@@ -108,9 +113,15 @@ define_class!(
         #[unsafe(method_id(undoManager))]
         fn undo_manager(&self) -> Option<Retained<NSUndoManager>> {
             guard(|| {
-                // WebKit registers its editing actions here. Each pane owns its history.
-                let manager = self.ivars().undo.get_or_init(|| NSUndoManager::new(self.mtm()));
-                Some(manager.clone())
+                // SAFETY: this key holds only the view's own NSUndoManager.
+                // WebKit can ask during teardown, after Rust ivars are gone.
+                unsafe {
+                    let manager = objc_getAssociatedObject(
+                        ptr::from_ref::<AnyObject>(self),
+                        ptr::from_ref(&UNDO_MANAGER_KEY).cast(),
+                    );
+                    Retained::retain(manager.cast::<NSUndoManager>().cast_mut())
+                }
             })
         }
 
@@ -165,7 +176,6 @@ struct State {
     // keep the named world alive for observations that span delegate callbacks.
     world: Option<Retained<WKContentWorld>>,
     lease: RefCell<Lease>,
-    undo: OnceCell<Retained<NSUndoManager>>,
     navigation: RefCell<Option<Retained<WKNavigation>>>,
     navigation_ticket: Cell<Option<Ticket>>,
 }
@@ -434,7 +444,6 @@ impl Tab {
                 WKContentWorld::worldWithName(&NSString::from_str("EvReview"), mtm)
             }),
             lease: RefCell::new(Lease::default()),
-            undo: OnceCell::new(),
             navigation: RefCell::new(None),
             navigation_ticket: Cell::new(None),
         });
@@ -455,6 +464,13 @@ impl Tab {
             let this = BrowserView::alloc(mtm).set_ivars(Rc::clone(&state));
             let view: Retained<BrowserView> =
                 msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: &*config];
+            let manager = NSUndoManager::new(mtm);
+            objc_setAssociatedObject(
+                ptr::from_ref::<AnyObject>(&view).cast_mut(),
+                ptr::from_ref(&UNDO_MANAGER_KEY).cast(),
+                ptr::from_ref::<AnyObject>(&manager).cast_mut(),
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+            );
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setAllowsLinkPreview(false);

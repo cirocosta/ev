@@ -85,7 +85,7 @@ impl Monitor {
                         }
                     }
                     action @ (Shortcut::Undo | Shortcut::Redo) => {
-                        let Some(manager) = browser.ivars().undo.get() else {
+                        let Some(manager) = browser.undo_manager() else {
                             return event.as_ptr();
                         };
                         match action {
