@@ -594,7 +594,7 @@ impl Desk {
             panes: crate::panes::Arrangement::default(),
             restoring: true,
             #[cfg(feature = "native-browser")]
-            native_browsers: Default::default(),
+            native_browsers: crate::browser::native::NativeBrowsers::default(),
             tab_drag: None,
             workbench: crate::workbench::Workbench::default(),
             terminal_source: terminals,

@@ -1,7 +1,7 @@
-//! Applies Desk's committed pane layout to the window's WebKit siblings.
+//! Applies Desk's committed pane layout to the window's `WebKit` siblings.
 use ev_host::{
     BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserNotice,
-    BrowserPlacement,
+    BrowserPlacement, BrowserShortcut,
 };
 #[cfg(any(target_os = "macos", test))]
 use ev_live::SessionKey;
@@ -72,6 +72,25 @@ impl NativeBrowsers {
 }
 
 impl BrowserTab {
+    fn shortcut(&mut self, cx: &mut EventCx, id: BrowserId, key: BrowserShortcut, private: bool) {
+        match key {
+            BrowserShortcut::Address if self.notebook.is_none() => {
+                let _ = cx.browser_command(id, BrowserCommand::FocusChrome);
+                self.focus_address = true;
+            }
+            BrowserShortcut::Back if self.history.0 => {
+                self.command = Some(BrowserCommand::Back);
+            }
+            BrowserShortcut::Forward if self.history.1 => {
+                self.command = Some(BrowserCommand::Forward);
+            }
+            BrowserShortcut::Reload if private => {
+                self.command = Some(BrowserCommand::Reload);
+            }
+            _ => (),
+        }
+    }
+
     pub(super) fn send_command(
         &mut self,
         cx: &mut EventCx,
@@ -273,23 +292,12 @@ impl Desk {
                 }
             }
             BrowserEventKind::Shortcut(key) => {
-                use ev_host::BrowserShortcut;
-                match key {
-                    BrowserShortcut::Address if tab.notebook.is_none() => {
-                        let _ = cx.browser_command(event.id, BrowserCommand::FocusChrome);
-                        tab.focus_address = true;
-                    }
-                    BrowserShortcut::Back if tab.history.0 => {
-                        tab.command = Some(BrowserCommand::Back)
-                    }
-                    BrowserShortcut::Forward if tab.history.1 => {
-                        tab.command = Some(BrowserCommand::Forward)
-                    }
-                    BrowserShortcut::Reload if book.is_none_or(|book| book.grant.private()) => {
-                        tab.command = Some(BrowserCommand::Reload)
-                    }
-                    _ => (),
-                }
+                tab.shortcut(
+                    cx,
+                    event.id,
+                    key,
+                    book.is_none_or(|book| book.grant.private()),
+                );
                 tab.status
             }
             BrowserEventKind::Failed => {
