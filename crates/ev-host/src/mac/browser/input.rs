@@ -40,7 +40,7 @@ impl Monitor {
                     let point = unsafe { root.superview() }
                         .map_or(pos, |view| view.convertPoint_fromView(pos, None));
                     if let Some(browser) = root.hitTest(point).and_then(browser_ancestor)
-                        && !browser.ivars().lease.borrow().permitted()
+                        && !browser.ivars().agent_input.get()
                     {
                         send(&browser, BrowserEventKind::Focused);
                     }
@@ -61,9 +61,7 @@ impl Monitor {
                 let Some(browser) = browser_ancestor(responder.clone()) else {
                     return event.as_ptr();
                 };
-                if browser.ivars().lease.borrow().permitted()
-                    || browser.isHiddenOrHasHiddenAncestor()
-                {
+                if browser.ivars().agent_input.get() || browser.isHiddenOrHasHiddenAncestor() {
                     return ptr::null_mut();
                 }
                 match shortcut {

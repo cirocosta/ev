@@ -71,7 +71,7 @@ pub(super) fn review_action(state: &State, action: &WKNavigationAction) -> bool 
     unsafe {
         let allowed = match action.navigationType() {
             WKNavigationType::LinkActivated => {
-                state.phase.get() == Phase::Ready && !state.lease.borrow().permitted()
+                state.phase.get() == Phase::Ready && !state.agent_input.get()
             }
             WKNavigationType::Other | WKNavigationType::BackForward | WKNavigationType::Reload => {
                 state.phase.get() == Phase::Loading
@@ -209,7 +209,7 @@ impl Tab {
 
     pub(super) fn navigate_history(&self, movement: BrowserHistory) -> Result<(), BrowserError> {
         if self.state.mode == Mode::Review {
-            if self.state.lease.borrow().permitted() {
+            if self.state.agent_input.get() {
                 return Err(BrowserError::Denied);
             }
             if movement == BrowserHistory::Reload && self.state.phase.get() == Phase::Failed {
