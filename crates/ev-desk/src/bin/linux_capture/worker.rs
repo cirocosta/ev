@@ -214,6 +214,14 @@ impl Worker {
         self.live = Some(super::presenter::LiveStats::default());
     }
 
+    /// A frame callback builds layout and advances hit geometry; leave it
+    /// pending while every GPU packet is occupied rather than knowingly
+    /// running that whole callback only for its submit to fail.
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn can_admit_live_frame(&self) -> bool {
+        self.queued < 2
+    }
+
     #[cfg(feature = "linux-sdl-capture")]
     pub fn live_tick(&mut self) -> io::Result<bool> {
         self.reap()?;
