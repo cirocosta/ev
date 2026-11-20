@@ -14,6 +14,8 @@ mod presenter;
 mod raster;
 #[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
 mod replay;
+#[cfg(target_os = "linux")]
+mod term_probe;
 #[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
 mod timeline;
 #[cfg(all(target_os = "linux", feature = "linux-egl-capture"))]
@@ -37,19 +39,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, section, theme, width] = args.as_slice() else {
         return Err(
-            "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|hit-probe|feed light|dark WIDTH".into(),
+            "usage: linux_capture OUT.png controls|composers|changes|changes-history|images|hit-probe|feed|terminal|terminal-top light|dark WIDTH".into(),
         );
     };
+    let terminal_busy = section == "terminal-top";
+    let terminal = terminal_busy || section == "terminal";
     let section = match section.as_str() {
         "controls" => Some(Section::Buttons),
         "composers" => Some(Section::Composers),
         "changes" | "changes-history" => Some(Section::Changes),
         "images" => Some(Section::Images),
         "hit-probe" => Some(Section::HitProbe),
-        "feed" => None,
+        "feed" | "terminal" | "terminal-top" => None,
         _ => {
             return Err(
-                "expected controls, composers, changes, changes-history, images, hit-probe or feed"
+                "expected controls, composers, changes, changes-history, images, hit-probe, feed, terminal or terminal-top"
                     .into(),
             );
         }
@@ -333,16 +337,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let reuse = std::env::var_os("EV_LINUX_SHAPE_REUSE").is_some();
     let shaper: Arc<dyn Shaper> = Arc::new(LinuxShaper::new().with_plan_reuse(reuse));
-    let feed = section.is_none();
+    let feed = section.is_none() && !terminal;
+    let follows = usize::from(feed || terminal);
     let (mut setup, firehose) = ev_desk::showcase::setup(
         ev_live::Params {
-            sessions: usize::from(feed),
+            sessions: follows,
             replay_events: if feed { 5_000 } else { 0 },
             summary_changes_per_sec: 0.0,
             events_per_sec: 0.0,
             ..ev_live::Params::default()
         },
-        usize::from(feed),
+        follows,
     );
     firehose.pause_live();
     setup.gallery = section;
@@ -449,6 +454,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
         }
+    }
+    if terminal {
+        let term = term_probe::prepare(&mut script, window, terminal_busy)?;
+        println!(
+            "synthetic terminal ready: {}x{} visible={} busy={terminal_busy}",
+            term.cols, term.rows, term.visible
+        );
     }
     if feed {
         use ev_host::{Pointer, PointerKind, Scroll, ScrollUnit};
@@ -666,7 +678,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             script.frame(window);
             assert_eq!(row(&mut script), after, "neutral hover never scrolls");
         }
-    } else {
+    } else if !terminal {
         assert!(
             script
                 .handler()
@@ -739,6 +751,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window,
             std::time::Duration::from_millis(live_ms),
             std::path::PathBuf::from(format!("{path}.live.png")),
+            terminal_busy,
         )?;
     }
     if let Some(edge) = atlas_page {

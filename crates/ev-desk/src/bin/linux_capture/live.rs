@@ -37,8 +37,21 @@ pub fn run(
     window: WindowId,
     span: Duration,
     capture: std::path::PathBuf,
+    terminal_busy: bool,
 ) -> io::Result<()> {
     let replay_settings = super::replay::Settings::read(span)?;
+    if terminal_busy && replay_settings.is_some() {
+        return Err(io::Error::other(
+            "terminal workload cannot use feed wheel replay",
+        ));
+    }
+    let term_start = terminal_busy
+        .then(|| super::term_probe::sample(script.handler().app()))
+        .flatten();
+    let mut taken_at = term_start.map(|sample| sample.taken);
+    let mut adopt = super::metrics::Histogram::default();
+    let mut adopted = 0u64;
+
     let trace = std::env::var_os("EV_LINUX_SDL_TRACE").map(std::path::PathBuf::from);
     let trace_on = trace.is_some();
     let measure =
@@ -349,6 +362,14 @@ pub fn run(
             false
         };
         if built {
+            if terminal_busy
+                && let Some(sample) = super::term_probe::sample(script.handler().app())
+                && taken_at != Some(sample.taken)
+            {
+                taken_at = Some(sample.taken);
+                adopted += 1;
+                adopt.record(sample.taken.elapsed());
+            }
             frames += 1;
             next_frame = now + DEMAND_INTERVAL;
             if let Backend::Gl(direct) = script.handler_mut().presenter_mut()
@@ -357,6 +378,26 @@ pub fn run(
                 return Err(io::Error::other(error));
             }
         }
+    }
+
+    if terminal_busy {
+        let before =
+            term_start.ok_or_else(|| io::Error::other("terminal was not visible at start"))?;
+        let after = super::term_probe::sample(script.handler().app())
+            .ok_or_else(|| io::Error::other("terminal is no longer visible"))?;
+        let publications = after.publications.saturating_sub(before.publications);
+        if publications < 20 || adopted < 2 || after.built <= before.built {
+            return Err(io::Error::other(
+                "terminal replay did not publish and repaint a busy grid",
+            ));
+        }
+        let built_lines = after.built - before.built;
+        let shaped = after.shaped.saturating_sub(before.shaped);
+        println!(
+            "native terminal: publications={publications} adopted_distinct={adopted} grid={}x{} visible={} line_chunks_built={built_lines} glyph_clusters_shaped={shaped}",
+            after.cols, after.rows, after.visible
+        );
+        adopt.report("terminal publication to end of foreground callback");
     }
 
     if let Some(replay) = replay {

@@ -1035,3 +1035,39 @@ utilization, frame rate, or scanout.
 [Normal trace](evidence/desk-timer-normal.json.gz) ·
 [30 ms delay trace](evidence/desk-timer-delayed.json.gz) ·
 [logged checks](evidence/native-gl-draw-clock.txt).
+
+### The real Desk terminal under a 60 Hz synthetic producer
+
+This starts the existing synthetic shell in the actual terminal split.
+It starts no real shell, PTY, external server or user command. The regular
+`top` fixture builds a full grid at a nominal 60 Hz and publishes only rows
+whose cells changed, not every row every tick. The split rendered a 56 × 36
+grid with all rows visible. A separate static boxes/colors capture on native
+X11 and surfaceless direct EGL was byte-identical. The busy run uses no
+readback in the measured interval. [Native busy terminal](evidence/native-terminal-top.png) ·
+[native static check](evidence/native-terminal-static.png) ·
+[actual logs](evidence/native-terminal-workload.txt).
+
+```sh
+SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
+  EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_ATLAS_PAGE=512 \
+  EV_LINUX_PREPARE_WORKERS=2 EV_LINUX_SDL_LIVE_MS=5200 \
+  EV_LINUX_SDL_TRACE=/tmp/terminal.json EV_LINUX_SDL_TRACE_GPU=1 \
+  target/release/linux_capture /tmp/top.png terminal-top dark 1200
+```
+
+| One 5.2-second software run each | Normal | Artificial 30 ms graphics-worker delay |
+| --- | ---: | ---: |
+| Published / distinctly adopted snapshots | 312 / 308 | 305 / 133 |
+| Foreground callback p95 (upper bucket) | 0.50 ms | 0.75 ms |
+| Publication to end of adopting callback p95 (upper bucket) | 3 ms | 16.666 ms |
+| GL draw command-clock p95 | 2.226 ms | 2.189 ms |
+| Warm Rust foreground frame allocations over the run | 1 (336 bytes) | 1 (336 bytes) |
+| Peak process RSS | 111,024 KiB | 110,852 KiB |
+
+The delay lowered how many snapshots could be adopted, not how quickly the
+producer ran. The UI never synchronously waits for a graphics slot. These
+samples don't establish terminal FPS, GPU scanout or real PTY throughput.
+Foreground Rust allocation counts exclude terminal/graphics workers and
+driver memory. The terminal's parsed snapshots come from the same
+in-process source as EV's existing terminal benchmark.
