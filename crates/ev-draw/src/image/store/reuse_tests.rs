@@ -397,6 +397,29 @@ fn an_outdated_owner_cannot_retire_a_recreated_registration() {
 }
 
 #[test]
+fn retiring_ready_scoped_owners_skips_an_unrelated_backlog() {
+    let store = stepped();
+    let owners: Vec<_> = (0..4)
+        .map(|n| {
+            let key = ImageKey(n);
+            let owner = store.register_scoped(key, Some(SIZE), replacement).unwrap();
+            store.demand(key);
+            step(&store);
+            assert!(matches!(store.peek(key), ImageState::Ready(_)));
+            owner
+        })
+        .collect();
+    for n in 100..164 {
+        store.register(ImageKey(n), Some(SIZE), replacement);
+        store.demand(ImageKey(n));
+    }
+    drop(owners);
+    let queue = store.shared().queue.lock();
+    assert_eq!(queue.jobs.len(), 64);
+    assert_eq!(queue.scoped_retire_visits, 0);
+}
+
+#[test]
 fn retiring_scoped_owners_removes_queued_admissions() {
     let store = stepped();
     for n in 0..1000u64 {

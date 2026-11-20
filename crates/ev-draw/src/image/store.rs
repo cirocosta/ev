@@ -261,6 +261,8 @@ impl Job {
 #[derive(Default)]
 struct Queue {
     jobs: Vec<Job>,
+    #[cfg(test)]
+    scoped_retire_visits: usize,
     isolated: VecDeque<Job>,
     isolated_started: bool,
     running: usize,

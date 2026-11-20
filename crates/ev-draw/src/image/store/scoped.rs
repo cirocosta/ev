@@ -68,6 +68,7 @@ impl Drop for ImageRegistration {
                 return;
             }
             let notify = entry.scoped_watched;
+            let loading = entry.kind == Kind::Loading;
             if notify {
                 // A watcher can discard its notes even if a load never
                 // completed with this registration still present.
@@ -75,10 +76,16 @@ impl Drop for ImageRegistration {
             }
             // retire queued work with its final owner, not just its pixels. running
             // loaders retain their own handles and incarnation validation.
-            let mut queue = handle.shared.queue.lock();
-            queue
-                .jobs
-                .retain(|job| job.key != self.key || job.incarnation != self.incarnation);
+            if loading {
+                let mut queue = handle.shared.queue.lock();
+                #[cfg(test)]
+                {
+                    queue.scoped_retire_visits += queue.jobs.len();
+                }
+                queue
+                    .jobs
+                    .retain(|job| job.key != self.key || job.incarnation != self.incarnation);
+            }
             (table.remove(self.key), notify)
         };
         drop(removed);
