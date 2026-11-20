@@ -23,9 +23,14 @@ pub struct ViewerBrowserConnection {
 }
 
 impl ViewerBrowserConnection {
+    /// Whether a queued dispatch still belongs to a live connection.
+    pub fn accepts_commands(&self) -> bool {
+        !self.revoke.is_cancelled() && !self.stop.is_cancelled()
+    }
+
     /// Queue one bounded result. A closing connection cannot take new results.
     pub fn respond(&self, ticket: u64, reply: wire::Reply) -> Result<(), Error> {
-        if self.revoke.is_cancelled() || self.stop.is_cancelled() {
+        if !self.accepts_commands() {
             return Err(Error::Invalid("browser grant has ended".into()));
         }
         if matches!(&reply, wire::Reply::Screenshot(png) if png.len() > wire::MAX_PNG) {
@@ -70,18 +75,23 @@ impl Client {
                     .max_frame_size(Some(wire::MAX_JSON))
                     .write_buffer_size(0)
                     .max_write_buffer_size(wire::MAX_REPLY + 1024);
-                let connector = matches!(endpoint, Endpoint::Remote { .. }).then(websocket::tls_connector);
+                let connector =
+                    matches!(endpoint, Endpoint::Remote { .. }).then(websocket::tls_connector);
                 let connect = websocket::connect(endpoint, request, config, connector);
                 let (socket, _) = tokio::time::timeout(Duration::from_secs(5), connect)
-                    .await.map_err(|_| "browser attachment timed out")?
+                    .await
+                    .map_err(|_| "browser attachment timed out")?
                     .map_err(|_| "server refused the browser attachment")?;
                 exchange(socket, pending, &events, &revoking).await
             };
-            tokio::select! {
-                () = stopping.cancelled() => {},
-                result = work => if let Err(error) = result { let _ = events.try_send(Err(error)); },
-            }
+            let result = tokio::select! {
+                () = stopping.cancelled() => return,
+                result = work => result,
+            };
             stopping.cancel();
+            if let Err(error) = result {
+                let _ = events.try_send(Err(error));
+            }
         });
         Ok(ViewerBrowserConnection {
             events: receiver,
