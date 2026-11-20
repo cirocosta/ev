@@ -134,15 +134,22 @@ fn key(glyph: u32) -> GlyphKey {
     }
 }
 
-fn ink(pixels: &[u8]) -> usize {
-    pixels.chunks_exact(4).filter(|pixel| pixel[1] != 0).count()
+fn pixels(bytes: &[u8]) -> &[[u8; 4]] {
+    let (pixels, trailing) = bytes.as_chunks();
+    let empty: &[u8] = &[];
+    assert_eq!(trailing, empty);
+    pixels
+}
+
+fn ink(bytes: &[u8]) -> usize {
+    pixels(bytes).iter().filter(|pixel| pixel[1] != 0).count()
 }
 
 fn assert_pixels(actual: &[u8], expected: &[u8], label: &str) {
     assert_eq!(actual.len(), expected.len());
-    let different = actual
-        .chunks_exact(4)
-        .zip(expected.chunks_exact(4))
+    let different = pixels(actual)
+        .iter()
+        .zip(pixels(expected))
         .filter(|(got, want)| got != want)
         .count();
     assert_eq!(different, 0, "{label}: {different} differing pixels");
