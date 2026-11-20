@@ -5,6 +5,7 @@ use crate::common::{
     preview_expand::{body, fixture, pointer, source_hit},
     rest::assert_rests,
 };
+use ev_draw::geom::Point;
 use ev_host::{Button, Event, Key, KeyEvent, KeyState, PointerKind};
 
 #[test]
@@ -139,6 +140,16 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     rig.send(Event::Magnify(Magnify::new(-0.5, anchor)));
     rig.pump();
     assert!((modal_images(&rig)[0].0.rect.w - before[0].0.rect.w * 8.0).abs() < 0.01);
+    let zoomed = modal_images(&rig);
+    let header = Point::new(header.0, header.1);
+    let anchor = Point::new(anchor.0, anchor.1);
+    pointer(&mut rig, PointerKind::Down, Button::Left, header);
+    rig.pump();
+    assert_eq!(modal_images(&rig), zoomed, "Fit must not activate on press");
+    pointer(&mut rig, PointerKind::Moved, Button::Left, anchor);
+    pointer(&mut rig, PointerKind::Up, Button::Left, anchor);
+    rig.pump();
+    assert_eq!(modal_images(&rig), zoomed, "release outside cancels Fit");
     rig.click_label("Fit");
     rig.pump();
     assert_eq!(modal_images(&rig), before);
