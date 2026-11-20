@@ -1,13 +1,16 @@
-//! Native focus and toolbar shortcuts only for windows with browser views.
+//! Native focus and shortcuts only for windows with browser views.
 
 use std::ptr::{self, NonNull};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, Message};
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow};
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{DefinedClass, MainThreadOnly, Message, sel};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow,
+};
+use objc2_foundation::NSObjectProtocol;
 
 use super::super::app::{Queued, post};
 use super::super::guard::guard;
@@ -43,17 +46,50 @@ impl Monitor {
                     }
                     return event.as_ptr();
                 }
-                if let Some(browser) = focused_browser(&window)
-                    && let Some(shortcut) = shortcut(current)
+                let Some(shortcut) = shortcut(current) else {
+                    return event.as_ptr();
+                };
+                if !window.isKeyWindow() {
+                    return event.as_ptr();
+                }
+                let Some(responder) = window
+                    .firstResponder()
+                    .and_then(|r| r.downcast::<NSView>().ok())
+                else {
+                    return event.as_ptr();
+                };
+                let Some(browser) = browser_ancestor(responder.clone()) else {
+                    return event.as_ptr();
+                };
+                if browser.ivars().lease.borrow().permitted()
+                    || browser.isHiddenOrHasHiddenAncestor()
                 {
-                    send(&browser, BrowserEventKind::Shortcut(shortcut));
                     return ptr::null_mut();
                 }
-                event.as_ptr()
+                match shortcut {
+                    Shortcut::Toolbar(key) => send(&browser, BrowserEventKind::Shortcut(key)),
+                    Shortcut::Edit(action) => {
+                        if !responder.respondsToSelector(action) {
+                            return event.as_ptr();
+                        }
+                        // SAFETY: the verified web responder implements this standard edit action.
+                        let handled = unsafe {
+                            NSApplication::sharedApplication(root.mtm()).sendAction_to_from(
+                                action,
+                                Some(&responder),
+                                None,
+                            )
+                        };
+                        if !handled {
+                            return event.as_ptr();
+                        }
+                    }
+                }
+                ptr::null_mut()
             })
         });
         // SAFETY: the block returns only the borrowed event or null to
-        // consume a recognized browser toolbar shortcut.
+        // consume a recognized browser shortcut.
         unsafe {
             NSEvent::addLocalMonitorForEventsMatchingMask_handler(
                 NSEventMask::LeftMouseDown | NSEventMask::KeyDown,
@@ -102,7 +138,12 @@ pub(in crate::mac) fn restore_canvas(canvas: &EvView) {
     }
 }
 
-fn shortcut(event: &NSEvent) -> Option<BrowserShortcut> {
+enum Shortcut {
+    Toolbar(BrowserShortcut),
+    Edit(Sel),
+}
+
+fn shortcut(event: &NSEvent) -> Option<Shortcut> {
     let navigation = NSEventModifierFlags::Command
         | NSEventModifierFlags::Control
         | NSEventModifierFlags::Option
@@ -110,13 +151,19 @@ fn shortcut(event: &NSEvent) -> Option<BrowserShortcut> {
     if event.modifierFlags() & navigation != NSEventModifierFlags::Command {
         return None;
     }
-    match event.charactersIgnoringModifiers()?.to_string().as_str() {
-        "l" | "L" => Some(BrowserShortcut::Address),
-        "[" => Some(BrowserShortcut::Back),
-        "]" => Some(BrowserShortcut::Forward),
-        "r" | "R" => Some(BrowserShortcut::Reload),
-        _ => None,
-    }
+    Some(
+        match event.charactersIgnoringModifiers()?.to_string().as_str() {
+            "l" | "L" => Shortcut::Toolbar(BrowserShortcut::Address),
+            "[" => Shortcut::Toolbar(BrowserShortcut::Back),
+            "]" => Shortcut::Toolbar(BrowserShortcut::Forward),
+            "r" | "R" => Shortcut::Toolbar(BrowserShortcut::Reload),
+            "a" | "A" => Shortcut::Edit(sel!(selectAll:)),
+            "c" | "C" => Shortcut::Edit(sel!(copy:)),
+            "v" | "V" => Shortcut::Edit(sel!(paste:)),
+            "x" | "X" => Shortcut::Edit(sel!(cut:)),
+            _ => return None,
+        },
+    )
 }
 
 fn send(view: &BrowserView, kind: BrowserEventKind) {
