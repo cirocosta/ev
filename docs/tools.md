@@ -398,6 +398,25 @@ Chrome with a new temporary profile, a 1280x720 window, the session's
 working directory, and the session's environment. `close` ends the
 browser and removes its state; the next `open` starts a fresh one.
 
+On macOS 15.6 or later, a build of ev-view with the `native-browser`
+feature also offers **+ > Browser** beside a session. The label **On this
+Mac** identifies the viewer's WebKit tab. Open `ev-browser://review` for
+an offline notebook. **Share with session** names the session and asks
+you to confirm that it can read visible text and capture the page.
+Once shared, ask that session to use the `viewer` backend. Its browser
+tool receives the exact target for this grant.
+
+**Take control** stops local tool actions and asks the session server to
+revoke the grant. Text and screenshots already admitted by the server
+remain in the session. Sharing again exposes the current document,
+including edits you made while in control. Closing the tab retires its
+private WebKit data store. You can try the pane beside a synthetic feed
+with this command.
+
+```sh
+cargo run -p ev-desk --features native-browser --bin ev-view -- showcase --browser
+```
+
 ev looks for the Chrome binary in this order:
 
 1. `EV_BROWSER_CHROME` in the session's environment, which must be an
