@@ -167,3 +167,29 @@ These tails are not good enough to claim 120 Hz, even with static content.
 The next performance step is input-driven changes with no forced wait on
 each normal frame, measured CPU adoption/upload, GPU completion and
 presentation as separate stages, bounded buffers and warmed reuse.
+
+### Verify a real scrolling feed, not just a gallery
+
+```sh
+EV_LINUX_GL_PACKET=/tmp/feed.evgl \
+  cargo run --locked --release -p ev-desk --features linux-capture \
+  --bin linux_capture -- /tmp/feed-cpu.png feed dark 1200
+sh perf/linux-desk/replay.sh /tmp/feed.evgl /tmp/feed-gl.ppm
+python3 perf/linux-desk/compare.py /tmp/feed-cpu.png /tmp/feed-gl.ppm
+```
+
+This runs a seeded local session replay (no server or real data), waits for
+at least 5,000 actual events, then sends 24 wheel steps to Desk's feed. The
+two independent runs both moved the first visible row from 8,088 to 7,870
+and produced byte-identical CPU PNGs. The final GPU frame paints the same
+text and controls from the real retained frame, not the CPU image. Its RGB
+channels were within one level of the CPU result in all 960,000 pixels, of
+which 931,820 matched exactly. Atlas placement may differ across runs; the
+packet itself is not a golden/hash contract.
+
+[See the resulting scrolled feed rendered with EGL.](evidence/feed-after-scroll-egl.png)
+Final resident scene: 1,484 instances; the same fixed-frame software
+draw-and-complete measurement was p50 3.325 ms, p95 7.461 ms, p99
+13.635 ms, max 18.334 ms. This measures the **last** frame repeatedly,
+not each scrolling frame. Next measure changing frames and resource
+adoption, then measure actual presentation on eligible hardware.
