@@ -23,6 +23,7 @@ function visible(element) {
 function control(element) {
   if (element.disabled || !visible(element)) return null;
   if (element.tagName === 'BUTTON') return 'click';
+  if (element.tagName === 'A' && ['ev-browser://review', 'ev-browser://review/details'].includes(element.getAttribute('href'))) return 'click';
   if (element.tagName === 'SELECT' && !element.multiple && element.options.length <= 16) return 'select';
   if (element.readOnly) return null;
   if (element.tagName === 'TEXTAREA') return 'fill';
@@ -128,6 +129,8 @@ if (operation === 'select' && kind === 'select') {
   return 'changed';
 }
 if (operation === 'click' && kind === 'click') {
+  // The host dispatches authored links through the same native navigation fence as history.
+  if (node.tagName === 'A') return ['open', node.getAttribute('href')];
   node.click();
   return 'changed';
 }

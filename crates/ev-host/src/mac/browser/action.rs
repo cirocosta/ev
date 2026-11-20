@@ -6,17 +6,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use objc2::MainThreadOnly;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
 };
-use objc2_web_kit::WKContentWorld;
 
 use super::super::guard::{guard, try_appkit};
 use super::lease::Ticket;
-use super::{BrowserView, State, Tab};
+use super::notebook::Page;
+use super::{BrowserView, Phase, State, Tab, navigation};
 use crate::{
     BrowserControl, BrowserControlKind, BrowserDirection, BrowserElementRef, BrowserError,
     BrowserReply, BrowserSnapshot,
@@ -44,6 +43,7 @@ pub(super) enum Action {
 enum ExpectedReply {
     Snapshot,
     Read,
+    Click,
     Changed,
 }
 
@@ -61,6 +61,7 @@ impl Action {
         match self {
             Self::Snapshot => ExpectedReply::Snapshot,
             Self::Read(_) | Self::Wait(..) => ExpectedReply::Read,
+            Self::Click(_) => ExpectedReply::Click,
             _ => ExpectedReply::Changed,
         }
     }
@@ -213,14 +214,12 @@ impl Evaluation {
         if !self.active() {
             return Err(BrowserError::Stale);
         }
-        let view = self.view.load().ok_or(BrowserError::OutcomeUnknown)?;
-        if view.isHiddenOrHasHiddenAncestor()
-            || !view
-                .window()
-                .is_some_and(|window| window.isVisible() && !window.isMiniaturized())
-        {
-            return Err(BrowserError::OutcomeUnknown);
-        }
+        let view = self.visible_view()?;
+        let world = self
+            .state
+            .world
+            .as_deref()
+            .ok_or(BrowserError::OriginDenied)?;
         self.polling.set(true);
         let evaluation = Rc::clone(self);
         let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
@@ -234,13 +233,11 @@ impl Evaluation {
             // SAFETY: fixed source with typed bindings in an isolated main-frame
             // world. WebKit copies the completion block.
             unsafe {
-                let world =
-                    WKContentWorld::worldWithName(&NSString::from_str("EvReview"), view.mtm());
                 view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
                     &NSString::from_str(DOM_SCRIPT),
                     Some(&self.arguments),
                     None,
-                    &world,
+                    world,
                     Some(&done),
                 );
             }
@@ -262,10 +259,39 @@ impl Evaluation {
         {
             return;
         }
+        if self.expected == ExpectedReply::Click
+            && let Some(page) = value.as_deref().and_then(link_page)
+        {
+            if let Err(error) = self.open_link(page) {
+                self.finish(Err(error));
+            }
+            return;
+        }
         let result = value
             .ok_or(BrowserError::ExecutionFailed)
             .and_then(|value| decode(&self.state, self.ticket.document, self.expected, value));
         self.finish(result);
+    }
+
+    fn open_link(&self, page: Page) -> Result<(), BrowserError> {
+        let view = self.visible_view()?;
+        if self.state.phase.get() != Phase::Ready {
+            return Err(BrowserError::OutcomeUnknown);
+        }
+        self.state
+            .track_navigation(navigation::load_page(&view, page), Some(self.ticket))
+    }
+
+    fn visible_view(&self) -> Result<Retained<BrowserView>, BrowserError> {
+        self.view
+            .load()
+            .filter(|view| {
+                !view.isHiddenOrHasHiddenAncestor()
+                    && view
+                        .window()
+                        .is_some_and(|window| window.isVisible() && !window.isMiniaturized())
+            })
+            .ok_or(BrowserError::OutcomeUnknown)
     }
 
     fn arm_timer(self: &Rc<Self>, until: Instant) {
@@ -313,6 +339,18 @@ impl Evaluation {
     }
 }
 
+fn link_page(value: &AnyObject) -> Option<Page> {
+    let fields = value.downcast_ref::<NSArray<AnyObject>>()?;
+    if fields.count() != 2 || read_text(fields.objectAtIndex(0), 8).ok()? != "open" {
+        return None;
+    }
+    let address = fields.objectAtIndex(1).downcast::<NSString>().ok()?;
+    if address.length() > 64 {
+        return None;
+    }
+    Page::parse(&address.to_string())
+}
+
 fn decode(
     state: &State,
     document: u64,
@@ -322,7 +360,9 @@ fn decode(
     let value = match value.downcast::<NSString>() {
         Ok(status) if status.length() <= 16 => {
             return match status.to_string().as_str() {
-                "changed" if expected == ExpectedReply::Changed => Ok(BrowserReply::Changed),
+                "changed" if matches!(expected, ExpectedReply::Changed | ExpectedReply::Click) => {
+                    Ok(BrowserReply::Changed)
+                }
                 "stale" => Err(BrowserError::Stale),
                 "invalid" => Err(BrowserError::InvalidInput),
                 _ => Err(BrowserError::ExecutionFailed),

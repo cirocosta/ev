@@ -7,7 +7,8 @@ use crate::BrowserError;
 static NEXT_DOCUMENT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Ticket {
+pub(in crate::mac) struct Ticket {
+    pub grant: u64,
     pub document: u64,
     pub request: u64,
     pub visibility: u64,
@@ -16,6 +17,7 @@ pub(super) struct Ticket {
 
 #[derive(Debug, Default)]
 pub(super) struct Lease {
+    grant: u64,
     document: Option<u64>,
     sequence: u64,
     pending: Option<Ticket>,
@@ -28,9 +30,8 @@ impl Lease {
         if self.document.is_none() {
             self.observed = false;
             self.visibility = 0;
-            self.document = NEXT_DOCUMENT
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                .ok();
+            self.document = next_document();
+            self.grant = self.document.unwrap_or_default();
         }
         self.document.ok_or(BrowserError::Denied).map(|_| ())
     }
@@ -47,6 +48,10 @@ impl Lease {
 
     pub(super) fn permits_document(&self, document: u64) -> bool {
         self.document == Some(document)
+    }
+
+    pub(super) fn permits_grant(&self, grant: u64) -> bool {
+        self.permitted() && grant == self.grant
     }
 
     pub(super) fn visibility_matches(&self, visibility: u64) -> bool {
@@ -67,6 +72,7 @@ impl Lease {
         }
         self.sequence = self.sequence.checked_add(1).ok_or(BrowserError::Denied)?;
         let ticket = Ticket {
+            grant: self.grant,
             document,
             request,
             visibility: self.visibility,
@@ -93,6 +99,16 @@ impl Lease {
         self.observed = true;
     }
 
+    pub(super) fn navigated(&mut self, ticket: Option<Ticket>) -> Option<Ticket> {
+        self.document?;
+        let current = ticket.filter(|ticket| self.pending_matches(*ticket));
+        self.pending = None;
+        self.observed = false;
+        self.document = next_document();
+        let document = self.document?;
+        current.map(|ticket| Ticket { document, ..ticket })
+    }
+
     pub(super) fn suspend(&mut self) -> Option<Ticket> {
         if !self.permitted() {
             return None;
@@ -104,6 +120,12 @@ impl Lease {
         self.visibility = next;
         self.pending.take()
     }
+}
+
+fn next_document() -> Option<u64> {
+    NEXT_DOCUMENT
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .ok()
 }
 
 #[cfg(test)]
@@ -149,5 +171,34 @@ mod tests {
         assert!(lease.permits_document(queued.document));
         let resumed = lease.begin(3, None).unwrap();
         assert!(lease.visibility_matches(resumed.visibility));
+    }
+
+    #[test]
+    fn navigation_fences_observations_without_revoking_the_current_grant() {
+        let mut lease = Lease::default();
+        lease.grant().unwrap();
+        lease.observed();
+        let before = lease.begin(1, lease.document).unwrap();
+        let after = lease.navigated(Some(before)).unwrap();
+        assert_eq!(after.grant, before.grant);
+        assert!(after.document > before.document);
+        assert!(lease.permits_grant(before.grant));
+        assert!(!lease.permits_document(before.document));
+        assert_eq!(
+            lease.begin(2, Some(after.document)),
+            Err(BrowserError::Stale)
+        );
+
+        lease.observed();
+        let hidden = lease.begin(2, Some(after.document)).unwrap();
+        assert_eq!(lease.suspend(), Some(hidden));
+        assert_eq!(lease.navigated(Some(hidden)), None);
+        assert!(lease.permits_grant(hidden.grant));
+        assert!(!lease.visibility_matches(hidden.visibility));
+        assert!(!lease.permits_document(hidden.document));
+
+        lease.revoke();
+        lease.grant().unwrap();
+        assert!(!lease.permits_grant(hidden.grant));
     }
 }

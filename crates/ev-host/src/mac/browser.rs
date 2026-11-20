@@ -19,29 +19,30 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView, NSWindow};
 use objc2_foundation::{
     NSArray, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSPoint, NSProcessInfo,
-    NSRect, NSSize, NSURL,
+    NSRect, NSSize, NSString, NSURL,
 };
 use objc2_web_kit::{
-    WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters,
-    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore, WKWindowFeatures,
+    WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision, WKSecurityOrigin,
+    WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
 use super::app::{Queued, post};
 use super::guard::guard;
 use super::view::EvView;
 use crate::{
-    BROWSER_BLANK_URL, BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId,
-    BrowserPlacement, Event, Rect, WindowId,
+    BROWSER_BLANK_URL, BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind,
+    BrowserHistory, BrowserId, BrowserPlacement, Event, Rect, WindowId,
 };
 
 use self::action::Action;
 use self::input::Monitor;
 pub(super) use self::input::{focused_from_canvas, restore_canvas};
-use self::lease::{Lease, Ticket};
+use self::lease::Lease;
+pub(super) use self::lease::Ticket;
 pub(super) use self::navigation::Mode;
-use self::navigation::{Move, show_location};
+use self::navigation::show_location;
 use self::notebook::Page;
 
 pub(crate) fn available() -> bool {
@@ -152,8 +153,11 @@ struct State {
     mode: Mode,
     phase: Cell<Phase>,
     page: Cell<Page>,
+    // keep the named world alive for observations that span delegate callbacks.
+    world: Option<Retained<WKContentWorld>>,
     lease: RefCell<Lease>,
     navigation: RefCell<Option<Retained<WKNavigation>>>,
+    navigation_ticket: Cell<Option<Ticket>>,
 }
 
 impl State {
@@ -168,9 +172,7 @@ impl State {
         post(Queued::BrowserReply {
             window: self.window,
             id: self.id,
-            document: ticket.document,
-            visibility: ticket.visibility,
-            request: ticket.request,
+            ticket,
             result,
         });
     }
@@ -186,7 +188,14 @@ impl State {
         if !matches!(self.phase.get(), Phase::Closed | Phase::Failed) {
             self.phase.set(Phase::Failed);
             self.navigation.borrow_mut().take();
-            self.lease.borrow_mut().revoke();
+            if let Some(ticket) = self.navigation_ticket.take() {
+                let pending = self.lease.borrow_mut().finish(ticket);
+                if pending {
+                    self.notify_reply(ticket, Err(BrowserError::OutcomeUnknown));
+                }
+            } else {
+                self.lease.borrow_mut().revoke();
+            }
             self.notify(kind);
         }
     }
@@ -269,6 +278,11 @@ define_class!(
                 if state.phase.get() == Phase::Closed {
                     return;
                 }
+                if state.mode == Mode::Review && state.navigation.borrow().is_some()
+                    && !state.matches_navigation(navigation)
+                {
+                    return;
+                }
                 *state.navigation.borrow_mut() = navigation.map(Message::retain);
                 state.phase.set(Phase::Loading);
                 show_location(state, view, true);
@@ -292,6 +306,7 @@ define_class!(
                 if state.phase.get() != Phase::Loading || !state.matches_navigation(navigation) {
                     return;
                 }
+                let mut reply = None;
                 if state.mode == Mode::Review {
                     // SAFETY: this callback borrows the live main-thread view.
                     let page = unsafe { view.URL() }.as_deref().and_then(Page::from_url);
@@ -300,11 +315,15 @@ define_class!(
                         return;
                     };
                     state.page.set(page);
+                    reply = state.lease.borrow_mut().navigated(state.navigation_ticket.take());
                 }
                 state.phase.set(Phase::Ready);
                 state.navigation.borrow_mut().take();
                 state.notify(BrowserEventKind::Ready);
                 show_location(state, view, false);
+                if let Some(ticket) = reply {
+                    state.notify_reply(ticket, Ok(crate::BrowserReply::Opened { document: ticket.document }));
+                }
             });
         }
 
@@ -390,8 +409,13 @@ impl Tab {
             mode,
             phase: Cell::new(Phase::Loading),
             page: Cell::new(Page::Home),
+            // SAFETY: WebKit creates and uses this named world on the main thread.
+            world: (mode == Mode::Review).then(|| unsafe {
+                WKContentWorld::worldWithName(&NSString::from_str("EvReview"), mtm)
+            }),
             lease: RefCell::new(Lease::default()),
             navigation: RefCell::new(None),
+            navigation_ticket: Cell::new(None),
         });
         let delegate = Delegate::alloc(mtm).set_ivars(Rc::clone(&state));
         // SAFETY: NSObject's init initializes the allocated, main-thread delegate.
@@ -436,7 +460,8 @@ impl Tab {
         if self.state.mode == Mode::Private {
             return self.navigate(BROWSER_BLANK_URL);
         }
-        self.track_navigation(navigation::load_page(&self.view, Page::Home))
+        self.state
+            .track_navigation(navigation::load_page(&self.view, Page::Home), None)
     }
 
     fn restore_canvas_focus(&self, window: &NSWindow, canvas: &EvView) -> bool {
@@ -595,11 +620,16 @@ impl Tabs {
                 }
             }
             BrowserCommand::Navigate { url } => tab.navigate(&url)?,
-            BrowserCommand::Back => tab.navigate_history(Move::Back)?,
-            BrowserCommand::Forward => tab.navigate_history(Move::Forward)?,
-            BrowserCommand::Reload => tab.navigate_history(Move::Reload)?,
+            BrowserCommand::Back => tab.navigate_history(BrowserHistory::Back)?,
+            BrowserCommand::Forward => tab.navigate_history(BrowserHistory::Forward)?,
+            BrowserCommand::Reload => tab.navigate_history(BrowserHistory::Reload)?,
             BrowserCommand::TakeControl => tab.take_control(),
             BrowserCommand::ReturnToAgent => tab.return_to_agent(window, self.root.ivars())?,
+            BrowserCommand::History {
+                request,
+                document,
+                movement,
+            } => tab.agent_history(request, document, movement)?,
             BrowserCommand::Snapshot { request } => tab.run(request, &Action::Snapshot)?,
             BrowserCommand::Read { request, target } => {
                 tab.run(request, &Action::Read(target))?;
@@ -647,21 +677,17 @@ impl Tabs {
         Ok(())
     }
 
-    pub(super) fn reply_visible(
-        &self,
-        id: BrowserId,
-        document: u64,
-        visibility: u64,
-    ) -> Option<bool> {
+    pub(super) fn reply_visible(&self, id: BrowserId, ticket: Ticket) -> Option<bool> {
         let tab = self.views.get(&id)?;
-        let (permitted, same_visibility) = {
+        let (permitted, current) = {
             let lease = tab.state.lease.borrow();
             (
-                lease.permits_document(document),
-                lease.visibility_matches(visibility),
+                lease.permits_grant(ticket.grant),
+                lease.permits_document(ticket.document)
+                    && lease.visibility_matches(ticket.visibility),
             )
         };
-        permitted.then(|| same_visibility && tab.require_ready().is_ok())
+        permitted.then(|| current && tab.require_ready().is_ok())
     }
 
     pub(super) fn suspend(&self) {

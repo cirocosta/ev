@@ -7,9 +7,10 @@ use objc2_web_kit::{
 };
 
 use super::notebook::Page;
-use super::{Phase, State, Tab};
+use super::{Phase, State, Tab, Ticket};
 use crate::{
-    BROWSER_BLANK_URL, BROWSER_REVIEW_URL, BrowserError, BrowserEventKind, BrowserNavigation,
+    BROWSER_BLANK_URL, BROWSER_REVIEW_URL, BrowserError, BrowserEventKind, BrowserHistory,
+    BrowserNavigation,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,18 +168,33 @@ fn text_of(value: &NSString, limit: usize) -> String {
         .collect()
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Move {
-    Back,
-    Forward,
-    Reload,
-}
-
 pub(super) fn load_page(web: &WKWebView, page: Page) -> Option<Retained<WKNavigation>> {
     let url = NSURL::URLWithString(&NSString::from_str(page.address()))?;
     let request = NSURLRequest::requestWithURL(&url);
     // SAFETY: the live view has the fixed scheme handler and navigation policy.
     unsafe { web.loadRequest(&request) }
+}
+
+fn history_available(web: &WKWebView, movement: BrowserHistory) -> bool {
+    // SAFETY: reads the current history of a live main-thread view.
+    unsafe {
+        match movement {
+            BrowserHistory::Back => web.canGoBack(),
+            BrowserHistory::Forward => web.canGoForward(),
+            BrowserHistory::Reload => true,
+        }
+    }
+}
+
+fn traverse(web: &WKWebView, movement: BrowserHistory) -> Option<Retained<WKNavigation>> {
+    // SAFETY: WebKit owns the live history and checks the navigation policy.
+    unsafe {
+        match movement {
+            BrowserHistory::Back => web.goBack(),
+            BrowserHistory::Forward => web.goForward(),
+            BrowserHistory::Reload => web.reload(),
+        }
+    }
 }
 
 impl Tab {
@@ -188,27 +204,48 @@ impl Tab {
         let request = NSURLRequest::requestWithURL(&url);
         // SAFETY: the view is live and the URL has passed the private policy.
         let nav = unsafe { self.view.loadRequest(&request) };
-        self.track_navigation(nav)
+        self.state.track_navigation(nav, None)
     }
 
-    pub(super) fn navigate_history(&self, direction: Move) -> Result<(), BrowserError> {
+    pub(super) fn navigate_history(&self, movement: BrowserHistory) -> Result<(), BrowserError> {
         if self.state.mode == Mode::Review {
             self.require_ready()?;
             if self.state.lease.borrow().permitted() {
                 return Err(BrowserError::Denied);
             }
         }
-        // SAFETY: WebKit owns the history of this live view. Every
-        // resulting navigation still passes the delegate policy.
-        let nav = unsafe {
-            match direction {
-                Move::Back if self.view.canGoBack() => self.view.goBack(),
-                Move::Forward if self.view.canGoForward() => self.view.goForward(),
-                Move::Reload => self.view.reload(),
-                _ => return Ok(()),
-            }
-        };
-        self.track_navigation(nav)
+        if !history_available(&self.view, movement) {
+            return Ok(());
+        }
+        self.state
+            .track_navigation(traverse(&self.view, movement), None)
+    }
+
+    pub(super) fn agent_history(
+        &self,
+        request: u64,
+        document: u64,
+        movement: BrowserHistory,
+    ) -> Result<(), BrowserError> {
+        if self.state.mode != Mode::Review {
+            return Err(BrowserError::OriginDenied);
+        }
+        self.require_ready()?;
+        if !history_available(&self.view, movement) {
+            return Err(BrowserError::InvalidInput);
+        }
+        let ticket = self
+            .state
+            .lease
+            .borrow_mut()
+            .begin(request, Some(document))?;
+        let result = self
+            .state
+            .track_navigation(traverse(&self.view, movement), Some(ticket));
+        if result.is_err() {
+            self.state.lease.borrow_mut().finish(ticket);
+        }
+        result
     }
 
     fn require_private(&self) -> Result<(), BrowserError> {
@@ -218,14 +255,18 @@ impl Tab {
             Err(BrowserError::OriginDenied)
         }
     }
+}
 
+impl State {
     pub(super) fn track_navigation(
         &self,
         nav: Option<Retained<WKNavigation>>,
+        ticket: Option<Ticket>,
     ) -> Result<(), BrowserError> {
         let nav = nav.ok_or(BrowserError::OpenFailed)?;
-        *self.state.navigation.borrow_mut() = Some(nav);
-        self.state.phase.set(super::Phase::Loading);
+        *self.navigation.borrow_mut() = Some(nav);
+        self.navigation_ticket.set(ticket);
+        self.phase.set(Phase::Loading);
         Ok(())
     }
 }
