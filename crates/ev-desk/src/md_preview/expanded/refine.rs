@@ -29,7 +29,6 @@ fn raster_view(viewport: &Viewport, factor: f32, density: f32) -> [f32; 4] {
 pub(crate) struct Admissions {
     used: Arc<AtomicUsize>,
     released: Arc<AtomicUsize>,
-    seen: AtomicUsize,
     #[cfg(feature = "probe")]
     pub(crate) gate: crate::md_preview::Gate,
 }
@@ -39,9 +38,16 @@ struct Permit {
     waker: ev_host::Waker,
 }
 impl Admissions {
-    pub(crate) fn changed(&self) -> bool {
-        let released = self.released.load(Ordering::Acquire);
-        self.seen.swap(released, Ordering::AcqRel) != released
+    #[cfg(feature = "probe")]
+    pub(crate) fn hold_all(&self, waker: &ev_host::Waker) -> impl FnOnce() + 'static {
+        let held: Vec<_> = (0..ADMISSIONS)
+            .map(|_| self.reserve(waker).unwrap())
+            .collect();
+        move || drop(held)
+    }
+
+    fn release_generation(&self) -> usize {
+        self.released.load(Ordering::Acquire)
     }
 
     fn reserve(&self, waker: &ev_host::Waker) -> Option<Arc<Permit>> {
@@ -86,13 +92,33 @@ pub(super) struct Refinement {
     current: Vec<Tile>,
     scratch: Vec<Tile>, // empty between reconciliations
     fallback: Vec<Tile>,
+    denied_at: Option<usize>,
 }
 
 impl Refinement {
+    pub(super) fn admission_changed(&self, pictures: &Pictures) -> bool {
+        self.denied_at
+            .is_some_and(|seen| seen != pictures.refinement.release_generation())
+    }
+
+    pub(super) fn close(&mut self, pictures: &Pictures) {
+        self.denied_at = None;
+        // pending registrations must cancel before retirement can wait for a worker.
+        let ready = |tile: &Tile| {
+            matches!(
+                pictures.store().peek(tile.registration.key()),
+                ImageState::Ready(_)
+            )
+        };
+        self.current.retain(ready);
+        self.fallback.retain(ready);
+    }
+
     pub fn clear(&mut self) {
         self.current.clear();
         self.fallback.clear();
         self.density = 1.0;
+        self.denied_at = None;
         self.themed = None;
     }
 
@@ -199,6 +225,7 @@ impl Refinement {
         wanted: &[(ImageKey, u32, u32)],
         waker: &ev_host::Waker,
     ) {
+        self.denied_at = None;
         let themed = self.themed.as_ref().expect("density has a theme");
         self.scratch.reserve(wanted.len());
         for tile in self.current.drain(..) {
@@ -227,6 +254,8 @@ impl Refinement {
             {
                 continue;
             }
+            // sample before reserving so a racing release cannot be missed.
+            let released = pictures.refinement.release_generation();
             let permit = pictures.refinement.reserve(waker).or_else(|| {
                 // retained detail must not occupy the last admissions needed by
                 // the newest demand; the overview remains available underneath.
@@ -234,6 +263,7 @@ impl Refinement {
                 pictures.refinement.reserve(waker)
             });
             let Some(permit) = permit else {
+                self.denied_at = Some(released);
                 break;
             };
             let Some((x, y, w, h)) = grid.tile(col, row) else {
