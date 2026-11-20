@@ -1,7 +1,9 @@
 //! One explicit, non-reconnecting grant for the notebook that owns this state.
 use std::sync::Arc;
 
-use ev_host::{BrowserCommand, BrowserElementRef, BrowserEventKind, BrowserId, BrowserReply};
+use ev_host::{
+    BrowserCommand, BrowserElementRef, BrowserError, BrowserEventKind, BrowserId, BrowserReply,
+};
 use ev_live::{Hub, SessionKey, ViewerBrowserConnection};
 use ev_protocol::viewer_browser as wire;
 use ev_ui::{Edges, EventCx, Id, Ui};
@@ -358,7 +360,14 @@ impl Grant {
             .pending
             .take()
             .expect("matched pending browser request");
-        let reply = match (result, dispatch.command) {
+        self.respond(*request, Self::wire_reply(&dispatch.command, result));
+    }
+
+    fn wire_reply(
+        command: &wire::Command,
+        result: &Result<BrowserReply, BrowserError>,
+    ) -> wire::Reply {
+        match (result, command) {
             (Ok(BrowserReply::Screenshot { png, .. }), wire::Command::Screenshot { .. }) => {
                 wire::Reply::Screenshot(Arc::clone(png))
             }
@@ -407,7 +416,7 @@ impl Grant {
             },
             (Ok(BrowserReply::Scrolled { moved }), wire::Command::Scroll { document, .. }) => {
                 wire::Reply::Scrolled {
-                    document,
+                    document: *document,
                     moved: *moved,
                 }
             }
@@ -418,16 +427,26 @@ impl Grant {
                 document: *document,
                 text: text.clone(),
             },
-            (Err(ev_host::BrowserError::TimedOut), wire::Command::Wait { .. }) => {
-                wire::Reply::Failed {
-                    outcome: wire::Outcome::TimedOut,
-                }
-            }
+            // the observer rejects these references and values before touching the page.
+            (
+                Err(BrowserError::Stale),
+                wire::Command::Read { .. }
+                | wire::Command::Wait { .. }
+                | wire::Command::Click { .. },
+            )
+            | (
+                Err(BrowserError::Stale | BrowserError::InvalidInput),
+                wire::Command::Fill { .. } | wire::Command::Select { .. },
+            ) => wire::Reply::Failed {
+                outcome: wire::Outcome::NotDispatched,
+            },
+            (Err(BrowserError::TimedOut), wire::Command::Wait { .. }) => wire::Reply::Failed {
+                outcome: wire::Outcome::TimedOut,
+            },
             _ => wire::Reply::Failed {
                 outcome: wire::Outcome::Unknown,
             },
-        };
-        self.respond(*request, reply);
+        }
     }
 
     pub(super) fn respond(&mut self, ticket: u64, reply: wire::Reply) {
@@ -437,6 +456,46 @@ impl Grant {
             .is_none_or(|conn| conn.respond(ticket, reply).is_err())
         {
             self.phase = Phase::TakeControl;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_host::BrowserError::{ExecutionFailed, InvalidInput, OpenFailed, OutcomeUnknown, Stale};
+    use wire::Outcome::{NotDispatched, Unknown};
+
+    #[test]
+    fn native_rejections_preserve_known_and_uncertain_outcomes() {
+        let target = wire::ElementRef {
+            document: 2,
+            element: 3,
+        };
+        let fill = wire::Command::Fill {
+            r#ref: target,
+            text: "note".into(),
+        };
+        let select = wire::Command::Select {
+            r#ref: target,
+            text: "missing".into(),
+        };
+        for (command, error, outcome) in [
+            (fill.clone(), Stale, NotDispatched),
+            (select, InvalidInput, NotDispatched),
+            (fill, OutcomeUnknown, Unknown),
+            (
+                wire::Command::Click { r#ref: target },
+                ExecutionFailed,
+                Unknown,
+            ),
+            (wire::Command::Reload { document: 2 }, OpenFailed, Unknown),
+        ] {
+            assert_eq!(
+                Grant::wire_reply(&command, &Err(error)),
+                wire::Reply::Failed { outcome },
+                "{error:?}",
+            );
         }
     }
 }
