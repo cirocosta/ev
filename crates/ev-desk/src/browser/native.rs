@@ -18,13 +18,9 @@ fn show_private_notice(tab: &mut BrowserTab, notice: BrowserNotice) -> bool {
         return false;
     }
     let status = match notice {
-        BrowserNotice::NewWindow => {
-            "New windows are blocked. Follow the link in your default browser."
-        }
-        BrowserNotice::Download => "Downloads are blocked. Use your default browser to save files.",
-        BrowserNotice::FilePicker => {
-            "File selection is blocked. Use your default browser to upload files."
-        }
+        BrowserNotice::NewWindow => "Open this link in your default browser.",
+        BrowserNotice::Download => "Download this file in your default browser.",
+        BrowserNotice::FilePicker => "Choose files in your default browser.",
     };
     let changed = tab.status != status;
     tab.status = status;
