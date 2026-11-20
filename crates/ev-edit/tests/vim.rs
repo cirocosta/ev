@@ -597,6 +597,22 @@ fn input_method_composition_is_part_of_the_insert_step() {
 }
 
 #[test]
+fn readonly_composition_keeps_long_column_in_bounds() {
+    let mut d = doc(&"x".repeat(17_000));
+    d.set_read_only(true);
+    d.place_cursor(16_999);
+    d.text_event(
+        &TextEvent::Compose {
+            text: "zz".into(),
+            selection: (2, 2),
+            replacement: None,
+        },
+        &Cx::default(),
+    );
+    assert_eq!(d.column(), 17_000);
+}
+
+#[test]
 fn crlf_lines_keep_their_return_and_new_lines_use_it() {
     let mut d = doc("ab\r\ncd\r\n");
     d.vim_keys("$");
