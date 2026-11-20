@@ -2108,7 +2108,9 @@ fn svg_rasters_share_source_and_reload_until_the_last_pane_releases_them() {
         .unwrap()
         .data()
         .to_vec();
-    assert!(original.chunks_exact(4).all(|p| p == [51, 102, 204, 255]));
+    let (pixels, remainder) = original.as_chunks::<4>();
+    assert_eq!(remainder, &[] as &[u8]);
+    assert!(pixels.iter().all(|pixel| *pixel == [51, 102, 204, 255]));
     drop(row);
     assert_eq!(source.strong_count(), 2);
 

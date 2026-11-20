@@ -604,7 +604,7 @@ mod tests {
             let session = SessionKey::new("local", "feed");
             pictures.note_pending_svg(&registration, &session, 7);
             assert_eq!(pictures.changed(), [(session, 7)]);
-            assert!(pictures.changed().is_empty());
+            assert_eq!(pictures.changed(), Vec::<(SessionKey, u64)>::new());
             assert!(
                 !pictures.take_svg_redraw(),
                 "the failure used the row watch"
