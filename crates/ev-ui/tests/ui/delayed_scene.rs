@@ -349,3 +349,328 @@ fn canceled_release_does_not_keep_a_closed_modal_capturing_reader_scroll() {
         "closed modal must not swallow the next reader scroll"
     );
 }
+
+mod selectable {
+    use std::ops::Range;
+
+    use super::*;
+    use ev_draw::color::Paint;
+    use ev_draw::geom::{Point, Rect, Size};
+    use ev_draw::text::{FontId, Lines, ShapeCache, StyleRun, TextStyle};
+    use ev_host::{Button, Key, Modifiers, Pointer};
+    use ev_ui::surface::{Change, Pool, Prepare, PrepareCx, Prepared, Row, RowList, Surface};
+    use ev_ui::{PaintCx, SurfaceView};
+
+    const FEED: Id = Id::new("selectable-feed");
+    const FROM: (f32, f32) = (8.0, 14.0);
+    const TO: (f32, f32) = (38.0, 14.0);
+
+    #[derive(Clone, Copy)]
+    struct TextRow {
+        revision: u32,
+        text: &'static str,
+    }
+
+    impl Row for TextRow {
+        fn id(&self) -> u64 {
+            1
+        }
+
+        fn rev(&self) -> u32 {
+            self.revision
+        }
+
+        fn depth(&self) -> u8 {
+            0
+        }
+    }
+
+    #[derive(Clone)]
+    struct OneRow(TextRow);
+
+    impl RowList for OneRow {
+        type Row = TextRow;
+
+        fn len(&self) -> usize {
+            1
+        }
+
+        fn get(&self, index: usize) -> Option<TextRow> {
+            (index == 0).then_some(self.0)
+        }
+    }
+
+    struct Text(ShapeCache);
+
+    impl Prepare for Text {
+        type Row = TextRow;
+
+        fn estimate(&self, _: &TextRow, _: f32) -> f32 {
+            40.0
+        }
+
+        fn prepare(&self, row: &TextRow, cx: &mut PrepareCx<'_>) -> Prepared {
+            let style = TextStyle {
+                font: FontId(0),
+                size: 10.0,
+                line_height: 12.0,
+                paint: Paint::indexed(2),
+                underline: false,
+                strike: false,
+                background: None,
+            };
+            let shaped = self.0.shape(
+                cx.shaper,
+                row.text,
+                &[StyleRun {
+                    len: u32::try_from(row.text.len()).unwrap(),
+                    style,
+                }],
+            );
+            let mut lines = Lines::default();
+            shaped.wrap(None, &mut lines);
+            cx.builder.text(
+                Point::new(8.0, 8.0),
+                &shaped,
+                &Arc::new(lines),
+                cx.shaper,
+                cx.atlas,
+                cx.scale,
+            );
+            cx.builder.select_last_text(0);
+            cx.builder
+                .hit(Rect::new(0.0, 0.0, cx.width, 40.0), row.id());
+            Prepared {
+                height: 40.0,
+                chunk: cx.builder.finish(Size::new(cx.width, 40.0), cx.arena),
+            }
+        }
+    }
+
+    fn copy(
+        row: &TextRow,
+        _: Option<&TextRow>,
+        bytes: Range<u32>,
+        _: u8,
+        _: bool,
+        out: &mut String,
+    ) -> bool {
+        let Some(text) = row.text.get(bytes.start as usize..bytes.end as usize) else {
+            return false;
+        };
+        out.push_str(text);
+        true
+    }
+
+    struct Reader {
+        view: SurfaceView<OneRow, Text>,
+        other_height: f32,
+        clicks: usize,
+        canceled: usize,
+    }
+
+    impl App for Reader {
+        fn build(&mut self, ui: &mut Ui) {
+            let reply = self
+                .view
+                .declare_sized(ui, Sizing::Fixed(240.0), Sizing::Fixed(80.0));
+            self.clicks += usize::from(reply.click.is_some());
+            if let Some((_, text)) = reply.selection_copy {
+                ui.clipboard_set(&text);
+            }
+            ui.spacer(Sizing::Fixed(5.0), Sizing::Fixed(self.other_height));
+        }
+
+        fn paint(&mut self, cx: &mut PaintCx) {
+            self.view.paint(cx);
+        }
+
+        fn pointer_gesture_canceled(&mut self, _: &mut EventCx) {
+            self.canceled += 1;
+        }
+    }
+
+    struct Test {
+        script: Script<Driver<Reader, Delayed>>,
+        window: ev_host::WindowId,
+        pool: Pool,
+    }
+
+    impl Test {
+        fn new() -> Self {
+            let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 14);
+            let atlas = Atlas::default();
+            let shaper = Arc::new(FixedShaper);
+            let pool = Pool::inline(shaper.clone(), atlas.clone(), arena.clone());
+            let mut surface = Surface::new(Arc::new(Text(ShapeCache::default())), &pool);
+            surface.set_rows(
+                OneRow(TextRow {
+                    revision: 0,
+                    text: "alpha beta",
+                }),
+                &[Change {
+                    old: 0..0,
+                    new: 0..1,
+                }],
+            );
+            surface.scroll_to_top();
+            let mut view = SurfaceView::new(FEED, surface);
+            view.enable_selection(Paint::indexed(4), copy);
+            let mut script = Script::new(Driver::new(
+                Reader {
+                    view,
+                    other_height: 10.0,
+                    clicks: 0,
+                    canceled: 0,
+                },
+                Delayed::default(),
+                shaper.clone(),
+                atlas,
+                arena,
+                WindowOptions {
+                    size: (320.0, 200.0),
+                    ..WindowOptions::default()
+                },
+                Theme::dark(&*shaper),
+            ));
+            let window = script.windows()[0];
+            script.host_mut().clipboard = Some("untouched".into());
+            assert!(script.frame_now(window));
+            let mut this = Self {
+                script,
+                window,
+                pool,
+            };
+            this.display(10);
+            this
+        }
+
+        fn display(&mut self, at: u64) {
+            let presenter = self.script.handler_mut().presenter_mut();
+            presenter
+                .displayed
+                .push((Time::from_nanos(at), presenter.submitted));
+        }
+
+        fn redraw(&mut self, replacement: bool) {
+            let app = self.script.handler_mut().app_mut();
+            app.other_height = 12.0;
+            if replacement {
+                app.view.surface_mut().set_rows(
+                    OneRow(TextRow {
+                        revision: 1,
+                        text: "gamma beta",
+                    }),
+                    &[Change {
+                        old: 0..1,
+                        new: 0..1,
+                    }],
+                );
+            }
+            self.script.send(self.window, Event::Visibility(true));
+            assert!(self.script.frame_now(self.window));
+            if replacement {
+                for _ in 0..4 {
+                    if self.row_hit_is_current() {
+                        break;
+                    }
+                    self.pool.run_pending(16);
+                    self.script.wake_pending();
+                    assert!(self.script.frame_now(self.window));
+                }
+                assert!(
+                    self.row_hit_is_current(),
+                    "replacement pixels were prepared"
+                );
+            }
+            self.display(20);
+        }
+
+        fn pointer(&mut self, kind: PointerKind, at: u64, local: (f32, f32)) {
+            let rect = self.script.handler().geometry().get(FEED).unwrap().rect();
+            let p = Pointer::new(kind, (rect.x + local.0, rect.y + local.1))
+                .with_button(Button::Left)
+                .with_clicks(1)
+                .with_time(Time::from_nanos(at));
+            self.script.send(self.window, Event::Pointer(p));
+        }
+
+        fn drag_end(&mut self, at: u64) {
+            self.pointer(PointerKind::Moved, at, TO);
+            self.pointer(PointerKind::Up, at + 1, TO);
+        }
+
+        fn copy(&mut self) -> (&str, u64) {
+            self.script.send(
+                self.window,
+                crate::common::events::key_down_with(Key::char('c'), Modifiers::META),
+            );
+            assert!(self.script.frame_now(self.window));
+            let host = self.script.host();
+            (host.clipboard.as_deref().unwrap(), host.clipboard_writes())
+        }
+
+        fn row_hit_is_current(&self) -> bool {
+            let surface = self.script.handler().app().view.surface();
+            surface
+                .hit(Point::new(FROM.0, FROM.1))
+                .is_some_and(|hit| surface.hit_is_current(&hit))
+        }
+
+        fn presented_chunk(&self) -> *const ev_draw::chunk::Chunk {
+            let surface = self.script.handler().app().view.surface();
+            std::ptr::from_ref(surface.shown_rows().next().unwrap().chunk.unwrap())
+        }
+
+        fn presented_row(&self) -> (u64, u32, Rect) {
+            let surface = self.script.handler().app().view.surface();
+            let shown = surface.shown_rows().next().unwrap();
+            assert!(shown.chunk.is_some());
+            (shown.id, surface.row_at(0).unwrap().rev(), shown.rect)
+        }
+    }
+
+    #[test]
+    fn selectable_drag_copies_exact_text_with_one_presented_scene() {
+        let mut rig = Test::new();
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.drag_end(13);
+        assert_eq!(rig.copy(), ("alpha", 1));
+    }
+
+    #[test]
+    fn selectable_drag_cancels_on_replacement_and_fresh_gesture_can_copy() {
+        for stale_motion in [false, true] {
+            let mut rig = Test::new();
+            let before = rig.presented_row();
+            rig.pointer(PointerKind::Down, 12, FROM);
+            rig.redraw(true);
+            assert_eq!(rig.presented_row(), (before.0, 1, before.2));
+            rig.drag_end(if stale_motion { 15 } else { 21 });
+            assert_eq!(rig.copy(), ("untouched", 0));
+            let app = rig.script.handler().app();
+            assert_eq!((app.canceled, app.clicks), (1, 0));
+            rig.display(25); // the canceled gesture still caused a repaint
+            rig.pointer(PointerKind::Down, 26, FROM);
+            rig.drag_end(27);
+            assert_eq!(rig.copy(), ("gamma", 1));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires bounded row/caret proof across presentation serials"]
+    fn selectable_drag_survives_unrelated_presented_redraw() {
+        let mut rig = Test::new();
+        let before = rig.presented_row();
+        let chunk = rig.presented_chunk();
+        let serial = rig.script.handler().presenter().serial();
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.redraw(false);
+        assert_eq!(rig.presented_row(), before);
+        assert_eq!(rig.presented_chunk(), chunk, "same retained caret geometry");
+        assert_ne!(rig.script.handler().presenter().serial(), serial);
+        rig.drag_end(21);
+        assert_eq!(rig.copy(), ("alpha", 1));
+        assert_eq!(rig.script.handler().app().canceled, 0);
+    }
+}
