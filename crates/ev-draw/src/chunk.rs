@@ -23,7 +23,7 @@ use std::sync::Arc;
 use crate::arena::{Arena, Lease, Range};
 use crate::atlas::{Atlas, GlyphKey};
 use crate::geom::{Point, Rect, Scale, Size};
-use crate::image::{ImageDraw, ImageRegistration};
+use crate::image::{ImageDraw, ImageKey, ImageRegistration};
 use crate::instance::Instance;
 use crate::text::{Lines, Shaped, Shaper};
 
@@ -80,6 +80,17 @@ pub fn set_trace(on: bool) {
     TRACE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Identity and local size of a tiled image before clipping.
+#[derive(Clone, Copy)]
+pub struct ImageContent {
+    pub key: ImageKey,
+    pub size: Size,
+    /// Device-pixel dimensions and tile counts from preparation, not the live scale.
+    pub raster: [u32; 4],
+    pub factor: f32,
+    pub first: usize,
+}
+
 /// An immutable run of instances in local coordinates.
 pub struct Chunk {
     // each lease releases its range when the chunk drops
@@ -89,6 +100,7 @@ pub struct Chunk {
     hits: Box<[Hit]>,
     texts: Box<[PlacedText]>,
     images: Box<[ImageDraw]>,
+    image_content: Option<Box<ImageContent>>,
     _image_registrations: Box<[ImageRegistration]>,
     marks: Box<[Mark]>,
     epoch: Option<u64>,
@@ -149,6 +161,10 @@ impl Chunk {
         &self.images
     }
 
+    pub fn image_content(&self) -> Option<ImageContent> {
+        self.image_content.as_deref().copied()
+    }
+
     /// The atlas epoch the chunk was built in, or `None` when it holds no
     /// atlas slots.
     pub fn atlas_epoch(&self) -> Option<u64> {
@@ -191,6 +207,7 @@ pub struct ChunkBuilder {
     hits: Vec<Hit>,
     texts: Vec<PlacedText>,
     images: Vec<ImageDraw>,
+    image_content: Option<ImageContent>,
     image_registrations: Vec<ImageRegistration>,
     marks: Vec<Mark>,
     /// Whether `marks` is kept: [`set_trace`] when the builder was made.
@@ -216,6 +233,7 @@ impl ChunkBuilder {
             hits: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            image_content: None,
             image_registrations: Vec::new(),
             marks: Vec::new(),
             trace: TRACE.load(std::sync::atomic::Ordering::Relaxed),
@@ -223,6 +241,10 @@ impl ChunkBuilder {
             epoch: None,
             dy: 0.0,
         }
+    }
+
+    pub fn set_image_content(&mut self, content: ImageContent) {
+        self.image_content = Some(content);
     }
 
     /// Places everything added from now on `dy` logical pixels lower than
@@ -285,6 +307,10 @@ impl ChunkBuilder {
 
     /// Adds an image draw. Images paint after the chunk's `back` and
     /// before its `fore`, in the order added.
+    pub fn image_count(&self) -> usize {
+        self.images.len()
+    }
+
     pub fn image(&mut self, mut draw: ImageDraw) {
         draw.rect.y += self.dy;
         if self.trace {
@@ -514,6 +540,7 @@ impl ChunkBuilder {
             hits,
             texts,
             images,
+            image_content: self.image_content.take().map(Box::new),
             _image_registrations: self.image_registrations.drain(..).collect(),
             marks,
             epoch: self.epoch.take(),

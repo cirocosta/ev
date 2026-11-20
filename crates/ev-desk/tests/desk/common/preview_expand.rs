@@ -184,8 +184,12 @@ pub fn cold_open(rig: &mut TimelineRig, point: Point) {
         !before.is_empty(),
         "inline pixels survive a held cold overview"
     );
-    assert_eq!(zoomed.len(), before.len());
-    for ((old, clip), (new, next_clip)) in before.iter().zip(&zoomed) {
+    assert!(!zoomed.is_empty());
+    for (new, next_clip) in &zoomed {
+        let (old, clip) = before
+            .iter()
+            .find(|(old, _)| old.key == new.key)
+            .expect("zoom uses retained inline pixels");
         assert!(
             inline
                 .iter()

@@ -34,6 +34,8 @@ use ev_ui::{Guides, Ui};
 
 mod expanded_preview;
 mod explorer_find;
+#[cfg(all(test, target_os = "macos"))]
+mod inline_mermaid_capture;
 mod mcp;
 mod missing;
 mod recovery;

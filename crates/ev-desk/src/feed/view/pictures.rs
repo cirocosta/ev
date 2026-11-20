@@ -90,20 +90,15 @@ impl FeedTab {
             .collect()
     }
 
-    /// Scrolls the wide diagram at `index` sideways by `by` points (the
-    /// painter clamps the position to the diagram).
+    /// Moves the ready feed diagram's retained presentation, clamped to its body.
     pub fn pan(&mut self, index: usize, by: f32) {
         let Some(row) = self.list.rows().get(index) else {
             return;
         };
         let id = row.id.0;
-        let mut pans = (**self.list.pans()).clone();
-        let now = pans.get(&id).copied().unwrap_or(0.0);
-        pans.insert(id, (now + by).max(0.0));
-        self.list = self.list.with_pans(std::sync::Arc::new(pans));
-        self.view
-            .surface_mut()
-            .set_rows(self.list.clone(), &[one(index)]);
+        if let Some(scene) = self.pan_scene(id) {
+            self.pan_scene_by(scene, by);
+        }
     }
 
     /// Notes that the child session under the `Child` row `id` at `index`

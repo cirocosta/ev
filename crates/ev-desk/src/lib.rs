@@ -40,6 +40,7 @@ pub mod entry;
 mod expand_ops;
 pub mod feed;
 mod feed_ops;
+mod feed_pan_ops;
 pub mod file_doc;
 pub mod file_tabs;
 mod files_ops;

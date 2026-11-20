@@ -76,18 +76,7 @@ fn cold_markdown_fallback_uses_painted_pan_at_right_edge() {
 fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
     let mut rig = fixture();
-    let point = body(&mut rig);
-    pointer(&mut rig, PointerKind::Down, Button::Left, point);
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
-    rig.wait("expanded overview pixels", |desk| {
-        desk.pictures_pending() == 0
-    });
-    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
-    rig.send(Event::Visibility(true));
-    // a ready overview is observable in the renderer, not merely declared bounds.
-    rig.pump();
-    let before = modal_images(&rig);
-    assert!(!before.is_empty(), "ready modal imagery");
+    let before = open_settled(&mut rig);
     let clip = before[0].1.clip;
     let panel = rig.rect_of("Expanded diagram").unwrap();
     let anchor = (clip[0] + clip[2] * 0.4, clip[1] + clip[3] * 0.45);
@@ -199,14 +188,7 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
 fn blur_cancels_expanded_scroll_and_pinch_tails() {
     use ev_host::{Magnify, Scroll, ScrollPhase as Phase, ScrollUnit};
     let mut rig = fixture();
-    let point = body(&mut rig);
-    pointer(&mut rig, PointerKind::Down, Button::Left, point);
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
-    rig.wait("overview layout", |desk| desk.pictures_pending() == 0);
-    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
-    rig.send(Event::Visibility(true));
-    rig.pump();
-    let clip = modal_images(&rig)[0].1.clip;
+    let clip = open_settled(&mut rig)[0].1.clip;
     let at = (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0);
     let scroll = |dx, phase| {
         Event::Scroll(

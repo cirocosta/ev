@@ -176,7 +176,10 @@ impl Desk {
             let hit = surface.hit(Point::new(pointer.position.0, pointer.position.1))?;
             (hit.present
                 && surface.hit_is_current(&hit)
-                && hit.hit == Some(crate::feed::hit::EXPAND))
+                && matches!(
+                    hit.hit,
+                    Some(crate::feed::hit::EXPAND | crate::feed::hit::EXPAND_CONTROL)
+                ))
             .then_some((tab.serial, hit.id))
         });
         if let Some((serial, row)) = feed
@@ -329,10 +332,7 @@ impl Desk {
                 let surface = tab.data.view().surface();
                 inline_images(
                     surface.shown_rows().find(|shown| shown.id == row),
-                    surface
-                        .row_index(row)
-                        .and_then(|index| surface.row_at(index))
-                        .map_or(0.0, |row| row.pan()),
+                    0.0, // feed tiles retain their full, unpanned geometry
                     (w, h),
                     &self.pictures,
                 )

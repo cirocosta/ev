@@ -3,12 +3,13 @@
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::ImageDraw;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Viewport {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Viewport {
     pub zoom: f32,
     pub pan: Point,
     size: Size,
     overview: Size,
+    left_aligned: bool,
 }
 
 impl Default for Viewport {
@@ -18,15 +19,16 @@ impl Default for Viewport {
             pan: Point::default(),
             size: Size::default(),
             overview: Size::default(),
+            left_aligned: false,
         }
     }
 }
 
 impl Viewport {
     pub fn resize(&mut self, size: Size, overview: Size) {
-        // pan is an offset from the centered fit. Scale it with the fit
-        // so the same diagram point stays at the viewport center.
-        if self.overview.w > 0.0 {
+        // scale pan from the centered fit so the same diagram point stays
+        // at the viewport center. Inline keeps its left-aligned x offset.
+        if !self.left_aligned && self.overview.w > 0.0 {
             self.pan.x *= overview.w / self.overview.w;
         }
         if self.overview.h > 0.0 {
@@ -35,6 +37,15 @@ impl Viewport {
         self.size = size;
         self.overview = overview;
         self.clamp();
+    }
+
+    pub(crate) fn inline(size: Size, overview: Size) -> Self {
+        let mut view = Self {
+            left_aligned: true,
+            ..Self::default()
+        };
+        view.resize(size, overview);
+        view
     }
 
     pub fn fit(&mut self) {
@@ -48,7 +59,12 @@ impl Viewport {
         }
         let next = (self.zoom * (1.0 + amount).max(0.01)).clamp(1.0, 32.0);
         let ratio = next / self.zoom;
-        self.pan.x = (point.x - self.size.w / 2.0) * (1.0 - ratio) + self.pan.x * ratio;
+        let center = if self.left_aligned {
+            0.0
+        } else {
+            self.size.w / 2.0
+        };
+        self.pan.x = (point.x - center) * (1.0 - ratio) + self.pan.x * ratio;
         self.pan.y = (point.y - self.size.h / 2.0) * (1.0 - ratio) + self.pan.y * ratio;
         self.zoom = next;
         self.clamp();
@@ -65,7 +81,13 @@ impl Viewport {
     fn clamp(&mut self) {
         let x = ((self.overview.w * self.zoom - self.size.w) / 2.0).max(0.0);
         let y = ((self.overview.h * self.zoom - self.size.h) / 2.0).max(0.0);
-        self.pan.x = self.pan.x.clamp(-x, x);
+        self.pan.x = if self.left_aligned {
+            self.pan
+                .x
+                .clamp((self.size.w - self.overview.w * self.zoom).min(0.0), 0.0)
+        } else {
+            self.pan.x.clamp(-x, x)
+        };
         self.pan.y = self.pan.y.clamp(-y, y);
     }
 
@@ -73,21 +95,32 @@ impl Viewport {
         Rect::new(0.0, 0.0, self.size.w, self.size.h)
     }
 
-    pub fn visible(&self) -> Rect {
+    pub fn visible_in(&self, clip: Rect) -> Rect {
+        let clip = clip.intersect(self.clip());
         let origin = self
             .refinement(ImageDraw::new(Rect::default(), ev_draw::image::ImageKey(0)))
             .rect;
         Rect::new(
-            -origin.x / self.zoom,
-            -origin.y / self.zoom,
-            self.size.w / self.zoom,
-            self.size.h / self.zoom,
+            (clip.x - origin.x) / self.zoom,
+            (clip.y - origin.y) / self.zoom,
+            clip.w / self.zoom,
+            clip.h / self.zoom,
         )
     }
 
     pub fn refinement(&self, mut image: ImageDraw) -> ImageDraw {
-        image.rect.x += (self.size.w - self.overview.w) / 2.0;
-        self.image(image)
+        if self.left_aligned {
+            image.rect = Rect::new(
+                image.rect.x * self.zoom + self.pan.x,
+                self.size.h / 2.0 + (image.rect.y - self.overview.h / 2.0) * self.zoom + self.pan.y,
+                image.rect.w * self.zoom,
+                image.rect.h * self.zoom,
+            );
+            image
+        } else {
+            image.rect.x += (self.size.w - self.overview.w) / 2.0;
+            self.image(image)
+        }
     }
 
     pub fn image(&self, mut image: ImageDraw) -> ImageDraw {
@@ -128,6 +161,27 @@ mod tests {
         assert_eq!(view.zoom, 32.0);
         view.fit();
         assert_eq!(view.image(image), image);
+    }
+
+    #[test]
+    fn inline_left_edge_anchor_and_clip_survive_zoom_bounds_and_fit() {
+        let mut view = Viewport::inline(Size::new(400.0, 100.0), Size::new(1200.0, 100.0));
+        let image = ImageDraw::new(Rect::new(100.0, 40.0, 20.0, 10.0), ImageKey(1));
+        view.magnify(1.0, Point::new(100.0, 40.0));
+        assert_eq!(view.refinement(image).rect.min(), Point::new(100.0, 40.0));
+        assert_eq!(view.clip(), Rect::new(0.0, 0.0, 400.0, 100.0));
+        view.scroll((-f32::MAX, f32::MAX));
+        assert_eq!(view.pan, Point::new(-2000.0, 50.0));
+        view.magnify(1000.0, Point::new(0.0, 0.0));
+        assert_eq!(view.zoom, 32.0);
+        view.fit();
+        assert_eq!(view.refinement(image), image);
+        view.magnify(-0.99, Point::new(100.0, 40.0));
+        assert_eq!(
+            view.refinement(image),
+            image,
+            "inline zoom never shrinks below overview"
+        );
     }
 
     #[test]
