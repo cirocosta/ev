@@ -111,3 +111,13 @@ cargo test --locked -p ev-draw --features linux-sdl,linux-fonts --lib
 cargo test --locked -p ev-draw --features linux-sdl,linux-fonts --lib -- --ignored
 cargo test --locked -p ev-ui --test ui
 ```
+
+The broader `cargo test --locked -p ev-desk --test desk` run **was not
+green**: 1,194 of 1,224 tests passed on the first run. The runner denied
+localhost and temporary Unix socket operations; five real-server tests
+also reported that the server did not start. Three model-choice gallery
+tests failed to find the expected control even in the no-renderer-feature
+test build. Follow-up runs had additional intermittent assertions. This
+run does not establish whether those non-socket failures differ from the
+branch base. Run the wider suite with real local socket support and
+compare any remaining failures against the same baseline before merging.
