@@ -184,11 +184,15 @@ impl GraphicsWorker {
     }
 
     #[cfg(feature = "linux-sdl")]
-    pub fn window_event(&self, wait_ms: i32) -> Result<Option<super::SdlEvent>, String> {
+    pub fn window_event(
+        &self,
+        wait_ms: i32,
+        measure: bool,
+    ) -> Result<Option<super::SdlStamped>, String> {
         self.native
             .as_ref()
             .ok_or("no worker window")?
-            .event(wait_ms)
+            .event(wait_ms, measure)
     }
 
     #[cfg(feature = "linux-sdl")]

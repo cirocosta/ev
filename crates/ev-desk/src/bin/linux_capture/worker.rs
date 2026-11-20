@@ -30,6 +30,8 @@ pub struct Worker {
     pixels: Option<Snapshot<'static>>,
     #[cfg(feature = "linux-sdl-capture")]
     pub live: Option<super::presenter::LiveStats>,
+    #[cfg(feature = "linux-sdl-capture")]
+    png: Option<super::capture_writer::Writer>,
 }
 
 impl Worker {
@@ -53,6 +55,8 @@ impl Worker {
             pixels: None,
             #[cfg(feature = "linux-sdl-capture")]
             live: None,
+            #[cfg(feature = "linux-sdl-capture")]
+            png: None,
         }
     }
 
@@ -72,8 +76,14 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
-    pub fn window_event(&self, ms: i32) -> io::Result<Option<ev_draw::linux_egl::SdlEvent>> {
-        self.renderer.window_event(ms).map_err(io::Error::other)
+    pub fn window_event(
+        &self,
+        ms: i32,
+        measure: bool,
+    ) -> io::Result<Option<ev_draw::linux_egl::SdlStamped>> {
+        self.renderer
+            .window_event(ms, measure)
+            .map_err(io::Error::other)
     }
 
     #[cfg(feature = "linux-sdl-capture")]
@@ -93,6 +103,51 @@ impl Worker {
         self.capture = true;
     }
 
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn request_live_capture(&mut self, path: std::path::PathBuf) -> io::Result<bool> {
+        if self.capture || self.capture_serial.is_some() {
+            return Ok(false);
+        }
+        if self.png.is_none() {
+            self.png = Some(super::capture_writer::Writer::new()?);
+        }
+        if self.png.as_mut().expect("PNG writer created").pending()? {
+            return Ok(false);
+        }
+        self.live
+            .as_mut()
+            .ok_or_else(|| io::Error::other("not a live capture"))?
+            .capture = Some(path);
+        self.request_capture();
+        Ok(true)
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn finish_live(&mut self) -> io::Result<super::presenter::LiveStats> {
+        self.reap()?;
+        // The live loop is already stopped. If F12 had been admitted,
+        // give the worker a bounded chance to return that diagnostic.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.capture_serial.is_some() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "diagnostic capture did not complete before shutdown",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            self.reap()?;
+        }
+        if self.capture {
+            return Err(io::Error::other(
+                "window closed before diagnostic capture could be drawn",
+            ));
+        }
+        if let Some(png) = self.png.take() {
+            png.finish()?;
+        }
+        Ok(self.live.take().unwrap_or_default())
+    }
+
     pub fn reap(&mut self) -> io::Result<()> {
         while let Some(mut report) = self.renderer.try_reap().map_err(io::Error::other)? {
             self.queued -= 1;
@@ -105,18 +160,29 @@ impl Worker {
             }
             if let Some(pixels) = report.pixels.take() {
                 let (w, h) = report.pixel_size;
-                self.pixels = Some(Snapshot::from_gl(pixels, w as usize, h as usize));
+                #[cfg(feature = "linux-sdl-capture")]
+                if let Some(path) = self.live.as_mut().and_then(|live| live.capture.take()) {
+                    self.png
+                        .as_mut()
+                        .expect("diagnostic writer requested")
+                        .submit(path, pixels, (w as usize, h as usize))?;
+                } else {
+                    self.pixels = Some(Snapshot::from_gl(pixels, w as usize, h as usize));
+                }
+                #[cfg(not(feature = "linux-sdl-capture"))]
+                {
+                    self.pixels = Some(Snapshot::from_gl(pixels, w as usize, h as usize));
+                }
             }
             #[cfg(feature = "linux-sdl-capture")]
             if let Some(live) = &mut self.live {
                 if let Some(swap) = report.swap {
-                    live.swaps += 1;
-                    live.swap_max = live.swap_max.max(swap);
-                }
-                if self.pixels.is_some() && live.capture.is_some() {
-                    let path = live.capture.take().expect("capture path");
-                    let frame = self.pixels.take().expect("capture pixels");
-                    super::write_png(&path, &frame)?;
+                    live.note_swap(swap);
+                    if let Some(metrics) = &mut live.timing {
+                        metrics.worker.queue.record(report.queue);
+                        metrics.worker.issue.record(report.issue);
+                        metrics.worker.retire.record(report.complete_from_admission);
+                    }
                 }
             }
             if let Some(reason) = report.discarded {
@@ -208,10 +274,10 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
-    pub fn start_live(&mut self) {
+    pub fn start_live(&mut self, measure: bool) {
         self.measuring = false;
         self.pixels = None;
-        self.live = Some(super::presenter::LiveStats::default());
+        self.live = Some(super::presenter::LiveStats::new(measure));
     }
 
     /// A frame callback builds layout and advances hit geometry; leave it

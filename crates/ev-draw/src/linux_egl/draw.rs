@@ -216,8 +216,12 @@ impl RetainedGl {
     }
 
     #[cfg(feature = "linux-sdl")]
-    pub fn window_event(&self, timeout_ms: i32) -> Result<Option<super::SdlEvent>, String> {
-        self.context.event(timeout_ms)
+    pub fn window_event(
+        &self,
+        timeout_ms: i32,
+        measure: bool,
+    ) -> Result<Option<super::SdlStamped>, String> {
+        self.context.event(timeout_ms, measure)
     }
 
     #[cfg(feature = "linux-sdl")]

@@ -14,6 +14,7 @@ type Handle = *mut c_void;
 // thread). External SDL users must not coexist with this diagnostic.
 static VIDEO: AtomicBool = AtomicBool::new(false);
 const INIT_VIDEO: u32 = 0x20;
+const REPLAY_WHEEL: u32 = u32::MAX - 1;
 const WINDOW_OPENGL: u32 = 0x2;
 const WINDOW_SHOWN: u32 = 0x4;
 const WINDOW_RESIZABLE: u32 = 0x20;
@@ -42,6 +43,7 @@ unsafe extern "C" {
     fn SDL_GL_GetProcAddress(procname: *const c_char) -> *const c_void;
     fn SDL_GL_SwapWindow(window: Handle);
     fn SDL_GetWindowID(window: Handle) -> u32;
+    fn SDL_GetTicks() -> u32;
     fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32);
     fn SDL_SetWindowMinimumSize(window: Handle, w: i32, h: i32);
     fn SDL_SetWindowMaximumSize(window: Handle, w: i32, h: i32);
@@ -50,6 +52,8 @@ unsafe extern "C" {
     fn SDL_RegisterEvents(num: i32) -> u32;
     fn SDL_PushEvent(event: *mut RawEvent) -> i32;
     fn SDL_PollEvent(event: *mut RawEvent) -> i32;
+    fn SDL_PumpEvents();
+    fn SDL_PeepEvents(event: *mut RawEvent, count: i32, action: i32, low: u32, high: u32) -> i32;
     fn SDL_WaitEventTimeout(event: *mut RawEvent, timeout_ms: i32) -> i32;
     fn SDL_free(data: Handle);
 }
@@ -114,6 +118,7 @@ pub(super) struct Sdl {
     initialized: bool,
     detached: bool,
     wake: Option<SdlWake>,
+    wait: Option<super::x11_wait::Wait>,
 }
 
 impl Sdl {
@@ -131,6 +136,7 @@ impl Sdl {
             initialized: false,
             detached: false,
             wake: None,
+            wait: None,
         };
         // SAFETY: atomic claim owns the subsystem. Output pointers and
         // strings are valid for each call. Drop handles partial setup.
@@ -238,10 +244,19 @@ impl Sdl {
                 SDL_GL_SetSwapInterval(0);
             }
         }
+        let signal = if std::env::var_os("EV_LINUX_X11_FD_WAKE").is_some() {
+            // SAFETY: this owner destroys SDL only after the event loop.
+            let (wait, signal) = unsafe { super::x11_wait::Wait::new(self.window)? };
+            self.wait = Some(wait);
+            Some(signal)
+        } else {
+            None
+        };
         let wake = SdlWake {
             kind,
             window: id,
             active: std::sync::Arc::new(AtomicBool::new(true)),
+            signal,
         };
         self.wake = Some(wake.clone());
         Ok(wake)
@@ -260,18 +275,47 @@ impl Sdl {
         }
     }
 
-    pub(super) fn event(&self, timeout_ms: i32) -> Result<Option<SdlEvent>, String> {
+    pub(super) fn event(
+        &self,
+        timeout_ms: i32,
+        measure: bool,
+    ) -> Result<Option<SdlStamped>, String> {
         let wake = self.wake.as_ref().ok_or("SDL events not enabled")?;
         // SAFETY: owned video thread. RawEvent matches SDL2's 56-byte
         // ABI on Linux 32-/64-bit. SDL owns any reported drop data.
         unsafe {
             let mut raw = RawEvent::default();
             SDL_ClearError();
-            let n = if timeout_ms == 0 {
+            let n = if let Some(wait) = &self.wait {
+                // Check already queued SDL events without its polling
+                // sentinel. Only this thread pumps the native display.
+                let peek = |event: &mut RawEvent| SDL_PeepEvents(event, 1, 2, 0, 0xffff);
+                let ready = peek(&mut raw);
+                if ready != 0 {
+                    ready
+                } else if timeout_ms == 0 {
+                    SDL_PumpEvents();
+                    peek(&mut raw)
+                } else {
+                    let source = wait.wait(timeout_ms).map_err(|e| e.to_string())?;
+                    if !source.any {
+                        return Ok(None);
+                    }
+                    SDL_PumpEvents();
+                    let n = peek(&mut raw);
+                    if n == 0 && source.x11 {
+                        wait.unproductive_x();
+                    }
+                    n
+                }
+            } else if timeout_ms == 0 {
                 SDL_PollEvent(&mut raw)
             } else {
                 SDL_WaitEventTimeout(&mut raw, timeout_ms)
             };
+            if n < 0 {
+                return Err(error());
+            }
             if n == 0 {
                 let msg = SDL_GetError();
                 if !msg.is_null() && *msg != 0 {
@@ -288,13 +332,13 @@ impl Sdl {
                 if address != 0 {
                     SDL_free(address as Handle);
                 }
-                return Ok(Some(SdlEvent::Other));
+                return Ok(Some(SdlStamped::plain(SdlEvent::Other)));
             }
             if kind == 0x100 {
-                return Ok(Some(SdlEvent::Close));
+                return Ok(Some(SdlStamped::plain(SdlEvent::Close)));
             }
             if raw.u32(8) != wake.window {
-                return Ok(Some(SdlEvent::Other));
+                return Ok(Some(SdlStamped::plain(SdlEvent::Other)));
             }
             let on = match kind {
                 kind if kind == wake.kind => SdlEvent::Wake,
@@ -317,8 +361,10 @@ impl Sdl {
                     at: (raw.i32(20), raw.i32(24)),
                 },
                 0x403 => {
-                    let (mut x, mut y) = (0, 0);
-                    SDL_GetMouseState(&mut x, &mut y);
+                    let (mut x, mut y) = (raw.i32(36), raw.i32(40));
+                    if raw.u32(12) != REPLAY_WHEEL {
+                        SDL_GetMouseState(&mut x, &mut y);
+                    }
                     let sign = if raw.u32(24) == 1 { -1.0 } else { 1.0 };
                     let delta = |offset, fallback| {
                         let n = f32::from_bits(raw.u32(offset));
@@ -335,7 +381,20 @@ impl Sdl {
                 }
                 _ => SdlEvent::Other,
             };
-            Ok(Some(on))
+            let age_ms = if measure
+                && matches!(
+                    on,
+                    SdlEvent::Wheel { .. } | SdlEvent::Motion(..) | SdlEvent::Button { .. }
+                ) {
+                queue_age(SDL_GetTicks(), raw.u32(4))
+            } else {
+                None
+            };
+            Ok(Some(SdlStamped {
+                event: on,
+                age_ms,
+                replayed: kind == 0x403 && raw.u32(12) == REPLAY_WHEEL,
+            }))
         }
     }
 
@@ -426,6 +485,45 @@ pub enum SdlEvent {
     },
 }
 
+/// Time since SDL stamped the event, in milliseconds. This is not an
+/// OS device or display timestamp.
+pub struct SdlStamped {
+    pub event: SdlEvent,
+    pub age_ms: Option<u32>,
+    pub replayed: bool,
+}
+
+impl SdlStamped {
+    fn plain(event: SdlEvent) -> Self {
+        Self {
+            event,
+            age_ms: None,
+            replayed: false,
+        }
+    }
+}
+
+fn queue_age(now: u32, then: u32) -> Option<u32> {
+    let delta = now.wrapping_sub(then);
+    // Reject unknown/implausibly old stamps and future clocks. A wrap
+    // between a recent SDL stamp and receipt is handled modulo u32.
+    (then != 0 && delta <= 30_000).then_some(delta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_age;
+
+    #[test]
+    fn sdl_age_checks_clock_wrap_and_rejects_invalid_stamps() {
+        assert_eq!(queue_age(20, 15), Some(5));
+        assert_eq!(queue_age(2, u32::MAX - 3), Some(6));
+        assert_eq!(queue_age(2, 4), None);
+        assert_eq!(queue_age(200, 0), None);
+        assert_eq!(queue_age(50_000, 1), None);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SdlSize {
     pub logical: (i32, i32),
@@ -439,11 +537,44 @@ pub struct SdlWake {
     kind: u32,
     window: u32,
     active: std::sync::Arc<AtomicBool>,
+    signal: Option<std::sync::Arc<super::x11_wait::Signal>>,
 }
 
 impl SdlWake {
+    /// A diagnostic event travels through SDL's normal input queue. This
+    /// is a synthetic benchmark, not a hardware event.
+    pub fn push_replay_wheel(&self, (x, y): (i32, i32), lines: i32) -> bool {
+        if !self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut raw = RawEvent::default();
+        for (offset, value) in [
+            (0, 0x403),
+            (8, self.window),
+            (12, REPLAY_WHEEL),
+            (20, lines as u32),
+            (32, (lines as f32).to_bits()),
+            (36, x as u32),
+            (40, y as u32),
+        ] {
+            raw.bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+        // SAFETY: the event queue copies the initialized SDL2 buffer.
+        let queued = unsafe { SDL_PushEvent(&mut raw) == 1 };
+        if queued && let Some(signal) = &self.signal {
+            signal.notify();
+        }
+        queued
+    }
+
     pub fn signal(&self) {
         if self.active.load(Ordering::Acquire) {
+            if let Some(signal) = &self.signal {
+                // The UI checks its coalesced pending flag on any wake;
+                // there is no need to allocate/enqueue an SDL user event.
+                signal.notify();
+                return;
+            }
             let mut raw = RawEvent::default();
             raw.bytes[..4].copy_from_slice(&self.kind.to_ne_bytes());
             raw.bytes[8..12].copy_from_slice(&self.window.to_ne_bytes());
