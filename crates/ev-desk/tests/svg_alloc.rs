@@ -22,7 +22,8 @@ fn warm_svg_requests_reuse_the_rows_source() {
     .into();
     let pictures = Pictures::none();
     let store = pictures.store();
-    let key = pictures.request_svg(&source, (32, 16));
+    let registration = pictures.request_svg(&source, (32, 16)).unwrap();
+    let key = registration.key();
     store.demand(key);
     assert!(store.wait_idle(Duration::from_secs(5)));
     let before = store.stats();
@@ -31,7 +32,7 @@ fn warm_svg_requests_reuse_the_rows_source() {
 
     let initial = thread_counts();
     for _ in 0..1000 {
-        assert_eq!(pictures.request_svg(&source, (32, 16)), key);
+        assert_eq!(pictures.request_svg(&source, (32, 16)).unwrap().key(), key);
     }
     let end = thread_counts();
     let allocated = (end.0 - initial.0, end.1 - initial.1);
@@ -39,4 +40,7 @@ fn warm_svg_requests_reuse_the_rows_source() {
     assert!(allocated.1 < source.len() as u64);
     let after = store.stats();
     assert_eq!((after.loads, after.uploads), (before.loads, before.uploads));
+    assert_eq!(allocated, (0, 0));
+    drop(registration);
+    assert!(!store.contains(key));
 }

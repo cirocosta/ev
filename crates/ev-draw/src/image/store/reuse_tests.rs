@@ -317,6 +317,84 @@ fn inserted_pixels_survive_late_success_error_and_panic() {
 }
 
 #[test]
+fn a_retired_scoped_loader_can_finish_without_touching_a_replacement() {
+    for fail in [false, true] {
+        let store = stepped();
+        let (paused, release, entered) = Pause::new();
+        let source: Arc<[u8]> = vec![1; 64 << 10].into();
+        let old_source = Arc::downgrade(&source);
+        let first = store
+            .register_scoped(key(), Some((9, 11)), move |cx| {
+                paused.wait();
+                cx.set_size(19, 23);
+                if fail {
+                    Err("old SVG failed".into())
+                } else {
+                    pixels(19, 23, source[0])
+                }
+            })
+            .unwrap();
+        let second = store
+            .register_scoped(key(), None, |_| panic!("a shared key already has a loader"))
+            .unwrap();
+        store.watch(key());
+        store.demand(key());
+        let old_job = store.shared().queue.lock().jobs.pop().unwrap();
+        std::thread::scope(|threads| {
+            let mut release = release;
+            let old = threads.spawn(|| store.shared().run(old_job));
+            entered.recv_timeout(WAIT).unwrap();
+            drop(first);
+            assert!(store.contains(key()));
+            drop(second);
+            assert!(!store.contains(key()));
+            let mut changed = Vec::new();
+            store.drain_changed(&mut changed);
+            assert_eq!(changed, [key()]);
+            assert_eq!(
+                old_source.strong_count(),
+                1,
+                "the worker still owns the source"
+            );
+
+            let new = store
+                .register_scoped(key(), Some(SIZE), replacement)
+                .unwrap();
+            store.demand(key());
+            store.watch(key());
+            release.open();
+            old.join().unwrap();
+            assert_eq!(
+                old_source.strong_count(),
+                0,
+                "the source outlived the worker"
+            );
+            assert_unchanged(&store, Replace::Recreate);
+            step(&store);
+            assert_eq!(store.resolve(key()).unwrap().size(), SIZE);
+            drop(new);
+            assert!(!store.contains(key()));
+        });
+    }
+}
+
+#[test]
+fn an_outdated_owner_cannot_retire_a_recreated_registration() {
+    let store = stepped();
+    let stale = store
+        .register_scoped(key(), Some(SIZE), replacement)
+        .unwrap();
+    store.remove(key());
+    let fresh = store
+        .register_scoped(key(), Some(SIZE), replacement)
+        .unwrap();
+    drop(stale);
+    assert!(store.contains(fresh.key()));
+    drop(fresh);
+    assert!(!store.contains(key()));
+}
+
+#[test]
 fn same_entry_metadata_and_success_still_publish() {
     let store = stepped();
     store.request(key(), |cx| {

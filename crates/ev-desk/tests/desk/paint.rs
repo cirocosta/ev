@@ -1883,7 +1883,7 @@ fn only(list: &FeedList) -> FeedRow {
 /// Paints `row`, waits for the layout or raster the first paint started,
 /// and paints it again.
 fn settled(bench: &Bench, row: &FeedRow, width: f32) -> Painted {
-    let _ = bench.paint(row, width, 2.0);
+    let _first = bench.paint(row, width, 2.0);
     assert!(
         bench
             .prepare
@@ -2053,6 +2053,109 @@ fn an_svg_fence_is_a_picture_with_its_label_and_a_source_switch() {
     // a picture in a narrow column is no wider than it
     let narrow = bench.paint(&row, 220.0, 2.0);
     assert!(narrow.chunk.images()[0].rect.w <= 220.0 - 32.0 - 24.0 + 0.01);
+}
+
+#[test]
+fn svg_rasters_share_source_and_reload_until_the_last_pane_releases_them() {
+    use ev_draw::color::Rgba;
+    use ev_draw::frame::{Frame, Slot};
+    use ev_draw::geom::{Rect, Size};
+    use ev_draw::image::{Budgets, FrameImages};
+
+    let bench = Bench::new();
+    let start = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="700"><rect width="1400" height="700" fill="#3366cc"/><!--"##;
+    let end = "--></svg>";
+    let pad = " ".repeat((64 << 10) - start.len() - end.len());
+    let row = only(&markdown(
+        &format!("```svg\n{start}{pad}{end}\n```\n"),
+        Role::Answer,
+    ));
+    let RowBody::Text(block) = row.body() else {
+        panic!("one SVG source");
+    };
+    let source = Arc::downgrade(&block.text);
+    let source_owners = source.strong_count();
+    let store = bench.prepare.pictures.store();
+    let wait = || assert!(store.wait_idle(Duration::from_secs(10)));
+
+    let left = bench.paint(&row, 220.0, 1.0);
+    let right = bench.paint(&row, 220.0, 1.0);
+    let small = right.chunk.images()[0].key;
+    assert_eq!(left.chunk.images()[0].key, small);
+    wait();
+    assert_eq!(store.stats().loads, 1);
+    assert_eq!(source.strong_count(), source_owners + 1);
+
+    let middle = bench.paint(&row, 370.0, 1.0);
+    let medium = middle.chunk.images()[0].key;
+    assert_ne!(medium, small);
+    wait();
+    drop(left);
+    assert!(store.contains(small), "the right pane keeps its key");
+    let left = bench.paint(&row, 780.0, 1.0);
+    let large = left.chunk.images()[0].key;
+    assert_ne!(large, small);
+    assert_ne!(large, medium);
+    wait();
+    assert_eq!(store.stats().loads, 3);
+    drop(middle);
+    assert!(!store.contains(medium), "no pane owns the middle raster");
+    assert_eq!(source.strong_count(), source_owners + 2);
+    let original = store
+        .resolve(small)
+        .unwrap()
+        .pixels()
+        .unwrap()
+        .data()
+        .to_vec();
+    assert!(original.chunks_exact(4).all(|p| p == [51, 102, 204, 255]));
+    drop(row);
+    assert_eq!(source.strong_count(), 2);
+
+    store.set_budgets(Budgets {
+        decoded: 0,
+        textures: 0,
+    });
+    for _ in 0..3 {
+        store.advance_frame();
+    }
+    assert_eq!(store.stats().live_bytes, 0);
+    assert_eq!(
+        source.strong_count(),
+        2,
+        "retained loaders share one source"
+    );
+    drop(left);
+    assert!(!store.contains(large));
+    assert_eq!(source.strong_count(), 1);
+
+    let mut frame = Frame::new();
+    frame.begin(Size::new(220.0, 420.0), Scale(1.0), Rgba::TRANSPARENT);
+    let slot = frame.slot(Slot::new(
+        Point::default(),
+        Rect::new(0.0, 0.0, 220.0, 420.0),
+        1.0,
+    ));
+    frame.draw(&right.chunk, slot);
+    let mut drawn = FrameImages::new();
+    drawn.resolve(Some(store), &frame);
+    assert_eq!(drawn.counts(), (0, 1));
+    wait();
+    drawn.resolve(Some(store), &frame);
+    assert_eq!(drawn.counts(), (1, 0));
+    assert_eq!(drawn.all()[0].image.pixels().unwrap().data(), original);
+    assert_eq!(store.stats().loads, 4);
+
+    drop(right);
+    assert_eq!(store.stats().entries, 0);
+    assert_eq!(source.strong_count(), 0);
+    drop(source);
+    assert!(
+        store.stats().live_bytes > 0,
+        "the resolved frame owns the pixels"
+    );
+    drop(drawn);
+    assert_eq!(store.stats().live_bytes, 0);
 }
 
 #[test]

@@ -43,7 +43,9 @@ use crate::geom::Rect;
 
 pub use pass::{FrameImages, ResolvedImage};
 pub use place::{Fit, ImageStyle, Placed, place_image, place_image_with};
-pub use store::{Budgets, ImageStats, ImageStore, LoadCtx, Loader, TextureFactory};
+pub use store::{
+    Budgets, ImageRegistration, ImageStats, ImageStore, LoadCtx, Loader, TextureFactory,
+};
 
 /// The longest side of an image, in pixels: what Metal textures allow.
 pub const MAX_SIDE: u32 = 16_384;

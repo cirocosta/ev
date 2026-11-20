@@ -1,0 +1,100 @@
+//! Image registrations owned by the prepared chunks that can draw them.
+
+use std::sync::{Arc, Weak};
+
+use super::{Class, Entry, Handle, ImageKey, ImageStore, Kind, LoadCtx, Pixels};
+
+pub(super) const OWNERSHIP_CONFLICT: &str = "Image key uses a different registration lifetime";
+
+/// Keeps one shared image registration reloadable. The last owner removes
+/// the registration, while a worker or GPU frame can finish with its own
+/// loader or pixel handle.
+#[must_use]
+pub struct ImageRegistration {
+    handle: Weak<Handle>,
+    key: ImageKey,
+    incarnation: u64,
+}
+
+impl ImageRegistration {
+    pub fn key(&self) -> ImageKey {
+        self.key
+    }
+}
+
+impl Drop for ImageRegistration {
+    fn drop(&mut self) {
+        let Some(handle) = self.handle.upgrade() else {
+            return;
+        };
+        let (removed, notify) = {
+            let mut table = handle.shared.table.write();
+            let Some(entry) = table.map.get_mut(&self.key) else {
+                return;
+            };
+            if entry.incarnation != self.incarnation {
+                return;
+            }
+            entry.owners -= 1;
+            if entry.owners != 0 {
+                return;
+            }
+            let notify = entry.scoped_watched;
+            if notify {
+                // A watcher can discard its notes even if a load never
+                // completed with this registration still present.
+                table.changed.push(self.key);
+            }
+            (table.remove(self.key), notify)
+        };
+        drop(removed);
+        if notify {
+            handle.shared.notify();
+        }
+    }
+}
+
+impl ImageStore {
+    /// Registers a reloadable image until the last returned owner drops.
+    /// Other owners of the same key share its loader, pixels, and workers.
+    /// As with `register`, a draw or explicit demand starts the load.
+    ///
+    /// A key with a persistent registration cannot share a scoped owner.
+    pub fn register_scoped(
+        &self,
+        key: ImageKey,
+        size: Option<(u32, u32)>,
+        loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
+    ) -> Result<ImageRegistration, &'static str> {
+        let shared = self.shared();
+        let mut table = shared.table.write();
+        let incarnation = if let Some(entry) = table.map.get_mut(&key) {
+            if entry.owners == 0 {
+                return Err(OWNERSHIP_CONFLICT);
+            }
+            entry.owners = entry.owners.checked_add(1).expect("image owners exhausted");
+            if entry.size.is_none() {
+                entry.size = size;
+            }
+            entry.incarnation
+        } else {
+            let incarnation = table.incarnation();
+            let mut entry = Entry::new(
+                Kind::Idle,
+                Some(Arc::new(loader)),
+                shared.now(),
+                incarnation,
+                Class::Normal,
+            );
+            entry.size = size;
+            entry.owners = 1;
+            table.map.insert(key, entry);
+            incarnation
+        };
+        Ok(ImageRegistration {
+            handle: Arc::downgrade(&self.handle),
+            key,
+            incarnation,
+        })
+    }
+}
