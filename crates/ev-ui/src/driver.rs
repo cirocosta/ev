@@ -391,6 +391,8 @@ pub struct Driver<A: App, P: Presenter> {
     cause: Option<Cause>,
     input_nanos: u64,
     oldest_input: Option<ev_host::Time>,
+    #[cfg(feature = "async-pointer-scene")]
+    scene_guard: Option<Box<crate::scene_guard::SceneGuard>>,
 }
 
 fn nanos(since: Instant) -> u64 {
@@ -409,6 +411,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
         options: WindowOptions,
         theme: Theme,
     ) -> Self {
+        #[cfg(feature = "async-pointer-scene")]
+        let scene_guard = presenter.has_pointer_scene().then(Box::default);
         Self {
             app,
             presenter,
@@ -434,6 +438,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             cause: None,
             input_nanos: 0,
             oldest_input: None,
+            #[cfg(feature = "async-pointer-scene")]
+            scene_guard,
         }
     }
 
@@ -1181,6 +1187,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
             None => RenderStats::default(),
         };
         let serial = self.presenter.serial();
+        #[cfg(feature = "async-pointer-scene")]
+        if let Some(guard) = &mut self.scene_guard {
+            let submitted =
+                (serial != 0 && serial != previous && !self.stats.render.skipped).then_some(serial);
+            guard.commit(submitted, &self.core.prev);
+        }
         #[cfg(feature = "native-measure")]
         if let Some(begin) = measure_begin {
             crate::selection_measure::draw(
@@ -1358,6 +1370,25 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
         }
         // an adopted window never passed through `start`
         self.ensure_started(host);
+        #[cfg(feature = "async-pointer-scene")]
+        if let Some(guard) = &mut self.scene_guard {
+            if matches!(
+                event,
+                Event::Focus(false) | Event::Visibility(false) | Event::Resized { .. }
+            ) {
+                guard.invalidate();
+                if self.core.cancel_press() {
+                    self.want(host, Cause::of("input-scene-invalidated"));
+                }
+            } else if let Event::Pointer(p) = &event
+                && !guard.allow(&self.presenter, &self.core.prev, p)
+            {
+                if self.core.cancel_press() {
+                    self.want(host, Cause::of("input-scene-ambiguous"));
+                }
+                return;
+            }
+        }
         if matches!(
             event,
             Event::Pointer(_)

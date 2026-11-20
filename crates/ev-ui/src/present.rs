@@ -65,6 +65,19 @@ pub trait Presenter {
         None
     }
 
+    /// Opt in only if pointer events and display feedback use one clock
+    /// and the event-time scene can be identified. No default path change.
+    #[cfg(feature = "async-pointer-scene")]
+    fn has_pointer_scene(&self) -> bool {
+        false
+    }
+
+    /// The serial actually displayed at this event time, or unknown.
+    #[cfg(feature = "async-pointer-scene")]
+    fn pointer_scene_at(&self, _time: Time) -> Option<u64> {
+        None
+    }
+
     /// The GPU time of the newest completed frame, if known.
     fn gpu_time(&self) -> Option<Duration> {
         None
