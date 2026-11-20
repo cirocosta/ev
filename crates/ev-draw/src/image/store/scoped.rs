@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-use super::{Class, Entry, Handle, ImageKey, ImageStore, Kind, LoadCtx, Pixels};
+use super::{Class, Entry, Handle, Image, ImageKey, ImageStore, Kind, LoadCtx, Pixels};
 
 pub(super) const OWNERSHIP_CONFLICT: &str = "Image key uses a different registration lifetime";
 
@@ -15,6 +15,12 @@ pub struct ImageRegistration {
     handle: Weak<Handle>,
     key: ImageKey,
     incarnation: u64,
+}
+
+/// Resident data detached from a cancelled registration for deferred destruction.
+pub struct RetiredImage {
+    _image: Option<Image>,
+    _decoded: Option<Arc<Pixels>>,
 }
 
 impl ImageRegistration {
@@ -51,33 +57,42 @@ impl ImageRegistration {
 
     /// Retains a ready registration for deferred retirement, or releases it
     /// immediately. Classification and release share the publication lock.
-    pub fn retain_ready(&mut self) -> bool {
-        if self.release(true) {
-            return true;
+    /// Detached pixels go into `retired`; cancelled loaders drop immediately.
+    pub fn retain_ready(&mut self, retired: &mut Vec<RetiredImage>) -> bool {
+        let (kept, removed) = self.release(true);
+        if !kept {
+            self.handle = Weak::new();
         }
-        self.handle = Weak::new();
-        false
+        if let Some(entry) = removed
+            && (entry.image.is_some() || entry.decoded.is_some())
+        {
+            retired.push(RetiredImage {
+                _image: entry.image,
+                _decoded: entry.decoded,
+            });
+        }
+        kept
     }
 
-    // Returns true only if the registration was kept.
-    fn release(&self, keep_ready: bool) -> bool {
+    // Return the intact entry so resident data is never dropped under this lock.
+    fn release(&self, keep_ready: bool) -> (bool, Option<Entry>) {
         let Some(handle) = self.handle.upgrade() else {
-            return false;
+            return (false, None);
         };
         let (removed, notify) = {
             let mut table = handle.shared.table.write();
             let Some(entry) = table.map.get_mut(&self.key) else {
-                return false;
+                return (false, None);
             };
             if entry.incarnation != self.incarnation {
-                return false;
+                return (false, None);
             }
             if keep_ready && entry.kind == Kind::Ready {
-                return true;
+                return (true, None);
             }
             entry.owners -= 1;
             if entry.owners != 0 {
-                return false;
+                return (false, None);
             }
             let notify = entry.scoped_watched;
             let loading = entry.kind == Kind::Loading;
@@ -100,17 +115,16 @@ impl ImageRegistration {
             }
             (table.remove(self.key), notify)
         };
-        drop(removed);
         if notify {
             handle.shared.notify();
         }
-        false
+        (false, removed)
     }
 }
 
 impl Drop for ImageRegistration {
     fn drop(&mut self) {
-        self.release(false);
+        drop(self.release(false));
     }
 }
 
