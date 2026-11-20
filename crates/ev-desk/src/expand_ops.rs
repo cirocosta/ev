@@ -39,6 +39,12 @@ impl Input {
         *self = Self::default();
     }
 
+    #[cfg(feature = "linux-sdl-capture")]
+    pub(crate) fn cancel_primary(&mut self) -> bool {
+        // Do not dismiss an open modal or bypass its frame barrier.
+        std::mem::take(&mut self.release)
+    }
+
     pub(crate) fn owns_queued_events(&self) -> bool {
         self.blocked() || self.events_owned
     }
@@ -629,4 +635,29 @@ fn inline_images(
 
 fn primary(button: Option<Button>) -> bool {
     button.is_none_or(|button| button == Button::Left)
+}
+
+#[cfg(all(test, feature = "linux-sdl-capture"))]
+mod async_tests {
+    use super::Input;
+
+    #[test]
+    fn canceled_primary_gesture_retires_release_without_skipping_the_barrier() {
+        let mut input = Input {
+            owner: None,
+            release: true,
+            barrier: true,
+            ..Input::default()
+        };
+        assert!(input.cancel_primary());
+        assert!(input.blocked(), "the close transition still owns input");
+        input.barrier = false;
+        assert!(
+            !input.blocked(),
+            "the reader gets input after the transition"
+        );
+        assert!(!input.cancel_primary(), "no second cancellation edge");
+        input.owner = Some(42);
+        assert!(input.blocked(), "an open modal retains ownership");
+    }
 }
