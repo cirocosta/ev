@@ -2,7 +2,7 @@
 use ev_desk::app::Desk;
 use ev_draw::color::Palette;
 use ev_draw::frame::Frame;
-use ev_draw::linux_egl::{GraphicsWorker, SubmissionReport};
+use ev_draw::linux_egl::{DiscardCause, GraphicsWorker, SubmissionReport};
 use ev_draw::render::RenderStats;
 use ev_host::{Host, Script, Window, WindowId};
 use ev_ui::Driver;
@@ -20,14 +20,14 @@ pub struct Worker {
     queued: usize,
     pub measuring: bool,
     busy: usize,
-    discarded: usize,
+    discards: [usize; 2],
     counts: [u64; 2],
     submit: Vec<Duration>,
     reports: Vec<SubmissionReport>,
     native: bool,
     capture: bool,
     capture_serial: Option<u64>,
-    pixels: Option<Vec<u8>>,
+    pixels: Option<Snapshot<'static>>,
     #[cfg(feature = "linux-sdl-capture")]
     pub live: Option<super::presenter::LiveStats>,
 }
@@ -43,7 +43,7 @@ impl Worker {
             queued: 0,
             measuring: false,
             busy: 0,
-            discarded: 0,
+            discards: [0; 2],
             counts: [0; 2],
             submit: Vec::with_capacity(64),
             reports: Vec::with_capacity(32),
@@ -60,7 +60,7 @@ impl Worker {
         assert_eq!(self.queued, 0, "measurement starts after settling warm-up");
         self.measuring = true;
         self.busy = 0;
-        self.discarded = 0;
+        self.discards = [0; 2];
         self.counts = [0; 2];
         self.submit.clear();
         self.reports.clear();
@@ -77,6 +77,18 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
+    pub fn native_dimensions(&self) -> Option<ev_draw::linux_egl::SdlSize> {
+        self.renderer.native_dimensions()
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn native_configure(&mut self, size: Option<(i32, i32)>) -> io::Result<bool> {
+        self.renderer
+            .native_configure(size)
+            .map_err(io::Error::other)
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
     pub fn request_capture(&mut self) {
         self.capture = true;
     }
@@ -86,13 +98,14 @@ impl Worker {
             self.queued -= 1;
             if self.capture_serial == Some(report.serial) {
                 self.capture_serial = None;
-                if report.discarded {
+                if report.discarded.is_some() {
                     self.capture = true;
                     self.retry = true;
                 }
             }
             if let Some(pixels) = report.pixels.take() {
-                self.pixels = Some(pixels);
+                let (w, h) = report.pixel_size;
+                self.pixels = Some(Snapshot::from_gl(pixels, w as usize, h as usize));
             }
             #[cfg(feature = "linux-sdl-capture")]
             if let Some(live) = &mut self.live {
@@ -102,20 +115,19 @@ impl Worker {
                 }
                 if self.pixels.is_some() && live.capture.is_some() {
                     let path = live.capture.take().expect("capture path");
-                    let frame = Snapshot::from_gl(
-                        self.pixels.take().expect("capture pixels"),
-                        self.width,
-                        self.height,
-                    );
+                    let frame = self.pixels.take().expect("capture pixels");
                     super::write_png(&path, &frame)?;
                 }
             }
-            if report.discarded {
+            if let Some(reason) = report.discarded {
                 if report.serial == self.newest {
                     self.retry = true;
                 }
                 if self.measuring {
-                    self.discarded += 1;
+                    self.discards[match reason {
+                        DiscardCause::Atlas => 0,
+                        DiscardCause::Surface => 1,
+                    }] += 1;
                 }
             }
             if self.measuring {
@@ -176,7 +188,7 @@ impl Worker {
     }
 
     pub fn report(&self) {
-        let done = self.reports.iter().filter(|r| !r.discarded);
+        let done = self.reports.iter().filter(|r| r.discarded.is_none());
         print_latency("worker foreground admission", self.submit.iter().copied());
         print_latency("worker queued", done.clone().map(|r| r.queue));
         print_latency("worker GL issue", done.clone().map(|r| r.issue));
@@ -185,9 +197,10 @@ impl Worker {
             done.map(|r| r.complete_from_admission),
         );
         println!(
-            "worker completed={} atlas-discarded={} busy attempts={}; foreground admission Rust allocations={} bytes={}; not presented frames",
-            self.reports.len() - self.discarded,
-            self.discarded,
+            "worker completed={} atlas-discarded={} surface-discarded={} busy attempts={}; foreground admission Rust allocations={} bytes={}; not presented frames",
+            self.reports.len() - self.discards.iter().sum::<usize>(),
+            self.discards[0],
+            self.discards[1],
             self.busy,
             self.counts[0],
             self.counts[1]
@@ -208,13 +221,13 @@ impl Worker {
     }
 
     pub fn snapshot(&self) -> io::Result<Snapshot<'static>> {
-        let rgba = if self.native {
-            self.pixels
+        if self.native {
+            return self
+                .pixels
                 .clone()
-                .ok_or_else(|| io::Error::other("native proof requires a pre-swap capture"))?
-        } else {
-            self.renderer.readback_idle().map_err(io::Error::other)?
-        };
+                .ok_or_else(|| io::Error::other("native proof requires a pre-swap capture"));
+        }
+        let rgba = self.renderer.readback_idle().map_err(io::Error::other)?;
         Ok(Snapshot::from_gl(rgba, self.width, self.height))
     }
 }

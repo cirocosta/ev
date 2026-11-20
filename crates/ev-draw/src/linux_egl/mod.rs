@@ -7,13 +7,14 @@ mod context;
 mod flight;
 #[cfg(feature = "linux-sdl")]
 mod sdl;
+mod surface;
 pub use blocks::RetainedBlocks;
 
 mod draw;
 pub use draw::{FenceReport, RetainedGl, TimedFrame};
 
 #[cfg(feature = "linux-sdl")]
-pub use sdl::{SdlEvent, SdlWake};
+pub use sdl::{SdlEvent, SdlSize, SdlWake};
 
 mod worker;
-pub use worker::{GraphicsWorker, SubmissionReport};
+pub use worker::{DiscardCause, GraphicsWorker, SubmissionReport};

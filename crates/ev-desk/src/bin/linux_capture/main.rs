@@ -80,6 +80,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("capture width must be 420..=1600 points".into());
     }
 
+    let height: u16 = std::env::var("EV_LINUX_CAPTURE_HEIGHT")
+        .ok()
+        .map_or(Ok(800), |v| v.parse())?;
+    if !(360..=1600).contains(&height) {
+        return Err("capture height must be 360..=1600 points".into());
+    }
+
     let direct = std::env::var_os("EV_LINUX_DIRECT_EGL").is_some();
     let sdl = std::env::var_os("EV_LINUX_SDL").is_some();
     if sdl && !cfg!(feature = "linux-sdl-capture") {
@@ -124,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let arena = Arena::new(blocks.clone(), ev_draw::arena::DEFAULT_BLOCK_CAPACITY);
             if graphics_worker {
                 let signal = graphics_wake.clone();
-                let size = (i32::from(width), 800);
+                let size = (i32::from(width), i32::from(height));
                 let delay = std::time::Duration::from_micros(fault_us);
                 let notify = move || {
                     if let Some(wake) = signal.get() {
@@ -176,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     presenter::Backend::Worker(Box::new(worker::Worker::new(
                         renderer,
                         usize::from(width),
-                        800,
+                        usize::from(height),
                         sdl,
                     ))),
                 )
@@ -188,7 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         arena.clone(),
                         atlas.clone(),
                         i32::from(width),
-                        800,
+                        i32::from(height),
                     )
                     .map_err(std::io::Error::other)?;
                     println!(
@@ -202,16 +209,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let renderer: Option<RetainedGl> = None;
                 let renderer = match renderer {
                     Some(renderer) => renderer,
-                    None => {
-                        RetainedGl::new(blocks, arena.clone(), atlas.clone(), i32::from(width), 800)
-                            .map_err(std::io::Error::other)?
-                    }
+                    None => RetainedGl::new(
+                        blocks,
+                        arena.clone(),
+                        atlas.clone(),
+                        i32::from(width),
+                        i32::from(height),
+                    )
+                    .map_err(std::io::Error::other)?,
                 };
                 println!("direct retained EGL: {}", renderer.adapter());
                 let backend = presenter::Backend::Gl(Box::new(presenter::Direct {
                     renderer,
                     width: usize::from(width),
-                    height: 800,
+                    height: usize::from(height),
                     measuring: false,
                     frames: Vec::with_capacity(32),
                     allocations: [0; 2],
@@ -257,7 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     firehose.pause_live();
     setup.gallery = section;
     setup.forced_dark = Some(dark);
-    let size = (f32::from(width), 800.0);
+    let size = (f32::from(width), f32::from(height));
     // Without a live frontend the scripted runner keeps its original
     // deterministic wake behavior.
     let signal: Arc<dyn Fn() + Send + Sync> = {
@@ -380,7 +391,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        let point = (f32::from(width) * 0.7, 400.0);
+        let point = (f32::from(width) * 0.7, f32::from(height) * 0.5);
         script.send(
             window,
             Event::Pointer(Pointer::new(PointerKind::Moved, point)),
@@ -599,7 +610,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let handler = script.handler();
     let image = handler.presenter().snapshot()?;
-    assert_eq!((image.width, image.height), (usize::from(width), 800));
+    assert_eq!(
+        (image.width, image.height),
+        (usize::from(width), usize::from(height))
+    );
     assert!(
         image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]),
         "nonuniform screenshot"

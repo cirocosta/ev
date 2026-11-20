@@ -5,7 +5,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use ev_desk::app::Desk;
-use ev_draw::linux_egl::SdlEvent;
+use ev_draw::linux_egl::{SdlEvent, SdlSize};
 use ev_host::{Button, Event, Host, Pointer, PointerKind, Script, Scroll, ScrollUnit, WindowId};
 use ev_ui::Driver;
 
@@ -87,17 +87,31 @@ pub fn run(
                 }
                 SdlEvent::Reveal => {
                     visible = true;
-                    // Reveal requests a repair even if the model is unchanged.
                     script.send(window, Event::Visibility(true));
-                    let size = script.window(window).map(|w| ev_host::Window::size(w));
-                    if let Some(size) = size {
+                    let native = match script.handler().presenter() {
+                        Backend::Worker(gfx) => gfx.native_dimensions(),
+                        _ => None,
+                    };
+                    if let Some(size) = native {
+                        configure(script, window, size, true)?;
+                    } else if let Some(w) = script.window(window) {
+                        let size = ev_host::Window::size(w);
                         script.send(window, Event::Resized { size, scale: 1.0 });
                     }
                     None
                 }
                 SdlEvent::Hide => {
                     visible = false;
+                    if let Backend::Worker(gfx) = script.handler_mut().presenter_mut() {
+                        gfx.native_configure(None)?;
+                    }
                     Some(Event::Visibility(false))
+                }
+                SdlEvent::Resize(size) => {
+                    if visible {
+                        configure(script, window, size, false)?;
+                    }
+                    None
                 }
                 SdlEvent::Focus(focus) => {
                     if !focus {
@@ -150,6 +164,7 @@ pub fn run(
         wakes += u64::from(script.wake_pending());
         if let Backend::Worker(worker) = script.handler_mut().presenter_mut()
             && worker.live_tick()?
+            && visible
             && let Some(w) = script.host_mut().window(window)
         {
             w.request_frame();
@@ -185,6 +200,38 @@ pub fn run(
         stats.frames_saturated,
         stats.swap_max.as_micros()
     );
+    Ok(())
+}
+
+fn configure(
+    script: &mut Script<Driver<Desk, Backend>>,
+    window: WindowId,
+    size: SdlSize,
+    repair: bool,
+) -> io::Result<()> {
+    let Backend::Worker(gfx) = script.handler_mut().presenter_mut() else {
+        return Ok(()); // synchronous reference window remains fixed size
+    };
+    if size.logical != size.pixels {
+        return Err(io::Error::other("this X11 trial only supports 1x scale"));
+    }
+    let (w, h) = size.pixels;
+    if w <= 0 || h <= 0 {
+        gfx.native_configure(None)?;
+        return Ok(());
+    }
+    let resized = gfx.native_configure(Some(size.pixels))?;
+    if resized {
+        script.send(
+            window,
+            Event::Resized {
+                size: point(size.logical),
+                scale: 1.0,
+            },
+        );
+    } else if repair && let Some(w) = script.host_mut().window(window) {
+        w.request_frame();
+    }
     Ok(())
 }
 

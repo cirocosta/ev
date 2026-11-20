@@ -144,6 +144,7 @@ pub struct RetainedGl {
     glyph_base: glow::UniformLocation,
     glyph_count: glow::UniformLocation,
     pixel_scale: glow::UniformLocation,
+    viewport: glow::UniformLocation,
     palette_location: glow::UniformLocation,
     blocks: Arc<RetainedBlocks>,
     arena: Arena,
@@ -250,7 +251,7 @@ impl RetainedGl {
         let adapter = context.adapter();
         let program = program(gl)?;
         // SAFETY: setup owns all resources and GL context is current.
-        let (vao, first_ref, glyph_base, glyph_count, pixel_scale, palette_location) = unsafe {
+        let (vao, first_ref, glyph_base, glyph_count, pixel_scale, palette_location, viewport) = unsafe {
             gl.use_program(Some(program));
             let vao = gl.create_vertex_array()?;
             gl.bind_vertex_array(Some(vao));
@@ -263,7 +264,8 @@ impl RetainedGl {
                 gl.get_uniform_location(program, n)
                     .ok_or_else(|| format!("missing shader uniform {n}"))
             };
-            gl.uniform_2_f32(Some(&uniform("viewport")?), width as f32, height as f32);
+            let viewport = uniform("viewport")?;
+            gl.uniform_2_f32(Some(&viewport), width as f32, height as f32);
             (
                 vao,
                 uniform("first_ref")?,
@@ -271,6 +273,7 @@ impl RetainedGl {
                 uniform("glyph_count")?,
                 uniform("pixel_scale")?,
                 uniform("palette[0]")?,
+                viewport,
             )
         };
         let glyph_buffer = Buffer::new(gl)?;
@@ -285,6 +288,7 @@ impl RetainedGl {
             glyph_base,
             glyph_count,
             pixel_scale,
+            viewport,
             palette_location,
             blocks,
             arena,
@@ -306,6 +310,27 @@ impl RetainedGl {
             palette: None,
             adapter,
         })
+    }
+
+    /// Match a newly configured native default framebuffer without
+    /// rebuilding buffers or atlas textures. Called on the GL owner only.
+    pub(super) fn configure(&mut self, size: (i32, i32)) -> Result<(), String> {
+        if (self.width, self.height) == size {
+            return Ok(());
+        }
+        if self.in_flight() != 0 || !(1..=4096).contains(&size.0) || !(1..=4096).contains(&size.1) {
+            return Err("cannot configure drawable with in-flight GL work or invalid size".into());
+        }
+        self.context.make_current()?;
+        let gl = &self.context.gl;
+        // SAFETY: the checked-out context remains on this worker.
+        unsafe {
+            gl.use_program(Some(self.program));
+            gl.viewport(0, 0, size.0, size.1);
+            gl.uniform_2_f32(Some(&self.viewport), size.0 as f32, size.1 as f32);
+        }
+        (self.width, self.height) = size;
+        Ok(())
     }
 
     pub fn adapter(&self) -> &str {
