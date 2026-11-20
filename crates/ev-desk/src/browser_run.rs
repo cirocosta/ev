@@ -39,6 +39,17 @@ pub fn run(args: &Showcase, mode: &str) -> u8 {
             return 2;
         }
     };
+    let url = if mode == "placeholder" {
+        ev_host::BROWSER_BLANK_URL.to_owned()
+    } else {
+        match std::env::var("EV_DESK_BROWSER_MEASURE_URL") {
+            Ok(url) if url.starts_with("http://") || url.starts_with("https://") => url,
+            _ => {
+                eprintln!("EV_DESK_BROWSER_MEASURE_URL expects an HTTP(S) test page");
+                return 2;
+            }
+        }
+    };
     let _ = MODE.set(mode);
     let mut params = crate::showcase::params(args);
     params.sessions = 1;
@@ -46,7 +57,7 @@ pub fn run(args: &Showcase, mode: &str) -> u8 {
     params.events_per_sec = 120.0;
     params.summary_changes_per_sec = 0.0;
     let (mut setup, hose) = crate::showcase::setup(params, 1);
-    setup.browser_fixture = true;
+    setup.browser_url = Some(url);
     crate::window::run(
         setup,
         Some(Box::new(BrowserRun {

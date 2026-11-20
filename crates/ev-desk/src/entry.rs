@@ -239,7 +239,7 @@ fn showcase_command(args: &cli::Showcase, theme: Option<crate::paths::Theme>) ->
     setup.gallery = args.gallery;
     #[cfg(feature = "native-browser")]
     {
-        setup.browser_fixture = args.browser;
+        setup.browser_url = args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned());
     }
     crate::window::run(setup, None, None)
 }

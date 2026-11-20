@@ -23,8 +23,7 @@ impl Mode {
     pub(in crate::mac) fn for_open(url: &str) -> Result<Self, BrowserError> {
         match url {
             BROWSER_REVIEW_URL => Ok(Self::Review),
-            BROWSER_BLANK_URL => Ok(Self::Private),
-            _ => Err(BrowserError::OriginDenied),
+            _ => address(url).map(|_| Self::Private),
         }
     }
 }

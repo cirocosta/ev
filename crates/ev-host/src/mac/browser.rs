@@ -35,9 +35,8 @@ use super::app::{Queued, post};
 use super::guard::guard;
 use super::view::EvView;
 use crate::{
-    BROWSER_BLANK_URL, BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind,
-    BrowserFocusDirection, BrowserHistory, BrowserId, BrowserNotice, BrowserPlacement, Event, Rect,
-    WindowId,
+    BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserFocusDirection,
+    BrowserHistory, BrowserId, BrowserNotice, BrowserPlacement, Event, Rect, WindowId,
 };
 
 use self::action::Action;
@@ -558,9 +557,9 @@ impl Tab {
         }
     }
 
-    fn start(&self) -> Result<(), BrowserError> {
+    fn start(&self, url: &str) -> Result<(), BrowserError> {
         if self.state.mode == Mode::Private {
-            return self.navigate(BROWSER_BLANK_URL);
+            return self.navigate(url);
         }
         self.state
             .track_navigation(navigation::load_page(&self.view, Page::Home), None)
@@ -677,6 +676,7 @@ impl Tabs {
         id: BrowserId,
         mode: Mode,
         notebook: Option<u64>,
+        url: &str,
     ) -> Result<(), BrowserError> {
         if notebook.is_some_and(|id| id == 0 || mode != Mode::Review) {
             return Err(BrowserError::OriginDenied);
@@ -705,7 +705,7 @@ impl Tabs {
         );
         let tab = Tab::new(mtm, window, id, mode, notebook, store);
         self.root.addSubview(&tab.clip);
-        tab.start()?;
+        tab.start(url)?;
         if self.views.is_empty() {
             self.monitor = Monitor::install(&self.root);
         }

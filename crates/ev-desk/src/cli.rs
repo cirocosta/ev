@@ -44,7 +44,7 @@ pub enum Source {
 pub struct Showcase {
     /// A component page instead of the streaming feed.
     pub gallery: Option<crate::chrome::gallery::Section>,
-    /// Show the local review notebook next to the synthetic feed.
+    /// Show the Browser next to the synthetic feed.
     pub browser: bool,
     /// Sessions in the directory.
     pub sessions: usize,

@@ -602,7 +602,7 @@ impl Window for MacWindow {
                 let tabs = self
                     .browsers
                     .get_or_insert_with(|| super::browser::Tabs::new(&self.window, &self.view));
-                tabs.open(self.shared.id, id, mode, notebook)
+                tabs.open(self.shared.id, id, mode, notebook, &url)
             }
             BrowserCommand::Close => self
                 .browsers
