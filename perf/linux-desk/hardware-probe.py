@@ -46,6 +46,32 @@ def digest(path):
         return h.hexdigest()
 
 
+def draw_clock_coverage(events):
+    """Never compute tail values from silently censored GPU samples."""
+    eligible = {}
+    for span in events:
+        if span["name"] != "GL commands issued":
+            continue
+        serial = span["args"]["serial"]
+        if not serial or serial in eligible:
+            raise ValueError("GL spans lack distinct admitted frame serials")
+        eligible[serial] = span["args"].get("gl_draw_clock_ns")
+    valid = sorted(ns for ns in eligible.values() if isinstance(ns, int) and ns > 0)
+    # At least 100 independent submitted frames are needed for a useful
+    # nearest-rank p99. Keep CPU results even if GL timing is incomplete.
+    complete = len(valid) == len(eligible) and len(valid) >= 100
+    report = {
+        "eligible": len(eligible),
+        "samples": len(valid),
+        "missing_or_zero": len(eligible) - len(valid),
+        "percentiles_reported": complete,
+    }
+    if complete:
+        report.update({str(p): valid[(len(valid) * p + 99) // 100 - 1]
+                       for p in (50, 95, 99, 100)})
+    return report
+
+
 def summarize(log, trace, fixture):
     egl, renderer = required_match(RENDERER, log)
     callbacks, swaps = map(int, required_match(SWAPS, log))
@@ -55,13 +81,7 @@ def summarize(log, trace, fixture):
         raise ValueError("expected the unpaused X11 worker")
     if trace["metadata"]["overflow_spans"] != 0:
         raise ValueError("trace buffer overflow; no valid comparison")
-    draw_ns = sorted(
-        span["args"]["gl_draw_clock_ns"]
-        for span in trace["traceEvents"]
-        if span["name"] == "GL commands issued" and span["args"].get("gl_draw_clock_ns", 0) > 0
-    )
-    if not draw_ns:
-        raise ValueError("GL draw queries unavailable; inspect raw logs")
+    gpu = draw_clock_coverage(trace["traceEvents"])
     if fixture == "feed":
         if "SDL replay synthetic: requested=240 enqueued=240 received=240" not in log:
             raise ValueError("feed input was dropped; inspect raw logs before comparing timing")
@@ -91,10 +111,7 @@ def summarize(log, trace, fixture):
         "behavior": behavior,
         "host_wall_clock_us": metrics,
         "foreground_rust_allocations": dict(zip(("input", "input_bytes", "frame", "frame_bytes"), counts)),
-        "gl_draw_query_ns": {
-            "samples": len(draw_ns),
-            **{str(p): draw_ns[(len(draw_ns) * p + 99) // 100 - 1] for p in (50, 95, 99, 100)},
-        },
+        "gl_draw_query_ns": gpu,
     }
 
 
@@ -192,8 +209,11 @@ def main():
                     raise SystemExit(f"{slot}: renderer changed: {renderer} vs {data['renderer']}")
                 if args.require_nonsoftware and data["software_renderer_name"]:
                     raise SystemExit(f"{slot}: software renderer {renderer}; does not qualify")
+                gpu = data["gl_draw_query_ns"]
                 print(f"{slot.name}: {renderer}; {data['swap_api_returns']} swap API returns; "
-                      f"{data['process_peak_rss_kib']} KiB peak RSS", flush=True)
+                      f"{data['process_peak_rss_kib']} KiB peak RSS; "
+                      f"GL draw queries {gpu['samples']}/{gpu['eligible']} "
+                      f"(percentiles={'reported' if gpu['percentiles_reported'] else 'withheld'})", flush=True)
     for fixture, _, _ in SAMPLES:
         for label in binaries:
             matching = [r for r in report["runs"] if r["fixture"] == fixture and r["label"] == label]
