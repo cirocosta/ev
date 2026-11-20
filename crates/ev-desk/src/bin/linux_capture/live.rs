@@ -19,12 +19,15 @@ pub fn run(
     span: Duration,
     capture: std::path::PathBuf,
 ) -> io::Result<()> {
-    let Backend::Gl(direct) = script.handler_mut().presenter_mut() else {
-        return Err(io::Error::other("native diagnostic needs the GL presenter"));
-    };
-    direct.measuring = false;
-    direct.pipelined = true;
-    direct.live = Some(LiveStats::default());
+    match script.handler_mut().presenter_mut() {
+        Backend::Gl(direct) => {
+            direct.measuring = false;
+            direct.pipelined = true;
+            direct.live = Some(LiveStats::default());
+        }
+        Backend::Worker(worker) => worker.start_live(),
+        Backend::Cpu(_) => return Err(io::Error::other("native diagnostic needs GL")),
+    }
     script.set_refresh_interval(DEMAND_INTERVAL);
     let mut last = Instant::now();
     let end = last + span;
@@ -63,10 +66,19 @@ pub fn run(
             let translated = match event {
                 SdlEvent::Close => break,
                 SdlEvent::Capture => {
-                    if let Backend::Gl(direct) = script.handler_mut().presenter_mut()
-                        && let Some(live) = &mut direct.live
-                    {
-                        live.capture = Some(capture.clone());
+                    match script.handler_mut().presenter_mut() {
+                        Backend::Gl(direct) => {
+                            if let Some(live) = &mut direct.live {
+                                live.capture = Some(capture.clone());
+                            }
+                        }
+                        Backend::Worker(worker) => {
+                            if let Some(live) = &mut worker.live {
+                                live.capture = Some(capture.clone());
+                                worker.request_capture();
+                            }
+                        }
+                        Backend::Cpu(_) => unreachable!(),
                     }
                     if let Some(w) = script.host_mut().window(window) {
                         w.request_frame();
@@ -136,6 +148,12 @@ pub fn run(
             }
         }
         wakes += u64::from(script.wake_pending());
+        if let Backend::Worker(worker) = script.handler_mut().presenter_mut()
+            && worker.live_tick()?
+            && let Some(w) = script.host_mut().window(window)
+        {
+            w.request_frame();
+        }
         let due = visible
             && now >= next_frame
             && script.window(window).is_some_and(|w| w.frame_requested());
@@ -150,11 +168,17 @@ pub fn run(
         }
     }
 
-    let Backend::Gl(direct) = script.handler_mut().presenter_mut() else {
-        unreachable!()
+    let stats = match script.handler_mut().presenter_mut() {
+        Backend::Gl(direct) => {
+            direct.renderer.finish_pending().map_err(io::Error::other)?;
+            direct.live.take().unwrap_or_default()
+        }
+        Backend::Worker(worker) => {
+            worker.reap()?;
+            worker.live.take().unwrap_or_default()
+        }
+        Backend::Cpu(_) => unreachable!(),
     };
-    let stats = direct.live.take().unwrap_or_default();
-    direct.renderer.finish_pending().map_err(io::Error::other)?;
     println!(
         "SDL live: events={events} inputs={input} wakes={wakes} waits={waits} callbacks={frames} swaps={} saturated={} longest_swap_us={}; not presentation timing",
         stats.swaps,

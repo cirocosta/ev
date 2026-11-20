@@ -54,6 +54,8 @@ enum Target {
     Pbuffer(Egl),
     #[cfg(feature = "linux-sdl")]
     Sdl(super::sdl::Sdl),
+    #[cfg(feature = "linux-sdl")]
+    X11Worker(super::sdl::DetachedGl),
 }
 
 pub(super) struct Gl {
@@ -125,9 +127,19 @@ impl Gl {
     }
 
     #[cfg(feature = "linux-sdl")]
+    pub(super) fn x11_worker(mut checkout: super::sdl::DetachedGl) -> Result<Self, String> {
+        let gl = checkout.bind()?;
+        Ok(Self {
+            gl,
+            target: Target::X11Worker(checkout),
+        })
+    }
+
+    #[cfg(feature = "linux-sdl")]
     pub(super) fn swap_window(&self) -> Result<(), String> {
         match &self.target {
             Target::Sdl(sdl) => sdl.swap(),
+            Target::X11Worker(checkout) => checkout.swap(),
             Target::Pbuffer(_) => Err("SDL window swap requested for EGL pbuffer".into()),
         }
     }
@@ -136,7 +148,7 @@ impl Gl {
     pub(super) fn enable_events(&mut self) -> Result<super::SdlWake, String> {
         match &mut self.target {
             Target::Sdl(sdl) => sdl.enable_events(),
-            Target::Pbuffer(_) => Err("SDL events requested for EGL pbuffer".into()),
+            _ => Err("SDL events require the window-owning thread".into()),
         }
     }
 
@@ -144,7 +156,7 @@ impl Gl {
     pub(super) fn event(&self, timeout_ms: i32) -> Result<Option<super::SdlEvent>, String> {
         match &self.target {
             Target::Sdl(sdl) => sdl.event(timeout_ms),
-            Target::Pbuffer(_) => Err("SDL events requested for EGL pbuffer".into()),
+            _ => Err("SDL events require the window-owning thread".into()),
         }
     }
 
@@ -153,6 +165,8 @@ impl Gl {
             Target::Pbuffer(e) => e,
             #[cfg(feature = "linux-sdl")]
             Target::Sdl(sdl) => return sdl.make_current(),
+            #[cfg(feature = "linux-sdl")]
+            Target::X11Worker(checkout) => return checkout.make_current(),
         };
         // SAFETY: this struct owns the valid handle on the context thread.
         if unsafe { eglMakeCurrent(e.display, e.surface, e.surface, e.context) } == 0 {

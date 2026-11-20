@@ -24,10 +24,16 @@ pub struct Worker {
     counts: [u64; 2],
     submit: Vec<Duration>,
     reports: Vec<SubmissionReport>,
+    native: bool,
+    capture: bool,
+    capture_serial: Option<u64>,
+    pixels: Option<Vec<u8>>,
+    #[cfg(feature = "linux-sdl-capture")]
+    pub live: Option<super::presenter::LiveStats>,
 }
 
 impl Worker {
-    pub fn new(renderer: GraphicsWorker, width: usize, height: usize) -> Self {
+    pub fn new(renderer: GraphicsWorker, width: usize, height: usize, native: bool) -> Self {
         Self {
             renderer,
             width,
@@ -41,6 +47,12 @@ impl Worker {
             counts: [0; 2],
             submit: Vec::with_capacity(64),
             reports: Vec::with_capacity(32),
+            native,
+            capture: false,
+            capture_serial: None,
+            pixels: None,
+            #[cfg(feature = "linux-sdl-capture")]
+            live: None,
         }
     }
 
@@ -54,9 +66,50 @@ impl Worker {
         self.reports.clear();
     }
 
-    fn reap(&mut self) -> io::Result<()> {
-        while let Some(report) = self.renderer.try_reap().map_err(io::Error::other)? {
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn enable_window_events(&mut self) -> io::Result<ev_draw::linux_egl::SdlWake> {
+        self.renderer.native_events().map_err(io::Error::other)
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn window_event(&self, ms: i32) -> io::Result<Option<ev_draw::linux_egl::SdlEvent>> {
+        self.renderer.window_event(ms).map_err(io::Error::other)
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn request_capture(&mut self) {
+        self.capture = true;
+    }
+
+    pub fn reap(&mut self) -> io::Result<()> {
+        while let Some(mut report) = self.renderer.try_reap().map_err(io::Error::other)? {
             self.queued -= 1;
+            if self.capture_serial == Some(report.serial) {
+                self.capture_serial = None;
+                if report.discarded {
+                    self.capture = true;
+                    self.retry = true;
+                }
+            }
+            if let Some(pixels) = report.pixels.take() {
+                self.pixels = Some(pixels);
+            }
+            #[cfg(feature = "linux-sdl-capture")]
+            if let Some(live) = &mut self.live {
+                if let Some(swap) = report.swap {
+                    live.swaps += 1;
+                    live.swap_max = live.swap_max.max(swap);
+                }
+                if self.pixels.is_some() && live.capture.is_some() {
+                    let path = live.capture.take().expect("capture path");
+                    let frame = Snapshot::from_gl(
+                        self.pixels.take().expect("capture pixels"),
+                        self.width,
+                        self.height,
+                    );
+                    super::write_png(&path, &frame)?;
+                }
+            }
             if report.discarded {
                 if report.serial == self.newest {
                     self.retry = true;
@@ -83,12 +136,15 @@ impl Worker {
         self.reap().expect("healthy graphics worker");
         let skipped = match self
             .renderer
-            .try_submit(frame, palette, false)
+            .try_submit(frame, palette, self.capture)
             .expect("submitted frame layout")
         {
             Some(serial) => {
                 self.newest = serial;
                 self.queued += 1;
+                if std::mem::take(&mut self.capture) {
+                    self.capture_serial = Some(serial);
+                }
                 self.retry = false;
                 false
             }
@@ -97,7 +153,13 @@ impl Worker {
                 if self.measuring {
                     self.busy += 1;
                 }
-                window.request_frame();
+                #[cfg(feature = "linux-sdl-capture")]
+                if let Some(live) = &mut self.live {
+                    live.frames_saturated += 1;
+                }
+                if !self.native {
+                    window.request_frame();
+                }
                 true
             }
         };
@@ -132,8 +194,27 @@ impl Worker {
         );
     }
 
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn start_live(&mut self) {
+        self.measuring = false;
+        self.pixels = None;
+        self.live = Some(super::presenter::LiveStats::default());
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn live_tick(&mut self) -> io::Result<bool> {
+        self.reap()?;
+        Ok(self.retry && self.queued < 2)
+    }
+
     pub fn snapshot(&self) -> io::Result<Snapshot<'static>> {
-        let rgba = self.renderer.readback_idle().map_err(io::Error::other)?;
+        let rgba = if self.native {
+            self.pixels
+                .clone()
+                .ok_or_else(|| io::Error::other("native proof requires a pre-swap capture"))?
+        } else {
+            self.renderer.readback_idle().map_err(io::Error::other)?
+        };
         Ok(Snapshot::from_gl(rgba, self.width, self.height))
     }
 }
