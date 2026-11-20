@@ -23,7 +23,9 @@
 //! numbered by `first_line`), so a painter sees nothing new. The cut
 //! belongs to the live rows only: inline marks do not span it, and the
 //! recorded message, which parses whole, replaces the rows when it comes.
-//! Lists, quotes, tables and other blocks are not cut.
+//! A flat, plain unordered list reuses rows before its provisional last
+//! item. If the list grows a more complex shape, parsing resumes at its
+//! original top-level boundary before publishing the new rows.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -32,6 +34,9 @@ use super::RowId;
 use super::blocks::{MAX_LINES, Parsed};
 use super::markdown;
 use super::model::{BlockKind, Fold, Role, Row, RowBody, TextBlock};
+
+mod list;
+use list::ListTail;
 
 /// How many bytes of a live paragraph or code block pass before a cut.
 pub const CUT: usize = 2048;
@@ -71,6 +76,7 @@ pub struct StreamState {
     /// The bytes of the text already read.
     parsed: usize,
     resume: Resume,
+    list: ListTail,
 }
 
 impl StreamState {
@@ -113,6 +119,7 @@ impl StreamState {
             self.tail_from = 0;
             self.parsed = 0;
             self.resume = Resume::Fresh;
+            self.list = ListTail::default();
             self.id = Some(id);
             self.depth = depth;
         } else if text.len() == self.parsed {
@@ -141,7 +148,11 @@ impl StreamState {
                 None => self.rows.push(row),
             }
         };
-        let (keep, next_from) = loop {
+        let (blocks, keep, next_from) = loop {
+            if let Some((row, blocks)) = self.list.advance(text) {
+                next = row;
+                break (blocks, 0, self.tail_from);
+            }
             let prefix_len = match &self.resume {
                 Resume::Fence { opener, .. } => opener.len(),
                 _ => 0,
@@ -189,6 +200,7 @@ impl StreamState {
                 // and `prefix_len` of those are not in `text`.
                 self.tail_from += line + cut.at - prefix_len;
                 self.resume = cut.resume;
+                self.list = ListTail::default();
                 self.frozen = next;
                 continue;
             }
@@ -198,14 +210,20 @@ impl StreamState {
             } else {
                 self.tail_from
             };
-            for (at, mut block) in parsed.blocks.into_iter().enumerate() {
-                // only the last row can still change; the rest of the last
-                // top-level block is read again but comes out the same.
-                block.live = at + 1 == count;
-                build(block, &mut next);
+            if next_from != self.tail_from {
+                self.list = ListTail::default();
             }
-            break (keep, next_from);
+            if self.resume == Resume::Fresh && last.is_some_and(|top| top.start == line) {
+                self.list
+                    .seed(&src[line..], &parsed.blocks[keep..], next_from, next + keep);
+            }
+            break (parsed.blocks, keep, next_from);
         };
+        let count = blocks.len();
+        for (at, mut block) in blocks.into_iter().enumerate() {
+            block.live = at + 1 == count;
+            build(block, &mut next);
+        }
         // `frozen` is the rows before the last block's rows, which the
         // loop left after its cuts.
         self.frozen += keep;
