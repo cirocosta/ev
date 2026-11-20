@@ -59,7 +59,7 @@ pub(crate) fn attach(mut call: Call) -> Pending {
         }
         if call.query(wire::ATTACH_QUERY) != wire::REVIEW_URL {
             return Err(ServerError::invalid(
-                "only the bundled viewer browser fixture is available",
+                "only the bundled review notebook can be shared",
             ));
         }
         let mut request = Request::new(());
