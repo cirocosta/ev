@@ -194,6 +194,19 @@ impl Grant {
         });
     }
 
+    pub(super) fn hidden(&mut self) {
+        if self.phase == Phase::Agent
+            && let Some(pending) = self.pending.take()
+        {
+            self.respond(
+                pending.ticket,
+                wire::Reply::Failed {
+                    outcome: wire::Outcome::Unknown,
+                },
+            );
+        }
+    }
+
     pub(super) fn content_stopped(&mut self) {
         if !self.private() {
             self.phase = Phase::TakeControl;
