@@ -786,9 +786,9 @@ mod browser_tests {
             );
         }
         let close = call("tab_close", Some(tab));
-        let last = run(&close);
-        assert!(last.failed);
-        assert!(last.text.contains("last tab can only be closed in Desk"));
+        let refusal = run(&close);
+        assert!(refusal.failed);
+        assert!(refusal.text.contains("last tab can only be closed in Desk"));
         assert!(!run(&list).failed);
     }
 }

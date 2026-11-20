@@ -356,7 +356,7 @@ mod tests {
             if revoke_first {
                 assert!(result.failed);
                 assert!(result.text.contains("outcome unknown"));
-                assert!(result.attachments.is_empty());
+                assert_eq!(result.attachments, []);
             } else {
                 assert!(!result.failed, "{}", result.text);
                 admitted_reference.clone_from(&result.attachments[0].r#ref);
