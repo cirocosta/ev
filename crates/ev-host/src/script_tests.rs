@@ -824,3 +824,37 @@ fn a_pinch_reaches_the_handler_with_its_amount_and_the_pointer() {
         ]
     );
 }
+
+#[test]
+fn externally_clocked_frame_and_wake_do_not_create_extra_ticks() {
+    use std::sync::atomic::AtomicUsize;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let signal = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    let mut script = Script::with_wake_signal(signal, |_| Rec::default());
+    let wake = script.host().waker();
+    let id = first(&script);
+    thread::spawn(move || {
+        for _ in 0..20 {
+            wake.wake();
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(script.wake_pending());
+    assert!(!script.wake_pending());
+    script.host_mut().set_timer(at(200), 7);
+    assert_eq!(script.next_timer_delay(), Some(Duration::from_nanos(200)));
+    script.advance(Duration::from_nanos(50));
+    assert_eq!(script.next_timer_delay(), Some(Duration::from_nanos(150)));
+    assert!(script.frame_now(id));
+    assert!(!script.frame_now(id));
+    assert_eq!(script.host().now(), at(50));
+    script.advance(Duration::from_nanos(150));
+    assert_eq!(script.next_timer_delay(), None);
+}

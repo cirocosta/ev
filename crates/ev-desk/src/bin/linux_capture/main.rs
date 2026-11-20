@@ -1,5 +1,7 @@
 //! Offscreen diagnostic: real Desk Controls, Composers and a scripted feed on Linux.
 
+#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+mod live;
 #[cfg(target_os = "linux")]
 mod packet;
 #[cfg(target_os = "linux")]
@@ -84,6 +86,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if sdl && !direct {
         return Err("EV_LINUX_SDL needs EV_LINUX_DIRECT_EGL".into());
     }
+    let live_ms: u64 = std::env::var("EV_LINUX_SDL_LIVE_MS")
+        .ok()
+        .map_or(Ok(0), |v| v.parse())?;
+    if live_ms > 300_000 || (live_ms != 0 && (!sdl || step_us != 0 || trace_at != 0)) {
+        return Err("SDL live mode requires its drawable, no scorer, and at most 300000 ms".into());
+    }
     let pipelined = std::env::var_os("EV_LINUX_EGL_PIPELINE").is_some();
     let test_hold = std::env::var_os("EV_LINUX_EGL_TEST_HOLD").is_some();
     if (pipelined && !direct) || (test_hold && !pipelined) {
@@ -93,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("direct EGL cannot be used as the CPU packet witness".into());
     }
     let atlas = Atlas::default();
-    let (arena, backend) = if direct {
+    let (arena, mut backend) = if direct {
         #[cfg(feature = "linux-egl-capture")]
         {
             use ev_draw::linux_egl::{RetainedBlocks, RetainedGl};
@@ -109,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     800,
                 )
                 .map_err(std::io::Error::other)?;
-                println!("SDL video driver: {driver}; final swap only, no presentation timing");
+                println!("SDL video driver: {driver}; timed swaps are not presentation feedback");
                 Some(renderer)
             } else {
                 None
@@ -137,6 +145,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 skipped: 0,
                 high_water: 0,
                 completions: Vec::with_capacity(32),
+                #[cfg(feature = "linux-sdl-capture")]
+                live: None,
             }));
             (arena, backend)
         }
@@ -171,7 +181,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     setup.gallery = section;
     setup.forced_dark = Some(dark);
     let size = (f32::from(width), 800.0);
-    let mut script = Script::with_waker(|waker| {
+    // Without a live frontend the scripted runner keeps its original
+    // deterministic wake behavior.
+    let signal: Arc<dyn Fn() + Send + Sync> = {
+        #[cfg(feature = "linux-sdl-capture")]
+        if live_ms != 0 {
+            let wake = backend.enable_window_events()?;
+            Arc::new(move || wake.signal())
+        } else {
+            Arc::new(|| {})
+        }
+        #[cfg(not(feature = "linux-sdl-capture"))]
+        {
+            let _ = &mut backend;
+            Arc::new(|| {})
+        }
+    };
+    let mut script = Script::with_wake_signal(signal, |waker| {
         let wake = waker.clone();
         let pool = if workers == 0 {
             Pool::inline(shaper.clone(), atlas.clone(), arena.clone())
@@ -476,14 +502,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]),
         "nonuniform screenshot"
     );
-    let mut encoder = png::Encoder::new(
-        std::fs::File::create(path)?,
-        u32::try_from(image.width)?,
-        u32::try_from(image.height)?,
-    );
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(&image.rgba)?;
+    write_png(std::path::Path::new(path), &image)?;
     if let Some(replay) = replay {
         handler
             .presenter()
@@ -508,7 +527,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         handler.presenter().swap_window()?;
         println!("SDL accepted final swap; not proof of scanout");
     }
+    #[cfg(feature = "linux-sdl-capture")]
+    if live_ms != 0 {
+        live::run(
+            &mut script,
+            window,
+            std::time::Duration::from_millis(live_ms),
+            std::path::PathBuf::from(format!("{path}.live.png")),
+        )?;
+    }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_png(path: &std::path::Path, image: &presenter::Snapshot<'_>) -> std::io::Result<()> {
+    let mut encoder = png::Encoder::new(
+        std::fs::File::create(path)?,
+        u32::try_from(image.width).map_err(std::io::Error::other)?,
+        u32::try_from(image.height).map_err(std::io::Error::other)?,
+    );
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    Ok(encoder.write_header()?.write_image_data(&image.rgba)?)
 }
 
 #[cfg(not(target_os = "linux"))]

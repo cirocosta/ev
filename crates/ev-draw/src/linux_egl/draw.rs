@@ -209,6 +209,16 @@ impl RetainedGl {
         self.context.swap_window()
     }
 
+    #[cfg(feature = "linux-sdl")]
+    pub fn enable_window_events(&mut self) -> Result<super::SdlWake, String> {
+        self.context.enable_events()
+    }
+
+    #[cfg(feature = "linux-sdl")]
+    pub fn window_event(&self, timeout_ms: i32) -> Result<Option<super::SdlEvent>, String> {
+        self.context.event(timeout_ms)
+    }
+
     fn with_context(
         context: Gl,
         blocks: Arc<RetainedBlocks>,
