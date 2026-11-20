@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use ev_gauge::alloc::{Counting, installed};
 use ev_gauge::measure;
-use ev_live::{Firehose, Folder, Params, Signal, Source};
+use ev_live::{Firehose, Folder, Params, RowBody, Signal, Source};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -93,4 +94,74 @@ fn a_batch_of_events_allocates_a_few_times_per_event() {
         per_event < 5.5,
         "{per_event:.2} allocations per event over {events} events"
     );
+}
+
+#[test]
+fn a_quiet_poll_does_not_allocate_with_the_process_history() {
+    assert!(installed());
+    let mut medians = Vec::new();
+    for history in [64, 512, 4096] {
+        let mut seq = 0u64;
+        let mut event = |kind: &str, payload: Value| {
+            seq += 1;
+            let mut value = json!({"seq":seq,"time":"2026-11-01T12:00:00Z","type":kind});
+            value[kind.replace('.', "_")] = payload;
+            Signal::Event(Box::new(serde_json::from_value(value).unwrap()))
+        };
+        let mut folder = Folder::new("s".into());
+        let call = |id: &str, arguments: Value| json!({"role":"assistant","tool_calls":[{"id":id,"name":"shell","arguments":arguments}]});
+        let output = |id: &str| {
+            let state = json!({"id":"sh","running":true,"output":""});
+            json!({"role":"tool","tool_call_id":id,"text":state.to_string()})
+        };
+        folder.apply([
+            event("session", json!({"id":"s","cwd":"/work"})),
+            event("turn.start", json!({"id":"origin"})),
+            event(
+                "message",
+                call("run", json!({"action":"run","command":"sleep 1"})),
+            ),
+            event("message", output("run")),
+            event("turn.end", json!({"id":"origin","status":"done"})),
+            event("turn.start", json!({"id":"history"})),
+        ]);
+        let mut poll = |folder: &mut Folder, n: usize| {
+            let id = format!("poll-{n}");
+            folder.apply([
+                event("message", call(&id, json!({"action":"poll","id":"sh"}))),
+                event("message", output(&id)),
+            ]);
+        };
+        for n in 0..history {
+            poll(&mut folder, n);
+        }
+        folder.apply([
+            event("turn.end", json!({"id":"history","status":"done"})),
+            event("turn.start", json!({"id":"comparison"})),
+        ]);
+        let mut snap = folder.snapshot(Duration::ZERO);
+        let mut samples = Vec::with_capacity(9);
+        for n in history..history + 9 {
+            let id = format!("poll-{n}");
+            folder.apply([
+                event("message", call(&id, json!({"action":"poll","id":"sh"}))),
+                event("message", output(&id)),
+            ]);
+            let (new, sample) = measure(|| folder.snapshot(Duration::ZERO));
+            let originals = new.rows.iter().find_map(|r| match &*r.body {
+                RowBody::Originals(head) => Some(head.count as usize),
+                _ => None,
+            });
+            assert_eq!(originals, Some(n + 2));
+            drop(std::mem::replace(&mut snap, new));
+            samples.push((sample.alloc_bytes, sample.nanos));
+        }
+        samples.sort_unstable();
+        let bytes = samples[samples.len() / 2].0;
+        samples.sort_unstable_by_key(|sample| sample.1);
+        let time = samples[samples.len() / 2].1;
+        eprintln!("after {history:4} quiet polls: {bytes} allocation bytes, {time} ns median");
+        medians.push(bytes);
+    }
+    assert!(medians[2] < medians[0] + 8192, "{medians:?}");
 }

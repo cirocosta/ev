@@ -82,7 +82,15 @@ fn missing_or_wrong_named_origin_keeps_raw_label_even_with_an_equal_prior_call_i
             cwd: "/w",
         };
         let mut pieces = Vec::new();
-        build(&cx, at, None, None, None, &mut pieces);
+        build(
+            &cx,
+            &mut process::Previews::default(),
+            at,
+            None,
+            None,
+            None,
+            &mut pieces,
+        );
         let RowBody::Approval(a) = &pieces[0].body else {
             panic!("approval row")
         };

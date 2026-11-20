@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 struct Journal {
     folder: Folder,
     seq: u64,
+    history: Vec<Signal>,
 }
 
 impl Journal {
@@ -26,6 +27,7 @@ impl Journal {
         let mut journal = Self {
             folder: Folder::new(Arc::from("s")),
             seq: 0,
+            history: Vec::new(),
         };
         journal.push("session", json!({"id": "s", "cwd": "/work"}));
         journal
@@ -35,9 +37,9 @@ impl Journal {
         self.seq += 1;
         let mut event = json!({"seq": self.seq, "time": format!("2026-11-01T12:00:{:02}Z", self.seq % 60), "type": kind});
         event[kind.replace('.', "_")] = payload;
-        self.folder.apply(vec![Signal::Event(Box::new(
-            serde_json::from_value(event).expect("event"),
-        ))]);
+        let signal = Signal::Event(Box::new(serde_json::from_value(event).expect("event")));
+        self.history.push(signal.clone());
+        self.folder.apply([signal]);
     }
 
     fn turn(&mut self, id: &str) {
@@ -229,6 +231,39 @@ fn a_report_in_a_later_turn_updates_the_starting_call_and_has_no_row() {
     assert!(row.rev > tools(&running)[0].0.rev);
     assert_eq!(line.process, Some(ProcessStatus::Completed));
     assert_eq!((line.state, &*line.verb), (ToolState::Done, "Ran"));
+}
+
+#[test]
+fn a_process_preview_reopens_and_drops_its_old_epoch_on_reset() {
+    let replay = |text: &str| {
+        let mut journal = Journal::new();
+        journal.turn("t1");
+        journal.start("c1", "make");
+        journal.observe("c1", "sh1", true, None, text);
+        assert_eq!(kept(&journal.snap()), text.trim_end_matches('\n'));
+        journal.end("t1");
+        journal.turn("t2");
+        journal.poll("c2", "sh1");
+        journal.observe("c2", "sh1", false, Some(7), "finished\n");
+        journal
+    };
+    let mut original = replay("original\n");
+    let warm = original.snap();
+    let mut reopened = Folder::new("s".into());
+    reopened.apply(original.history.iter().cloned());
+    let cold = reopened.snapshot(Duration::ZERO);
+    assert_eq!(dumped(&cold), dumped(&warm));
+    assert_eq!(kept(&cold), "original\nfinished");
+    assert_eq!(tools(&cold)[0].1.process, Some(ProcessStatus::Failed(7)));
+
+    // the replacement reuses the same origin and observation sequences.
+    // none of the old output survives a reset.
+    let mut replacement = replay("replacement\n");
+    original.folder.apply([Signal::Reset]);
+    original.folder.apply(replacement.history.iter().cloned());
+    let reset = original.snap();
+    assert_eq!(dumped(&reset), dumped(&replacement.snap()));
+    assert_eq!(kept(&reset), "replacement\nfinished");
 }
 
 #[test]

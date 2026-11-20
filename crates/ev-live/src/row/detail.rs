@@ -183,7 +183,7 @@ pub fn output_at(
 /// out, then the kept output as a preview chunk (12 lines or 1,600 bytes)
 /// and the rest in chunks of at most 40 lines. Returns the lines of the
 /// kept output.
-pub fn terminal(surface: &Surface, depth: u8, out: &mut Vec<Piece>) -> u64 {
+pub fn terminal(surface: &Surface<'_>, depth: u8, out: &mut Vec<Piece>) -> u64 {
     if surface.omitted {
         out.push(text_piece(
             TERMINAL + OMITTED,
@@ -200,7 +200,7 @@ pub fn terminal(surface: &Surface, depth: u8, out: &mut Vec<Piece>) -> u64 {
             }),
         ));
     }
-    let raw = surface.tail.as_str();
+    let raw = surface.tail.as_ref();
     let body = raw.strip_suffix('\n').unwrap_or(raw);
     if body.is_empty() {
         return 0;

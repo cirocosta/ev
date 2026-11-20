@@ -206,6 +206,7 @@ pub fn classify(cx: &Cx<'_>, at: usize) -> Class {
 #[allow(clippy::too_many_lines)] // one arm per kind of item
 pub fn build(
     cx: &Cx<'_>,
+    previews: &mut process::Previews,
     at: usize,
     call: Option<&mut usize>,
     known_call: Option<usize>,
@@ -311,7 +312,7 @@ pub fn build(
             }
             built
         }
-        Item::Tool(tool) => build_tool(cx, at, tool, prev, out),
+        Item::Tool(tool) => build_tool(cx, previews, at, tool, prev, out),
         Item::Approval {
             approval, decision, ..
         } => {
@@ -459,6 +460,7 @@ pub(super) fn tool_name(name: &str) -> Arc<str> {
 #[allow(clippy::too_many_lines)] // the line and each kind of detail under it
 fn build_tool(
     cx: &Cx<'_>,
+    previews: &mut process::Previews,
     at: usize,
     tool: &ToolCallItem,
     prev: Option<&RowBody>,
@@ -471,12 +473,13 @@ fn build_tool(
     let class = classify(cx, at);
     let facts = result.and_then(tools::facts);
     // a call that started a process is the process's one surface.
-    let process = cx
-        .transcript
-        .shells
-        .process((cx.entry, at))
-        .filter(|p| p.origin == (cx.entry, at));
-    let mut surface = process.map(process::surface);
+    let location = (cx.entry, at);
+    let reported = cx.transcript.shells.process(location);
+    let process = reported.filter(|p| p.origin == location);
+    if reported.is_none() && matches!(call.name.as_str(), "shell" | "experiment") {
+        previews.remove(location);
+    }
+    let mut surface = process.map(|process| previews.surface(process));
     // the snapshot knows what the report cannot yet: the call waits for
     // the reader's approval and has not started
     if let Some(surface) = surface.as_mut()

@@ -64,6 +64,7 @@ pub(crate) struct EntryIndex {
     pub(super) all: bool,
     /// The pieces of the item being derived; kept to reuse its room.
     pub(super) pieces: Vec<super::Piece>,
+    pub(super) process_previews: super::process::Previews,
 }
 
 impl EntryIndex {

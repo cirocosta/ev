@@ -25,14 +25,16 @@ pub fn rows(
     cx: &Cx<'_>,
     command: &str,
     process: &ShellProcess,
-    surface: &Surface,
+    surface: &Surface<'_>,
     out: &mut Vec<Piece>,
 ) -> u64 {
     // the expanded surface shows the exact command, whatever the line's
     // hint says of it.
     detail::output(OutputKind::Command, command, 1, out);
     let lines = detail::terminal(surface, 1, out);
-    originals(cx, process, out);
+    if surface.originals {
+        originals(cx, process, out);
+    }
     lines
 }
 
@@ -41,9 +43,6 @@ pub fn rows(
 /// reported on has nothing to add.
 fn originals(cx: &Cx<'_>, process: &ShellProcess, out: &mut Vec<Piece>) {
     let all = &process.observations;
-    if all.iter().all(|o| o.at == process.origin) {
-        return;
-    }
     let hidden = all.len().saturating_sub(SHOWN);
     out.push(Piece {
         key: ORIGINALS,
@@ -54,7 +53,7 @@ fn originals(cx: &Cx<'_>, process: &ShellProcess, out: &mut Vec<Piece>) {
             hidden: u32::try_from(hidden).unwrap_or(u32::MAX),
         }),
     });
-    for (n, observation) in all.iter().enumerate().skip(hidden) {
+    for (n, observation) in all[hidden..].iter().enumerate() {
         let (entry, item) = observation.at;
         let Some(Entry::Turn(turn)) = cx.transcript.entries.get(entry) else {
             continue;
@@ -62,7 +61,7 @@ fn originals(cx: &Cx<'_>, process: &ShellProcess, out: &mut Vec<Piece>) {
         let Some(Item::Tool(tool)) = turn.items.get(item) else {
             continue;
         };
-        let base = ORIGINALS + ((n as u64 + 1) << 16);
+        let base = ORIGINALS + (((n + hidden) as u64 + 1) << 16);
         let at = out.len();
         let text = observation
             .output
