@@ -2,7 +2,11 @@
 use ev_host::{
     BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserPlacement,
 };
+#[cfg(target_os = "macos")]
+use ev_live::SessionKey;
 use ev_ui::EventCx;
+
+use super::{BrowserTab, notebook::Notebook};
 
 use crate::app::Desk;
 use crate::views::Body;
@@ -11,6 +15,61 @@ use crate::views::Body;
 pub(crate) struct NativeBrowsers {
     pub(crate) open: Vec<BrowserId>,
     placements: Vec<BrowserPlacement>,
+    notebooks: Vec<Notebook>,
+    #[cfg(target_os = "macos")]
+    next_notebook: u64,
+}
+
+impl NativeBrowsers {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn next_notebook(&mut self) -> u64 {
+        self.next_notebook += 1;
+        self.next_notebook
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn add_notebook(&mut self, id: u64, owner: SessionKey, first: BrowserId) {
+        self.notebooks.push(Notebook::new(id, owner, first));
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn active_tab(
+        &self,
+        views: &crate::views::Views,
+        owner: &SessionKey,
+    ) -> Option<u64> {
+        self.notebooks
+            .iter()
+            .filter(|book| book.owner == *owner)
+            .find_map(|book| book.live_view(views))
+    }
+
+    pub(super) fn notebook_mut(&mut self, id: u64) -> Option<&mut Notebook> {
+        self.notebooks.iter_mut().find(|book| book.id == id)
+    }
+}
+
+impl BrowserTab {
+    pub(super) fn send_command(
+        &mut self,
+        cx: &mut EventCx,
+        id: BrowserId,
+    ) -> Result<(), BrowserError> {
+        let Some(command) = self.command.take() else {
+            return Ok(());
+        };
+        let opening = matches!(command, BrowserCommand::Open { .. });
+        let result = cx.browser_command(id, command);
+        self.status = match result {
+            Ok(()) if opening => "Opening page…",
+            Ok(()) => "",
+            Err(BrowserError::OriginDenied) => "This address is unavailable.",
+            Err(BrowserError::Limit) => "Close a browser tab to open another.",
+            Err(_) => "Browser unavailable.",
+        };
+        cx.request_frame();
+        result
+    }
 }
 
 fn host_rect(rect: ev_draw::geom::Rect) -> ev_host::Rect {
@@ -54,7 +113,7 @@ impl Desk {
         let Body::Browser(tab) = &mut view.body else {
             return false;
         };
-        if tab.notebook {
+        if tab.notebook.is_some() {
             return false;
         }
         tab.focus_address = true;
@@ -73,7 +132,7 @@ impl Desk {
             || self.expansion.blocked();
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
         let covered = covered || crate::browser_run::hidden();
-        let placements = &mut self.native_browsers.placements;
+        let mut placements = std::mem::take(&mut self.native_browsers.placements);
         placements.clear();
         self.native_browsers.open.retain(|&id| {
             let Some(view) = self.views.list.iter_mut().find(|v| v.serial == id.0) else {
@@ -88,16 +147,7 @@ impl Desk {
                 tab.command = None;
                 tab.status = "";
             }
-            if let Some(command) = tab.command.take() {
-                let opening = matches!(command, BrowserCommand::Open { .. });
-                tab.status = match cx.browser_command(id, command) {
-                    Ok(()) if opening => "Opening page…",
-                    Ok(()) => "",
-                    Err(BrowserError::OriginDenied) => "This address is unavailable.",
-                    Err(BrowserError::Limit) => "Close a browser tab to open another.",
-                    Err(_) => "Browser unavailable.",
-                };
-            }
+            let _ = tab.send_command(cx, id);
             if !covered && let Some(node) = tab.viewport.and_then(|node| cx.geometry().get(node)) {
                 let rect = node.rect();
                 let clip = node.clip().intersect(rect);
@@ -111,24 +161,16 @@ impl Desk {
             }
             true
         });
-        cx.place_browsers(placements);
-        // A dispatch queued with a tab switch must see the new clip and focus.
-        for view in &mut self.views.list {
-            if let Body::Browser(tab) = &mut view.body {
-                let id = BrowserId(view.serial);
-                if !placements.iter().any(|p| p.id == id) {
-                    tab.grant.hidden();
-                }
-                tab.grant.advance(
-                    cx,
-                    id,
-                    &view.owner,
-                    self.wiring.hub(),
-                    &self.inbox,
-                    &self.cx.waker,
-                );
-            }
+        cx.place_browsers(&placements);
+
+        // A command queued with a tab switch must see the committed clip.
+        if !self.native_browsers.notebooks.is_empty() {
+            let visible = cx.native_window().is_some_and(|window| window.is_visible());
+            let mut notebooks = std::mem::take(&mut self.native_browsers.notebooks);
+            notebooks.retain_mut(|book| book.advance(self, cx, &placements, visible));
+            self.native_browsers.notebooks = notebooks;
         }
+        self.native_browsers.placements = placements;
     }
 
     pub(crate) fn browser_event(&mut self, cx: &mut EventCx, event: &BrowserEvent) {
@@ -151,9 +193,15 @@ impl Desk {
         let Body::Browser(tab) = &mut view.body else {
             return;
         };
+        let grant = tab
+            .notebook
+            .and_then(|id| self.native_browsers.notebook_mut(id))
+            .map(|book| &mut book.grant);
         tab.status = match event.kind {
             BrowserEventKind::Reply { .. } => {
-                tab.grant.event(&event.kind);
+                if let Some(grant) = grant {
+                    grant.event(event.id, &event.kind);
+                }
                 cx.request_frame();
                 return;
             }
@@ -184,7 +232,7 @@ impl Desk {
             BrowserEventKind::Shortcut(key) => {
                 use ev_host::BrowserShortcut;
                 match key {
-                    BrowserShortcut::Address if !tab.notebook => {
+                    BrowserShortcut::Address if tab.notebook.is_none() => {
                         let _ = cx.browser_command(event.id, BrowserCommand::FocusChrome);
                         tab.focus_address = true;
                     }
@@ -194,7 +242,7 @@ impl Desk {
                     BrowserShortcut::Forward if tab.history.1 => {
                         tab.command = Some(BrowserCommand::Forward)
                     }
-                    BrowserShortcut::Reload if tab.grant.private() => {
+                    BrowserShortcut::Reload if grant.is_none_or(|grant| grant.private()) => {
                         tab.command = Some(BrowserCommand::Reload)
                     }
                     _ => (),
@@ -202,11 +250,15 @@ impl Desk {
                 tab.status
             }
             BrowserEventKind::Failed => {
-                tab.grant.content_stopped();
+                if let Some(grant) = grant {
+                    grant.content_stopped();
+                }
                 "Page could not load."
             }
             BrowserEventKind::ContentTerminated => {
-                tab.grant.content_stopped();
+                if let Some(grant) = grant {
+                    grant.content_stopped();
+                }
                 "Web content stopped. Reload the page to continue."
             }
         };

@@ -1,4 +1,4 @@
-//! One explicit, non-reconnecting grant for the tab that owns this state.
+//! One explicit, non-reconnecting grant for the notebook that owns this state.
 use std::sync::Arc;
 
 use ev_host::{BrowserCommand, BrowserElementRef, BrowserEventKind, BrowserId, BrowserReply};
@@ -36,7 +36,7 @@ pub(super) struct Grant {
     channel: Option<mpsc::Receiver<Message>>,
     worker: Option<tokio_util::sync::DropGuard>,
     connection: Option<ViewerBrowserConnection>,
-    pending: Option<wire::Dispatch>,
+    pending: Option<(BrowserId, wire::Dispatch)>,
     notice: &'static str,
 }
 
@@ -45,7 +45,15 @@ impl Grant {
         matches!(self.phase, Phase::Human | Phase::Confirm)
     }
 
-    pub(super) fn controls(&mut self, ui: &mut Ui, styles: &Styles, ready: bool) {
+    pub(super) fn commands_allowed(&self) -> bool {
+        self.phase == Phase::Agent
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(ViewerBrowserConnection::accepts_commands)
+    }
+
+    pub(super) fn controls(&mut self, ui: &mut Ui, styles: &Styles, ready: bool, active: bool) {
         let (label, enabled) = match self.phase {
             Phase::Human => ("Share with session…", ready),
             Phase::Confirm => ("Cancel", true),
@@ -60,6 +68,7 @@ impl Grant {
             Edges::xy(space::S8, space::S4),
             enabled,
         ) {
+            let opening_consent = self.phase == Phase::Human;
             self.notice = "";
             self.phase = match self.phase {
                 Phase::Human => Phase::Confirm,
@@ -67,7 +76,9 @@ impl Grant {
                 _ => Phase::TakeControl,
             };
             ui.request_frame();
+            return opening_consent;
         }
+        false
     }
 
     pub(super) fn disclosure(
@@ -76,10 +87,11 @@ impl Grant {
         styles: &Styles,
         title: &str,
         owner: &SessionKey,
+        active: bool,
     ) {
-        if self.phase == Phase::Confirm {
+        if self.phase == Phase::Confirm && active {
             let text = format!(
-                "Share this tab with “{title}” on {}? The session can read text, see screenshots, and interact with your current page.",
+                "Share this notebook with “{title}” on {}? The session can open, switch, and close notebook tabs, read text, capture screenshots, and interact with their pages.",
                 owner.machine
             );
             let layout = ev_ui::Style::column()
@@ -93,7 +105,7 @@ impl Grant {
                     styles,
                     None,
                     Id::new("share"),
-                    controls::Button::new(controls::Kind::Primary, "Share this tab"),
+                    controls::Button::new(controls::Kind::Primary, "Share this notebook"),
                 ) {
                     self.phase = Phase::Start;
                     ui.request_frame();
@@ -102,7 +114,8 @@ impl Grant {
         } else {
             let status = match self.phase {
                 Phase::Connecting => "Connecting to session…",
-                Phase::Agent => "Session has control",
+                Phase::Agent if active => "Session has control",
+                Phase::Agent => "Session has control · inactive tab",
                 Phase::Revoking => "Local control restored. Waiting for session confirmation…",
                 _ => self.notice,
             };
@@ -115,24 +128,27 @@ impl Grant {
     pub(super) fn advance(
         &mut self,
         cx: &mut EventCx,
-        id: BrowserId,
+        members: &[BrowserId],
+        ready: impl FnOnce() -> bool,
+        route: (&Hub, &Arc<Inbox>, &ev_host::Waker),
         owner: &SessionKey,
-        hub: &Hub,
-        inbox: &Arc<Inbox>,
-        waker: &ev_host::Waker,
-    ) {
+    ) -> Option<wire::Dispatch> {
         if self.phase == Phase::Start {
-            if cx
-                .browser_command(id, BrowserCommand::ReturnToAgent)
-                .is_ok()
+            if ready()
+                && members.iter().all(|&id| {
+                    cx.browser_command(id, BrowserCommand::ReturnToAgent)
+                        .is_ok()
+                })
             {
+                let (hub, inbox, waker) = route;
                 self.connect(owner, hub, inbox.clone(), waker.clone());
             } else {
-                self.retire("This page cannot be shared.");
+                Self::take_control(cx, members);
+                self.retire("This notebook cannot be shared.");
             }
             cx.request_frame();
         } else if self.phase == Phase::TakeControl {
-            let _ = cx.browser_command(id, BrowserCommand::TakeControl);
+            Self::take_control(cx, members);
             self.pending = None;
             self.phase = Phase::Revoking;
             if let Some(connection) = &self.connection {
@@ -141,6 +157,7 @@ impl Grant {
             cx.request_frame();
         }
         while let Some(message) = self.channel.as_mut().and_then(|rx| rx.try_recv().ok()) {
+            cx.request_frame();
             match message {
                 Message::Connected(connection) => {
                     if self.phase == Phase::Revoking {
@@ -154,25 +171,26 @@ impl Grant {
                     }
                 }
                 Message::Event(wire::ViewerEvent::Dispatch(dispatch)) => {
-                    if self.phase == Phase::Agent
-                        && self
-                            .connection
-                            .as_ref()
-                            .is_some_and(ViewerBrowserConnection::accepts_commands)
-                    {
-                        self.dispatch(cx, id, dispatch);
+                    if self.commands_allowed() {
+                        return Some(dispatch);
                     }
                 }
                 Message::Event(wire::ViewerEvent::Revoked) => {
-                    let _ = cx.browser_command(id, BrowserCommand::TakeControl);
+                    Self::take_control(cx, members);
                     self.retire("Session access ended.");
                 }
                 Message::Ended => {
-                    let _ = cx.browser_command(id, BrowserCommand::TakeControl);
+                    Self::take_control(cx, members);
                     self.retire("Connection ended. Session revocation could not be confirmed.");
                 }
             }
-            cx.request_frame();
+        }
+        None
+    }
+
+    fn take_control(cx: &mut EventCx, members: &[BrowserId]) {
+        for &id in members {
+            let _ = cx.browser_command(id, BrowserCommand::TakeControl);
         }
     }
 
@@ -210,17 +228,16 @@ impl Grant {
         });
     }
 
-    pub(super) fn hidden(&mut self) {
+    pub(super) fn suppress_hidden(&mut self, visible: impl FnOnce(BrowserId) -> bool) {
         if self.phase == Phase::Agent
-            && let Some(pending) = self.pending.take()
+            && let Some((_, pending)) = self.pending.take_if(|(id, _)| !visible(*id))
         {
-            self.respond(
-                pending.ticket,
-                wire::Reply::Failed {
-                    outcome: wire::Outcome::Unknown,
-                },
-            );
+            self.refuse(pending.ticket, wire::Outcome::Unknown);
         }
+    }
+
+    pub(super) fn refuse(&mut self, ticket: u64, outcome: wire::Outcome) {
+        self.respond(ticket, wire::Reply::Failed { outcome });
     }
 
     pub(super) fn content_stopped(&mut self) {
@@ -236,7 +253,7 @@ impl Grant {
         };
     }
 
-    fn dispatch(&mut self, cx: &mut EventCx, id: BrowserId, dispatch: wire::Dispatch) {
+    pub(super) fn dispatch(&mut self, cx: &mut EventCx, id: BrowserId, dispatch: wire::Dispatch) {
         let request = dispatch.ticket;
         let target = |r: &wire::ElementRef| BrowserElementRef {
             document: r.document,
@@ -308,7 +325,7 @@ impl Grant {
             _ => None,
         };
         if self.pending.is_none() && command.is_some_and(|c| cx.browser_command(id, c).is_ok()) {
-            self.pending = Some(dispatch);
+            self.pending = Some((id, dispatch));
         } else {
             self.respond(
                 request,
@@ -319,15 +336,19 @@ impl Grant {
         }
     }
 
-    pub(super) fn event(&mut self, event: &BrowserEventKind) {
+    pub(super) fn event(&mut self, id: BrowserId, event: &BrowserEventKind) {
         let BrowserEventKind::Reply { request, result } = event else {
             return;
         };
-        if self.phase != Phase::Agent || self.pending.as_ref().is_none_or(|p| p.ticket != *request)
+        if self.phase != Phase::Agent
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|(source, p)| *source != id || p.ticket != *request)
         {
             return;
         }
-        let dispatch = self
+        let (_, dispatch) = self
             .pending
             .take()
             .expect("matched pending browser request");
@@ -403,7 +424,7 @@ impl Grant {
         self.respond(*request, reply);
     }
 
-    fn respond(&mut self, ticket: u64, reply: wire::Reply) {
+    pub(super) fn respond(&mut self, ticket: u64, reply: wire::Reply) {
         if self
             .connection
             .as_ref()
