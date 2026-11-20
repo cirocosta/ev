@@ -1,0 +1,63 @@
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+synthetic terminal ready: 56x36 visible=36 busy=false
+atlas page lab at startup edge=512: AtlasStats { pages: 1, slots: 214, misses: 214, page_bytes: 262144, epoch: 0 }
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+atlas page lab at exit edge=512: AtlasStats { pages: 1, slots: 214, misses: 214, page_bytes: 262144, epoch: 0 }
+direct retained EGL: llvmpipe (LLVM 19.1.7, 256 bits)
+synthetic terminal ready: 56x36 visible=36 busy=false
+atlas page lab at startup edge=512: AtlasStats { pages: 1, slots: 214, misses: 214, page_bytes: 262144, epoch: 0 }
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+atlas page lab at exit edge=512: AtlasStats { pages: 1, slots: 214, misses: 214, page_bytes: 262144, epoch: 0 }
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+synthetic terminal ready: 56x36 visible=36 busy=true
+atlas page lab at startup edge=512: AtlasStats { pages: 1, slots: 237, misses: 237, page_bytes: 262144, epoch: 0 }
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+native terminal: publications=312 adopted_distinct=308 grid=56x36 visible=36 line_chunks_built=2674 glyph_clusters_shaped=0
+native lab terminal publication to end of foreground callback us n=308 p50_upper=250 p95_upper=3000 p99_upper=10000 max=13064
+native trace spans=1861 dropped=0
+SDL live: events=10 inputs=1 wakes=601 waits=730 callbacks=310 slot-gated-checks=5 swaps=310 saturated=0 longest_swap_us=37068; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=1 p50_upper=5000 p95_upper=5000 p99_upper=5000 max=5000
+native lab foreground input dispatch us n=1 p50_upper=11 p95_upper=11 p99_upper=11 max=11
+native lab foreground frame callback us n=310 p50_upper=250 p95_upper=500 p99_upper=4000 max=8581
+native lab graphics admission to worker dequeue us n=310 p50_upper=50 p95_upper=750 p99_upper=20000 max=52823
+native lab graphics GL issue us n=310 p50_upper=1250 p95_upper=3000 p99_upper=5000 max=30767
+native lab graphics admission to observed GL completion us n=310 p50_upper=4000 p95_upper=12000 p99_upper=40000 max=68932
+native lab graphics explicit GL finish wait us n=310 p50_upper=2500 p95_upper=8333 p99_upper=16666 max=66079
+native lab graphics consecutive swap-return gaps (includes idle) us n=309 p50_upper=16666 p95_upper=33333 p99_upper=50000 max=76643
+native lab graphics swap API us n=310 p50_upper=2000 p95_upper=8333 p99_upper=20000 max=37069
+native lab Rust foreground allocations input=0/0 B frame=1/336 B; no driver counts; no scanout timestamps
+atlas page lab at exit edge=512: AtlasStats { pages: 1, slots: 237, misses: 237, page_bytes: 262144, epoch: 0 }
+separate graphics worker: native SDL/X11; diagnostic delay=30000 us
+synthetic terminal ready: 56x36 visible=36 busy=true
+atlas page lab at startup edge=512: AtlasStats { pages: 1, slots: 237, misses: 237, page_bytes: 262144, epoch: 0 }
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+native terminal: publications=305 adopted_distinct=133 grid=56x36 visible=36 line_chunks_built=1739 glyph_clusters_shaped=0
+native lab terminal publication to end of foreground callback us n=133 p50_upper=8333 p95_upper=16666 p99_upper=16689 max=16689
+native trace spans=805 dropped=0
+SDL live: events=10 inputs=1 wakes=414 waits=514 callbacks=134 slot-gated-checks=306 swaps=134 saturated=0 longest_swap_us=40238; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=1 p50_upper=7000 p95_upper=7000 p99_upper=7000 max=7000
+native lab foreground input dispatch us n=1 p50_upper=14 p95_upper=14 p99_upper=14 max=14
+native lab foreground frame callback us n=134 p50_upper=250 p95_upper=750 p99_upper=1250 max=5040
+native lab graphics admission to worker dequeue us n=134 p50_upper=40000 p95_upper=66666 p99_upper=100000 max=102903
+native lab graphics GL issue us n=134 p50_upper=1500 p95_upper=4000 p99_upper=20000 max=20163
+native lab graphics admission to observed GL completion us n=134 p50_upper=83333 p95_upper=100000 p99_upper=138452 max=138452
+native lab graphics explicit GL finish wait us n=134 p50_upper=3000 p95_upper=8333 p99_upper=10000 max=14783
+native lab graphics consecutive swap-return gaps (includes idle) us n=133 p50_upper=40000 p95_upper=66666 p99_upper=100000 max=103135
+native lab graphics swap API us n=134 p50_upper=2500 p95_upper=7000 p99_upper=33333 max=40239
+native lab Rust foreground allocations input=0/0 B frame=1/336 B; no driver counts; no scanout timestamps
+atlas page lab at exit edge=512: AtlasStats { pages: 1, slots: 237, misses: 237, page_bytes: 262144, epoch: 0 }
+
+Memory:
+Process max_rss_kib=111024 user_s=6.002393 system_s=0.863362
+Process max_rss_kib=110852 user_s=3.173956 system_s=0.501328
+
+GL clocks:
+normal.json samples=310, draw-clock elapsed ms: p50=0.073 p95=2.226 max=9.930
+delayed.json samples=134, draw-clock elapsed ms: p50=0.068 p95=2.189 max=8.272
+
+PNG SHA-256
+de0a80c7220cf8cc0d9a30dbc2d9a9485d324c806a3bac6f166c4c7b4219f6ab  native-terminal/static.png
+de0a80c7220cf8cc0d9a30dbc2d9a9485d324c806a3bac6f166c4c7b4219f6ab  native-terminal/static-direct.png
