@@ -95,7 +95,7 @@ impl Prepare for CanvasPrepare {
                 };
                 scene
                     .pictures
-                    .register_tile(scene.key, key, row.dark, per_unit, (x, y, w, h));
+                    .register_overview(scene.key, key, row.dark, per_unit, (x, y, w, h));
                 match status(scene.pictures.store(), key) {
                     Status::Ready => ready += 1,
                     Status::Failed | Status::Missing => failed = true,

@@ -46,6 +46,14 @@ fn modal_images(
 }
 
 #[test]
+fn cold_markdown_open_keeps_ready_inline_pixels_while_overview_is_held() {
+    let mut rig =
+        crate::common::preview_expand::fixture_source(crate::common::preview_expand::COLD_SOURCE);
+    let point = body(&mut rig);
+    crate::common::preview_expand::cold_open(&mut rig, point);
+}
+
+#[test]
 fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     use ev_host::{Magnify, Scroll, ScrollUnit};
     let mut rig = fixture();
@@ -711,6 +719,7 @@ fn modal_paint_float_covers_the_underlying_find_float() {
     let search = rig
         .rect_of("Find in preview")
         .expect("Find remains declared");
+    let find_focus = focused(&mut rig).expect("Find field focused");
     let point = body(&mut rig);
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
     pointer(&mut rig, PointerKind::Up, Button::Left, point);
@@ -734,6 +743,13 @@ fn modal_paint_float_covers_the_underlying_find_float() {
     assert!(
         find_glyph.expect("Find's text actually painted") < scrim,
         "modal paints above Find"
+    );
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert_eq!(
+        focused(&mut rig),
+        Some(find_focus),
+        "Find regains its exact focus"
     );
 }
 

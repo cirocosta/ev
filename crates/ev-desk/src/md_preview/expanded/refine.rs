@@ -305,11 +305,12 @@ mod tests {
             |_| panic!("held"),
         );
         gate.wait_entered(entered);
+        let mut transitions = 0;
         for n in 0..1000 {
-            view.magnify(
-                if n % 2 == 0 { 0.01 } else { -0.01 / 1.01 },
-                Point::new(300.0, 200.0),
-            );
+            let prior = tiles.density;
+            // cross 4 * 1.25 upward and 8 * 0.6 downward, not just jitter at 5x.
+            let zoom = if n % 2 == 0 { 5.1 } else { 4.7 };
+            view.magnify(zoom / view.zoom - 1.0, Point::new(300.0, 200.0));
             view.scroll((if n % 3 == 0 { 200.0 } else { -150.0 }, 0.0));
             tiles.paint(
                 &pictures,
@@ -324,9 +325,15 @@ mod tests {
                 &waker,
                 |_| panic!("held"),
             );
+            assert_eq!(tiles.density, if n % 2 == 0 { 8.0 } else { 4.0 });
+            transitions += usize::from(tiles.density != prior);
             assert!(pictures.store().stats().entries <= VISIBLE * 2);
             assert!(pictures.refinement.used.load(Ordering::Acquire) <= ADMISSIONS);
         }
+        assert_eq!(
+            transitions, 1000,
+            "both hysteresis thresholds crossed repeatedly"
+        );
         let pose = (view.zoom, view.pan);
         tiles.clear();
         assert_eq!(pictures.store().stats().entries, 0);

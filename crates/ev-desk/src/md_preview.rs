@@ -582,7 +582,7 @@ impl Gate {
         wake.notify_all();
     }
 
-    fn wait(&self) {
+    pub(crate) fn wait(&self) {
         {
             let (count, wake) = &*self.entered;
             *count

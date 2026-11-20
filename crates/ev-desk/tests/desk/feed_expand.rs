@@ -30,9 +30,12 @@ fn ready_feed_canvas_opens_and_restores_focus_and_anchor() {
             })
         })
     });
+    let field = rig.desk().feed().unwrap().composer.field_id.unwrap();
+    let rect = rig.script.handler().geometry().rect(field).unwrap();
+    rig.click(rect.x + 10.0, rect.y + 10.0);
+    assert_eq!(focused(&mut rig), Some(field));
     let point = body(&mut rig).unwrap();
     let anchor = rig.desk().feed().unwrap().view().surface().anchor();
-    let feed_node = rig.script.handler().geometry().hit(point).unwrap().id();
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
     rig.send(Event::Scroll(
         ev_host::Scroll::new((0.0, -900.0), ev_host::ScrollUnit::Pixels)
@@ -51,7 +54,7 @@ fn ready_feed_canvas_opens_and_restores_focus_and_anchor() {
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_none());
     assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
-    assert_eq!(focused(&mut rig), Some(feed_node));
+    assert_eq!(focused(&mut rig), Some(field));
     assert_rests(&mut rig, "dismissed feed diagram");
 }
 
@@ -99,6 +102,17 @@ fn modal_images(rig: &Rig) -> Vec<ev_draw::image::ImageDraw> {
             }
         })
         .collect()
+}
+
+#[test]
+fn cold_feed_open_keeps_ready_inline_pixels_while_overview_is_held() {
+    let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[(
+        "draw it",
+        crate::common::preview_expand::COLD_SOURCE,
+    )]));
+    rig.wait("ready inline canvas", ready);
+    let point = body(&mut rig).unwrap();
+    crate::common::preview_expand::cold_open(&mut rig, point);
 }
 
 #[test]
