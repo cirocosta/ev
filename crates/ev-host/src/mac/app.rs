@@ -46,6 +46,8 @@ pub(super) enum Queued {
         window: WindowId,
         id: crate::BrowserId,
         ticket: super::browser::Ticket,
+        // a worker never owns the main-thread lease or retires its ticket.
+        finish_pending: bool,
         result: Result<crate::BrowserReply, crate::BrowserError>,
     },
     FallbackFrame(WindowId, crate::FrameTime, Fallback),
@@ -172,13 +174,12 @@ impl Core {
                         window,
                         id,
                         ticket,
+                        finish_pending,
                         result,
                     } => {
-                        if let Some(visible) = host
-                            .windows
-                            .get(&window)
-                            .and_then(|window| window.browser_reply_visible(id, ticket))
-                        {
+                        if let Some(visible) = host.windows.get(&window).and_then(|window| {
+                            window.browser_reply_visible(id, ticket, finish_pending)
+                        }) {
                             let result = if visible {
                                 result
                             } else {

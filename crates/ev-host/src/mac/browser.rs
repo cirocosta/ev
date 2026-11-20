@@ -173,6 +173,7 @@ impl State {
             window: self.window,
             id: self.id,
             ticket,
+            finish_pending: false,
             result,
         });
     }
@@ -683,10 +684,18 @@ impl Tabs {
         Ok(())
     }
 
-    pub(super) fn reply_visible(&self, id: BrowserId, ticket: Ticket) -> Option<bool> {
+    pub(super) fn reply_visible(
+        &self,
+        id: BrowserId,
+        ticket: Ticket,
+        finish_pending: bool,
+    ) -> Option<bool> {
         let tab = self.views.get(&id)?;
         let (permitted, current) = {
-            let lease = tab.state.lease.borrow();
+            let mut lease = tab.state.lease.borrow_mut();
+            if finish_pending && !lease.finish(ticket) {
+                return None;
+            }
             (
                 lease.permits_grant(ticket.grant),
                 lease.permits_document(ticket.document)

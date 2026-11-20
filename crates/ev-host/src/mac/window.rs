@@ -399,8 +399,11 @@ impl MacWindow {
         &self,
         id: crate::BrowserId,
         ticket: super::browser::Ticket,
+        finish_pending: bool,
     ) -> Option<bool> {
-        self.browsers.as_ref()?.reply_visible(id, ticket)
+        self.browsers
+            .as_ref()?
+            .reply_visible(id, ticket, finish_pending)
     }
 
     #[cfg(feature = "native-browser")]
