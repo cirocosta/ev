@@ -378,8 +378,11 @@ impl Grant {
             ) => wire::Reply::Changed {
                 document: r#ref.document,
             },
-            (Ok(BrowserReply::Changed), wire::Command::Scroll { document, .. }) => {
-                wire::Reply::Changed { document }
+            (Ok(BrowserReply::Scrolled { moved }), wire::Command::Scroll { document, .. }) => {
+                wire::Reply::Scrolled {
+                    document,
+                    moved: *moved,
+                }
             }
             (
                 Ok(BrowserReply::Read { document, text }),

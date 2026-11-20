@@ -44,6 +44,7 @@ enum ExpectedReply {
     Snapshot,
     Read,
     Click,
+    Scrolled,
     Changed,
 }
 
@@ -62,6 +63,7 @@ impl Action {
             Self::Snapshot => ExpectedReply::Snapshot,
             Self::Read(_) | Self::Wait(..) => ExpectedReply::Read,
             Self::Click(_) => ExpectedReply::Click,
+            Self::Scroll(..) => ExpectedReply::Scrolled,
             _ => ExpectedReply::Changed,
         }
     }
@@ -369,6 +371,11 @@ fn decode(
             return match status.to_string().as_str() {
                 "changed" if matches!(expected, ExpectedReply::Changed | ExpectedReply::Click) => {
                     Ok(BrowserReply::Changed)
+                }
+                status @ ("edge" | "scrolled") if expected == ExpectedReply::Scrolled => {
+                    Ok(BrowserReply::Scrolled {
+                        moved: status == "scrolled",
+                    })
                 }
                 "stale" => Err(BrowserError::Stale),
                 "invalid" => Err(BrowserError::InvalidInput),
