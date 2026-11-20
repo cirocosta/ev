@@ -58,6 +58,84 @@ fn ready_feed_canvas_opens_and_restores_focus_and_anchor() {
     assert_rests(&mut rig, "dismissed feed diagram");
 }
 
+#[test]
+fn dismissed_feed_horizontal_momentum_cannot_scroll_the_workbench() {
+    use ev_host::{Scroll, ScrollPhase, ScrollUnit};
+    use ev_live::SessionKey;
+    use ev_ui::Id;
+
+    let text = journal(&[("draw it", ANSWER)]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("beta", &text), ("gamma", &text)]);
+    let owner = rig.desk().active_key().unwrap().clone();
+    let pane = rig.desk().panes().command();
+    for id in ["beta", "gamma"] {
+        let origin = rig.desk().panes().command();
+        rig.desk()
+            .open_session_beside(origin, &SessionKey::new("alpha", id));
+    }
+    rig.desk().open_session(&owner);
+    rig.resize(1000.0, 700.0);
+    rig.settle("ready overflowing feed", ready);
+    let node = Id::within(Id::new("pane").with(pane.serial()), Id::new("pane-root"));
+    let pane_rect = |rig: &Rig| rig.script.handler().geometry().rect(node).unwrap();
+    let before = pane_rect(&rig);
+    let viewport = rig
+        .script
+        .handler()
+        .geometry()
+        .rect(Id::within(Id::new("workbench"), Id::new("viewport")))
+        .unwrap();
+    assert!(before.w * 3.0 > viewport.w, "three panes really overflow");
+    assert!(
+        rig.script
+            .handler()
+            .geometry()
+            .rect(Id::within(Id::new("workbench"), Id::new("scrollbar")))
+            .is_some()
+    );
+    let point = body(&mut rig).unwrap();
+    let scroll = |phase| {
+        Event::Scroll(
+            Scroll::new((-60.0, 0.0), ScrollUnit::Pixels)
+                .with_position((point.x, point.y))
+                .with_phase(phase),
+        )
+    };
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    rig.send(scroll(ScrollPhase::Began));
+    rig.pump();
+    assert_eq!(pane_rect(&rig), before, "modal owns horizontal scrolling");
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    let anchor = rig.desk().feed().unwrap().view().surface().anchor();
+    for phase in [
+        ScrollPhase::MomentumBegan,
+        ScrollPhase::Momentum,
+        ScrollPhase::MomentumEnded,
+    ] {
+        rig.send(scroll(phase));
+        rig.pump();
+        assert_eq!(
+            pane_rect(&rig),
+            before,
+            "dismissed modal must own horizontal {phase:?} before workbench mutation"
+        );
+        assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+        assert_eq!(rig.desk().panes().command(), pane);
+    }
+    rig.send(scroll(ScrollPhase::Began));
+    rig.pump();
+    assert!(
+        pane_rect(&rig).x < before.x,
+        "a fresh horizontal gesture still scrolls the overflowing workbench"
+    );
+    assert_eq!(rig.desk().panes().command(), pane);
+}
+
 struct FocusProbe(ev_live::Slot<Option<ev_ui::Id>>);
 impl ev_desk::meter::Script for FocusProbe {
     fn frame(
