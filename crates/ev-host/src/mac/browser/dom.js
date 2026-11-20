@@ -146,17 +146,18 @@ if (operation === 'snapshot') {
       if (node.nodeType !== Node.ELEMENT_NODE || controls.length === maxControls) continue;
       const kind = control(node);
       if (!kind) continue;
-      let id = state.ids.get(node);
-      if (!id) {
-        // Never recycle IDs within the document, including after removal.
+      const root = node.getRootNode();
+      let ref = state.ids.get(node);
+      if (!ref || ref.root !== root) {
+        // A control adopted into a different document or shadow root gets a fresh handle.
         if (state.next > 0xffffffff) continue;
-        id = state.next++;
-        state.ids.set(node, id);
+        ref = { id: state.next++, root };
+        state.ids.set(node, ref);
       }
       const choices = kind === 'select' ? options(node).map(optionLabel).filter(Boolean) : [];
       if (kind === 'select' && !choices.length) continue;
-      controls.push([id, kind, label(node, kind), choices]);
-      observed.set(id, { node, root: node.getRootNode() });
+      controls.push([ref.id, kind, label(node, kind), choices]);
+      observed.set(ref.id, { node, root });
     }
   }
   state.observed = observed;
