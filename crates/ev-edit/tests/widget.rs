@@ -646,11 +646,28 @@ fn find_highlights_clip_partial_tab_and_wide_glyphs_to_the_text_viewport() {
 }
 
 #[test]
-fn find_highlights_keep_the_visible_match_cap() {
+fn find_highlights_keep_the_visible_match_cap_and_active_outline() {
     let mut rig = Rig::new("a.txt", &"x".repeat(8192), 1400.0, 500.0);
     find_query(&mut rig, "x");
     assert_eq!(find_highlights(&rig, false).len(), 2000);
     assert!(rig.editor().footer_text().0.ends_with("1 of 8192"));
+
+    let doc = rig.editor_mut().document_mut();
+    doc.place_cursor(2099);
+    doc.find_step(false);
+    rig.nudge();
+    assert!(rig.editor().footer_text().0.ends_with("2101 of 8192"));
+    let fills = find_highlights(&rig, false);
+    let rings = find_highlights(&rig, true);
+    assert_eq!(fills.len(), 2000);
+    assert_eq!(rings.len(), 1, "the visible active hit keeps its outline");
+    assert!(fills.contains(&rings[0]));
+
+    rig.editor_mut().scroll_by(500.0);
+    rig.nudge();
+    assert!(rig.editor().footer_text().0.ends_with("2101 of 8192"));
+    assert_eq!(find_highlights(&rig, false).len(), 2000);
+    assert!(find_highlights(&rig, true).is_empty());
 }
 
 #[test]
