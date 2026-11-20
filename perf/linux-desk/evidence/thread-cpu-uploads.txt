@@ -1,0 +1,69 @@
+# Calling-thread CPU samples and GL upload traffic
+VM software X11 default binding and the native release diagnostic. No PNG
+work; background preparation enabled. One profiling run per scenario, not
+the scored A/B. Calling-thread CPU excludes Mesa helper/prepare threads
+and waiting, and does not identify why a thread waited. Only compare
+samples whose CPU and wall windows agree. A 100 µs instrumentation
+tolerance excludes malformed/mismatched clock measurements.
+
+thread-cpu-feed.json.gz: 231 UI callbacks, 231 GL issues
+  UI matched CPU windows: valid 231/231; inconsistent/missing 0
+  UI: elapsed p95 0.611 ms; calling-thread CPU p95 0.459 ms
+  UI wall tail serial=136: 7.175 ms elapsed, 5.398 ms calling-thread CPU
+  UI wall tail serial=134: 6.731 ms elapsed, 6.730 ms calling-thread CPU
+  UI wall tail serial=240: 5.785 ms elapsed, 5.752 ms calling-thread CPU
+  GL issue matched CPU windows: valid 231/231; inconsistent/missing 0
+  GL issue: elapsed p95 1.980 ms; calling-thread CPU p95 1.892 ms
+  GL issue wall tail serial=134: 47.089 ms elapsed, 23.014 ms calling-thread CPU
+  GL issue wall tail serial=240: 13.335 ms elapsed, 11.444 ms calling-thread CPU
+  GL issue wall tail serial=135: 4.569 ms elapsed, 4.335 ms calling-thread CPU
+  worker total CPU p95 per packet 3.654 ms
+  retained_instance upload B: total=2881536 p95=24576
+  retained_index upload B: total=2880784 p95=14944
+  transform upload B: total=251040 p95=1184
+  transient upload B: total=124720 p95=600
+  glyph upload B: total=564 p95=0
+  image upload B: total=0 p95=0
+thread-cpu-feed-held.json.gz: 66 UI callbacks, 66 GL issues
+  UI matched CPU windows: valid 66/66; inconsistent/missing 0
+  UI: elapsed p95 1.040 ms; calling-thread CPU p95 1.039 ms
+  UI wall tail serial=11: 11.512 ms elapsed, 11.408 ms calling-thread CPU
+  UI wall tail serial=13: 3.138 ms elapsed, 3.136 ms calling-thread CPU
+  UI wall tail serial=70: 2.119 ms elapsed, 2.095 ms calling-thread CPU
+  GL issue matched CPU windows: valid 66/66; inconsistent/missing 0
+  GL issue: elapsed p95 5.111 ms; calling-thread CPU p95 5.021 ms
+  GL issue wall tail serial=68: 19.267 ms elapsed, 11.146 ms calling-thread CPU
+  GL issue wall tail serial=11: 16.694 ms elapsed, 14.292 ms calling-thread CPU
+  GL issue wall tail serial=72: 12.380 ms elapsed, 10.529 ms calling-thread CPU
+  worker total CPU p95 per packet 11.885 ms
+  retained_instance upload B: total=2168832 p95=49152
+  retained_index upload B: total=812848 p95=14344
+  transform upload B: total=71552 p95=1184
+  transient upload B: total=33760 p95=600
+  glyph upload B: total=1001 p95=216
+  image upload B: total=0 p95=0
+thread-cpu-terminal-top.json.gz: 280 UI callbacks, 280 GL issues
+  UI matched CPU windows: valid 280/280; inconsistent/missing 0
+  UI: elapsed p95 0.277 ms; calling-thread CPU p95 0.275 ms
+  UI wall tail serial=96: 4.000 ms elapsed, 3.999 ms calling-thread CPU
+  UI wall tail serial=221: 2.664 ms elapsed, 2.661 ms calling-thread CPU
+  UI wall tail serial=94: 1.783 ms elapsed, 1.768 ms calling-thread CPU
+  GL issue matched CPU windows: valid 280/280; inconsistent/missing 0
+  GL issue: elapsed p95 2.197 ms; calling-thread CPU p95 1.706 ms
+  GL issue wall tail serial=96: 11.904 ms elapsed, 9.276 ms calling-thread CPU
+  GL issue wall tail serial=220: 7.965 ms elapsed, 7.845 ms calling-thread CPU
+  GL issue wall tail serial=76: 6.045 ms elapsed, 4.933 ms calling-thread CPU
+  worker total CPU p95 per packet 3.130 ms
+  retained_instance upload B: total=6107136 p95=26624
+  retained_index upload B: total=2701184 p95=9656
+  transform upload B: total=492800 p95=1760
+  transient upload B: total=168000 p95=600
+  glyph upload B: total=0 p95=0
+  image upload B: total=0 p95=0
+
+Normal feed had some mostly-on-CPU foreground tails, and GL's biggest
+recorded wall interval contained both CPU and non-CPU time. The original
+27.4 ms foreground outlier did not recur in this pair, so its cause stays
+unknown. Retained index bytes were about as large as retained instance
+uploads on this feed, which makes offset-only reuse worth measuring
+independently; these are not hardware costs or a release threshold.

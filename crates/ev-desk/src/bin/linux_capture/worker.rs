@@ -371,9 +371,10 @@ impl Worker {
         at: Instant,
         span: Duration,
         inputs: super::timeline::InputDemand,
+        cpu: Option<Duration>,
     ) {
         if let Some(trace) = &mut self.trace {
-            trace.admission(serial, at, span, inputs);
+            trace.admission(serial, at, span, inputs, cpu);
         }
     }
 

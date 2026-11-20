@@ -93,6 +93,7 @@ pub fn run(
 
     let trace = std::env::var_os("EV_LINUX_SDL_TRACE").map(std::path::PathBuf::from);
     let trace_on = trace.is_some();
+    let trace_cpu = trace_on && std::env::var_os("EV_LINUX_SDL_TRACE_THREAD_CPU").is_some();
     let mut trace_demand = super::timeline::InputDemand::default();
     let measure =
         trace_on || replay_settings.is_some() || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
@@ -406,6 +407,7 @@ pub fn run(
             if let Some(m) = &mut timing {
                 let counts = ev_gauge::alloc::thread_counts();
                 let start = Instant::now();
+                let cpu_begin = trace_cpu.then(ev_gauge::cpu::thread_cpu_time).flatten();
                 let prior = if trace_on {
                     match script.handler().presenter() {
                         Backend::Worker(worker) => worker.hit_serials().1,
@@ -416,6 +418,9 @@ pub fn run(
                 };
                 let built = script.frame_now(window);
                 if built {
+                    let cpu = cpu_begin
+                        .and_then(|begin| ev_gauge::cpu::thread_cpu_time()?.checked_sub(begin));
+                    // Both CPU reads are inside this matching wall span.
                     let spent = start.elapsed();
                     m.frame_callback.record(spent);
                     if trace_on
@@ -428,6 +433,7 @@ pub fn run(
                             start,
                             spent,
                             trace_demand.admitted(admitted),
+                            cpu,
                         );
                     }
                     super::metrics::Frontend::record_alloc(&mut m.frame_alloc, counts);
