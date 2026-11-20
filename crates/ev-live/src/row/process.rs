@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 
 use ev_protocol::{ShellObservation, ShellProcess, ToolCallItem, Transcript};
+use rustc_hash::FxHashMap;
 
 use super::model::{ProcessStatus, ToolState};
 
@@ -27,16 +28,14 @@ const GAP: &str = "\n[Output gap: this observation was truncated]\n";
 const UNAVAILABLE: &str = "\n[Output unavailable; inspect the original observation]\n";
 
 /// What the reports of a process add up to.
-pub struct Surface {
+pub struct Surface<'a> {
     pub status: ProcessStatus,
-    observed: bool,
-    running: Option<bool>,
-    completed: bool,
     /// The last [`TAIL_BYTES`] of the joined outputs, on a character
     /// boundary.
-    pub tail: String,
+    pub tail: Cow<'a, str>,
     /// Output came before `tail`.
     pub omitted: bool,
+    pub originals: bool,
 }
 
 /// Whether the call at `at` of turn `entry` is a report that the surface
@@ -59,55 +58,146 @@ pub fn consumed(transcript: &Transcript, entry: usize, at: usize, tool: &ToolCal
     !kept
 }
 
-/// The surface of `process`.
-pub fn surface(process: &ShellProcess) -> Surface {
-    let (mut observed, mut running, mut completed, mut exit) = (false, None, false, None);
-    for observation in &process.observations {
-        observed = true;
-        if let Some(now) = observation.running {
-            running = Some(now);
-            completed |= !now;
+/// Preview state for the originating tools in one derived transcript.
+#[derive(Default)]
+pub(super) struct Previews(FxHashMap<(usize, usize), Preview>);
+
+impl Previews {
+    pub(super) fn surface(&mut self, process: &ShellProcess) -> Surface<'_> {
+        if process.observations.len() < 2 {
+            // one-shot commands need no retained preview.
+            self.remove(process.origin);
+            let mut preview = Preview::default();
+            preview.update(process);
+            return Surface {
+                status: preview.status(),
+                tail: Cow::Owned(preview.tail),
+                omitted: preview.omitted,
+                originals: preview.originals,
+            };
         }
-        if let Some(code) = observation.exit_code {
-            exit = Some(code);
-            completed = true;
-        }
+        let preview = self.0.entry(process.origin).or_default();
+        preview.update(process);
+        preview.surface()
     }
-    let status = if completed {
-        match exit {
-            Some(code) if code != 0 => ProcessStatus::Failed(code),
-            _ => ProcessStatus::Completed,
-        }
-    } else if running == Some(true) {
-        ProcessStatus::Running
-    } else if observed {
-        ProcessStatus::NotReported
-    } else {
-        ProcessStatus::Awaiting
-    };
-    let (tail, omitted) = tail(&process.observations);
-    Surface {
-        status,
-        observed,
-        running,
-        completed,
-        tail,
-        omitted,
+
+    pub(super) fn remove(&mut self, origin: (usize, usize)) {
+        self.0.remove(&origin);
     }
 }
 
-impl Surface {
+#[derive(Default)]
+struct Preview {
+    used: usize,
+    last_seq: u64,
+    running: Option<bool>,
+    exit: Option<i64>,
+    completed: bool,
+    originals: bool,
+    tail: String,
+    omitted: bool,
+}
+
+impl Preview {
+    fn update(&mut self, process: &ShellProcess) -> usize {
+        let observations = &process.observations;
+        if self.used > 0 && observations.get(self.used - 1).map(|o| o.seq) != Some(self.last_seq) {
+            // an origin only reuses a preview of its accepted append-only prefix.
+            *self = Self::default();
+        }
+        let added = &observations[self.used..];
+        for observation in added {
+            if let Some(now) = observation.running {
+                self.running = Some(now);
+                self.completed |= !now;
+            }
+            if let Some(code) = observation.exit_code {
+                self.exit = Some(code);
+                self.completed = true;
+            }
+            self.originals |= observation.at != process.origin;
+        }
+
+        match added {
+            [] => {}
+            [observation] => {
+                if observation.truncated {
+                    self.append(GAP);
+                }
+                self.append(output(observation));
+            }
+            _ => {
+                // only decode the suffix of a cold replay or an arriving batch.
+                let (tail, omitted) = tail(added);
+                if self.used == 0 || omitted {
+                    self.tail = tail;
+                    self.omitted = omitted;
+                } else {
+                    self.append(&tail);
+                }
+            }
+        }
+        self.used = observations.len();
+        self.last_seq = observations.last().map_or(0, |o| o.seq);
+        added.len()
+    }
+
+    fn append(&mut self, mut text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let cut = (self.tail.len() + text.len()).saturating_sub(TAIL_BYTES);
+        if cut > 0 {
+            self.omitted = true;
+            if cut < self.tail.len() {
+                self.tail.drain(..self.tail.ceil_char_boundary(cut));
+            } else {
+                text = &text[text.ceil_char_boundary(cut - self.tail.len())..];
+                self.tail.clear();
+            }
+        }
+        let needed = self.tail.len() + text.len();
+        if needed > self.tail.capacity() {
+            let capacity = (2 * self.tail.capacity()).max(needed).min(TAIL_BYTES);
+            self.tail.reserve_exact(capacity - self.tail.len());
+        }
+        self.tail.push_str(text);
+    }
+
+    fn status(&self) -> ProcessStatus {
+        if self.completed {
+            match self.exit {
+                Some(code) if code != 0 => ProcessStatus::Failed(code),
+                _ => ProcessStatus::Completed,
+            }
+        } else if self.running == Some(true) {
+            ProcessStatus::Running
+        } else if self.used > 0 {
+            ProcessStatus::NotReported
+        } else {
+            ProcessStatus::Awaiting
+        }
+    }
+
+    fn surface(&self) -> Surface<'_> {
+        Surface {
+            status: self.status(),
+            tail: Cow::Borrowed(&self.tail),
+            omitted: self.omitted,
+            originals: self.originals,
+        }
+    }
+}
+
+impl Surface<'_> {
     /// The verb of the call's line: what the reports prove of the
     /// process, never more.
     pub fn verb(&self, experiment: bool) -> Cow<'static, str> {
-        let action = if self.completed {
-            "Ran"
-        } else if self.running == Some(true) {
-            "Started"
-        } else if self.observed {
-            "Observed"
-        } else {
-            "Requested"
+        let action = match self.status {
+            ProcessStatus::Completed | ProcessStatus::Failed(_) => "Ran",
+            ProcessStatus::Running => "Started",
+            ProcessStatus::NotReported => "Observed",
+            ProcessStatus::Awaiting | ProcessStatus::AwaitingApproval => "Requested",
         };
         match (experiment, action) {
             (false, "Observed") => "Observed command".into(),
@@ -128,6 +218,13 @@ impl Surface {
     }
 }
 
+fn output(observation: &ShellObservation) -> &str {
+    observation
+        .output
+        .as_ref()
+        .map_or(UNAVAILABLE, |output| output.text())
+}
+
 /// The last [`TAIL_BYTES`] of the outputs joined (with a marker where an
 /// output was cut or is missing), and whether earlier output was left
 /// out. It reads from the newest report back, so a long process costs
@@ -139,12 +236,11 @@ fn tail(observations: &[ShellObservation]) -> (String, bool) {
     let mut size = 0usize;
     let mut omitted = false;
     for (at, observation) in observations.iter().enumerate().rev() {
-        let output = observation
-            .output
-            .as_ref()
-            .map_or(UNAVAILABLE, |output| output.text());
-        parts.push(output);
-        size += output.len();
+        let output = output(observation);
+        if !output.is_empty() {
+            parts.push(output);
+            size += output.len();
+        }
         if observation.truncated {
             parts.push(GAP);
             size += GAP.len();
@@ -186,4 +282,152 @@ pub fn preview_end(text: &str) -> usize {
             if at + 1 == text.len() { text.len() } else { at }
         });
     text.floor_char_boundary(lines.min(PREVIEW_BYTES))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observation(
+        seq: u64,
+        text: Option<&str>,
+        truncated: bool,
+        running: Option<bool>,
+        exit_code: Option<i64>,
+    ) -> ShellObservation {
+        ShellObservation {
+            at: (usize::from(seq > 1), 0),
+            seq,
+            output: text.map(Into::into),
+            running,
+            exit_code,
+            truncated,
+        }
+    }
+
+    // the full-history status and tail fold, independent of the cached cursor.
+    fn reference(process: &ShellProcess) -> (ProcessStatus, String, bool, bool) {
+        let observations = &process.observations;
+        let (mut observed, mut running, mut completed, mut exit) = (false, None, false, None);
+        for observation in observations {
+            observed = true;
+            if let Some(now) = observation.running {
+                running = Some(now);
+                completed |= !now;
+            }
+            if let Some(code) = observation.exit_code {
+                exit = Some(code);
+                completed = true;
+            }
+        }
+        let status = if completed {
+            match exit {
+                Some(code) if code != 0 => ProcessStatus::Failed(code),
+                _ => ProcessStatus::Completed,
+            }
+        } else if running == Some(true) {
+            ProcessStatus::Running
+        } else if observed {
+            ProcessStatus::NotReported
+        } else {
+            ProcessStatus::Awaiting
+        };
+        let (tail, omitted) = tail(observations);
+        let originals = observations.iter().any(|o| o.at != process.origin);
+        (status, tail, omitted, originals)
+    }
+
+    #[test]
+    fn shell_preview_matches_the_full_fold_at_every_prefix() {
+        let exact = format!("𝄞{}", "x".repeat(TAIL_BYTES - 4));
+        let large = "λ".repeat(TAIL_BYTES);
+        let observations = [
+            observation(1, Some(""), false, None, None),
+            observation(2, Some(&exact), false, Some(true), None),
+            observation(3, Some(""), false, None, None),
+            observation(4, Some("!"), false, None, None),
+            observation(5, Some(""), true, None, None),
+            observation(6, None, true, Some(false), Some(7)),
+            observation(7, Some(""), false, Some(true), None),
+            observation(8, Some(&large), true, None, None),
+            observation(9, Some(""), false, None, Some(0)),
+        ];
+        for after in 0..=observations.len() {
+            for before in [0, after.saturating_sub(1), after.saturating_sub(3)] {
+                let mut process = ShellProcess {
+                    origin: (0, 0),
+                    id: "sh".into(),
+                    observations: observations[..before].to_vec(),
+                    revision: 0,
+                };
+                let mut preview = Preview::default();
+                preview.update(&process);
+                process
+                    .observations
+                    .extend_from_slice(&observations[before..after]);
+                assert_eq!(preview.update(&process), after - before);
+                let (status, tail, omitted, originals) = reference(&process);
+                let surface = preview.surface();
+                assert_eq!(
+                    (
+                        surface.status,
+                        surface.tail.as_ref(),
+                        surface.omitted,
+                        surface.originals
+                    ),
+                    (status, tail.as_str(), omitted, originals),
+                    "prefix {after}, previously projected {before}",
+                );
+                assert!(preview.tail.capacity() <= TAIL_BYTES);
+            }
+        }
+    }
+
+    #[test]
+    fn one_quiet_poll_folds_one_observation_and_keeps_no_tail_allocation() {
+        eprintln!(
+            "cached shell preview metadata: {} bytes",
+            std::mem::size_of::<Preview>()
+        );
+        for history in [64, 512, 4096] {
+            let mut process = ShellProcess {
+                origin: (0, 0),
+                id: "sh".into(),
+                observations: (1..=history)
+                    .map(|seq| observation(seq, Some(""), false, Some(true), None))
+                    .collect(),
+                revision: 0,
+            };
+            let mut preview = Preview::default();
+            preview.update(&process);
+            process
+                .observations
+                .push(observation(history + 1, Some(""), false, Some(true), None));
+            assert_eq!(preview.update(&process), 1);
+            assert_eq!(preview.update(&process), 0);
+            assert_eq!(preview.tail.capacity(), 0);
+            assert!(preview.surface().tail.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_one_shot_shell_command_has_no_retained_preview() {
+        let process = ShellProcess {
+            origin: (0, 0),
+            id: "sh".into(),
+            observations: vec![observation(
+                1,
+                Some("complete"),
+                false,
+                Some(false),
+                Some(0),
+            )],
+            revision: 0,
+        };
+        let mut previews = Previews::default();
+        let surface = previews.surface(&process);
+        assert_eq!(surface.status, ProcessStatus::Completed);
+        assert_eq!(surface.tail, "complete");
+        assert!(previews.0.is_empty());
+    }
 }

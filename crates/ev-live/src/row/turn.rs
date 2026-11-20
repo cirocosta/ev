@@ -44,7 +44,15 @@ impl Deriver<'_> {
         // the pieces of every item, one after the other.
         let mut all: Vec<Piece> = Vec::with_capacity(2 * turn.items.len() + 2);
         for i in 0..turn.items.len() {
-            let built = items::build(&cx, i, Some(&mut st.call), None, None, &mut all);
+            let built = items::build(
+                &cx,
+                &mut self.index.process_previews,
+                i,
+                Some(&mut st.call),
+                None,
+                None,
+                &mut all,
+            );
             self.index
                 .waits
                 .record(&transcript.state, &turn.items[i], (at, i), built.id);
@@ -286,7 +294,15 @@ impl Deriver<'_> {
             let mut cursor = st.call;
             let mut scratch = std::mem::take(&mut self.index.pieces);
             scratch.clear();
-            let built = items::build(&cx, i, Some(&mut cursor), None, None, &mut scratch);
+            let built = items::build(
+                &cx,
+                &mut self.index.process_previews,
+                i,
+                Some(&mut cursor),
+                None,
+                None,
+                &mut scratch,
+            );
             self.index
                 .waits
                 .record(&transcript.state, &turn.items[i], (entry, i), built.id);
@@ -485,6 +501,7 @@ impl Deriver<'_> {
         scratch.clear();
         let built = items::build(
             &cx,
+            &mut self.index.process_previews,
             item,
             None,
             Some(st.items[item].call as usize),
