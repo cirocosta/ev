@@ -127,23 +127,23 @@ impl<'a> Geometry<'a> {
                 return None;
             }
             let index = float.node as usize;
-            let overlap = self
-                .table
-                .rect(index)
-                .intersect(self.table.clip[index])
-                .intersect(area);
-            if overlap.is_empty() {
+            let cover = self.table.rect(index).intersect(self.table.clip[index]);
+            if cover.intersect(area).is_empty() {
                 continue;
             }
-            if overlap.h != area.h || overlap.w >= area.w {
+            let end = area.max();
+            let cover_end = cover.max();
+            if cover.y > area.y || cover_end.y < end.y {
                 return None;
             }
-            if overlap.x == area.x {
-                area.x += overlap.w;
-            } else if overlap.max().x != area.max().x {
+            if cover.x <= area.x {
+                area.x = cover_end.x;
+                area.w = end.x - area.x;
+            } else if cover_end.x >= end.x {
+                area.w = cover.x - area.x;
+            } else {
                 return None;
             }
-            area.w -= overlap.w;
         }
         (!area.is_empty()).then_some(area)
     }

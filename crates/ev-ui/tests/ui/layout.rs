@@ -457,6 +457,27 @@ fn a_float_anchored_to_a_node() {
     assert_rect(&rig, BOX, [0.0, 0.0, 80.0, 40.0]);
 }
 
+#[cfg(feature = "native-browser")]
+#[test]
+fn a_resize_handle_trims_a_fractional_browser_viewport() {
+    use ev_draw::geom::Rect;
+
+    let rig = rig(|ui| {
+        ui.floating(
+            A,
+            Anchor::Point(Point::new(12.0, 90.0)),
+            &fixed(4.0, 40.0),
+            |_| {},
+        );
+    });
+    let geometry = rig.driver().geometry();
+    let area = Rect::new(12.0, 100.0, 80.0, 20.1);
+    assert_eq!(
+        geometry.native_browser_clip(area),
+        Some(Rect::new(16.0, 100.0, 76.0, 20.1))
+    );
+}
+
 #[test]
 fn float_sides_and_alignment() {
     let anchor = |side, align| Anchor::Node {
