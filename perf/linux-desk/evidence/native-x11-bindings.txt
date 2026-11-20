@@ -1,0 +1,264 @@
+variant,trial,egl_current,events,final_row,swaps,callback_p95us,queue_age_p95us,retire_p95us,swap_api_p95us,swap_gap_p95us,frame_allocs,max_rss_kib,user_s,system_s
+default,1,false,240,6349,211,750,12000,16666,8333,20000,6,147908,3.903377,0.796256
+default,2,false,240,6349,206,750,5000,25000,5000,25000,6,144944,4.050795,0.689498
+default,3,false,240,6350,204,750,8333,16666,8333,25000,6,148844,4.033370,0.672882
+default,4,false,240,6349,222,500,5000,8333,5000,16666,6,148336,4.086274,0.626991
+default,5,false,240,6349,206,750,25000,16666,6000,25000,5,147912,3.691714,0.783497
+egl,1,true,240,6349,225,1000,2000,8333,500,16666,5,137752,4.147747,0.448328
+egl,2,true,240,6349,228,1250,2000,10000,1000,16666,5,137852,4.383992,0.422289
+egl,3,true,240,6351,209,1250,1000,25000,1000,33333,5,138072,4.263144,0.368296
+egl,4,true,240,6351,228,1000,1000,16666,1000,16666,6,137820,4.364504,0.552698
+egl,5,true,240,6349,220,750,1000,10000,1000,16666,5,137772,4.118146,0.290350
+
+[default-1.log] repeated Mesa SHM warnings: 0
+X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=37 p95=337 max=1241; thread allocations=710 requested bytes=237676
+worker foreground admission us n=25 p50=0 p95=3 p99=56 max=56
+worker queued us n=3 p50=5461 p95=12261 p99=12261 max=12261
+worker GL issue us n=3 p50=1329 p95=2060 p99=2060 max=2060
+worker accepted-to-completed us n=3 p50=8752 p95=16523 p99=16523 max=16523
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=8 bytes=7248; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=393 waits=932 callbacks=211 slot-gated-checks=11 swaps=211 saturated=0 longest_swap_us=52250; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=12000 p99_upper=49000 max=49000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=801
+native lab foreground frame callback us n=211 p50_upper=250 p95_upper=750 p99_upper=4000 max=8843
+native lab graphics admission to worker dequeue us n=211 p50_upper=100 p95_upper=10000 p99_upper=16666 max=61334
+native lab graphics GL issue us n=211 p50_upper=1500 p95_upper=4000 p99_upper=8333 max=18774
+native lab graphics admission to observed GL completion us n=211 p50_upper=4000 p95_upper=16666 p99_upper=20000 max=76539
+native lab graphics explicit GL finish wait us n=211 p50_upper=2500 p95_upper=6000 p99_upper=9523 max=9523
+native lab graphics consecutive swap-return gaps (includes idle) us n=210 p50_upper=10000 p95_upper=20000 p99_upper=500000 max=503858
+native lab graphics swap API us n=211 p50_upper=2000 p95_upper=8333 p99_upper=20000 max=52251
+native lab Rust foreground allocations input=1/1024 B frame=6/4448 B; no driver counts; no scanout timestamps
+
+[default-2.log] repeated Mesa SHM warnings: 0
+X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=30 p95=387 max=736; thread allocations=591 requested bytes=183402
+worker foreground admission us n=25 p50=0 p95=2 p99=13 max=13
+worker queued us n=3 p50=5970 p95=8591 p99=8591 max=8591
+worker GL issue us n=3 p50=1706 p95=2305 p99=2305 max=2305
+worker accepted-to-completed us n=3 p50=10147 p95=14075 p99=14075 max=14075
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=6 bytes=5784; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=379 waits=902 callbacks=206 slot-gated-checks=20 swaps=206 saturated=0 longest_swap_us=56982; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=5000 p99_upper=50000 max=55000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=708
+native lab foreground frame callback us n=206 p50_upper=250 p95_upper=750 p99_upper=1250 max=8303
+native lab graphics admission to worker dequeue us n=206 p50_upper=100 p95_upper=10000 p99_upper=50000 max=62300
+native lab graphics GL issue us n=206 p50_upper=1500 p95_upper=4000 p99_upper=10000 max=38406
+native lab graphics admission to observed GL completion us n=206 p50_upper=5000 p95_upper=25000 p99_upper=66666 max=106835
+native lab graphics explicit GL finish wait us n=206 p50_upper=2500 p95_upper=8333 p99_upper=12000 max=58732
+native lab graphics consecutive swap-return gaps (includes idle) us n=205 p50_upper=10000 p95_upper=25000 p99_upper=500000 max=528966
+native lab graphics swap API us n=206 p50_upper=2000 p95_upper=5000 p99_upper=16666 max=56983
+native lab Rust foreground allocations input=2/3072 B frame=6/4896 B; no driver counts; no scanout timestamps
+
+[default-3.log] repeated Mesa SHM warnings: 0
+X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=62 p95=470 max=1374; thread allocations=835 requested bytes=255144
+worker foreground admission us n=25 p50=0 p95=9 p99=13 max=13
+worker queued us n=3 p50=7110 p95=9510 p99=9510 max=9510
+worker GL issue us n=3 p50=1754 p95=1899 p99=1899 max=1899
+worker accepted-to-completed us n=3 p50=14276 p95=15153 p99=15153 max=15153
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=6 bytes=5856; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6350)
+SDL live: events=250 inputs=241 wakes=389 waits=913 callbacks=204 slot-gated-checks=15 swaps=204 saturated=0 longest_swap_us=33306; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=8333 p99_upper=25000 max=28000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=50 p99_upper=500 max=1000
+native lab foreground frame callback us n=204 p50_upper=250 p95_upper=750 p99_upper=10000 max=15311
+native lab graphics admission to worker dequeue us n=204 p50_upper=50 p95_upper=8333 p99_upper=25000 max=46863
+native lab graphics GL issue us n=204 p50_upper=1500 p95_upper=5000 p99_upper=12000 max=96270
+native lab graphics admission to observed GL completion us n=204 p50_upper=5000 p95_upper=16666 p99_upper=66666 max=102903
+native lab graphics explicit GL finish wait us n=204 p50_upper=2500 p95_upper=7000 p99_upper=8333 max=15795
+native lab graphics consecutive swap-return gaps (includes idle) us n=203 p50_upper=10000 p95_upper=25000 p99_upper=500000 max=521541
+native lab graphics swap API us n=204 p50_upper=2000 p95_upper=8333 p99_upper=16666 max=33307
+native lab Rust foreground allocations input=2/3072 B frame=6/4448 B; no driver counts; no scanout timestamps
+
+[default-4.log] repeated Mesa SHM warnings: 0
+X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=31 p95=313 max=348; thread allocations=808 requested bytes=239835
+worker foreground admission us n=25 p50=0 p95=2 p99=14 max=14
+worker queued us n=3 p50=5815 p95=10412 p99=10412 max=10412
+worker GL issue us n=3 p50=2506 p95=3340 p99=3340 max=3340
+worker accepted-to-completed us n=3 p50=8567 p95=14987 p99=14987 max=14987
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=9 bytes=6792; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=427 waits=1008 callbacks=222 slot-gated-checks=7 swaps=222 saturated=0 longest_swap_us=53910; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=5000 p99_upper=40000 max=48000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=100 max=519
+native lab foreground frame callback us n=222 p50_upper=250 p95_upper=500 p99_upper=5000 max=8054
+native lab graphics admission to worker dequeue us n=222 p50_upper=50 p95_upper=2500 p99_upper=20000 max=52736
+native lab graphics GL issue us n=222 p50_upper=1250 p95_upper=3000 p99_upper=5000 max=6901
+native lab graphics admission to observed GL completion us n=222 p50_upper=4000 p95_upper=8333 p99_upper=33333 max=62334
+native lab graphics explicit GL finish wait us n=222 p50_upper=2500 p95_upper=4000 p99_upper=6000 max=11170
+native lab graphics consecutive swap-return gaps (includes idle) us n=221 p50_upper=10000 p95_upper=16666 p99_upper=500000 max=503467
+native lab graphics swap API us n=222 p50_upper=2000 p95_upper=5000 p99_upper=25000 max=53911
+native lab Rust foreground allocations input=1/1024 B frame=6/4448 B; no driver counts; no scanout timestamps
+
+[default-5.log] repeated Mesa SHM warnings: 0
+X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=76 p95=813 max=1968; thread allocations=807 requested bytes=248716
+worker foreground admission us n=25 p50=0 p95=4 p99=17 max=17
+worker queued us n=3 p50=9796 p95=15514 p99=15514 max=15514
+worker GL issue us n=3 p50=1683 p95=2056 p99=2056 max=2056
+worker accepted-to-completed us n=3 p50=13706 p95=21387 p99=21387 max=21387
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=7 bytes=5392; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=387 waits=959 callbacks=206 slot-gated-checks=2 swaps=206 saturated=0 longest_swap_us=59514; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=25000 p99_upper=50000 max=96000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=500 max=535
+native lab foreground frame callback us n=206 p50_upper=250 p95_upper=750 p99_upper=3000 max=6157
+native lab graphics admission to worker dequeue us n=206 p50_upper=50 p95_upper=8333 p99_upper=20000 max=64579
+native lab graphics GL issue us n=206 p50_upper=1500 p95_upper=3000 p99_upper=6000 max=11094
+native lab graphics admission to observed GL completion us n=206 p50_upper=5000 p95_upper=16666 p99_upper=40000 max=100837
+native lab graphics explicit GL finish wait us n=206 p50_upper=2500 p95_upper=7000 p99_upper=12000 max=99717
+native lab graphics consecutive swap-return gaps (includes idle) us n=205 p50_upper=10000 p95_upper=25000 p99_upper=500000 max=500602
+native lab graphics swap API us n=206 p50_upper=2000 p95_upper=6000 p99_upper=16666 max=59515
+native lab Rust foreground allocations input=2/3072 B frame=5/4128 B; no driver counts; no scanout timestamps
+
+[egl-1.log] repeated Mesa SHM warnings: 235
+X11 worker binding: egl=true; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=47 p95=253 max=444; thread allocations=477 requested bytes=141001
+worker foreground admission us n=25 p50=0 p95=2 p99=14 max=14
+worker queued us n=3 p50=3094 p95=6715 p99=6715 max=6715
+worker GL issue us n=3 p50=1071 p95=1408 p99=1408 max=1408
+worker accepted-to-completed us n=3 p50=6576 p95=9988 p99=9988 max=9988
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=7 bytes=4176; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=440 waits=1256 callbacks=225 slot-gated-checks=20 swaps=225 saturated=0 longest_swap_us=2117; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=2000 p99_upper=6000 max=11000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=50 p99_upper=500 max=637
+native lab foreground frame callback us n=225 p50_upper=250 p95_upper=1000 p99_upper=10000 max=12893
+native lab graphics admission to worker dequeue us n=225 p50_upper=50 p95_upper=1000 p99_upper=16666 max=20006
+native lab graphics GL issue us n=225 p50_upper=1250 p95_upper=4000 p99_upper=16666 max=23135
+native lab graphics admission to observed GL completion us n=225 p50_upper=4000 p95_upper=8333 p99_upper=40000 max=41845
+native lab graphics explicit GL finish wait us n=225 p50_upper=2500 p95_upper=6000 p99_upper=8333 max=11353
+native lab graphics consecutive swap-return gaps (includes idle) us n=224 p50_upper=10000 p95_upper=16666 p99_upper=500000 max=501360
+native lab graphics swap API us n=225 p50_upper=125 p95_upper=500 p99_upper=1250 max=2118
+native lab Rust foreground allocations input=0/0 B frame=5/4128 B; no driver counts; no scanout timestamps
+
+[egl-2.log] repeated Mesa SHM warnings: 238
+X11 worker binding: egl=true; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=54 p95=490 max=2612; thread allocations=627 requested bytes=167576
+worker foreground admission us n=25 p50=0 p95=2 p99=13 max=13
+worker queued us n=3 p50=4882 p95=6806 p99=6806 max=6806
+worker GL issue us n=3 p50=1856 p95=2109 p99=2109 max=2109
+worker accepted-to-completed us n=3 p50=10369 p95=11612 p99=11612 max=11612
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=6 bytes=6136; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=444 waits=1233 callbacks=228 slot-gated-checks=4 swaps=228 saturated=0 longest_swap_us=12095; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=2000 p99_upper=8333 max=14000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=100 p99_upper=500 max=558
+native lab foreground frame callback us n=228 p50_upper=250 p95_upper=1250 p99_upper=6000 max=16725
+native lab graphics admission to worker dequeue us n=228 p50_upper=50 p95_upper=750 p99_upper=12000 max=24546
+native lab graphics GL issue us n=228 p50_upper=1250 p95_upper=4000 p99_upper=10000 max=26746
+native lab graphics admission to observed GL completion us n=228 p50_upper=4000 p95_upper=10000 p99_upper=25000 max=37012
+native lab graphics explicit GL finish wait us n=228 p50_upper=2500 p95_upper=5000 p99_upper=8333 max=9027
+native lab graphics consecutive swap-return gaps (includes idle) us n=227 p50_upper=10000 p95_upper=16666 p99_upper=500000 max=502675
+native lab graphics swap API us n=228 p50_upper=125 p95_upper=1000 p99_upper=4000 max=12096
+native lab Rust foreground allocations input=0/0 B frame=5/4128 B; no driver counts; no scanout timestamps
+
+[egl-3.log] repeated Mesa SHM warnings: 219
+X11 worker binding: egl=true; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=122 p95=525 max=2473; thread allocations=1057 requested bytes=377771
+worker foreground admission us n=25 p50=0 p95=2 p99=4 max=4
+worker queued us n=3 p50=9170 p95=9260 p99=9260 max=9260
+worker GL issue us n=3 p50=1188 p95=2057 p99=2057 max=2057
+worker accepted-to-completed us n=3 p50=13055 p95=18699 p99=18699 max=18699
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=8 bytes=4256; not presented frames
+real feed after 24 wheel steps: visible first row 8093 -> 7864
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7864) -> Some(6351)
+SDL live: events=250 inputs=241 wakes=406 waits=1150 callbacks=209 slot-gated-checks=35 swaps=209 saturated=0 longest_swap_us=6346; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=1000 p99_upper=3000 max=5000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=263
+native lab foreground frame callback us n=209 p50_upper=250 p95_upper=1250 p99_upper=5000 max=6724
+native lab graphics admission to worker dequeue us n=209 p50_upper=50 p95_upper=10000 p99_upper=50000 max=66821
+native lab graphics GL issue us n=209 p50_upper=1500 p95_upper=4000 p99_upper=16666 max=61439
+native lab graphics admission to observed GL completion us n=209 p50_upper=5000 p95_upper=25000 p99_upper=83333 max=107849
+native lab graphics explicit GL finish wait us n=209 p50_upper=2500 p95_upper=8333 p99_upper=25000 max=46825
+native lab graphics consecutive swap-return gaps (includes idle) us n=208 p50_upper=10000 p95_upper=33333 p99_upper=500000 max=516883
+native lab graphics swap API us n=209 p50_upper=250 p95_upper=1000 p99_upper=2500 max=6347
+native lab Rust foreground allocations input=1/1024 B frame=5/4528 B; no driver counts; no scanout timestamps
+
+[egl-4.log] repeated Mesa SHM warnings: 238
+X11 worker binding: egl=true; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=131 p95=589 max=3654; thread allocations=885 requested bytes=313014
+worker foreground admission us n=24 p50=0 p95=2 p99=28 max=28
+worker queued us n=3 p50=6252 p95=6877 p99=6877 max=6877
+worker GL issue us n=3 p50=2139 p95=2890 p99=2890 max=2890
+worker accepted-to-completed us n=3 p50=12284 p95=12309 p99=12309 max=12309
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=21; foreground admission Rust allocations=6 bytes=3232; not presented frames
+real feed after 24 wheel steps: visible first row 8093 -> 7864
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7864) -> Some(6351)
+SDL live: events=250 inputs=241 wakes=444 waits=1253 callbacks=228 slot-gated-checks=12 swaps=228 saturated=0 longest_swap_us=8426; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=1000 p99_upper=4000 max=7000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=50 p99_upper=250 max=795
+native lab foreground frame callback us n=228 p50_upper=250 p95_upper=1000 p99_upper=4000 max=8828
+native lab graphics admission to worker dequeue us n=228 p50_upper=50 p95_upper=4000 p99_upper=16666 max=27960
+native lab graphics GL issue us n=228 p50_upper=1500 p95_upper=4000 p99_upper=8333 max=9086
+native lab graphics admission to observed GL completion us n=228 p50_upper=5000 p95_upper=16666 p99_upper=25000 max=37128
+native lab graphics explicit GL finish wait us n=228 p50_upper=3000 p95_upper=7000 p99_upper=16666 max=36099
+native lab graphics consecutive swap-return gaps (includes idle) us n=227 p50_upper=10000 p95_upper=16666 p99_upper=500000 max=514198
+native lab graphics swap API us n=228 p50_upper=250 p95_upper=1000 p99_upper=2000 max=8427
+native lab Rust foreground allocations input=0/0 B frame=6/4896 B; no driver counts; no scanout timestamps
+
+[egl-5.log] repeated Mesa SHM warnings: 230
+X11 worker binding: egl=true; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=47 p95=237 max=444; thread allocations=508 requested bytes=144055
+worker foreground admission us n=25 p50=0 p95=2 p99=14 max=14
+worker queued us n=3 p50=5680 p95=5872 p99=5872 max=5872
+worker GL issue us n=3 p50=1201 p95=1310 p99=1310 max=1310
+worker accepted-to-completed us n=3 p50=9033 p95=11661 p99=11661 max=11661
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=7 bytes=4176; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=430 waits=1318 callbacks=220 slot-gated-checks=16 swaps=220 saturated=0 longest_swap_us=2245; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=1000 p99_upper=4000 max=6000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=50 max=64
+native lab foreground frame callback us n=220 p50_upper=250 p95_upper=750 p99_upper=5000 max=11220
+native lab graphics admission to worker dequeue us n=220 p50_upper=50 p95_upper=1250 p99_upper=12000 max=86790
+native lab graphics GL issue us n=220 p50_upper=1250 p95_upper=3000 p99_upper=12000 max=13786
+native lab graphics admission to observed GL completion us n=220 p50_upper=4000 p95_upper=10000 p99_upper=33333 max=100535
+native lab graphics explicit GL finish wait us n=220 p50_upper=2500 p95_upper=5000 p99_upper=10000 max=75398
+native lab graphics consecutive swap-return gaps (includes idle) us n=219 p50_upper=10000 p95_upper=16666 p99_upper=500000 max=520407
+native lab graphics swap API us n=220 p50_upper=250 p95_upper=1000 p99_upper=2246 max=2246
+native lab Rust foreground allocations input=2/3072 B frame=5/4128 B; no driver counts; no scanout timestamps
+
+Pixel parity:
+1200×800: exact pixels=960000, RGB maxima=[0, 0, 0], pixels > 2=0

@@ -25,6 +25,8 @@ unsafe extern "C" {
     fn eglDestroyContext(d: Handle, ctx: Handle) -> u32;
     fn eglDestroySurface(d: Handle, surf: Handle) -> u32;
     fn eglTerminate(d: Handle) -> u32;
+    #[cfg(feature = "linux-sdl")]
+    fn eglGetCurrentContext() -> Handle;
     fn eglGetProcAddress(name: *const c_char) -> *const c_void;
 }
 
@@ -129,6 +131,17 @@ impl Gl {
     #[cfg(feature = "linux-sdl")]
     pub(super) fn x11_worker(mut checkout: super::sdl::DetachedGl) -> Result<Self, String> {
         let gl = checkout.bind()?;
+        if std::env::var_os("EV_LINUX_X11_REPORT_BINDING").is_some() {
+            // Queries only this thread's already bound context.
+            let (egl, renderer) = unsafe {
+                (
+                    !eglGetCurrentContext().is_null(),
+                    gl.get_parameter_string(glow::RENDERER),
+                )
+            };
+            println!("X11 worker binding: egl={egl}; renderer={renderer}");
+        }
+
         Ok(Self {
             gl,
             target: Target::X11Worker(checkout),
