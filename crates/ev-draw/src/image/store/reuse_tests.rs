@@ -397,6 +397,20 @@ fn an_outdated_owner_cannot_retire_a_recreated_registration() {
 }
 
 #[test]
+fn retiring_scoped_owners_removes_queued_admissions() {
+    let store = stepped();
+    for n in 0..1000u64 {
+        let key = ImageKey(n);
+        let owner = store.register_scoped(key, Some(SIZE), replacement).unwrap();
+        store.demand(key);
+        assert_eq!(store.shared().queue.lock().jobs.len(), 1);
+        drop(owner);
+        assert!(store.shared().queue.lock().jobs.is_empty());
+        assert!(!store.contains(key));
+    }
+}
+
+#[test]
 fn a_queued_scoped_job_cannot_complete_a_recreated_same_size_raster() {
     let store = stepped();
     let old = store

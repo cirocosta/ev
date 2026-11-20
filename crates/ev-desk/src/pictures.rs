@@ -78,6 +78,7 @@ pub enum Variant {
 pub struct Pictures {
     store: ImageStore,
     expanded: Mutex<Weak<crate::md_preview::expanded::observe::Observer>>,
+    pub(crate) refinement: crate::md_preview::expanded::refine::Admissions,
     fetch: Mutex<Fetch>,
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
@@ -130,6 +131,7 @@ impl Pictures {
         Self {
             store,
             expanded: Mutex::default(),
+            refinement: crate::md_preview::expanded::refine::Admissions::default(),
             fetch: Mutex::new(fetch),
             rows: Mutex::new(FxHashMap::default()),
             svg_ready_seen,
@@ -368,6 +370,10 @@ impl Pictures {
         if current.ptr_eq(&Arc::downgrade(observer)) {
             *current = Weak::new();
         }
+    }
+
+    pub(crate) fn refinement_changed(&self) -> bool {
+        self.refinement.changed() && self.expanded.lock().upgrade().is_some()
     }
 
     pub(crate) fn sample_expanded(&self, waker: &ev_host::Waker) -> Option<u64> {

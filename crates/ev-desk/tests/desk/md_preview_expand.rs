@@ -65,6 +65,8 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     let panel = rig.rect_of("Expanded diagram").unwrap();
     let anchor = (clip[0] + clip[2] * 0.4, clip[1] + clip[3] * 0.45);
     let stats = rig.images.stats();
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
     rig.send(Event::Magnify(Magnify::new(15.0, anchor)));
     rig.pump();
     let zoomed = modal_images(&rig);
@@ -90,7 +92,9 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     rig.pump();
     assert_eq!(modal_images(&rig), before);
     assert_eq!(rig.images.stats().entries, stats.entries);
-    assert_eq!(rig.images.stats().loads, stats.loads);
+    gate.hold(false);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    assert_eq!(rig.images.stats().entries, stats.entries);
     assert_rests(&mut rig, "fit overview");
 }
 
@@ -109,6 +113,8 @@ fn dismissed_gesture_tails_are_owned_across_frames_and_reopening() {
                 .with_phase(phase),
         )
     };
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
     rig.send(scroll(ScrollPhase::Began));
     let mut pinch = Magnify::new(1.0, (200.0, 300.0));
     pinch.phase = ScrollPhase::Began;
@@ -136,6 +142,7 @@ fn dismissed_gesture_tails_are_owned_across_frames_and_reopening() {
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
     pointer(&mut rig, PointerKind::Up, Button::Left, point);
     rig.pump();
+    gate.hold(false);
     assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
     rig.send(Event::Visibility(true));
     rig.pump();
@@ -812,6 +819,42 @@ fn no_store_open_resize_close_churn_stays_idle_without_demanding_any_modal_tiles
         assert_eq!(rig.images.stats().loads, loads);
         assert_rests(&mut rig, "closed no-store epoch");
     }
+}
+
+#[test]
+fn held_visible_refinement_finishing_after_close_stays_idle() {
+    use ev_host::Magnify;
+    use std::time::Duration;
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.wait("overview", |desk| desk.pictures_pending() == 0);
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.pump();
+    let gate = rig.desk().refinement_gate();
+    gate.hold(true);
+    let entered = gate.entered();
+    rig.send(Event::Magnify(Magnify::new(7.0, (400.0, 400.0))));
+    rig.pump();
+    gate.wait_entered(entered);
+    assert!(
+        !modal_images(&rig).is_empty(),
+        "overview survives held refinement"
+    );
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    let frames = rig.frames();
+    gate.hold(false);
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.pump();
+    assert_eq!(
+        rig.frames(),
+        frames,
+        "retired detail wakes cannot revive drawing"
+    );
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    assert_rests(&mut rig, "closed refinement");
 }
 
 #[test]
