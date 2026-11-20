@@ -64,6 +64,7 @@ pub struct SubmissionReport {
     pub issue: Duration,
     pub complete_from_admission: Duration,
     pub fence_wait: Duration,
+    pub fence_only: bool,
     pub admitted_at: Instant,
     pub draw_at: Option<Instant>,
     pub draw_clock_ns: Option<u64>,
@@ -97,6 +98,7 @@ impl SubmissionReport {
             issue: Duration::ZERO,
             complete_from_admission: packet.submitted.elapsed(),
             fence_wait: Duration::ZERO,
+            fence_only: false,
             admitted_at: packet.submitted,
             draw_at: None,
             draw_clock_ns: None,
@@ -304,6 +306,8 @@ impl GraphicsWorker {
                     }
                 };
                 let trace = native && std::env::var_os("EV_LINUX_SDL_TRACE").is_some();
+                let fence_only = native && std::env::var_os("EV_LINUX_X11_FENCE_ONLY").is_some();
+
                 if trace
                     && std::env::var_os("EV_LINUX_SDL_TRACE_GPU").is_some()
                     && let Err(error) = renderer.enable_draw_clock()
@@ -382,9 +386,13 @@ impl GraphicsWorker {
                             None
                         };
                         let wait_at = Instant::now();
-                        let done = renderer.finish_pending()?;
+                        let done = if fence_only {
+                            renderer.wait_worker_fence()?
+                        } else {
+                            renderer.finish_pending()?[0].ok_or("unobserved graphics serial")?
+                        };
                         let fence_wait = wait_at.elapsed();
-                        if done[0].is_none_or(|report| report.serial != packet.serial) {
+                        if done.serial != packet.serial {
                             return Err("unexpected retirement serial".to_owned());
                         }
                         let complete_from_admission = packet.submitted.elapsed();
@@ -430,9 +438,10 @@ impl GraphicsWorker {
                             issue: timings.issue,
                             complete_from_admission,
                             fence_wait,
+                            fence_only,
                             admitted_at: packet.submitted,
                             draw_at,
-                            draw_clock_ns: done[0].and_then(|f| f.draw_clock_ns),
+                            draw_clock_ns: done.draw_clock_ns,
                             fence_at: trace.then_some(wait_at),
                             swap,
                             swap_ack,

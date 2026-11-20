@@ -579,33 +579,58 @@ impl RetainedGl {
     pub fn poll_fences(&mut self) -> Result<[Option<FenceReport>; CAPACITY], String> {
         self.context.make_current()?;
         let mut reports = [None; CAPACITY];
-        let gl = &self.context.gl;
         for report in &mut reports {
             let Some(front) = self.flight.front() else {
                 break;
             };
             // SAFETY: this fence belongs to the current context. Zero timeout is a poll.
-            match unsafe { gl.client_wait_sync(front.fence, 0, 0) } {
-                glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => (),
+            match unsafe { self.context.gl.client_wait_sync(front.fence, 0, 0) } {
+                glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => {
+                    *report = Some(self.retire_front());
+                }
                 glow::TIMEOUT_EXPIRED => break,
                 _ => return Err("could not poll GL fence".into()),
             }
-            let done = self.flight.pop().expect("checked front");
-            // SAFETY: retire once, on the owning context after observing the signal.
-            unsafe {
-                gl.delete_sync(done.fence);
-            }
-            self.arena.collect(Completed::new(done.serial));
-            if let Some(images) = &mut self.images {
-                images.complete(done.serial);
-            }
-            *report = Some(FenceReport {
-                serial: done.serial,
-                observed_after_issue_start: done.start.elapsed(),
-                draw_clock_ns: done.timer.and_then(|timer| timer.try_result(gl)),
-            });
         }
         Ok(reports)
+    }
+
+    fn retire_front(&mut self) -> FenceReport {
+        let done = self.flight.pop().expect("checked front");
+        let gl = &self.context.gl;
+        // SAFETY: retire once, on the owning context after observing the signal.
+        unsafe {
+            gl.delete_sync(done.fence);
+        }
+        self.arena.collect(Completed::new(done.serial));
+        if let Some(images) = &mut self.images {
+            images.complete(done.serial);
+        }
+        FenceReport {
+            serial: done.serial,
+            observed_after_issue_start: done.start.elapsed(),
+            draw_clock_ns: done.timer.and_then(|timer| timer.try_result(gl)),
+        }
+    }
+
+    /// Wait for precisely the graphics worker's already-flushed fence,
+    /// not a full-context glFinish. This must never run on the UI thread.
+    pub(super) fn wait_worker_fence(&mut self) -> Result<FenceReport, String> {
+        self.context.make_current()?;
+        let fence = self.flight.front().ok_or("no submitted GL fence")?.fence;
+        // Positive waits are passed to the driver; no polling or syscalls
+        // on the foreground. Bound driver timeouts to two seconds.
+        for _ in 0..20 {
+            // SAFETY: live context/fence; the queue already called glFlush.
+            match unsafe { self.context.gl.client_wait_sync(fence, 0, 100_000_000) } {
+                glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => {
+                    return Ok(self.retire_front());
+                }
+                glow::TIMEOUT_EXPIRED => (),
+                _ => return Err("graphics worker failed waiting for GL fence".into()),
+            }
+        }
+        Err("graphics worker GL fence did not retire within two seconds".into())
     }
 
     /// Used only by an explicit diagnostic barrier before readback/teardown.
@@ -1197,6 +1222,32 @@ mod tests {
                 .unwrap()
                 .draw_clock_ns
                 .is_some()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn worker_fence_retires_the_draw_without_a_context_barrier() {
+        let atlas = Atlas::default();
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), crate::arena::DEFAULT_BLOCK_CAPACITY);
+        let mut renderer = RetainedGl::new(blocks, arena, atlas, 64, 48).unwrap();
+        renderer.enable_draw_clock().unwrap();
+        let mut frame = Frame::new();
+        frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0x573d25ff));
+        renderer
+            .try_draw(&frame, &Palette::default())
+            .unwrap()
+            .unwrap();
+        let result = renderer.wait_worker_fence().unwrap();
+        assert_eq!(renderer.in_flight(), 0);
+        assert!(result.draw_clock_ns.is_some());
+        let mut pixels = [0u8; 64 * 48 * 4];
+        renderer.read_rgba(&mut pixels).unwrap();
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .all(|px| px == [0x57, 0x3d, 0x25, 0xff])
         );
     }
 }

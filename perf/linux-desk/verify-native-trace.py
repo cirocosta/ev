@@ -31,7 +31,7 @@ def verify(path, injected):
         counts[e["name"]] += 1
         if serial := e["args"]["serial"]:
             assert e["name"] not in by_serial[serial], e
-            by_serial[serial][e["name"]] = e
+            by_serial[serial]["GL finish API" if e["name"] == "GL worker fence wait" else e["name"]] = e
         assert e["dur"] >= 0
     for tid, entries in tracks.items():
         end = 0
