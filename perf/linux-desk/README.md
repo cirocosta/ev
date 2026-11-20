@@ -629,3 +629,43 @@ VM; they were not used as evidence. SDL event receipt may still contend
 with the worker inside the platform. A production host still needs
 hardware measurement with actual compositor feedback, resizing and
 surface-loss validation, and a complete platform UI contract.
+
+### Resizing without reviving queued work
+
+The native worker window now supports 1× resize. The event owner publishes
+width, height, and a monotonically increasing configuration epoch with a
+single atomic store. Duplicate sizes do not create another epoch. Hiding
+suspends the drawable; showing it requests a repair. An older queued
+packet cannot become valid again when A → B → A restores the original
+size. A worker rejects superseded packets before touching GL and rechecks
+before swap after an already-issued draw has retired. The current GPU
+instance buffers and atlas survive the resize; only the viewport and its
+shader uniform need changing. This is not a compositor resize
+transaction: it cannot prevent a config change after the final check,
+and it does not make a frame-delay guarantee while dragging or restoring.
+
+With a deliberate 30 ms worker delay, changed the actual Xfce window
+from the initial 1,200 × 800 to 837 × 812, then back to a wide
+1,180 × 812, minimized it and restored it. The narrow layout hid the
+side inspector; the wide layout restored it. There was briefly no
+redrawn content on minimize/restore before the worker caught up.
+Both native captures matched a fresh surfaceless GL run at the same
+dimensions **byte for byte** (no crop, mask, or scaling).
+
+- [Narrow native History, 837 × 812](evidence/native-resize-narrow.png)
+- [Restored native History, 1,180 × 812](evidence/native-resize-restored.png)
+
+```sh
+# The actual resize and F12 are performed interactively in the native
+# worker window using the previous example, with a 30 ms delay.
+EV_LINUX_CAPTURE_HEIGHT=812 EV_LINUX_DIRECT_EGL=1 \
+  target/release/linux_capture /tmp/narrow-oracle.png changes-history dark 837
+python3 perf/linux-desk/compare.py /tmp/narrow-oracle.png /tmp/narrow-window.png
+cargo test --locked -p ev-draw --features linux-sdl --lib queued_surface -- --ignored
+```
+
+The focused real-EGL fault test holds a queued frame, publishes a different
+size, rejects the old-size submission without consuming a serial, and
+returns to the original size. The original queued packet is still stale,
+and the replacement returns exact pixels. Mixed DPI, compositor feedback,
+and interaction geometry under delayed presentation remain open.
