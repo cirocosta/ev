@@ -381,6 +381,59 @@ fn a_retired_scoped_loader_can_finish_without_touching_a_replacement() {
 }
 
 #[test]
+fn close_and_publication_order_decides_who_retires_the_registration() {
+    struct DropThread(mpsc::Sender<std::thread::ThreadId>);
+    impl Drop for DropThread {
+        fn drop(&mut self) {
+            let _ = self.0.send(std::thread::current().id());
+        }
+    }
+
+    for publish_first in [false, true] {
+        let store = stepped();
+        let (paused, mut release, entered) = Pause::new();
+        let (send, dropped) = mpsc::channel();
+        let marker = DropThread(send);
+        let mut owner = store
+            .register_scoped(key(), Some(SIZE), move |cx| {
+                let _keep = &marker;
+                paused.wait();
+                replacement(cx)
+            })
+            .unwrap();
+        store.demand(key());
+        let job = store.shared().queue.lock().jobs.pop().unwrap();
+        let worker = std::thread::spawn({
+            let store = store.clone();
+            move || store.shared().run(job)
+        });
+        let worker_id = worker.thread().id();
+        entered.recv_timeout(WAIT).unwrap();
+        if publish_first {
+            release.open();
+            worker.join().unwrap();
+            assert!(owner.retain_ready());
+            assert!(matches!(store.peek(key()), ImageState::Ready(_)));
+            assert!(dropped.try_recv().is_err());
+            let retire = std::thread::spawn(move || drop(owner));
+            let retire_id = retire.thread().id();
+            retire.join().unwrap();
+            assert_eq!(dropped.recv_timeout(WAIT).unwrap(), retire_id);
+            assert_eq!(store.scoped_ready_generation(), 1);
+        } else {
+            assert!(!owner.retain_ready());
+            assert!(!store.contains(key()), "close cancels before retirement");
+            drop(owner);
+            release.open();
+            worker.join().unwrap();
+            assert_eq!(dropped.recv_timeout(WAIT).unwrap(), worker_id);
+            assert_eq!(store.scoped_ready_generation(), 0);
+        }
+        assert!(!store.contains(key()));
+    }
+}
+
+#[test]
 fn an_outdated_owner_cannot_retire_a_recreated_registration() {
     let store = stepped();
     let stale = store

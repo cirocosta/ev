@@ -48,24 +48,36 @@ impl ImageRegistration {
             handle.shared.notify();
         }
     }
-}
 
-impl Drop for ImageRegistration {
-    fn drop(&mut self) {
+    /// Retains a ready registration for deferred retirement, or releases it
+    /// immediately. Classification and release share the publication lock.
+    pub fn retain_ready(&mut self) -> bool {
+        if self.release(true) {
+            return true;
+        }
+        self.handle = Weak::new();
+        false
+    }
+
+    // Returns true only if the registration was kept.
+    fn release(&self, keep_ready: bool) -> bool {
         let Some(handle) = self.handle.upgrade() else {
-            return;
+            return false;
         };
         let (removed, notify) = {
             let mut table = handle.shared.table.write();
             let Some(entry) = table.map.get_mut(&self.key) else {
-                return;
+                return false;
             };
             if entry.incarnation != self.incarnation {
-                return;
+                return false;
+            }
+            if keep_ready && entry.kind == Kind::Ready {
+                return true;
             }
             entry.owners -= 1;
             if entry.owners != 0 {
-                return;
+                return false;
             }
             let notify = entry.scoped_watched;
             let loading = entry.kind == Kind::Loading;
@@ -92,6 +104,13 @@ impl Drop for ImageRegistration {
         if notify {
             handle.shared.notify();
         }
+        false
+    }
+}
+
+impl Drop for ImageRegistration {
+    fn drop(&mut self) {
+        self.release(false);
     }
 }
 

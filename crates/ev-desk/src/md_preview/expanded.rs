@@ -225,7 +225,7 @@ impl Expanded {
         self.closed_keys = self.observer.close();
         self.scene.pictures.clear_expanded(&self.observer);
         self.declared = None;
-        self.refinement.close(&self.scene.pictures);
+        self.refinement.close();
     }
 
     pub(crate) fn admission_changed(&self) -> bool {
