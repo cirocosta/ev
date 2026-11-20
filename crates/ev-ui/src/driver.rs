@@ -105,6 +105,11 @@ pub trait App {
     /// `App::event` delivery still run even if this callback handles it.
     fn pre_input(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
+    /// A previously admitted primary gesture ended without an actionable
+    /// release. Clear app-owned captures; do not activate a target.
+    #[cfg(feature = "async-pointer-scene")]
+    fn pointer_gesture_canceled(&mut self, _cx: &mut EventCx) {}
+
     /// Resolves one opt-in logical page after measurement and before paint.
     /// Runs once per page in declaration order. The context names its root.
     /// No call is made for ordinary chrome; existing applications need no hook.
@@ -957,6 +962,18 @@ impl<A: App, P: Presenter> Driver<A, P> {
         handled
     }
 
+    #[cfg(feature = "async-pointer-scene")]
+    fn cancel_async_pointer(&mut self, host: &mut dyn Host, window: WindowId, had_press: bool) {
+        if self.core.cancel_press() {
+            self.want(host, Cause::of("input-scene-canceled"));
+        }
+        if had_press {
+            self.with_cx(host, (window, "input-scene-canceled"), false, |app, cx| {
+                app.pointer_gesture_canceled(cx);
+            });
+        }
+    }
+
     /// Where a position falls, for events that carry one.
     fn target_at(&self, (x, y): (f32, f32)) -> Option<Id> {
         Interaction::target(&self.core.prev, position((x, y)))
@@ -1378,20 +1395,17 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
         self.ensure_started(host);
         #[cfg(feature = "async-pointer-scene")]
         if let Some(guard) = &mut self.scene_guard {
+            let had_press = guard.has_press();
             if matches!(
                 event,
                 Event::Focus(false) | Event::Visibility(false) | Event::Resized { .. }
             ) {
                 guard.invalidate();
-                if self.core.cancel_press() {
-                    self.want(host, Cause::of("input-scene-invalidated"));
-                }
+                self.cancel_async_pointer(host, window, had_press);
             } else if let Event::Pointer(p) = &event
                 && !guard.allow(&self.presenter, &self.core.prev, p)
             {
-                if self.core.cancel_press() {
-                    self.want(host, Cause::of("input-scene-ambiguous"));
-                }
+                self.cancel_async_pointer(host, window, had_press);
                 return;
             }
         }

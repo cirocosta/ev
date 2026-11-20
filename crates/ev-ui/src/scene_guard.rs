@@ -125,6 +125,10 @@ impl SceneGuard {
         }
     }
 
+    pub fn has_press(&self) -> bool {
+        self.press.is_some()
+    }
+
     pub fn invalidate(&mut self) {
         self.current = None;
         self.press = None;

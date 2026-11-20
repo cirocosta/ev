@@ -20,6 +20,10 @@ struct View {
     intercept: bool,
     early: Vec<Id>,
     early_releases: Vec<Id>,
+    mock_modal: bool,
+    modal_open: bool,
+    release_pending: bool,
+    reader_scrolls: u32,
     clicked: Vec<Id>,
 }
 
@@ -38,6 +42,31 @@ impl App for View {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, e: &Event) {
+        if self.mock_modal {
+            match e {
+                Event::Pointer(p) if p.kind == PointerKind::Down && target == Some(A) => {
+                    self.modal_open = true;
+                    self.release_pending = true;
+                    cx.handled();
+                    return;
+                }
+                Event::Pointer(p) if p.kind == PointerKind::Up && self.release_pending => {
+                    self.release_pending = false;
+                    cx.handled();
+                    return;
+                }
+                Event::Key(k) if k.key == ev_host::Key::Escape => {
+                    self.modal_open = false;
+                    cx.handled();
+                    return;
+                }
+                Event::Scroll(_) if self.release_pending || self.modal_open => {
+                    cx.handled();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.intercept
             && let Event::Pointer(p) = e
             && let Some(id) = target
@@ -50,6 +79,16 @@ impl App for View {
                 PointerKind::Up => self.early_releases.push(id),
                 _ => {}
             }
+        }
+    }
+
+    fn pointer_gesture_canceled(&mut self, _: &mut EventCx) {
+        self.release_pending = false;
+    }
+
+    fn event(&mut self, _: &mut EventCx, _: Option<Id>, event: &Event) {
+        if matches!(event, Event::Scroll(_)) {
+            self.reader_scrolls += 1;
         }
     }
 }
@@ -277,4 +316,36 @@ fn no_stamp_or_expired_scene_cannot_start_a_press() {
     }
     rig.click(15); // original A scene ran out of history before delivery
     assert_eq!(rig.finish(), (&[][..], &[][..]));
+}
+
+#[test]
+fn canceled_release_does_not_keep_a_closed_modal_capturing_reader_scroll() {
+    let mut rig = Rig::new(false);
+    rig.script.handler_mut().app_mut().mock_modal = true;
+    rig.pointer(PointerKind::Down, 12);
+    assert!(rig.script.handler().app().release_pending);
+    rig.rebuild(true);
+    rig.display(20);
+    rig.pointer(PointerKind::Up, 21);
+    rig.script.send(
+        rig.window,
+        Event::Key(ev_host::KeyEvent::new(
+            ev_host::KeyState::Down,
+            ev_host::Key::Escape,
+        )),
+    );
+    rig.rebuild(false); // close transition committed; ordinary input can resume.
+    rig.script.send(
+        rig.window,
+        Event::Scroll(
+            ev_host::Scroll::new((0.0, 40.0), ev_host::ScrollUnit::Pixels).with_position(rig.point),
+        ),
+    );
+    assert_eq!(rig.finish().1, &[]);
+    let app = rig.script.handler().app();
+    assert!(!app.modal_open);
+    assert_eq!(
+        app.reader_scrolls, 1,
+        "closed modal must not swallow the next reader scroll"
+    );
 }
