@@ -10,7 +10,7 @@ use super::notebook::Page;
 use super::{Phase, State, Tab, Ticket};
 use crate::{
     BROWSER_BLANK_URL, BROWSER_REVIEW_URL, BrowserError, BrowserEventKind, BrowserHistory,
-    BrowserNavigation,
+    BrowserNavigation, BrowserNotice,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +38,24 @@ pub(super) fn private_action(action: &WKNavigationAction) -> bool {
                 .request()
                 .URL()
                 .is_some_and(|url| address_allowed(&url))
+    }
+}
+
+pub(super) fn private_action_notice(action: &WKNavigationAction) -> Option<BrowserNotice> {
+    // SAFETY: WebKit lends the action throughout the policy callback.
+    unsafe {
+        // Scripted anchor activations can report LinkActivated without a mouse button.
+        if action.navigationType() != WKNavigationType::LinkActivated || action.buttonNumber() == 0
+        {
+            return None;
+        }
+        if action.shouldPerformDownload() {
+            Some(BrowserNotice::Download)
+        } else if action.targetFrame().is_none() {
+            Some(BrowserNotice::NewWindow)
+        } else {
+            None
+        }
     }
 }
 

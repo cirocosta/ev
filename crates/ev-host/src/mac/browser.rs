@@ -36,7 +36,7 @@ use super::guard::guard;
 use super::view::EvView;
 use crate::{
     BROWSER_BLANK_URL, BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind,
-    BrowserHistory, BrowserId, BrowserPlacement, Event, Rect, WindowId,
+    BrowserHistory, BrowserId, BrowserNotice, BrowserPlacement, Event, Rect, WindowId,
 };
 
 use self::action::Action;
@@ -223,6 +223,13 @@ impl State {
         ));
     }
 
+    fn notify_private_action(&self, notice: BrowserNotice) {
+        if self.mode == Mode::Private && self.phase.get() == Phase::Ready && !self.agent_input.get()
+        {
+            self.notify(BrowserEventKind::Notice(notice));
+        }
+    }
+
     fn notify_reply(&self, ticket: Ticket, result: Result<crate::BrowserReply, BrowserError>) {
         post(Queued::BrowserReply {
             window: self.window,
@@ -299,11 +306,19 @@ define_class!(
                     Mode::Private => navigation::private_action(action),
                     Mode::Review => navigation::review_action(state, action),
                 };
+                let notice = if !allowed && state.mode == Mode::Private {
+                    navigation::private_action_notice(action)
+                } else {
+                    None
+                };
                 decide.call((if allowed {
                     WKNavigationActionPolicy::Allow
                 } else {
                     WKNavigationActionPolicy::Cancel
                 },));
+                if let Some(notice) = notice {
+                    state.notify_private_action(notice);
+                }
             });
         }
 
@@ -442,7 +457,11 @@ define_class!(
             _frame: &WKFrameInfo,
             complete: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
         ) {
-            guard(|| complete.call((ptr::null_mut(),)));
+            guard(|| {
+                complete.call((ptr::null_mut(),));
+                // WebKit requires transient user activation to request the panel.
+                self.ivars().notify_private_action(BrowserNotice::FilePicker);
+            });
         }
     }
 );

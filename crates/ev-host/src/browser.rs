@@ -143,6 +143,8 @@ pub enum BrowserEventKind {
     Ready,
     Failed,
     ContentTerminated,
+    /// A private browser action blocked by the native host.
+    Notice(BrowserNotice),
     /// Browser toolbar state kept in the viewer.
     Navigation(BrowserNavigation),
     /// The user clicked this browser's native page.
@@ -153,6 +155,14 @@ pub enum BrowserEventKind {
         request: u64,
         result: Result<BrowserReply, BrowserError>,
     },
+}
+
+/// User-facing reasons for blocking an action in a private browser tab.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowserNotice {
+    NewWindow,
+    Download,
+    FilePicker,
 }
 
 /// Browser toolbar commands that belong to the viewer's chrome.
