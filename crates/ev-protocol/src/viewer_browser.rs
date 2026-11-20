@@ -60,6 +60,15 @@ pub enum Command {
         direction: Direction,
         amount: u16,
     },
+    Back {
+        document: u64,
+    },
+    Forward {
+        document: u64,
+    },
+    Reload {
+        document: u64,
+    },
     Screenshot {
         document: u64,
     },
@@ -88,7 +97,10 @@ impl Command {
             Self::Scroll {
                 document, amount, ..
             } => *document != 0 && (1..=MAX_SCROLL).contains(amount),
-            Self::Screenshot { document } => *document != 0,
+            Self::Back { document }
+            | Self::Forward { document }
+            | Self::Reload { document }
+            | Self::Screenshot { document } => *document != 0,
             Self::Snapshot => true,
         }
     }
@@ -186,6 +198,12 @@ impl Reply {
                 },
             ) => true,
             (Command::Open { .. }, Self::Opened { document }) => *document != 0,
+            (
+                Command::Back { document }
+                | Command::Forward { document }
+                | Command::Reload { document },
+                Self::Opened { document: opened },
+            ) => *document != 0 && opened > document,
             (
                 Command::Read { r#ref } | Command::Wait { r#ref, .. },
                 Self::Read { document, text },
@@ -317,5 +335,19 @@ mod tests {
             };
             assert_eq!(reply.matches(&Command::Snapshot), admitted);
         }
+    }
+
+    #[test]
+    fn history_only_completes_with_a_fresh_document() {
+        for action in ["back", "forward", "reload"] {
+            let args = serde_json::json!({"action":action,"document":7});
+            let command = serde_json::from_value::<Command>(args).unwrap();
+            assert!(command.within_fixture_scope());
+            assert!(Reply::Opened { document: 8 }.matches(&command));
+            assert!(!Reply::Opened { document: 7 }.matches(&command));
+            assert!(!Reply::Opened { document: 6 }.matches(&command));
+            assert!(!Reply::Changed { document: 8 }.matches(&command));
+        }
+        assert!(!Command::Back { document: 0 }.within_fixture_scope());
     }
 }

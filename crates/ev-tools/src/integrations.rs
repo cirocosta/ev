@@ -88,6 +88,9 @@ impl BrowserRequest {
                     wire::Command::Click { .. } => "click a control",
                     wire::Command::Select { .. } => "select a visible option",
                     wire::Command::Scroll { .. } => "scroll the page",
+                    wire::Command::Back { .. } => "go back a page",
+                    wire::Command::Forward { .. } => "go forward a page",
+                    wire::Command::Reload { .. } => "reload the page",
                     wire::Command::Snapshot
                     | wire::Command::Read { .. }
                     | wire::Command::Wait { .. }
@@ -154,7 +157,7 @@ impl ToolExtension for BrowserTools {
         if let Some(target) = self.viewer_target() {
             let _ = write!(
                 tool.description,
-                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), wait(ref,timeout_ms,text?), fill(ref,text), click(ref), select(ref,text), scroll(document,direction,amount), or screenshot(document). Read and wait use visible labels, never editable values. Wait takes up to 5000 ms. Select takes an exact option label from the snapshot. Refs and document IDs come from the current viewer snapshot. The grant belongs to the viewer's pane and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
+                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), wait(ref,timeout_ms,text?), fill(ref,text), click(ref), select(ref,text), scroll(document,direction,amount), screenshot(document), back(document), forward(document), or reload(document). Read and wait use visible labels, never editable values. Wait takes up to 5000 ms. Select takes an exact option label from the snapshot. Refs and document IDs come from the current viewer snapshot. History actions are limited to this offline fixture and require a fresh snapshot afterward. The grant belongs to the viewer's pane and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
                 wire::REVIEW_URL
             );
             tool.parameters["properties"]["backend"] =
