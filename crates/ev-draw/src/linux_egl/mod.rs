@@ -8,13 +8,15 @@ mod flight;
 #[cfg(feature = "linux-sdl")]
 mod sdl;
 mod surface;
+#[cfg(feature = "linux-sdl")]
+mod x11_wait;
 pub use blocks::RetainedBlocks;
 
 mod draw;
 pub use draw::{FenceReport, RetainedGl, TimedFrame};
 
 #[cfg(feature = "linux-sdl")]
-pub use sdl::{SdlEvent, SdlSize, SdlWake};
+pub use sdl::{SdlEvent, SdlSize, SdlStamped, SdlWake};
 
 mod worker;
 pub use worker::{DiscardCause, GraphicsWorker, SubmissionReport};

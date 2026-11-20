@@ -1,0 +1,126 @@
+
+=== native-wake-tuned/direct-1.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=247 inputs=241 wakes=204 waits=493 callbacks=211 slot-gated-checks=0 swaps=211 saturated=0 longest_swap_us=53765; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=2000 p95_upper=50000 p99_upper=120000 max=120000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=372
+native lab foreground frame callback us n=211 p50_upper=7000 p95_upper=20000 p99_upper=63179 max=63179
+native lab graphics swap API us n=211 p50_upper=5000 p95_upper=16666 p99_upper=33333 max=53766
+native lab Rust foreground allocations input=2/3072 B frame=3/3488 B; no driver counts; no scanout timestamps
+
+=== native-wake-tuned/direct-2.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=247 inputs=241 wakes=193 waits=504 callbacks=202 slot-gated-checks=0 swaps=202 saturated=0 longest_swap_us=63206; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=3000 p95_upper=83333 p99_upper=128000 max=128000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=64 max=64
+native lab foreground frame callback us n=202 p50_upper=7000 p95_upper=16666 p99_upper=50000 max=68003
+native lab graphics swap API us n=202 p50_upper=5000 p95_upper=16666 p99_upper=33333 max=63207
+native lab Rust foreground allocations input=2/3072 B frame=3/3488 B; no driver counts; no scanout timestamps
+
+=== native-wake-tuned/direct-3.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=247 inputs=241 wakes=193 waits=484 callbacks=202 slot-gated-checks=0 swaps=202 saturated=0 longest_swap_us=44077; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=4000 p95_upper=50000 p99_upper=96000 max=96000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=100 max=208
+native lab foreground frame callback us n=202 p50_upper=7000 p95_upper=20000 p99_upper=25000 max=47867
+native lab graphics swap API us n=202 p50_upper=5000 p95_upper=16666 p99_upper=25000 max=44078
+native lab Rust foreground allocations input=2/3072 B frame=3/3488 B; no driver counts; no scanout timestamps
+
+=== native-wake-tuned/worker-1.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=423 waits=1070 callbacks=224 slot-gated-checks=0 swaps=224 saturated=0 longest_swap_us=48269; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=4000 p99_upper=33333 max=42000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=310
+native lab foreground frame callback us n=224 p50_upper=250 p95_upper=500 p99_upper=3000 max=5083
+native lab graphics admission to worker dequeue us n=224 p50_upper=50 p95_upper=6000 p99_upper=12000 max=51632
+native lab graphics GL issue us n=224 p50_upper=1500 p95_upper=2500 p99_upper=8333 max=8798
+native lab graphics admission to observed GL completion us n=224 p50_upper=4000 p95_upper=12000 p99_upper=16666 max=58530
+native lab graphics swap API us n=224 p50_upper=2000 p95_upper=5000 p99_upper=16666 max=48270
+native lab Rust foreground allocations input=1/1024 B frame=3/3456 B; no driver counts; no scanout timestamps
+
+=== native-wake-tuned/worker-2.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=399 waits=988 callbacks=212 slot-gated-checks=3 swaps=212 saturated=0 longest_swap_us=69415; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=10000 p99_upper=66666 max=71000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=778
+native lab foreground frame callback us n=212 p50_upper=250 p95_upper=500 p99_upper=2000 max=4817
+native lab graphics admission to worker dequeue us n=212 p50_upper=50 p95_upper=12000 p99_upper=20000 max=84027
+native lab graphics GL issue us n=212 p50_upper=1500 p95_upper=5000 p99_upper=8333 max=12736
+native lab graphics admission to observed GL completion us n=212 p50_upper=5000 p95_upper=20000 p99_upper=33333 max=97028
+native lab graphics swap API us n=212 p50_upper=2000 p95_upper=10000 p99_upper=16666 max=69416
+native lab Rust foreground allocations input=2/3072 B frame=4/4224 B; no driver counts; no scanout timestamps
+
+=== native-wake-tuned/worker-3.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6350)
+SDL live: events=250 inputs=241 wakes=415 waits=992 callbacks=219 slot-gated-checks=0 swaps=219 saturated=0 longest_swap_us=67171; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=5000 p99_upper=20000 max=61000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=525
+native lab foreground frame callback us n=219 p50_upper=250 p95_upper=750 p99_upper=4000 max=6682
+native lab graphics admission to worker dequeue us n=219 p50_upper=50 p95_upper=7000 p99_upper=20000 max=72367
+native lab graphics GL issue us n=219 p50_upper=1500 p95_upper=3000 p99_upper=5000 max=12310
+native lab graphics admission to observed GL completion us n=219 p50_upper=5000 p95_upper=16666 p99_upper=25000 max=80987
+native lab graphics swap API us n=219 p50_upper=2000 p95_upper=7000 p99_upper=16666 max=67171
+native lab Rust foreground allocations input=0/0 B frame=4/3776 B; no driver counts; no scanout timestamps
+
+=== native-wake-tuned/held-1.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=117 waits=389 callbacks=61 slot-gated-checks=172 swaps=61 saturated=0 longest_swap_us=23369; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=2000 p99_upper=16666 max=23000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=100 max=133
+native lab foreground frame callback us n=61 p50_upper=250 p95_upper=1000 p99_upper=6572 max=6572
+native lab graphics admission to worker dequeue us n=61 p50_upper=40000 p95_upper=50000 p99_upper=65259 max=65259
+native lab graphics GL issue us n=61 p50_upper=2000 p95_upper=5000 p99_upper=9962 max=9962
+native lab graphics admission to observed GL completion us n=61 p50_upper=83333 p95_upper=83333 p99_upper=102489 max=102489
+native lab graphics swap API us n=61 p50_upper=3000 p95_upper=16666 p99_upper=23370 max=23370
+native lab Rust foreground allocations input=1/1024 B frame=5/4128 B; no driver counts; no scanout timestamps
+
+=== native-wake-tuned/idle.log ===
+SDL live: events=10 inputs=1 wakes=4 waits=16 callbacks=3 slot-gated-checks=0 swaps=3 saturated=0 longest_swap_us=4676; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=1 p50_upper=2000 p95_upper=2000 p99_upper=2000 max=2000
+native lab foreground input dispatch us n=1 p50_upper=9 p95_upper=9 p99_upper=9 max=9
+native lab foreground frame callback us n=3 p50_upper=500 p95_upper=703 p99_upper=703 max=703
+native lab graphics admission to worker dequeue us n=3 p50_upper=77 p95_upper=77 p99_upper=77 max=77
+native lab graphics GL issue us n=3 p50_upper=1500 p95_upper=1562 p99_upper=1562 max=1562
+native lab graphics admission to observed GL completion us n=3 p50_upper=4000 p95_upper=4078 p99_upper=4078 max=4078
+native lab graphics swap API us n=3 p50_upper=2500 p95_upper=4677 p99_upper=4677 max=4677
+native lab Rust foreground allocations input=0/0 B frame=159/3168 B; no driver counts; no scanout timestamps
+
+=== native-wake-sdl/worker-1.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6372)
+SDL live: events=425 inputs=241 wakes=154 waits=519 callbacks=106 slot-gated-checks=1 swaps=106 saturated=0 longest_swap_us=39991; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=33333 p95_upper=427000 p99_upper=427000 max=427000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=25 max=175
+native lab foreground frame callback us n=106 p50_upper=250 p95_upper=1000 p99_upper=3000 max=6939
+native lab graphics admission to worker dequeue us n=106 p50_upper=50 p95_upper=10000 p99_upper=16666 max=55949
+native lab graphics GL issue us n=106 p50_upper=1500 p95_upper=4000 p99_upper=7000 max=9946
+native lab graphics admission to observed GL completion us n=106 p50_upper=4000 p95_upper=20000 p99_upper=25000 max=64243
+native lab graphics swap API us n=106 p50_upper=2000 p95_upper=6000 p99_upper=20000 max=39992
+native lab Rust foreground allocations input=4/15360 B frame=1446/441186 B; no driver counts; no scanout timestamps
+
+=== native-wake-sdl/worker-2.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6375)
+SDL live: events=358 inputs=241 wakes=82 waits=405 callbacks=54 slot-gated-checks=0 swaps=54 saturated=0 longest_swap_us=17317; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=452000 p95_upper=452000 p99_upper=452000 max=452000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=25 max=74
+native lab foreground frame callback us n=54 p50_upper=250 p95_upper=3000 p99_upper=7539 max=7539
+native lab graphics admission to worker dequeue us n=54 p50_upper=50 p95_upper=12000 p99_upper=18954 max=18954
+native lab graphics GL issue us n=54 p50_upper=1500 p95_upper=6000 p99_upper=10444 max=10444
+native lab graphics admission to observed GL completion us n=54 p50_upper=5000 p95_upper=16666 p99_upper=26151 max=26151
+native lab graphics swap API us n=54 p50_upper=2500 p95_upper=10000 p99_upper=17318 max=17318
+native lab Rust foreground allocations input=4/15360 B frame=2662/937468 B; no driver counts; no scanout timestamps
+
+=== native-wake-sdl/worker-3.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6372)
+SDL live: events=408 inputs=241 wakes=133 waits=477 callbacks=87 slot-gated-checks=8 swaps=87 saturated=0 longest_swap_us=32450; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=66666 p95_upper=466000 p99_upper=466000 max=466000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=409 max=409
+native lab foreground frame callback us n=87 p50_upper=250 p95_upper=2500 p99_upper=10154 max=10154
+native lab graphics admission to worker dequeue us n=87 p50_upper=100 p95_upper=16666 p99_upper=60227 max=60227
+native lab graphics GL issue us n=87 p50_upper=1500 p95_upper=4000 p99_upper=27401 max=27401
+native lab graphics admission to observed GL completion us n=87 p50_upper=5000 p95_upper=25000 p99_upper=66377 max=66377
+native lab graphics swap API us n=87 p50_upper=2500 p95_upper=10000 p99_upper=32451 max=32451
+native lab Rust foreground allocations input=4/15360 B frame=689/254489 B; no driver counts; no scanout timestamps
+
+=== native-wake-sdl/held-1.log ===
+SDL replay synthetic: requested=240 enqueued=240 received=4; real layout first row Some(7863) -> Some(7834)
+Error: Custom { kind: Other, error: "SDL replay did not deliver all inputs or move the feed" }

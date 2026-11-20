@@ -1,4 +1,4 @@
-//! A fixed-size SDL window exercising actual Desk actions from real input.
+//! An SDL diagnostic window exercising actual Desk actions from real input.
 //! This is a probe, not EV's supported Linux Host. Swap is a CPU API call,
 //! not a compositor presentation event or a measured FPS.
 use std::io;
@@ -19,13 +19,20 @@ pub fn run(
     span: Duration,
     capture: std::path::PathBuf,
 ) -> io::Result<()> {
+    let replay_settings = super::replay::Settings::read(span)?;
+    let measure = replay_settings.is_some() || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
+    let mut replay = None;
+    let mut replay_observed = 0u32;
+    let mut replay_requested = 0u32;
+    let mut replay_initial = None;
+    let mut timing = measure.then(super::metrics::Frontend::default);
     match script.handler_mut().presenter_mut() {
         Backend::Gl(direct) => {
             direct.measuring = false;
             direct.pipelined = true;
-            direct.live = Some(LiveStats::default());
+            direct.live = Some(LiveStats::new(measure));
         }
-        Backend::Worker(worker) => worker.start_live(),
+        Backend::Worker(worker) => worker.start_live(measure),
         Backend::Cpu(_) => return Err(io::Error::other("native diagnostic needs GL")),
     }
     script.set_refresh_interval(DEMAND_INTERVAL);
@@ -40,6 +47,23 @@ pub fn run(
     let mut slot_gated_checks = 0u64;
     let mut waits = 0u64;
     let mut held = None;
+    if let Some(settings) = replay_settings {
+        replay_initial = feed_anchor(script);
+        if replay_initial.is_none() {
+            return Err(io::Error::other("SDL replay requires the feed fixture"));
+        }
+        let shape = script
+            .window(window)
+            .ok_or_else(|| io::Error::other("no replay window"))?;
+        let size = ev_host::Window::size(shape);
+        let at = ((size.0 * 0.7) as i32, (size.1 * 0.5) as i32);
+        replay_requested = settings.count;
+        let wake = script
+            .handler_mut()
+            .presenter_mut()
+            .enable_window_events()?;
+        replay = Some(super::replay::Replay::start(settings, wake, at)?);
+    }
 
     while last < end {
         let wants = visible
@@ -59,31 +83,39 @@ pub fn run(
         if timeout != 0 {
             waits += 1;
         }
-        let event = script.handler().presenter().window_event(timeout)?;
+        let event = script
+            .handler()
+            .presenter()
+            .window_event(timeout, measure)?;
         let now = Instant::now();
         script.advance(now - last);
         last = now;
         let stamped = script.host().now();
-        if let Some(event) = event {
+        if let Some(native) = event {
             events += 1;
-            let translated = match event {
+            replay_observed += u32::from(native.replayed);
+            if let Some(m) = &mut timing
+                && let Some(age) = native.age_ms
+            {
+                m.input_queue.record(Duration::from_millis(u64::from(age)));
+            }
+            let translated = match native.event {
                 SdlEvent::Close => break,
                 SdlEvent::Capture => {
-                    match script.handler_mut().presenter_mut() {
+                    if let Some(m) = &mut timing {
+                        m.captures += 1;
+                    }
+                    let requested = match script.handler_mut().presenter_mut() {
                         Backend::Gl(direct) => {
                             if let Some(live) = &mut direct.live {
                                 live.capture = Some(capture.clone());
                             }
+                            true
                         }
-                        Backend::Worker(worker) => {
-                            if let Some(live) = &mut worker.live {
-                                live.capture = Some(capture.clone());
-                                worker.request_capture();
-                            }
-                        }
+                        Backend::Worker(worker) => worker.request_live_capture(capture.clone())?,
                         Backend::Cpu(_) => unreachable!(),
-                    }
-                    if let Some(w) = script.host_mut().window(window) {
+                    };
+                    if requested && let Some(w) = script.host_mut().window(window) {
                         w.request_frame();
                     }
                     None
@@ -160,8 +192,19 @@ pub fn run(
                 SdlEvent::Wake | SdlEvent::Other => None,
             };
             if let Some(event) = translated {
-                input += u64::from(event.time().is_some());
-                script.send(window, event);
+                let is_input = event.time().is_some();
+                input += u64::from(is_input);
+                if let Some(m) = &mut timing
+                    && is_input
+                {
+                    let counts = ev_gauge::alloc::thread_counts();
+                    let start = Instant::now();
+                    script.send(window, event);
+                    m.input_dispatch.record(start.elapsed());
+                    super::metrics::Frontend::record_alloc(&mut m.input_alloc, counts);
+                } else {
+                    script.send(window, event);
+                }
             }
         }
         wakes += u64::from(script.wake_pending());
@@ -179,7 +222,23 @@ pub fn run(
         if due && !available {
             slot_gated_checks += 1;
         }
-        if due && available && script.frame_now(window) {
+        let built = if due && available {
+            if let Some(m) = &mut timing {
+                let counts = ev_gauge::alloc::thread_counts();
+                let start = Instant::now();
+                let built = script.frame_now(window);
+                if built {
+                    m.frame_callback.record(start.elapsed());
+                    super::metrics::Frontend::record_alloc(&mut m.frame_alloc, counts);
+                }
+                built
+            } else {
+                script.frame_now(window)
+            }
+        } else {
+            false
+        };
+        if built {
             frames += 1;
             next_frame = now + DEMAND_INTERVAL;
             if let Backend::Gl(direct) = script.handler_mut().presenter_mut()
@@ -190,15 +249,29 @@ pub fn run(
         }
     }
 
+    if let Some(replay) = replay {
+        let offered = replay.finish()?;
+        let final_row = feed_anchor(script);
+        println!(
+            "SDL replay synthetic: requested={replay_requested} enqueued={offered} received={replay_observed}; real layout first row {replay_initial:?} -> {final_row:?}"
+        );
+        if offered != replay_requested
+            || replay_observed != replay_requested
+            || final_row.is_none()
+            || final_row >= replay_initial
+        {
+            return Err(io::Error::other(
+                "SDL replay did not deliver all inputs or move the feed",
+            ));
+        }
+    }
+
     let stats = match script.handler_mut().presenter_mut() {
         Backend::Gl(direct) => {
             direct.renderer.finish_pending().map_err(io::Error::other)?;
             direct.live.take().unwrap_or_default()
         }
-        Backend::Worker(worker) => {
-            worker.reap()?;
-            worker.live.take().unwrap_or_default()
-        }
+        Backend::Worker(worker) => worker.finish_live()?,
         Backend::Cpu(_) => unreachable!(),
     };
     println!(
@@ -207,7 +280,23 @@ pub fn run(
         stats.frames_saturated,
         stats.swap_max.as_micros()
     );
+    if let (Some(ui), Some(gfx)) = (timing.as_ref(), stats.timing.as_ref()) {
+        ui.report(gfx);
+    }
     Ok(())
+}
+
+fn feed_anchor(script: &mut Script<Driver<Desk, Backend>>) -> Option<usize> {
+    Some(
+        script
+            .handler_mut()
+            .app_mut()
+            .feed()?
+            .view()
+            .layout()?
+            .rows_in_view
+            .start,
+    )
 }
 
 fn can_build(backend: &Backend) -> bool {

@@ -689,3 +689,55 @@ interactive smoke tests, not a controlled A/B or an FPS comparison.
 The prelude deliberately continues measuring an unpaced, ungated
 synthetic burst separately. The worker's swap tail still exceeded a
 120 Hz budget on the software VM.
+
+### Native timing: fix dequeue before quoting frame time
+
+`EV_LINUX_SDL_MEASURE=1` reports fixed-size, allocation-free histogram
+upper bounds. Clocks are separate: SDL event stamp to dequeue (a
+millisecond clock, not device time), foreground dispatch, frame callback,
+worker dequeue and GL issue/completion, and native swap API. Capture
+requests suppress the timing report. The native worker hands F12's
+pixels to one bounded PNG writer, not the UI thread; the file is committed
+by rename. The actual F12 capture of History matched the previous EGL
+image byte-for-byte and the window closed cleanly.
+
+```sh
+# Same release binary for every mode; X11 desktop with SDL2.
+sh perf/linux-desk/native-replay.sh target/release/linux_capture /tmp/wake-sdl
+EV_LINUX_X11_FD_WAKE=1 sh perf/linux-desk/native-replay.sh \
+  target/release/linux_capture /tmp/wake-pipe
+```
+
+An independent diagnostic producer offers 240 events every 8.333 ms
+through the real SDL queue. It verifies all events reached Desk and
+moved the real feed. The original SDL wait sometimes left queued work
+until another native event or application timer. Its three worker runs
+had dequeue p95 upper bounds 427/452/466 ms; in the held case only 4 of
+240 enqueued events reached the app before timeout. Do **not** interpret
+the original low renderer admission time as a responsive UI.
+
+The opt-in X11 FD wait uses the SDL-owned X connection descriptor plus
+an in-process wake pipe. SDL still decodes events. Cross-thread UI wakes
+do not go through Xlib. X readability without an SDL event is backed
+off by at most 1 ms while private wakeups remain immediate. An earlier
+unthrottled FD trial did up to 27,205 wait calls in one run; the tuned
+worker runs used about 1,000 each, and a five-second idle History run
+made 16 waits and three startup redraws. All tuned replay runs received
+240/240 events. The controls ended on row 6,349; workers ended on that
+row twice and 6,350 once. The held case ended on 6,349 too.
+
+| Tuned same-binary condition | SDL dequeue p95 upper | Foreground frame p95 upper |
+| --- | ---: | ---: |
+| Direct, three runs | 50 / 83.3 / 50 ms | 20 / 16.7 / 20 ms |
+| Worker, three runs | 4 / 10 / 5 ms | 0.5 / 0.5 / 0.75 ms |
+| Worker held 30 ms per packet | 2 ms | 1 ms |
+
+The non-faulted worker handled 212–224 redraws/swaps during the live
+tests including settling, not 212–224 displayed frames. The held run
+coalesced work into 61 swaps. Foreground frame allocator traffic in
+the three worker runs was 3/4/4 calls (about 3.4–4.2 KiB total per run);
+input dispatch made 1/2/0 calls. This excludes startup/timers, driver
+allocations, and other threads. Worker swap still sometimes took
+48–69 ms on llvmpipe. The tests establish that foreground work no
+longer inherits most of those waits on this X11 VM, **not** that EV
+meets the native hardware FPS or input-to-photon gate.
