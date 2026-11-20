@@ -3,6 +3,8 @@
 mod grant;
 #[cfg(feature = "native-browser")]
 pub(crate) mod native;
+#[cfg(feature = "native-browser")]
+mod notebook;
 
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
@@ -13,8 +15,6 @@ use crate::views::Body;
 
 /// Desk owns the chrome while WebKit owns the document and history.
 pub struct BrowserTab {
-    #[cfg(feature = "native-browser")]
-    grant: grant::Grant,
     address: TextFieldState,
     viewport: Option<Id>,
     focus_address: bool,
@@ -24,7 +24,7 @@ pub struct BrowserTab {
     history: (bool, bool),
     #[cfg(feature = "native-browser")]
     editing_address: bool,
-    pub(crate) notebook: bool,
+    pub(crate) notebook: Option<u64>,
     pub(crate) title: String,
     status: &'static str,
 }
@@ -39,21 +39,18 @@ impl BrowserTab {
         self.viewport.filter(|_| self.status.is_empty())
     }
 
-    #[cfg(all(target_os = "macos", feature = "native-browser"))]
-    pub(crate) fn at(url: &str) -> Self {
+    #[cfg(feature = "native-browser")]
+    pub(crate) fn at(url: &str, notebook: Option<u64>) -> Self {
         let mut address = TextFieldState::bounded(4096);
-        let notebook = url == ev_host::BROWSER_REVIEW_URL;
-        if notebook {
+        if notebook.is_some() {
             address.set_text(url);
         }
         Self {
-            #[cfg(feature = "native-browser")]
-            grant: Default::default(),
             address,
             viewport: None,
-            focus_address: !notebook,
+            focus_address: notebook.is_none(),
             notebook,
-            title: if notebook {
+            title: if notebook.is_some() {
                 "Review notebook"
             } else {
                 "Browser"
@@ -61,7 +58,7 @@ impl BrowserTab {
             .into(),
             command: Some(ev_host::BrowserCommand::Open {
                 url: url.to_owned(),
-                notebook: None,
+                notebook,
             }),
             history: (false, false),
             editing_address: false,
@@ -83,6 +80,12 @@ impl Desk {
         let Body::Browser(tab) = &mut view.body else {
             return;
         };
+        #[cfg(feature = "native-browser")]
+        let notebook = tab
+            .notebook
+            .and_then(|id| self.native_browsers.notebook_mut(id));
+        #[cfg(feature = "native-browser")]
+        let mut notebook = notebook;
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges::xy(space::S8, space::S4))
@@ -91,7 +94,7 @@ impl Desk {
         let mut open_notebook = false;
         ui.container(Id::new("navigation"), &row, |ui| {
             #[cfg(feature = "native-browser")]
-            if tab.grant.private() {
+            if notebook.as_ref().is_none_or(|book| book.grant.private()) {
                 use crate::icons::Icon;
                 for (name, label, icon, enabled, command) in [
                     (
@@ -128,7 +131,7 @@ impl Desk {
                     }
                 }
             }
-            if tab.notebook {
+            if tab.notebook.is_some() {
                 ui.label(
                     Id::new("notebook-url"),
                     tab.address.text(),
@@ -177,8 +180,10 @@ impl Desk {
             );
             ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
             #[cfg(feature = "native-browser")]
-            if tab.notebook {
-                tab.grant.controls(ui, &self.styles, tab.status.is_empty());
+            if let Some(book) = notebook.as_mut() {
+                if book.grant.controls(ui, &self.styles, tab.status.is_empty()) {
+                    book.active = ev_host::BrowserId(serial);
+                }
             } else if controls::text_button(
                 ui,
                 Id::new("notebook"),
@@ -191,13 +196,19 @@ impl Desk {
             }
         });
         #[cfg(feature = "native-browser")]
-        {
+        if let Some(book) = notebook.as_mut() {
             let title = self
                 .tabs
                 .find(&view.owner)
                 .and_then(|at| self.tabs.get(at))
                 .map_or(view.owner.id.as_ref(), |tab| tab.data.label());
-            tab.grant.disclosure(ui, &self.styles, title, &view.owner);
+            book.grant.disclosure(
+                ui,
+                &self.styles,
+                title,
+                &view.owner,
+                book.active.0 == serial,
+            );
         }
         if !tab.status.is_empty() {
             ui.label(Id::new("status"), tab.status, &self.styles.label, true);

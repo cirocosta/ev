@@ -505,11 +505,15 @@ impl Desk {
         if !ev_host::native_browser_available() {
             return;
         }
-        let existing = self
-            .views
-            .of(owner)
-            .find(|view| matches!(&view.body, Body::Browser(tab) if tab.notebook == (url == ev_host::BROWSER_REVIEW_URL)))
-            .map(|view| view.serial);
+        let is_notebook = url == ev_host::BROWSER_REVIEW_URL;
+        let existing = if is_notebook {
+            self.native_browsers.active_tab(&self.views, owner)
+        } else {
+            self.views
+                .of(owner)
+                .find(|view| matches!(&view.body, Body::Browser(tab) if tab.notebook.is_none()))
+                .map(|view| view.serial)
+        };
         let serial = if let Some(serial) = existing {
             serial
         } else {
@@ -517,7 +521,8 @@ impl Desk {
                 self.notify("Close a browser tab to open another.".to_owned());
                 return;
             }
-            let body = Body::Browser(Box::new(crate::browser::BrowserTab::at(url)));
+            let notebook = is_notebook.then(|| self.native_browsers.next_notebook());
+            let body = Body::Browser(Box::new(crate::browser::BrowserTab::at(url, notebook)));
             let in_browser = self
                 .panes
                 .pane(origin)
@@ -531,7 +536,12 @@ impl Desk {
             } else {
                 self.push_companion_view(origin, owner, body)
             };
-            self.native_browsers.open.push(ev_host::BrowserId(serial));
+            let id = ev_host::BrowserId(serial);
+            self.native_browsers.open.push(id);
+            if let Some(notebook) = notebook {
+                self.native_browsers
+                    .add_notebook(notebook, owner.clone(), id);
+            }
             serial
         };
         self.show_view(serial);
