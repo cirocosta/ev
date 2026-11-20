@@ -884,6 +884,37 @@ mod tests {
         assert!(copy_key(c, Modifiers::NONE, true).is_none());
         assert!(copy_key(c, Modifiers::ALT, true).is_none());
     }
+
+    #[test]
+    fn terminal_shortcut_matches_layout_or_physical_grave_without_consuming_text() {
+        use ev_desk::keys::{Action, Keys};
+        use ev_desk::shortcuts::Focus;
+        use ev_host::{KeyEvent, KeyState};
+
+        let keys = Keys::defaults();
+        let ctrl = 0x0040;
+        for (symbol, scan, hardware) in [
+            ('`', 53, code::BACKQUOTE),
+            ('§', 53, code::BACKQUOTE),
+            ('`', 46, code::UNKNOWN),
+        ] {
+            let (key, code) = super::terminal_shortcut(symbol as i32, scan, ctrl).unwrap();
+            assert_eq!((key, code), (Key::char(symbol), hardware));
+            let press = KeyEvent::new(KeyState::Down, key)
+                .with_code(code)
+                .with_modifiers(Modifiers::CTRL);
+            assert_eq!(
+                keys.action(&press, Focus::default()),
+                Some(Action::OpenTerminal)
+            );
+        }
+        let grave = i32::from(b'`');
+        // plain, Shift, Ctrl+Alt, and SDL's AltGr mode.
+        for modifiers in [0, 0x0001, ctrl | 0x0100, ctrl | 0x4000] {
+            assert!(super::terminal_shortcut(grave, 53, modifiers).is_none());
+        }
+        assert!(super::terminal_shortcut(i32::from(b'c'), 6, ctrl).is_none());
+    }
     use std::time::{Duration, Instant};
 
     #[test]
