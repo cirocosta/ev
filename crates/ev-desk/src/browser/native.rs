@@ -41,14 +41,6 @@ impl Desk {
             let Body::Browser(tab) = &mut view.body else {
                 return false;
             };
-            tab.grant.advance(
-                cx,
-                id,
-                &view.owner,
-                self.wiring.hub(),
-                &self.inbox,
-                &self.cx.waker,
-            );
             if std::mem::take(&mut tab.navigate) {
                 tab.status = match cx.browser_command(
                     id,
@@ -76,6 +68,23 @@ impl Desk {
             true
         });
         cx.place_browsers(placements);
+        // A dispatch queued with a tab switch must see the new clip and focus.
+        for view in &mut self.views.list {
+            if let Body::Browser(tab) = &mut view.body {
+                let id = BrowserId(view.serial);
+                if !placements.iter().any(|p| p.id == id) {
+                    tab.grant.hidden();
+                }
+                tab.grant.advance(
+                    cx,
+                    id,
+                    &view.owner,
+                    self.wiring.hub(),
+                    &self.inbox,
+                    &self.cx.waker,
+                );
+            }
+        }
     }
 
     pub(crate) fn browser_event(&mut self, cx: &mut EventCx, event: &BrowserEvent) {
