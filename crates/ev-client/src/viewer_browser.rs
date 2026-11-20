@@ -4,6 +4,7 @@ use crate::{
     Client, Endpoint, Error,
     websocket::{self, Socket},
 };
+use bytes::Bytes;
 use ev_protocol::viewer_browser as wire;
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
@@ -16,7 +17,7 @@ const LIVENESS: Duration = Duration::from_secs(15);
 
 pub struct ViewerBrowserConnection {
     pub events: async_channel::Receiver<Result<wire::ViewerEvent, String>>,
-    replies: mpsc::Sender<Message>,
+    replies: mpsc::Sender<(u64, wire::Reply)>,
     revoke: CancellationToken,
     stop: CancellationToken,
 }
@@ -27,20 +28,11 @@ impl ViewerBrowserConnection {
         if self.revoke.is_cancelled() || self.stop.is_cancelled() {
             return Err(Error::Invalid("browser grant has ended".into()));
         }
-        let message = match reply {
-            wire::Reply::Screenshot(png) if png.len() <= wire::MAX_PNG => {
-                let mut bytes = Vec::with_capacity(png.len() + 8);
-                bytes.extend(ticket.to_be_bytes());
-                bytes.extend(png);
-                Message::Binary(bytes.into())
-            }
-            wire::Reply::Screenshot(_) => {
-                return Err(Error::Invalid("browser screenshot is too large".into()));
-            }
-            reply => text(&wire::ViewerMessage::Reply { ticket, reply }).map_err(Error::Invalid)?,
-        };
+        if matches!(&reply, wire::Reply::Screenshot(png) if png.len() > wire::MAX_PNG) {
+            return Err(Error::Invalid("browser screenshot is too large".into()));
+        }
         self.replies
-            .try_send(message)
+            .try_send((ticket, reply))
             .map_err(|_| Error::Invalid("browser result queue is unavailable".into()))
     }
 
@@ -136,6 +128,18 @@ fn text(message: &wire::ViewerMessage) -> Result<Message, String> {
     Ok(Message::Text(text.into()))
 }
 
+fn result_message(ticket: u64, reply: wire::Reply) -> Result<Message, String> {
+    match reply {
+        wire::Reply::Screenshot(png) => {
+            let mut bytes = Vec::with_capacity(png.len() + 8);
+            bytes.extend(ticket.to_be_bytes());
+            bytes.extend_from_slice(&png);
+            Ok(Message::Binary(bytes.into()))
+        }
+        reply => text(&wire::ViewerMessage::Reply { ticket, reply }),
+    }
+}
+
 async fn send(socket: &mut Socket, message: Message) -> Result<(), String> {
     tokio::time::timeout(IO_TIMEOUT, socket.send(message))
         .await
@@ -145,7 +149,7 @@ async fn send(socket: &mut Socket, message: Message) -> Result<(), String> {
 
 async fn exchange(
     mut socket: Socket,
-    mut pending: mpsc::Receiver<Message>,
+    mut pending: mpsc::Receiver<(u64, wire::Reply)>,
     events: &async_channel::Sender<Result<wire::ViewerEvent, String>>,
     revoke: &CancellationToken,
 ) -> Result<(), String> {
@@ -187,15 +191,15 @@ async fn exchange(
                 }
             }
             () = &mut revoke_timeout, if revoking => return Err("browser grant revocation was not confirmed".into()),
-            message = pending.recv(), if ready && !revoking => {
-                let Some(message) = message else { return Ok(()); };
-                send(&mut socket, message).await?;
+            reply = pending.recv(), if ready && !revoking => {
+                let Some((ticket, reply)) = reply else { return Ok(()); };
+                send(&mut socket, result_message(ticket, reply)?).await?;
             }
             _ = ping.tick() => {
                 if last_frame.elapsed() >= LIVENESS {
                     return Err("browser grant disconnected".into());
                 }
-                send(&mut socket, Message::Ping(Default::default())).await?;
+                send(&mut socket, Message::Ping(Bytes::new())).await?;
             }
         }
     }

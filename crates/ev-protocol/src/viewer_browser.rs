@@ -1,6 +1,7 @@
 //! A browser grant belongs to one connection and a particular viewer pane.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub const ATTACH_QUERY: &str = "url";
 pub const REVIEW_URL: &str = "ev-browser://review";
@@ -98,7 +99,7 @@ pub enum Reply {
     },
     // kept out of JSON so a screenshot needs no second representation.
     #[serde(skip)]
-    Screenshot(Vec<u8>),
+    Screenshot(Arc<[u8]>),
 }
 
 impl Reply {
