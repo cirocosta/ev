@@ -59,6 +59,47 @@ fn ready_feed_canvas_opens_and_restores_focus_and_anchor() {
 }
 
 #[test]
+fn explicit_feed_expand_action_opens_modal_without_changing_canvas_or_anchor() {
+    let mut rig = Rig::with_journal(&journal(&[("draw it", ANSWER)]));
+    rig.resize(420.0, 700.0);
+    rig.settle("ready feed canvas", ready);
+    let feed = rig.desk().feed().unwrap();
+    let anchor = feed.view().surface().anchor();
+    let (point, canvas) = feed
+        .view()
+        .surface()
+        .shown_rows()
+        .find_map(|row| {
+            let chunk = row.chunk?;
+            let action = chunk.hit_rect(ev_ui::LINK | (16 << 32))?;
+            let canvas = chunk.hit_rect(ev_ui::LINK | (14 << 32))?;
+            assert!(action.y + action.h <= canvas.y);
+            Some((
+                Point::new(
+                    row.rect.x + action.x + action.w / 2.0,
+                    row.rect.y + action.y + action.h / 2.0,
+                ),
+                canvas,
+            ))
+        })
+        .unwrap();
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.view().surface().anchor(), anchor);
+    assert!(feed.view().surface().shown_rows().any(|row| {
+        row.chunk
+            .is_some_and(|chunk| chunk.hit_rect(ev_ui::LINK | (14 << 32)) == Some(canvas))
+    }));
+    assert_rests(&mut rig, "header expansion dismissal");
+}
+
+#[test]
 fn dismissed_feed_horizontal_momentum_cannot_scroll_the_workbench() {
     use ev_host::{Scroll, ScrollPhase, ScrollUnit};
     use ev_live::SessionKey;
@@ -231,7 +272,7 @@ fn cold_feed_fallback_uses_painted_pan_at_right_edge() {
         .unwrap();
     let chunk = row.chunk.unwrap();
     assert!(chunk.hit_rect(Hit::Pan(false).id()).is_some());
-    assert!(chunk.hit_rect(Hit::Pan(true).id()).is_none());
+    assert!(chunk.hit_rect(Hit::Pan(true).id()).is_some());
     let point = body(&mut rig).unwrap();
     crate::common::preview_expand::cold_right_edge(&mut rig, point);
 }

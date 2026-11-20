@@ -1982,6 +1982,44 @@ fn a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it() {
 }
 
 #[test]
+fn ready_feed_mermaid_chrome_is_quiet_readable_and_keeps_controls_separate() {
+    use ev_desk::theme::role;
+    use ev_draw::color::Paint;
+
+    let bench = Bench::new();
+    let row = only(&markdown(WIDE, Role::Answer));
+    for width in [260.0, 420.0, 780.0] {
+        let drawn = settled(&bench, &row, width);
+        assert!(drawn.has_text("Expand"));
+        assert!(drawn.has_text("Scroll sideways"));
+        for words in ["mermaid", "Fit", "Source", "Expand", "Scroll sideways"] {
+            assert_eq!(drawn.ink_of(words), Some(Paint::indexed(role::TEXT_2)));
+        }
+        assert!(!drawn.back.iter().any(|i| i.border_width() > 0.0));
+        let controls: Vec<_> = [Hit::Fit, Hit::Source, Hit::Pan(false), Hit::Pan(true)]
+            .into_iter()
+            .map(|hit| {
+                drawn
+                    .chunk
+                    .hit_rect(hit.id())
+                    .expect("conventional control")
+            })
+            .collect();
+        for (n, a) in controls.iter().enumerate() {
+            assert!(a.w >= 24.0 && a.h >= 24.0, "{a:?}");
+            assert!(a.x >= 0.0 && a.x + a.w <= width, "{a:?}");
+            for b in &controls[n + 1..] {
+                let overlap = a.intersect(*b);
+                assert!(overlap.w <= 0.0 || overlap.h <= 0.0, "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+    let fits = settled(&bench, &only(&markdown(FLOW, Role::Answer)), 780.0);
+    assert!(!fits.has_text("Scroll sideways"));
+    assert!(fits.has_text("Fit") && fits.has_text("Expand"));
+}
+
+#[test]
 fn a_wide_diagram_scales_to_three_quarters_then_scrolls_sideways() {
     let bench = Bench::new();
     let row = only(&markdown(WIDE, Role::Answer));
@@ -2001,17 +2039,15 @@ fn a_wide_diagram_scales_to_three_quarters_then_scrolls_sideways() {
     );
     let tiles = wide.chunk.images();
     assert_ne!(tiles.len(), 0);
-    // nothing of it is drawn outside the panel
-    let (left, width) = (16.0, 420.0 - 32.0);
-    for tile in tiles {
-        assert!(
-            tile.rect.x >= left - 0.01 && tile.rect.x + tile.rect.w <= left + width + 0.01,
-            "{:?}",
-            tile.rect
-        );
-    }
-    // only the right arrow works at the start
-    assert!(wide.can_hit(Hit::Pan(true)) && !wide.can_hit(Hit::Pan(false)));
+    // retain the hidden geometry; feed presentation supplies the fixed clip.
+    assert!(tiles.iter().any(|tile| tile.rect.x + tile.rect.w > 420.0));
+    assert!(
+        tiles
+            .iter()
+            .all(|tile| tile.src == ev_draw::geom::Rect::new(0.0, 0.0, 1.0, 1.0))
+    );
+    // retained chevrons stay accessible; presentation clamps either direction.
+    assert!(wide.can_hit(Hit::Pan(true)) && wide.can_hit(Hit::Pan(false)));
     let panned = bench.paint(&row.clone().panned(120.0), 420.0, 2.0);
     assert!(panned.can_hit(Hit::Pan(true)) && panned.can_hit(Hit::Pan(false)));
     // a diagram that fits has no arrows

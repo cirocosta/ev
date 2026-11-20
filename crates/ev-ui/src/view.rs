@@ -473,6 +473,22 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     /// pool, names the caller in the frame's cause.
     #[track_caller]
     pub fn paint(&mut self, cx: &mut PaintCx) {
+        self.paint_with(cx, |_, _, chunk, frame, slot| frame.draw(chunk, slot));
+    }
+
+    /// Customizes retained chunk append after placement and row clipping.
+    #[track_caller]
+    pub fn paint_with(
+        &mut self,
+        cx: &mut PaintCx,
+        draw: impl FnMut(
+            &Surface<L, P>,
+            u64,
+            &ev_draw::chunk::Chunk,
+            &mut ev_draw::frame::Frame,
+            ev_draw::frame::SlotId,
+        ),
+    ) {
         let Some(rect) = cx.rect(self.full) else {
             return;
         };
@@ -493,7 +509,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         if layout.needs_frame {
             cx.request_frame();
         }
-        self.draw_rows(cx, clip, edge, true);
+        self.draw_rows(cx, clip, edge, true, |surface, frame| {
+            surface.paint_clipped_with(frame, clip, draw)
+        });
         self.last = Some(layout);
     }
 
@@ -558,12 +576,21 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         if clip.is_empty() {
             self.hover = None;
         } else {
-            self.draw_rows(cx, clip, edge, false);
+            self.draw_rows(cx, clip, edge, false, |surface, frame| {
+                surface.paint_clipped(frame, clip)
+            });
         }
     }
 
-    fn draw_rows(&mut self, cx: &mut PaintCx, clip: Rect, edge: Option<Point>, owns_edge: bool) {
-        self.surface.paint_clipped(cx.frame(), clip);
+    fn draw_rows(
+        &mut self,
+        cx: &mut PaintCx,
+        clip: Rect,
+        edge: Option<Point>,
+        owns_edge: bool,
+        draw: impl FnOnce(&Surface<L, P>, &mut ev_draw::frame::Frame),
+    ) {
+        draw(&self.surface, cx.frame());
         if let Some(selection) = &mut self.selection {
             #[cfg(feature = "native-measure")]
             let measure = crate::selection_measure::observing(cx.window(), Some(self.full));

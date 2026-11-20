@@ -1,5 +1,5 @@
-//! The expanded Mermaid canvas shared by documents and feed rows. Only this owner subscribes
-//! to its finite visible tile set; inline diagrams keep their existing path.
+//! The expanded Mermaid canvas shared by documents and feed rows. Inline feed
+//! presentation also shares its bounded viewport math and visible refinement.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +25,7 @@ mod prepare;
 pub(crate) mod refine;
 #[cfg(all(test, feature = "probe"))]
 mod tests;
-mod viewport;
+pub(crate) mod viewport;
 use observe::{Keys, Observer};
 use prepare::{Canvas, CanvasList, CanvasPrepare, Scene};
 
@@ -457,6 +457,7 @@ impl Expanded {
                 dark: self.row.dark,
                 fit: self.row.fit,
                 factor: cx.scale().0,
+                clip: self.clip.translate(-rect.x, -rect.y),
             },
             &self.viewport,
             &self.waker,

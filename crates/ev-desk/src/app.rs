@@ -194,6 +194,9 @@ pub struct Desk {
     pub(crate) native_browsers: crate::browser::native::NativeBrowsers,
     pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
     pub(crate) workbench: crate::workbench::Workbench,
+    refinement_owners: Vec<u64>,
+    #[cfg(feature = "probe")]
+    refinement_work: [usize; 3],
     /// The terminal tabs, listed after the session tabs.
     /// Where the hub gets terminals, kept for a restarted data plane.
     pub(crate) terminal_source: Option<Arc<dyn ev_live::TerminalSource>>,
@@ -395,6 +398,7 @@ pub struct Desk {
     pub(crate) md_previews_consumed: u64,
     /// The active modal and release fence; neither owns a document.
     pub(crate) expansion: crate::expand_ops::Input,
+    pub(crate) feed_pan: crate::feed_pan_ops::Input,
     pub(crate) canvas: Option<crate::canvas::Canvas>,
     /// A drawing owned the input batch, even if it closed during build.
     pub(crate) canvas_owned: bool,
@@ -453,15 +457,76 @@ impl Desk {
     fn pictures_changed(&mut self) -> bool {
         let redraw = self.pictures.take_svg_redraw();
         let changed = self.pictures.changed();
-        if changed.is_empty() {
-            return redraw;
-        }
         let mut any = redraw;
-        for tab in self.tabs.iter_mut() {
-            any |= tab.data.pictures_changed(&changed);
+        if !self.covered() {
+            for i in 0..self.refinement_owners.len() {
+                let serial = self.refinement_owners[i];
+                if let Some(index) = self.refinement_tab(serial) {
+                    #[cfg(feature = "probe")]
+                    {
+                        self.refinement_work[0] += 1;
+                    }
+                    any |= self.tabs.get_mut(index).unwrap().data.refinement_changed();
+                }
+            }
         }
-        any |= self.previews_pictures_changed(&changed);
+        if !changed.is_empty() {
+            for tab in self.tabs.iter_mut() {
+                any |= tab.data.pictures_changed(&changed);
+            }
+            any |= self.previews_pictures_changed(&changed);
+        }
         any
+    }
+
+    pub(crate) fn reconcile_refinement_owners(&mut self) {
+        use crate::panes::Resource;
+        let covered = self.covered();
+        let mut at = 0;
+        while at < self.refinement_owners.len() {
+            let serial = self.refinement_owners[at];
+            if !covered && self.workbench.visible.contains(&Resource::Session(serial)) {
+                at += 1;
+                continue;
+            }
+            self.refinement_owners.swap_remove(at);
+            if let Some(index) = self.refinement_tab(serial) {
+                #[cfg(feature = "probe")]
+                {
+                    self.refinement_work[1] += 1;
+                }
+                self.tabs.get_mut(index).unwrap().data.retire_refinement();
+            }
+        }
+        if !covered {
+            for &resource in &self.workbench.visible {
+                if let Resource::Session(serial) = resource
+                    && !self.refinement_owners.contains(&serial)
+                {
+                    self.refinement_owners.push(serial);
+                }
+            }
+        }
+    }
+
+    fn refinement_tab(&mut self, serial: u64) -> Option<usize> {
+        let index = self.tabs.find_serial(serial);
+        #[cfg(feature = "probe")]
+        {
+            self.refinement_work[2] += index.map_or_else(|| self.tabs.iter().count(), |at| at + 1);
+        }
+        index
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn sample_idle_refinement(&mut self) {
+        assert!(self.pictures.changed().is_empty());
+        assert!(!self.pictures_changed());
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn refinement_work(&self) -> [usize; 3] {
+        self.refinement_work
     }
 
     #[cfg(feature = "probe")]
@@ -477,6 +542,13 @@ impl Desk {
     #[cfg(feature = "probe")]
     pub fn refinement_gate(&self) -> crate::md_preview::Gate {
         self.pictures.refinement.gate.clone()
+    }
+
+    /// Locks the Mermaid layout cache while a probe exercises the UI try-lock path.
+    #[cfg(feature = "probe")]
+    pub fn hold_diagram_layout_cache(&self) -> impl FnOnce(&mut dyn FnMut()) + use<> {
+        let pictures = Arc::clone(&self.pictures);
+        move |paint| pictures.with_layout_cache_held(paint)
     }
 
     /// How many images the store is loading now: a screenshot waits for
@@ -613,6 +685,9 @@ impl Desk {
             native_browsers: crate::browser::native::NativeBrowsers::default(),
             tab_drag: None,
             workbench: crate::workbench::Workbench::default(),
+            refinement_owners: Vec::new(),
+            #[cfg(feature = "probe")]
+            refinement_work: [0; 3],
             terminal_source: terminals,
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
@@ -724,6 +799,7 @@ impl Desk {
             pending_jump: None,
             md_previews_consumed: 0,
             expansion: crate::expand_ops::Input::default(),
+            feed_pan: crate::feed_pan_ops::Input::default(),
             canvas: None,
             canvas_owned: false,
             md_retirement: crate::md_preview::Retirement::default(),
@@ -1923,6 +1999,9 @@ impl App for Desk {
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
         if self.canvas_input(cx, target, event) || self.expansion_modal_input(cx, target, event) {
+            return;
+        }
+        if self.feed_pan_input(cx, target, event) {
             return;
         }
         #[cfg(feature = "native-browser")]

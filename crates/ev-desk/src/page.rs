@@ -669,6 +669,7 @@ impl Desk {
                 if let Some((order, text)) = tab.data.copy_code_controls(ui, &mut self.float_marks) {
                     clipboard.offer(order, FeedCopy::Text(text));
                 }
+                tab.data.pan_controls(ui, &mut self.float_marks);
                 recall = tab.data.recall_controls(ui, &self.styles);
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
@@ -852,6 +853,7 @@ impl Desk {
         if let Some(gallery) = &mut self.gallery {
             gallery.paint(cx);
         }
+        self.reconcile_refinement_owners();
         if !self.covered() {
             for at in 0..self.panes.panes().len() {
                 let Some(resource) = self.panes.panes()[at].selected() else {
@@ -864,7 +866,7 @@ impl Desk {
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             if let Some(tab) = self.tabs.get_mut(index) {
-                                tab.data.view().paint(cx);
+                                tab.data.paint_panned(cx);
                                 if let Some(draft) = tab.data.composer.draft.as_mut() {
                                     draft.paint(cx);
                                 }

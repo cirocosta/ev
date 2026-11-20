@@ -15,8 +15,8 @@ use crate::pictures::{Pictures, pixels_of};
 const VISIBLE: usize = 64;
 const ADMISSIONS: usize = VISIBLE * 2;
 
-fn raster_view(viewport: &Viewport, factor: f32, density: f32) -> [f32; 4] {
-    let bounds = viewport.visible();
+fn raster_view(viewport: &Viewport, clip: Rect, factor: f32, density: f32) -> [f32; 4] {
+    let bounds = viewport.visible_in(clip);
     [
         bounds.x * factor * density,
         bounds.y * factor * density,
@@ -74,19 +74,21 @@ impl Drop for Permit {
 struct Tile {
     registration: ImageRegistration,
     draw: ImageDraw,
+    status: super::observe::Status,
     painted_ready: bool,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Demand {
+pub(crate) struct Demand {
     pub layout: ImageKey,
     pub dark: bool,
     pub fit: f32,
     pub factor: f32,
+    pub clip: Rect,
 }
 
 #[derive(Default)]
-pub(super) struct Refinement {
+pub(crate) struct Refinement {
     density: f32,
     themed: Option<Arc<Themed>>,
     current: Vec<Tile>,
@@ -96,6 +98,17 @@ pub(super) struct Refinement {
 }
 
 impl Refinement {
+    /// Samples only owned detail; late retired tiles cannot wake a new scene.
+    pub(crate) fn changed(&mut self, pictures: &Pictures) -> bool {
+        let mut changed = self.admission_changed(pictures);
+        for tile in self.current.iter_mut().chain(&mut self.fallback) {
+            let status = super::observe::status(pictures.store(), tile.registration.key());
+            changed |= status != tile.status;
+            tile.status = status;
+        }
+        changed
+    }
+
     pub(super) fn admission_changed(&self, pictures: &Pictures) -> bool {
         self.denied_at
             .is_some_and(|seen| seen != pictures.refinement.release_generation())
@@ -115,6 +128,15 @@ impl Refinement {
         self.density = 1.0;
         self.denied_at = None;
         self.themed = None;
+    }
+
+    #[cfg(feature = "probe")]
+    pub(crate) fn tile_storage(&self) -> (usize, usize) {
+        let buffers = [&self.current, &self.scratch, &self.fallback];
+        (
+            buffers.iter().map(|v| v.capacity()).sum::<usize>() * std::mem::size_of::<Tile>(),
+            buffers.iter().map(|v| v.len()).sum(),
+        )
     }
 
     #[cfg(test)]
@@ -142,7 +164,12 @@ impl Refinement {
             dark,
             fit,
             factor,
+            clip,
         } = demand;
+        if clip.intersect(viewport.clip()).is_empty() {
+            self.clear();
+            return;
+        }
         let density = self.choose_density(diagram, demand, viewport);
         if density <= 1.0 {
             self.clear();
@@ -151,7 +178,7 @@ impl Refinement {
         self.density = density;
         let per_unit = fit * factor * density;
         let grid = diagram.grid(per_unit);
-        let view = raster_view(viewport, factor, density);
+        let view = raster_view(viewport, clip, factor, density);
         self.themed.get_or_insert_with(|| {
             diagram.themed(if dark {
                 Colors::dark()
@@ -174,7 +201,10 @@ impl Refinement {
             &wanted[..count],
             waker,
         );
-        self.draw(pictures, viewport, paint);
+        for tile in &self.current {
+            let _ = pictures.store().get(tile.registration.key());
+        }
+        self.draw_ready(pictures, viewport, clip, paint);
         if self.current.iter().all(|tile| tile.painted_ready)
             && self.current.len() == grid.near(view, 0.0).count()
         {
@@ -191,7 +221,7 @@ impl Refinement {
         while viewport.zoom < density * 0.6 && density > 1.0 {
             density /= 2.0;
         }
-        let bounds = viewport.visible();
+        let bounds = viewport.visible_in(demand.clip);
         let mut per_unit = fit * factor * density;
         let mut grid = diagram.grid(per_unit);
         let view = |density: f32| {
@@ -290,16 +320,21 @@ impl Refinement {
             self.current.push(Tile {
                 registration,
                 draw,
+                status: super::observe::Status::Pending,
                 painted_ready: false,
             });
             let _ = pictures.store().get(key);
         }
     }
 
-    fn draw(&mut self, pictures: &Pictures, viewport: &Viewport, mut paint: impl FnMut(ImageDraw)) {
-        for tile in &self.current {
-            let _ = pictures.store().get(tile.registration.key());
-        }
+    /// Paints owned detail without admitting or demanding tiles.
+    pub(crate) fn draw_ready(
+        &mut self,
+        pictures: &Pictures,
+        viewport: &Viewport,
+        clip: Rect,
+        mut paint: impl FnMut(ImageDraw),
+    ) {
         for tile in self.fallback.iter_mut().chain(&mut self.current) {
             // remember the readiness actually used for this frame. a later
             // completion must still request paint even if admissions did not change.
@@ -309,7 +344,7 @@ impl Refinement {
             );
             if tile.painted_ready {
                 let draw = viewport.refinement(tile.draw);
-                if !draw.rect.intersect(viewport.clip()).is_empty() {
+                if !draw.rect.intersect(clip).is_empty() {
                     paint(draw);
                 }
             }
@@ -343,6 +378,7 @@ mod tests {
             dark: false,
             fit: 1.0,
             factor: 1.0,
+            clip: view.clip(),
         };
         let waker = ev_host::Waker::new(Arc::default(), Arc::new(|| {}));
         let mut tiles = Refinement::default();
@@ -370,6 +406,44 @@ mod tests {
     }
 
     #[test]
+    fn demand_only_admits_tiles_intersecting_the_effective_visible_clip() {
+        use ev_draw::geom::{Point, Size};
+        let pictures = Arc::new(Pictures::none());
+        let diagram = Arc::new(
+            ev_raster::diagram::layout("flowchart TD\nA-->B-->C-->D-->E-->F-->G-->H").unwrap(),
+        );
+        let (w, h) = diagram.size();
+        let fit = 600.0 / h;
+        let mut view = Viewport::inline(Size::new(w * fit, 600.0), Size::new(w * fit, 600.0));
+        view.magnify(3.0, Point::new(0.0, 0.0));
+        let clip = Rect::new(0.0, 0.0, view.clip().w, 40.0);
+        let mut tiles = Refinement::default();
+        let waker = ev_host::Waker::new(Arc::default(), Arc::new(|| {}));
+        tiles.paint(
+            &pictures,
+            &diagram,
+            Demand {
+                layout: ImageKey(99),
+                dark: true,
+                fit,
+                factor: 2.0,
+                clip,
+            },
+            &view,
+            &waker,
+            |_| {},
+        );
+        assert!(!tiles.current.is_empty());
+        for tile in &tiles.current {
+            assert!(
+                !view.refinement(tile.draw).rect.intersect(clip).is_empty(),
+                "hidden row area cannot demand a tile"
+            );
+        }
+        tiles.clear();
+    }
+
+    #[test]
     fn alternating_density_and_superseded_pan_keep_held_work_bounded() {
         use ev_draw::geom::{Point, Size};
         use std::time::Duration;
@@ -394,6 +468,7 @@ mod tests {
                 dark: true,
                 fit,
                 factor: 2.0,
+                clip: view.clip(),
             },
             &view,
             &waker,
@@ -416,6 +491,7 @@ mod tests {
                     dark: true,
                     fit,
                     factor: 2.0,
+                    clip: view.clip(),
                 },
                 &view,
                 &waker,
@@ -442,6 +518,7 @@ mod tests {
                 dark: true,
                 fit,
                 factor: 2.0,
+                clip: view.clip(),
             },
             &view,
             &waker,
@@ -457,7 +534,7 @@ mod tests {
             "sampling must not consume readiness"
         );
         let mut drawn = 0;
-        tiles.draw(&pictures, &view, |_| drawn += 1);
+        tiles.draw_ready(&pictures, &view, view.clip(), |_| drawn += 1);
         assert!(drawn > 0);
         assert!(!tiles.wants_frame(&pictures), "paint observed completion");
         tiles.clear();

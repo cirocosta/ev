@@ -38,6 +38,8 @@ pub enum Hit {
     /// Scrolls a diagram wider than its column sideways: `false` left,
     /// `true` right.
     Pan(bool),
+    /// Restores the ready inline Mermaid overview.
+    Fit,
     /// "Approve" (`true`) or "Deny" (`false`) on an approval that waits.
     Decide(bool),
     /// The turn header's "Prompt": opens the turn's whole prompt in the
@@ -47,6 +49,8 @@ pub enum Hit {
 
 // ready Mermaid canvas press; it carries no source or row index.
 pub(crate) const EXPAND: u64 = LINK | (14 << 32);
+// explicit feed header action, separate from the canvas geometry used by gestures.
+pub(crate) const EXPAND_CONTROL: u64 = LINK | (16 << 32);
 
 const KIND_SHIFT: u32 = 32;
 
@@ -67,6 +71,7 @@ impl Hit {
             Self::Pan(right) => (11, u64::from(right)),
             Self::Decide(approved) => (12, u64::from(approved)),
             Self::Prompt => (13, 0),
+            Self::Fit => (15, 0),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -91,6 +96,7 @@ impl Hit {
             11 => Self::Pan(payload != 0),
             12 => Self::Decide(payload != 0),
             13 => Self::Prompt,
+            15 => Self::Fit,
             _ => return None,
         })
     }
@@ -120,6 +126,7 @@ mod tests {
             Hit::Decide(false),
             Hit::Decide(true),
             Hit::Prompt,
+            Hit::Fit,
         ] {
             assert_eq!(Hit::decode(hit.id()), Some(hit));
             assert_ne!(hit.id() & LINK, 0, "{hit:?} shows the hand");
