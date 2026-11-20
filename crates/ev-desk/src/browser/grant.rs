@@ -249,7 +249,7 @@ impl Grant {
             }),
             wire::Command::Snapshot => Some(BrowserCommand::Snapshot { request }),
             wire::Command::Open { url } if url == wire::REVIEW_URL => {
-                Some(BrowserCommand::Snapshot { request })
+                Some(BrowserCommand::OpenHome { request })
             }
             wire::Command::Read { r#ref } => Some(BrowserCommand::Read {
                 request,
@@ -335,14 +335,10 @@ impl Grant {
             (Ok(BrowserReply::Screenshot { png, .. }), wire::Command::Screenshot { .. }) => {
                 wire::Reply::Screenshot(Arc::clone(png))
             }
-            (Ok(BrowserReply::Snapshot(s)), wire::Command::Open { url }) if s.url == url => {
-                wire::Reply::Opened {
-                    document: s.document,
-                }
-            }
             (
                 Ok(BrowserReply::Opened { document }),
-                wire::Command::Back { .. }
+                wire::Command::Open { .. }
+                | wire::Command::Back { .. }
                 | wire::Command::Forward { .. }
                 | wire::Command::Reload { .. },
             ) => wire::Reply::Opened {

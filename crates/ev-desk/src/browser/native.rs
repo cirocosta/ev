@@ -200,11 +200,7 @@ impl Desk {
             }
             BrowserEventKind::ContentTerminated => {
                 tab.grant.content_stopped();
-                if tab.notebook {
-                    "Web content stopped. Close and reopen the notebook."
-                } else {
-                    "Web content stopped. Reload the page to continue."
-                }
+                "Web content stopped. Reload the page to continue."
             }
         };
         cx.request_frame();
