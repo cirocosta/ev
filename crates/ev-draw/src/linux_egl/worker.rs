@@ -1,6 +1,6 @@
 //! Bounded renderer ownership and frame retirement experiment.
-//! This worker has a surfaceless EGL target, not a window. Glyph
-//! batches are checked out transactionally; separate images are not supported.
+//! A surfaceless EGL or detached SDL/X11 context; retained glyphs and
+//! image uploads are resolved by the graphics thread.
 
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -25,6 +25,7 @@ struct Packet {
     serial: u64,
     configure: Configure,
     capture: bool,
+    hold: Duration,
     report: Option<Result<SubmissionReport, String>>,
 }
 
@@ -37,6 +38,7 @@ impl Packet {
             serial: 0,
             configure: Configure::default(),
             capture: false,
+            hold: Duration::ZERO,
             report: None,
         }
     }
@@ -63,6 +65,8 @@ pub struct SubmissionReport {
     pub complete_from_admission: Duration,
     /// Native swap API duration, not presentation.
     pub swap: Option<Duration>,
+    /// Worker monotonic clock at swap return, not display feedback.
+    pub swap_ack: Option<Instant>,
     /// RGBA, bottom-up. Only allocated when capture is explicitly requested.
     pub pixels: Option<Vec<u8>>,
 }
@@ -88,6 +92,7 @@ impl SubmissionReport {
             issue: Duration::ZERO,
             complete_from_admission: packet.submitted.elapsed(),
             swap: None,
+            swap_ack: None,
             pixels: None,
         }
     }
@@ -104,6 +109,7 @@ pub struct GraphicsWorker {
     rx: mpsc::Receiver<Box<Packet>>,
     open: Option<JoinHandle<()>>,
     free: [Option<Box<Packet>>; SLOTS],
+    hold_next: Duration,
     #[cfg(feature = "linux-sdl")]
     native: Option<super::sdl::Sdl>,
 }
@@ -301,6 +307,7 @@ impl GraphicsWorker {
                     let result = (|| {
                         let queue = packet.submitted.elapsed();
                         before_draw();
+                        pause(packet.hold);
                         if published.current() != packet.configure {
                             renderer.discard_reserved(packet.serial);
                             return Ok(SubmissionReport::discarded(
@@ -347,15 +354,16 @@ impl GraphicsWorker {
                             ));
                         }
                         #[cfg(feature = "linux-sdl")]
-                        let swap = if native {
+                        let (swap, swap_ack) = if native {
                             let at = Instant::now();
                             renderer.swap_window()?;
-                            Some(at.elapsed())
+                            let ack = Instant::now();
+                            (Some(ack - at), Some(ack))
                         } else {
-                            None
+                            (None, None)
                         };
                         #[cfg(not(feature = "linux-sdl"))]
-                        let swap = None;
+                        let (swap, swap_ack) = (None, None);
                         Ok(SubmissionReport {
                             serial: packet.serial,
                             discarded: None,
@@ -369,6 +377,7 @@ impl GraphicsWorker {
                             issue: timings.issue,
                             complete_from_admission,
                             swap,
+                            swap_ack,
                             pixels,
                         })
                     })();
@@ -394,6 +403,7 @@ impl GraphicsWorker {
                 rx,
                 open: Some(open),
                 free: std::array::from_fn(|_| Some(Box::new(Packet::new()))),
+                hold_next: Duration::ZERO,
                 #[cfg(feature = "linux-sdl")]
                 native: None,
             }),
@@ -403,6 +413,11 @@ impl GraphicsWorker {
                 unreachable!("success handled above")
             }
         }
+    }
+
+    /// Fault injection for the next accepted lab packet only.
+    pub fn hold_next(&mut self, duration: Duration) {
+        self.hold_next = duration.min(Duration::from_secs(4));
     }
 
     /// Returns None when both slots are occupied. Leave the newest frame
@@ -437,6 +452,7 @@ impl GraphicsWorker {
         packet.frame.copy_submission_from(frame);
         packet.palette.clone_from(palette);
         packet.capture = capture;
+        packet.hold = std::mem::take(&mut self.hold_next);
         self.tx
             .as_ref()
             .expect("worker not shut down")

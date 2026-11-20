@@ -774,3 +774,45 @@ are reused without uploading, and translucent rounded cropping, layer order,
 and glyph rendering agree with expected pixels. This doesn't measure animation
 FPS, GPU scanout, or input-to-photon. Linux CPU/fallback and standard platform
 application shipping paths have not changed.
+
+### Native hit ownership under a held frame
+
+A native paint can lag its hit geometry. The real Desk `Driver` commits
+its logical table before the graphics worker swaps the associated pixels.
+The fixture below changes one real gallery button from A to B at the same
+rectangle, but holds the transition frame in the graphics worker for four
+seconds. With A still visible in X11, a desktop click activated B in the
+unguarded build. With the experimental start fence, the same click activated
+neither button; a fresh click after B became visible activated B normally.
+[Actual event/serial and test output](evidence/native-hit-probe.txt) ·
+[initial A](evidence/hit-probe-visible-a.png) ·
+[unguarded B with the wrong count](evidence/hit-probe-unguarded-b.png) ·
+[guarded B before the fresh click](evidence/hit-probe-guarded-b.png).
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
+  EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_X11_FENCE_HITS=1 \
+  EV_LINUX_SDL_LIVE_MS=120000 target/release/linux_capture /tmp/hit.png hit-probe dark 1200
+# Move onto A; press F11 then click immediately. Wait for B. F12 readback.
+# Click B again after it is visible, then Escape. Repeat without FENCE_HITS.
+```
+
+This is a diagnostic, not production input routing. The optional fence uses
+an SDL stamp compared with worker swap acknowledgment; it does not have
+hardware or compositor presentation timing. It suppresses a new stale press
+and its paired release without replay. It can also reject a safe press during
+an unrelated repaint, and doesn't fence the release of a gesture accepted
+earlier. Hover, scroll and frame pacing continue. Do not enable it by default
+or interpret this reproduction as a claim for normal click reliability.
+
+For the product path, make hit ownership a property of the active scene,
+with bounded reusable metadata and stable action identity across retained
+and virtualized surfaces. [Chromium Viz](https://chromium.googlesource.com/chromium/src/+/abf197f1ff3467c57be9496d3e5bcbda671b96a7/components/viz/service/hit_test/hit_test_manager.cc#92)
+chooses the region list by the aggregated surface's active frame index;
+it doesn't simply use whichever list was last submitted. Reuse unchanged
+hit data, preserve capture for valid existing gestures, and retire scenes on
+explicit platform evidence. Test resize, overlay/modal changes, and rows
+moving between press and release on real GPU-backed X11/Wayland before
+making an input contract. This fixture isolates one failure of changing
+widget identity; it doesn't cover all of those interactions.

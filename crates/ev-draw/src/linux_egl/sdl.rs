@@ -6,6 +6,7 @@ use core::ffi::{c_char, c_void};
 use std::ffi::{CStr, CString};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 type Handle = *mut c_void;
 
@@ -353,6 +354,7 @@ impl Sdl {
                 },
                 0x300 if raw.i32(20) == 27 => SdlEvent::Close,
                 0x300 if raw.i32(20) == (1 << 30) | 69 => SdlEvent::Capture,
+                0x300 if raw.i32(20) == (1 << 30) | 68 && raw.bytes[13] == 0 => SdlEvent::HitProbe,
                 0x400 => SdlEvent::Motion(raw.i32(20), raw.i32(24)),
                 0x401 | 0x402 => SdlEvent::Button {
                     down: kind == 0x401,
@@ -381,6 +383,10 @@ impl Sdl {
                 }
                 _ => SdlEvent::Other,
             };
+            // SDL integer ticks are paired with a monotonic reading
+            // before the query, not after a possibly preempted return.
+            let button_sample =
+                (measure && matches!(on, SdlEvent::Button { .. })).then(Instant::now);
             let age_ms = if measure
                 && matches!(
                     on,
@@ -393,6 +399,12 @@ impl Sdl {
             Ok(Some(SdlStamped {
                 event: on,
                 age_ms,
+                button_stamp_floor: button_sample.zip(age_ms).and_then(|(at, age)| {
+                    // SDL ticks round to milliseconds. This is a
+                    // conservative comparison against the swap API,
+                    // not a device or compositor timestamp.
+                    at.checked_sub(Duration::from_millis(u64::from(age) + 1))
+                }),
                 replayed: kind == 0x403 && raw.u32(12) == REPLAY_WHEEL,
             }))
         }
@@ -468,6 +480,7 @@ pub enum SdlEvent {
     Wake,
     Close,
     Capture,
+    HitProbe,
     Reveal,
     Hide,
     Resize(SdlSize),
@@ -490,6 +503,7 @@ pub enum SdlEvent {
 pub struct SdlStamped {
     pub event: SdlEvent,
     pub age_ms: Option<u32>,
+    pub button_stamp_floor: Option<Instant>,
     pub replayed: bool,
 }
 
@@ -498,6 +512,7 @@ impl SdlStamped {
         Self {
             event,
             age_ms: None,
+            button_stamp_floor: None,
             replayed: false,
         }
     }
