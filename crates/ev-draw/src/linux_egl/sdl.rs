@@ -3,6 +3,7 @@
 //! ABI definitions are from SDL2's SDL_video.h and SDL_error.h.
 
 use core::ffi::{c_char, c_void};
+use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -122,6 +123,7 @@ pub(super) struct Sdl {
     initialized: bool,
     detached: bool,
     wheel: WheelFields,
+    input: Cell<QueuedInput>,
     wake: Option<SdlWake>,
     wait: Option<super::x11_wait::Wait>,
 }
@@ -141,6 +143,7 @@ impl Sdl {
             initialized: false,
             detached: false,
             wheel: WheelFields::from_version(linked_version()),
+            input: Cell::default(),
             wake: None,
             wait: None,
         };
@@ -355,6 +358,10 @@ impl Sdl {
             if raw.u32(8) != wake.window {
                 return Ok(Some(SdlStamped::plain(SdlEvent::Other)));
             }
+            let mut input = self.input.get();
+            if input.observe(&raw) {
+                self.input.set(input);
+            }
             let on = match kind {
                 kind if kind == wake.kind => SdlEvent::Wake,
                 0x200 => match raw.bytes[12] {
@@ -372,7 +379,7 @@ impl Sdl {
                 0x300 | 0x301 => SdlEvent::Key {
                     down: kind == 0x300,
                     symbol: raw.i32(20),
-                    modifiers: u16::from_ne_bytes([raw.bytes[24], raw.bytes[25]]),
+                    modifiers: input.modifiers,
                     repeat: raw.bytes[13] != 0,
                 },
                 0x303 => parse_text(&raw.bytes[12..44]).map_or(SdlEvent::Other, SdlEvent::Text),
@@ -384,9 +391,13 @@ impl Sdl {
                     at: (raw.i32(20), raw.i32(24)),
                 },
                 0x403 => decode_wheel(&raw, self.wheel, || {
-                    let (mut x, mut y) = (0, 0);
-                    SDL_GetMouseState(&mut x, &mut y);
-                    (x, y)
+                    input.position.unwrap_or_else(|| {
+                        // Older SDL has no wheel coordinates. Sample
+                        // only until we have a dequeued pointer position.
+                        let (mut x, mut y) = (0, 0);
+                        SDL_GetMouseState(&mut x, &mut y);
+                        (x, y)
+                    })
                 }),
                 _ => SdlEvent::Other,
             };
@@ -410,6 +421,7 @@ impl Sdl {
             Ok(Some(SdlStamped {
                 event: on,
                 age_ms,
+                modifiers: input.modifiers,
                 button_stamp_floor: button_sample.zip(age_ms).and_then(|(at, age)| {
                     // SDL ticks round to milliseconds. This is a
                     // conservative comparison against the swap API,
@@ -553,6 +565,8 @@ fn parse_text(input: &[u8]) -> Option<SdlText> {
 pub struct SdlStamped {
     pub event: SdlEvent,
     pub age_ms: Option<u32>,
+    /// SDL modifier bits at this point in dequeue order.
+    pub modifiers: u16,
     pub button_stamp_floor: Option<Instant>,
     pub replayed: bool,
 }
@@ -562,6 +576,7 @@ impl SdlStamped {
         Self {
             event,
             age_ms: None,
+            modifiers: 0,
             button_stamp_floor: None,
             replayed: false,
         }
@@ -582,6 +597,33 @@ pub(super) fn linked_version() -> [u8; 3] {
     // SAFETY: SDL_version is three consecutive bytes. No video init needed.
     unsafe { SDL_GetVersion(version.as_mut_ptr()) };
     version
+}
+
+/// A wheel event has no key modifiers in the SDL2 ABI. Treat a key event's
+/// own snapshot as the modifier state for events that follow it in queue
+/// order, not as an instruction to query SDL's already-pumped global state.
+#[derive(Clone, Copy, Default)]
+struct QueuedInput {
+    position: Option<(i32, i32)>,
+    modifiers: u16,
+}
+
+impl QueuedInput {
+    fn observe(&mut self, raw: &RawEvent) -> bool {
+        match raw.u32(0) {
+            0x300 | 0x301 => {
+                self.modifiers = u16::from_ne_bytes([raw.bytes[24], raw.bytes[25]]);
+            }
+            0x400..=0x402 => {
+                self.position = Some((raw.i32(20), raw.i32(24)));
+            }
+            0x200 if raw.bytes[12] == 13 => {
+                *self = Self::default();
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -629,7 +671,8 @@ fn decode_wheel(
 #[cfg(test)]
 mod tests {
     use super::{
-        REPLAY_WHEEL, RawEvent, SdlEvent, WheelFields, decode_wheel, parse_text, queue_age,
+        QueuedInput, REPLAY_WHEEL, RawEvent, SdlEvent, WheelFields, decode_wheel, parse_text,
+        queue_age,
     };
 
     fn wheel(which: u32, version: [u8; 3], moved_to: impl FnOnce() -> (i32, i32)) {
@@ -684,6 +727,45 @@ mod tests {
         wheel(REPLAY_WHEEL, [2, 0, 17], || {
             panic!("replay stores coordinates")
         });
+    }
+
+    #[test]
+    fn queued_shift_wheel_keeps_a_position_and_clears_after_key_up_or_blur() {
+        let raw = |kind: u32, x: u32, mods_or_y: u16| {
+            let mut evt = RawEvent::default();
+            evt.bytes[..4].copy_from_slice(&kind.to_ne_bytes());
+            evt.bytes[20..24].copy_from_slice(&x.to_ne_bytes());
+            if kind == 0x400 {
+                evt.bytes[24..28].copy_from_slice(&u32::from(mods_or_y).to_ne_bytes());
+            } else {
+                evt.bytes[24..26].copy_from_slice(&mods_or_y.to_ne_bytes());
+            }
+            evt
+        };
+        let mut ordered = QueuedInput::default();
+        let mut blur = raw(0x200, 0, 0);
+        blur.bytes[12] = 13;
+        ordered.observe(&raw(0x400, 10, 20)); // pointer over A
+        ordered.observe(&raw(0x300, (1 << 30) | 225, 1)); // Shift down
+        let wheel = raw(0x403, 1, 0);
+        assert!(!ordered.observe(&wheel));
+        let SdlEvent::Wheel { at, .. } =
+            decode_wheel(&wheel, WheelFields::from_version([2, 24, 0]), || {
+                ordered.position.unwrap()
+            })
+        else {
+            panic!("expected queued wheel");
+        };
+        assert_eq!(at, (10, 20));
+        assert_eq!(ordered.modifiers, 1);
+        ordered.observe(&raw(0x400, 80, 70)); // then pointer moves to B
+        ordered.observe(&raw(0x301, (1 << 30) | 225, 0));
+        assert_eq!(ordered.position, Some((80, 70)));
+        assert_eq!(ordered.modifiers, 0);
+        ordered.observe(&raw(0x300, (1 << 30) | 225, 1));
+        ordered.observe(&blur);
+        assert_eq!(ordered.position, None);
+        assert_eq!(ordered.modifiers, 0);
     }
 
     #[test]
