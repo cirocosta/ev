@@ -752,6 +752,7 @@ impl Manager {
                 )?;
             }
             owner.stopping = true;
+            session.revoke_viewer_browser();
             owner.subscribers.clear();
             // the summary kept with the delete still counts them.
             session.summary_changed();
@@ -1185,6 +1186,7 @@ impl Session {
         // this check and the closing fence share the admission owner lock.
         owner.closing = true;
         owner.stopping = true;
+        self.revoke_viewer_browser();
         self.observer_cancel.set();
         self.cancel_work(&owner);
         owner = self.wait_work_settled(owner);
