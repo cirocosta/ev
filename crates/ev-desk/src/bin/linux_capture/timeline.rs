@@ -82,7 +82,12 @@ impl Timeline {
             }
         }
         if let Some(at) = r.fence_at {
-            self.mark("GL finish API", 2, serial, at, r.fence_wait);
+            let name = if r.fence_only {
+                "GL worker fence wait"
+            } else {
+                "GL finish API"
+            };
+            self.mark(name, 2, serial, at, r.fence_wait);
         }
         if let Some((ack, duration)) = r.swap_ack.zip(r.swap) {
             self.mark(

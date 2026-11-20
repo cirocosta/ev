@@ -120,7 +120,9 @@ impl Frontend {
         gfx.worker
             .retire
             .report("graphics admission to observed GL completion");
-        gfx.worker.fence.report("graphics explicit GL finish wait");
+        gfx.worker
+            .fence
+            .report("graphics explicit GL retirement wait");
         gfx.worker
             .ack_gap
             .report("graphics consecutive swap-return gaps (includes idle)");
