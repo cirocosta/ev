@@ -1,0 +1,50 @@
+normal.json linked=145, inputs=241, spans=1111, worker_setup_p50=0 us, admit_to_swap_return_p95=54277 us
+delayed.json linked=57, inputs=241, spans=583, worker_setup_p50=30105 us, admit_to_swap_return_p95=101554 us
+
+Raw native summaries
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=47 p95=402 max=409; thread allocations=576 requested bytes=172002
+worker foreground admission us n=25 p50=0 p95=3 p99=7 max=7
+worker queued us n=3 p50=14702 p95=26446 p99=26446 max=26446
+worker GL issue us n=3 p50=1525 p95=2947 p99=2947 max=2947
+worker accepted-to-completed us n=3 p50=23235 p95=34883 p99=34883 max=34883
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=9 bytes=6544; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+native trace spans=1111 dropped=0
+SDL live: events=250 inputs=241 wakes=277 waits=639 callbacks=145 slot-gated-checks=25 swaps=145 saturated=0 longest_swap_us=91760; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=25000 p99_upper=83333 max=87000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=250 max=2591
+native lab foreground frame callback us n=145 p50_upper=250 p95_upper=2000 p99_upper=2500 max=4439
+native lab graphics admission to worker dequeue us n=145 p50_upper=12000 p95_upper=25000 p99_upper=83333 max=97511
+native lab graphics GL issue us n=145 p50_upper=1500 p95_upper=4000 p99_upper=6000 max=8423
+native lab graphics admission to observed GL completion us n=145 p50_upper=20000 p95_upper=40000 p99_upper=100000 max=109783
+native lab graphics explicit GL finish wait us n=145 p50_upper=7000 p95_upper=16666 p99_upper=20000 max=37353
+native lab graphics consecutive swap-return gaps (includes idle) us n=144 p50_upper=16666 p95_upper=50000 p99_upper=500000 max=519565
+native lab graphics swap API us n=145 p50_upper=4000 p95_upper=16666 p99_upper=83333 max=91761
+native lab Rust foreground allocations input=2/3072 B frame=7/5312 B; no driver counts; no scanout timestamps
+separate graphics worker: native SDL/X11; diagnostic delay=30000 us
+whole scripted gesture us n=24 p50=39 p95=855 max=939; thread allocations=168 requested bytes=47723
+worker foreground admission us n=25 p50=0 p95=4 p99=14 max=14
+worker queued us n=3 p50=38274 p95=45952 p99=45952 max=45952
+worker GL issue us n=3 p50=1347 p95=1672 p99=1672 max=1672
+worker accepted-to-completed us n=3 p50=74049 p95=167703 p99=167703 max=167703
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=9 bytes=7536; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+native trace spans=583 dropped=0
+SDL live: events=250 inputs=241 wakes=108 waits=393 callbacks=57 slot-gated-checks=199 swaps=57 saturated=0 longest_swap_us=51133; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=5000 p99_upper=40000 max=48000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=125 max=692
+native lab foreground frame callback us n=57 p50_upper=500 p95_upper=1000 p99_upper=1019 max=1019
+native lab graphics admission to worker dequeue us n=57 p50_upper=40000 p95_upper=66666 p99_upper=103162 max=103162
+native lab graphics GL issue us n=57 p50_upper=2000 p95_upper=4000 p99_upper=4942 max=4942
+native lab graphics admission to observed GL completion us n=57 p50_upper=83333 p95_upper=100000 p99_upper=177266 max=177266
+native lab graphics explicit GL finish wait us n=57 p50_upper=3000 p95_upper=8333 p99_upper=9114 max=9114
+native lab graphics consecutive swap-return gaps (includes idle) us n=56 p50_upper=40000 p95_upper=498516 p99_upper=498516 max=498516
+native lab graphics swap API us n=57 p50_upper=3000 p95_upper=16666 p99_upper=51134 max=51134
+native lab Rust foreground allocations input=2/3072 B frame=5/4128 B; no driver counts; no scanout timestamps

@@ -64,6 +64,9 @@ pub struct SubmissionReport {
     pub issue: Duration,
     pub complete_from_admission: Duration,
     pub fence_wait: Duration,
+    pub admitted_at: Instant,
+    pub draw_at: Option<Instant>,
+    pub fence_at: Option<Instant>,
     /// Native swap API duration, not presentation.
     pub swap: Option<Duration>,
     /// Worker monotonic clock at swap return, not display feedback.
@@ -93,6 +96,9 @@ impl SubmissionReport {
             issue: Duration::ZERO,
             complete_from_admission: packet.submitted.elapsed(),
             fence_wait: Duration::ZERO,
+            admitted_at: packet.submitted,
+            draw_at: None,
+            fence_at: None,
             swap: None,
             swap_ack: None,
             pixels: None,
@@ -298,6 +304,7 @@ impl GraphicsWorker {
                 if boot.send(Ok(())).is_err() {
                     return;
                 }
+                let trace = native && std::env::var_os("EV_LINUX_SDL_TRACE").is_some();
                 while let Ok(work) = incoming.recv() {
                     let mut packet = match work {
                         Work::Draw(packet) => packet,
@@ -339,6 +346,7 @@ impl GraphicsWorker {
                             .pixels()
                             .ok_or("admitted only with a drawable")?;
                         renderer.configure(size)?;
+                        let draw_at = trace.then(Instant::now);
                         let (stats, timings) = renderer
                             .try_draw_reserved(&packet.frame, &packet.palette, Some(packet.serial))?
                             .ok_or("worker slot invariant")?;
@@ -413,6 +421,9 @@ impl GraphicsWorker {
                             issue: timings.issue,
                             complete_from_admission,
                             fence_wait,
+                            admitted_at: packet.submitted,
+                            draw_at,
+                            fence_at: trace.then_some(wait_at),
                             swap,
                             swap_ack,
                             pixels,
