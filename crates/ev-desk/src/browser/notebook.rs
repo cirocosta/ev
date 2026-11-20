@@ -91,7 +91,11 @@ impl Notebook {
             }
         }
         if let Some(dispatch) = dispatch {
-            if visible(self.active) && self.grant.commands_allowed() {
+            if selection.is_none()
+                && !self.grant.has_pending_reply()
+                && visible(self.active)
+                && self.grant.commands_allowed()
+            {
                 self.dispatch(desk, cx, dispatch);
             } else {
                 self.grant

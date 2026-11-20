@@ -53,7 +53,11 @@ impl Grant {
                 .is_some_and(ViewerBrowserConnection::accepts_commands)
     }
 
-    pub(super) fn controls(&mut self, ui: &mut Ui, styles: &Styles, ready: bool, active: bool) {
+    pub(super) fn has_pending_reply(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn controls(&mut self, ui: &mut Ui, styles: &Styles, ready: bool) -> bool {
         let (label, enabled) = match self.phase {
             Phase::Human => ("Share with session…", ready),
             Phase::Confirm => ("Cancel", true),
@@ -91,7 +95,7 @@ impl Grant {
     ) {
         if self.phase == Phase::Confirm && active {
             let text = format!(
-                "Share this notebook with “{title}” on {}? The session can open, switch, and close notebook tabs, read text, capture screenshots, and interact with their pages.",
+                "Share this notebook with “{title}” on {}? The session can read text, take screenshots, and interact with these pages, including your edits. It can also open, switch, and close notebook tabs.",
                 owner.machine
             );
             let layout = ev_ui::Style::column()
