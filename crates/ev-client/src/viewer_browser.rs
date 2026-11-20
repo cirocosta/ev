@@ -248,6 +248,130 @@ async fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    async fn receive_text<T>(websocket: &mut tokio_tungstenite::WebSocketStream<T>) -> Value
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match websocket.next().await.unwrap().unwrap() {
+                    Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                    Message::Ping(_) | Message::Pong(_) => (),
+                    other => panic!("unexpected WebSocket response: {other:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn new_viewer_keeps_the_legacy_server_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("browser.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let target = "0123456789abcdef0123456789abcdef";
+        let (snapshot_received, checked) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            // A legacy server makes no version selection.
+            let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for (event, expected) in [
+                (json!({"type":"ready","target":target}), None),
+                (
+                    json!({"type":"dispatch","ticket":1,"command":{"action":"scroll","document":7,"direction":"down","amount":12}}),
+                    Some(
+                        json!({"type":"reply","ticket":1,"reply":{"type":"changed","document":7}}),
+                    ),
+                ),
+                (
+                    json!({"type":"dispatch","ticket":2,"command":{"action":"snapshot"}}),
+                    Some(
+                        json!({"type":"reply","ticket":2,"reply":{"type":"snapshot","document":7,"text":"still connected","elements":[]}}),
+                    ),
+                ),
+            ] {
+                websocket
+                    .send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+                if let Some(expected) = expected {
+                    assert_eq!(receive_text(&mut websocket).await, expected);
+                }
+            }
+            snapshot_received.send(()).unwrap();
+            assert_eq!(receive_text(&mut websocket).await, json!({"type":"revoke"}));
+            websocket
+                .send(Message::Text(r#"{"type":"revoked"}"#.into()))
+                .await
+                .unwrap();
+        });
+        let viewer = Client::new(Endpoint::Socket(socket), "compat-viewer")
+            .attach_viewer_browser("session", wire::REVIEW_URL)
+            .unwrap();
+        let next = || async {
+            tokio::time::timeout(Duration::from_secs(5), viewer.events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            next().await,
+            wire::ViewerEvent::Ready {
+                target: target.into()
+            }
+        );
+        let wire::ViewerEvent::Dispatch(scroll) = next().await else {
+            panic!("missing scroll");
+        };
+        viewer
+            .respond(
+                scroll.ticket,
+                wire::Reply::Scrolled {
+                    document: 7,
+                    moved: false,
+                },
+            )
+            .unwrap();
+        let wire::ViewerEvent::Dispatch(snapshot) = next().await else {
+            panic!("missing snapshot");
+        };
+        viewer
+            .respond(
+                snapshot.ticket,
+                wire::Reply::Snapshot {
+                    document: 7,
+                    text: "still connected".into(),
+                    elements: Vec::new(),
+                },
+            )
+            .unwrap();
+        checked.await.unwrap();
+        viewer.revoke();
+        assert_eq!(next().await, wire::ViewerEvent::Revoked);
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn legacy_viewer_messages_never_encode_new_tab_replies() {
+        let Message::Text(text) = result_message(
+            2,
+            wire::Reply::Failed {
+                outcome: wire::Outcome::LastTab,
+            },
+            wire::Version::Legacy,
+        )
+        .unwrap() else {
+            panic!("expected JSON reply");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"type":"reply","ticket":2,"reply":{"type":"failed","outcome":"unknown"}})
+        );
+    }
 
     #[test]
     fn remote_viewer_requires_wss_and_server_credentials() {
@@ -260,6 +384,10 @@ mod tests {
             "example.invalid:444"
         );
         assert_eq!(request.headers()["Authorization"], "Bearer bearer");
+        assert_eq!(
+            request.headers()[wire::VERSION_HEADER],
+            wire::CURRENT_VERSION
+        );
         assert!(!request.headers().contains_key("Origin"));
         for endpoint in [
             Endpoint::Tcp("100.64.1.2:7448".into()),

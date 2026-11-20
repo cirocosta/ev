@@ -402,6 +402,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_versions_admit_only_their_scroll_shape() {
+        assert_eq!(
+            Version::negotiate([b"2".as_slice()].into_iter()),
+            Version::Current
+        );
+        for headers in [
+            vec![],
+            vec![b"3".as_slice()],
+            vec![b"2,2".as_slice()],
+            vec![b"2".as_slice(), b"2".as_slice()],
+        ] {
+            assert_eq!(Version::negotiate(headers.into_iter()), Version::Legacy);
+        }
+        let scroll = Command::Scroll {
+            document: 7,
+            direction: Direction::Down,
+            amount: 12,
+        };
+        let legacy = Reply::Changed { document: 7 };
+        let precise = Reply::Scrolled {
+            document: 7,
+            moved: false,
+        };
+        assert!(Version::Legacy.admits(&scroll, &legacy));
+        assert!(!Version::Legacy.admits(&scroll, &Reply::Changed { document: 9 }));
+        assert!(!Version::Current.admits(&scroll, &legacy));
+        assert!(Version::Current.admits(&scroll, &precise));
+        assert!(!Version::Legacy.admits(&scroll, &precise));
+    }
+
+    #[test]
     fn notebook_replies_are_bounded_and_match_the_exact_tab() {
         let active = "0000000000000001";
         let other = "0000000000000002";
