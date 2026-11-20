@@ -40,6 +40,14 @@ pub struct Snapshot<'a> {
 }
 
 impl Backend {
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn swap_window(&self) -> io::Result<()> {
+        match self {
+            Self::Gl(direct) => direct.renderer.swap_window().map_err(io::Error::other),
+            Self::Cpu(_) => Err(io::Error::other("SDL requires direct GL")),
+        }
+    }
+
     pub fn export(&self, out: impl io::Write) -> io::Result<()> {
         match self {
             Self::Cpu(raster) => raster.export(out),
