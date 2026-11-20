@@ -258,12 +258,13 @@ impl Document {
     /// The cursor's column in characters, from 0.
     pub fn column(&self) -> usize {
         let start = self.buf.start_of_line(self.cursor);
+        // keep grapheme columns for short prefixes and use the rope's indexed
+        // scalar count for longer ones
+        if self.cursor - start > 16 * 1024 {
+            return self.buf.scalar_count(start..self.cursor);
+        }
         let mut n = 0;
         let mut at = start;
-        // a long line counts characters, a fast scan, not clusters
-        if self.cursor - start > 16 * 1024 {
-            return self.buf.slice(start..self.cursor).chars().count();
-        }
         while at < self.cursor {
             at = self.buf.next_boundary(at);
             n += 1;

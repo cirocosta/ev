@@ -1,10 +1,10 @@
 //! Steady editor frames allocate nothing. Painting a selection costs the lines
-//! in view, however many lines are selected. Counts the measuring thread's
-//! allocations.
+//! in view, however many lines are selected. The footer's column lookup on a
+//! long line allocates nothing. Counts the measuring thread's allocations.
 
 #![allow(clippy::assert_is_empty)]
 
-use ev_edit::testing::Rig;
+use ev_edit::{doc::Document, testing::Rig};
 use ev_gauge::alloc::{Counting, installed, thread_counts};
 use ev_host::{Key, Modifiers};
 
@@ -23,6 +23,26 @@ fn steady_allocs(rig: &mut Rig) -> u64 {
     let before = thread_counts().0;
     rig.nudge();
     thread_counts().0 - before
+}
+
+#[test]
+fn a_moved_caret_counts_long_columns_without_allocating() {
+    assert!(installed());
+    let mut doc = Document::new(&format!("é\r\n{}!", "x".repeat(1 << 20)));
+    let start = doc.buffer().line_start(1);
+    assert_eq!(start, "é\r\n".len());
+    for offset in [(1 << 20) - 2, (1 << 20) - 1, 1 << 20] {
+        doc.place_cursor(start + offset);
+        let before = thread_counts();
+        let column = std::hint::black_box(&doc).column();
+        let after = thread_counts();
+        assert_eq!(column, offset);
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1),
+            (0, 0),
+            "allocations and bytes requested for column {column}"
+        );
+    }
 }
 
 #[test]
