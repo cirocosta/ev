@@ -89,6 +89,11 @@ pub trait App {
     /// The default schedules no additional frame.
     fn after_build(&mut self, _cx: &mut EventCx) {}
 
+    /// Synchronizes native browser placement with the committed geometry.
+    /// Include every visible browser and omit any covered by app chrome.
+    #[cfg(feature = "native-browser")]
+    fn place_native_browsers(&mut self, _cx: &mut EventCx) {}
+
     /// observes pointer, scroll, magnify, key and text input before routing,
     /// clipboard reads or queuing; also notifies of `Focus(false)`.
     /// `target` names the presented node at the event's position, or the
@@ -205,6 +210,26 @@ impl EventCx<'_> {
     /// The host's window, for its title, size and the like.
     pub fn native_window(&mut self) -> Option<&mut dyn Window> {
         self.host.window(self.window)
+    }
+
+    /// Sends a command to the window's native browser.
+    #[cfg(feature = "native-browser")]
+    pub fn browser_command(
+        &mut self,
+        id: ev_host::BrowserId,
+        command: ev_host::BrowserCommand,
+    ) -> Result<(), ev_host::BrowserError> {
+        self.native_window()
+            .ok_or(ev_host::BrowserError::Missing)?
+            .browser_command(id, command)
+    }
+
+    /// Applies the browser rectangles from the just-committed layout.
+    #[cfg(feature = "native-browser")]
+    pub fn place_browsers(&mut self, placements: &[ev_host::BrowserPlacement]) {
+        if let Some(window) = self.native_window() {
+            window.place_browsers(placements);
+        }
     }
 
     /// The host's current time.
@@ -1130,6 +1155,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
             phases,
         );
         phases.render = nanos(t);
+        #[cfg(feature = "native-browser")]
+        self.with_cx(
+            host,
+            (window, "native browser placement"),
+            false,
+            A::place_native_browsers,
+        );
         self.stats.frames += 1;
         self.stats.phases = phases;
         self.stats.oldest_input = oldest;
@@ -1397,6 +1429,12 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             }
             Event::Visibility(true) => self.want(host, Cause::of("visible")),
             Event::Visibility(false) => {}
+            #[cfg(feature = "native-browser")]
+            Event::Browser(_) => {
+                self.with_cx(host, (window, "native browser"), false, |app, cx| {
+                    app.event(cx, None, &event);
+                });
+            }
             Event::FilesDropped { position, .. } | Event::FilesHover { position } => {
                 let target = self.target_at(*position);
                 self.queue(&event, target, false);

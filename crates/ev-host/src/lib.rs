@@ -8,6 +8,8 @@
 //! scripted host ([`Script`]) and its tests build on Linux. Time comes
 //! from [`Host::now`], never from the clock, so a script can fake it.
 
+#[cfg(feature = "native-browser")]
+mod browser;
 pub mod code;
 mod event;
 mod keys;
@@ -20,6 +22,11 @@ mod waker;
 use std::any::Any;
 use std::time::Duration;
 
+#[cfg(feature = "native-browser")]
+pub use browser::{
+    BROWSER_REVIEW_URL, BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId,
+    BrowserPlacement,
+};
 pub use event::{
     Button, Event, FrameKind, FrameTime, KeyEvent, KeyState, Magnify, Pointer, PointerKind, Scroll,
     ScrollPhase, ScrollUnit, TextEvent,
@@ -181,6 +188,19 @@ pub trait Window {
     /// title bar's buttons and the system's own controls. It does not
     /// change `Host::appearance`.
     fn set_appearance(&mut self, appearance: Appearance);
+    /// Sends a typed command to an optional native browser.
+    #[cfg(feature = "native-browser")]
+    fn browser_command(
+        &mut self,
+        _id: BrowserId,
+        _command: BrowserCommand,
+    ) -> Result<(), BrowserError> {
+        Err(BrowserError::Unsupported)
+    }
+    /// Places visible browsers in logical window coordinates. Omitted
+    /// browsers are hidden while retaining their pages.
+    #[cfg(feature = "native-browser")]
+    fn place_browsers(&mut self, _placements: &[BrowserPlacement]) {}
     /// The concrete window, so a platform module can reach what the
     /// portable trait leaves out (on macOS, the Metal layer).
     fn as_any(&mut self) -> &mut dyn Any;

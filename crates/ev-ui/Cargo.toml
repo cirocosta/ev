@@ -9,6 +9,7 @@ description = "ev-desk's toolkit: frames, layout, widgets, surfaces"
 doctest = false
 
 [features]
+native-browser = ["ev-host/native-browser"]
 native-measure = ["ev-draw/native-measure", "ev-host/native-measure"]
 perf = ["dep:ev-gauge", "ev-draw/perf", "ev-host/perf"]
 # the surface counts the tree nodes its queries visit, for the tests that
