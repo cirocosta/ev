@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use ev_desk::app::Desk;
 use ev_draw::linux_egl::{SdlEvent, SdlSize};
-use ev_host::{Button, Event, Host, Pointer, PointerKind, Script, Scroll, ScrollUnit, WindowId};
+use ev_host::{
+    Button, Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Script, Scroll,
+    ScrollUnit, TextEvent, WindowId, code,
+};
 use ev_ui::Driver;
 
 use super::presenter::{Backend, LiveStats};
@@ -187,6 +190,24 @@ pub fn run(
                     }
                     Some(Event::Focus(focus))
                 }
+                SdlEvent::Text(text) => Some(Event::Text(
+                    TextEvent::Commit(text.as_str().to_owned()),
+                    stamped,
+                )),
+                SdlEvent::Key {
+                    down,
+                    symbol,
+                    modifiers,
+                    repeat,
+                } => edit_key(symbol).map(|(key, code)| {
+                    let mut key =
+                        KeyEvent::new(if down { KeyState::Down } else { KeyState::Up }, key)
+                            .with_code(code)
+                            .with_modifiers(sdl_modifiers(modifiers))
+                            .with_time(stamped);
+                    key.repeat = repeat;
+                    Event::Key(key)
+                }),
                 SdlEvent::Motion(x, y) => {
                     let mut pointer =
                         Pointer::new(PointerKind::Moved, point((x, y))).with_time(stamped);
@@ -398,6 +419,49 @@ fn configure(
 #[allow(clippy::cast_precision_loss)] // SDL pixel positions only span the window.
 fn point(at: (i32, i32)) -> (f32, f32) {
     (at.0 as f32, at.1 as f32)
+}
+
+// Physical/layout-independent editing subset. Printable keys are left
+// entirely to SDL_TEXTINPUT, never inferred or inserted twice here.
+// SDL2 keycodes > ASCII set the scancode mask on USB usage values.
+fn edit_key(symbol: i32) -> Option<(Key, u16)> {
+    const SC: i32 = 1 << 30;
+    let special = match symbol {
+        8 => (Key::Backspace, code::BACKSPACE),
+        9 => (Key::Tab, code::TAB),
+        13 => (Key::Enter, code::RETURN),
+        127 => (Key::Delete, code::FORWARD_DELETE),
+        _ if symbol & SC != 0 => match symbol & !SC {
+            74 => (Key::Home, code::HOME),
+            75 => (Key::PageUp, code::PAGE_UP),
+            77 => (Key::End, code::END),
+            78 => (Key::PageDown, code::PAGE_DOWN),
+            79 => (Key::Right, code::ARROW_RIGHT),
+            80 => (Key::Left, code::ARROW_LEFT),
+            81 => (Key::Down, code::ARROW_DOWN),
+            82 => (Key::Up, code::ARROW_UP),
+            88 => (Key::Enter, code::KEYPAD_ENTER),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    // Keycode never receives printable input in this subset.
+    Some(special)
+}
+
+fn sdl_modifiers(bits: u16) -> Modifiers {
+    let mut modifiers = Modifiers::NONE;
+    for (mask, flag) in [
+        (0x0003, Modifiers::SHIFT),
+        (0x00c0, Modifiers::CTRL),
+        (0x0300, Modifiers::ALT),
+        (0x0c00, Modifiers::META),
+    ] {
+        if bits & mask != 0 {
+            modifiers |= flag;
+        }
+    }
+    modifiers
 }
 
 #[cfg(test)]

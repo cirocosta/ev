@@ -1,0 +1,10 @@
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL live: events=143 inputs=61 wakes=187 waits=695 callbacks=186 slot-gated-checks=0 swaps=186 saturated=0 longest_swap_us=28979; not presentation timing
+
+Result visible in the true drawable: First field | Native Desk | Linux ready
+d7e563b7393b6e558472bcabcef2f544381bda1e54f3659f8a99d9268de76852  text-native.png.live.png
+text-core.log:test linux_egl::sdl::tests::text_events_preserve_multibyte_utf8_and_reject_invalid_input ... ok
+text-core.log:test result: ok. 119 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.20s
+text-egl.log:test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.24s
