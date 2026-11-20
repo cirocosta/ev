@@ -81,7 +81,7 @@ impl Desk {
         let mut open_notebook = false;
         ui.container(Id::new("navigation"), &row, |ui| {
             #[cfg(feature = "native-browser")]
-            if !tab.notebook {
+            if tab.grant.private() {
                 use crate::icons::Icon;
                 for (name, label, icon, enabled, command) in [
                     (
@@ -121,7 +121,7 @@ impl Desk {
             if tab.notebook {
                 ui.label(
                     Id::new("notebook-url"),
-                    "ev-browser://review",
+                    tab.address.text(),
                     &self.styles.label,
                     false,
                 );
