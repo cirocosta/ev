@@ -1,6 +1,7 @@
 //! Applies Desk's committed pane layout to the window's WebKit siblings.
 use ev_host::{
-    BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserPlacement,
+    BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserNotice,
+    BrowserPlacement,
 };
 #[cfg(any(target_os = "macos", test))]
 use ev_live::SessionKey;
@@ -11,6 +12,24 @@ use super::{BrowserTab, Load, notebook::Notebook};
 use crate::app::Desk;
 use crate::panes::PaneId;
 use crate::views::Body;
+
+fn show_private_notice(tab: &mut BrowserTab, notice: BrowserNotice) -> bool {
+    if tab.notebook.is_some() || tab.load != Load::Ready {
+        return false;
+    }
+    let status = match notice {
+        BrowserNotice::NewWindow => {
+            "New windows are blocked. Follow the link in your default browser."
+        }
+        BrowserNotice::Download => "Downloads are blocked. Use your default browser to save files.",
+        BrowserNotice::FilePicker => {
+            "File selection is blocked. Use your default browser to upload files."
+        }
+    };
+    let changed = tab.status != status;
+    tab.status = status;
+    changed
+}
 
 #[derive(Default)]
 pub(crate) struct NativeBrowsers {
@@ -221,6 +240,12 @@ impl Desk {
             BrowserEventKind::Ready => {
                 tab.load = Load::Ready;
                 ""
+            }
+            BrowserEventKind::Notice(notice) => {
+                if show_private_notice(tab, notice) {
+                    cx.request_frame();
+                }
+                return;
             }
             BrowserEventKind::Focused => tab.status,
             BrowserEventKind::Navigation(ref nav) => {
