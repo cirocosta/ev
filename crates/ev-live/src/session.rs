@@ -16,6 +16,9 @@
 //! in chunks with a yield between them, so a long replay does not hold a
 //! worker thread against other follows. A replay also derives its rows a
 //! chunk at a time, not all at once when it publishes.
+//! Each completed source chunk lets up to four queued local actions run
+//! in order. A query reads the folded prefix, and local mutations share
+//! the same publication cadence.
 //!
 //! `lag` is the time from the arrival (at the source) of the oldest event
 //! that made unpublished state to the moment the snapshot that shows it is
@@ -66,6 +69,8 @@ use crate::timeline::control::{
 use crate::tree::{Change, Tree};
 
 mod inline;
+#[cfg(all(test, feature = "probe"))]
+mod replay_tests;
 
 pub use inline::ChildAction;
 
@@ -76,6 +81,9 @@ const REPLAY_INTERVAL: Duration = Duration::from_millis(50);
 /// yields to the runtime. At a replay's 1.5 million events a second this
 /// is well under a millisecond of work.
 pub const CHUNK: usize = 128;
+
+/// Bound local work even when both queues stay ready.
+const LOCALS_PER_CHUNK: usize = 4;
 
 /// Where a follow's connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +174,7 @@ pub(crate) enum Local {
     /// The discard failed: the input stays.
     Kept(String),
     /// A question about the session (see `query`): the follow runs it
-    /// against its folder, between batches.
+    /// against its folder, between source chunks.
     Ask(Box<dyn FnOnce(&Folder) + Send>),
     /// Show or hide the child under a `Child` row (see `inline`).
     Inline { call: RowId, open: bool },
@@ -1370,6 +1378,7 @@ impl Publisher {
     /// Applies what the hub or a watcher reports, and does what the
     /// folder then asks for the children.
     fn local(&mut self, local: Local) {
+        let was_pending = self.folder.has_pending();
         if let Local::ChildChanged(key) = &local {
             if let Some(link) = self.links.get(key) {
                 link.unread.store(false, Ordering::Release);
@@ -1380,6 +1389,27 @@ impl Publisher {
             self.folder.local(local);
         }
         self.serve_children();
+        self.settled(was_pending, Instant::now());
+    }
+
+    async fn locals_between_chunks(
+        &mut self,
+        locals: &mut UnboundedReceiver<Local>,
+        controls: &UnboundedReceiver<TimelineControl>,
+    ) {
+        for _ in 0..LOCALS_PER_CHUNK {
+            // let the next source step or select handle a ready control.
+            if locals.is_empty() || !controls.is_empty() {
+                break;
+            }
+            // a sender mid-send can make try_recv park the runtime thread.
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => break,
+                Some(local) = locals.recv() => self.local(local),
+                () = std::future::ready(()) => break,
+            }
+        }
     }
 
     /// Starts and ends the follows of children, as the folder asks.
@@ -1653,6 +1683,7 @@ pub(crate) async fn follow_counting(
                     {
                         state.end(); return;
                     }
+                    state.locals_between_chunks(&mut locals, &timeline_controls).await;
                     if rest.len() == 0 {
                         break;
                     }
@@ -1662,13 +1693,7 @@ pub(crate) async fn follow_counting(
                     tokio::task::yield_now().await;
                 }
             }
-            Some(local) = locals.recv() => {
-                // what this client did shows at once: it is rare and the
-                // reader waits for it.
-                let was_pending = state.folder.has_pending();
-                state.local(local);
-                state.settled(was_pending, Instant::now());
-            }
+            Some(local) = locals.recv() => state.local(local),
             () = state.pace.fired() => {
                 if state.folder.has_pending() {
                     state.publish();
