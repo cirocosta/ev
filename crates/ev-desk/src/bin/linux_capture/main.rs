@@ -182,6 +182,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("direct EGL cannot be used as the CPU packet witness".into());
     }
     let graphics_worker = std::env::var_os("EV_LINUX_GRAPHICS_WORKER").is_some();
+    let selection_replay = std::env::var_os("EV_LINUX_SDL_SELECTION_REPLAY").is_some();
+    if selection_replay
+        && !(sdl
+            && graphics_worker
+            && section.is_none()
+            && !terminal
+            && !real_session
+            && live_ms >= 3_500
+            && skip_start_capture
+            && !neutral)
+    {
+        return Err("selection replay requires the synthetic native feed, a graphics worker, no capture, and 3500 ms".into());
+    }
     let fault_us: u64 = std::env::var("EV_LINUX_GRAPHICS_PAUSE_US")
         .ok()
         .map_or(Ok(0), |v| v.parse())?;
@@ -820,6 +833,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::time::Duration::from_millis(live_ms),
             std::path::PathBuf::from(format!("{path}.live.png")),
             terminal_busy,
+            selection_replay,
         )?;
     }
     if let Some(edge) = atlas_page {

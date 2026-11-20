@@ -39,6 +39,8 @@ impl Settings {
     }
 }
 
+pub const SELECTION_ROUNDS: u32 = 12;
+
 pub struct Replay {
     cancelled: Arc<AtomicBool>,
     thread: Option<JoinHandle<u32>>,
@@ -61,6 +63,38 @@ impl Replay {
                     }
                     // Upward line movement in Desk's feed away from the tail.
                     sent += u32::from(wake.push_replay_wheel(at, 3));
+                }
+                sent
+            })?;
+        Ok(Self {
+            cancelled,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn start_selection(wake: SdlWake, targets: [(i32, i32); 2]) -> io::Result<Self> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let thread = thread::Builder::new()
+            .name("desk-linux-selection".into())
+            .spawn(move || {
+                let start = Instant::now() + Duration::from_millis(250);
+                let mut sent = 0;
+                for i in 0..SELECTION_ROUNDS {
+                    let point = targets[i as usize % 2];
+                    for step in 0..6 {
+                        let at = start + Duration::from_millis(u64::from(i * 200 + step * 8));
+                        thread::sleep(at.saturating_duration_since(Instant::now()));
+                        if stop.load(Ordering::Acquire) {
+                            return sent;
+                        }
+                        let queued = if step < 4 {
+                            wake.push_replay_button(point, step % 2 == 0, 1 + (step / 2) as u8)
+                        } else {
+                            wake.push_replay_copy(step == 4)
+                        };
+                        sent += u32::from(queued);
+                    }
                 }
                 sent
             })?;
