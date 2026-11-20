@@ -20,6 +20,12 @@ pub use attach_ops::checked_on;
 #[cfg(target_os = "macos")]
 pub mod auto;
 pub mod browser;
+#[cfg(all(
+    target_os = "macos",
+    feature = "native-browser",
+    feature = "native-measure"
+))]
+mod browser_run;
 mod canvas;
 mod canvas_ops;
 pub mod chrome;

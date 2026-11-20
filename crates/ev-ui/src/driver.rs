@@ -1155,6 +1155,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             phases,
         );
         phases.render = nanos(t);
+        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        let placement = crate::selection_measure::observing(window, None).then(Instant::now);
         #[cfg(feature = "native-browser")]
         self.with_cx(
             host,
@@ -1162,6 +1164,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             false,
             A::place_native_browsers,
         );
+        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        let placement = placement.map(nanos);
         self.stats.frames += 1;
         self.stats.phases = phases;
         self.stats.oldest_input = oldest;
@@ -1180,6 +1184,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
         };
         self.capture_requested();
         self.after_frame(host, again, paint_at);
+        #[cfg(all(feature = "native-browser", feature = "native-measure"))]
+        if let Some(placement) = placement {
+            crate::selection_measure::frame_finished(window, now, placement, nanos(frame_start));
+        }
     }
 
     /// Hands the frame to the presenter and does the latency accounting;
@@ -1227,6 +1235,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     render_timing,
                     highlight: None,
                     presented: None,
+                    browser_placement_ns: None,
+                    driver_ns: None,
                 },
             );
         }

@@ -30,6 +30,15 @@ pub struct BrowserTab {
 }
 
 impl BrowserTab {
+    #[cfg(all(
+        target_os = "macos",
+        feature = "native-browser",
+        feature = "native-measure"
+    ))]
+    pub(crate) fn measurement_viewport(&self) -> Option<Id> {
+        self.viewport.filter(|_| self.status.is_empty())
+    }
+
     #[cfg(all(target_os = "macos", feature = "native-browser"))]
     pub(crate) fn at(url: &str) -> Self {
         let mut address = TextFieldState::bounded(4096);

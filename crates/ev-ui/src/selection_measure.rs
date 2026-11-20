@@ -53,6 +53,8 @@ pub struct Draw {
     pub render_timing: Option<RenderTiming>,
     pub highlight: Option<Highlight>,
     pub presented: Option<Time>,
+    pub browser_placement_ns: Option<u64>,
+    pub driver_ns: Option<u64>,
 }
 
 /// Raw records from one measurement. Missing reports remain visible.
@@ -272,6 +274,21 @@ pub(crate) fn draw(window: WindowId, mut draw: Draw) {
             }
         }
         probe.report.draws.push(draw);
+    });
+}
+
+#[cfg(feature = "native-browser")]
+pub(crate) fn frame_finished(window: WindowId, time: Time, placement: u64, driver: u64) {
+    with_probe(window, |probe| {
+        if let Some(draw) = probe
+            .report
+            .draws
+            .last_mut()
+            .filter(|draw| draw.time.now == time)
+        {
+            draw.browser_placement_ns = Some(placement);
+            draw.driver_ns = Some(driver);
+        }
     });
 }
 
