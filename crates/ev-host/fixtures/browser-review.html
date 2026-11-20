@@ -11,7 +11,7 @@
   h1 { margin: 0 0 1.5rem; font-size: 1.5rem; }
   form { display: grid; gap: .5rem; }
   label { font-weight: 600; }
-  input, button { box-sizing: border-box; border: 1px solid GrayText;
+  input, select, button { box-sizing: border-box; border: 1px solid GrayText;
     border-radius: .4rem; padding: .4rem .65rem; font: inherit; }
   input { width: 100%; }
   button { justify-self: start; cursor: pointer; }
@@ -23,6 +23,11 @@
   <form>
     <label for="note">Review note</label>
     <input id="note" autocomplete="off" maxlength="240" placeholder="Add a note">
+    <label for="priority">Priority</label>
+    <select id="priority">
+      <option>Normal</option>
+      <option>High</option>
+    </select>
     <button id="apply" type="submit">Apply note</button>
   </form>
   <output id="result" aria-live="polite">No note applied.</output>
@@ -30,7 +35,7 @@
 </main>
 <script>
   const form = document.querySelector('form');
-  const note = document.querySelector('#note');
+  let note = document.querySelector('#note');
   const result = document.querySelector('#result');
   const source = document.querySelector('#source');
   let trusted = false;
@@ -41,6 +46,10 @@
     event.preventDefault();
     result.textContent = note.value || 'No note applied.';
     source.textContent = trusted ? 'Native activation' : 'Semantic activation';
+    const replacement = note.cloneNode(true);
+    replacement.value = note.value;
+    note.replaceWith(replacement);
+    note = replacement;
     trusted = false;
   });
 </script>
