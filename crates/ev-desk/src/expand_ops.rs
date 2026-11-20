@@ -131,6 +131,8 @@ impl Desk {
     ) -> bool {
         if matches!(event, Event::Focus(false)) {
             self.expansion.release = false;
+            self.expansion.scroll_cancelled |= self.expansion.scroll_tail;
+            self.expansion.pinch_cancelled |= self.expansion.pinch_tail;
             if let Some(view) = self.expanded_mut() {
                 view.input(event);
             }
@@ -413,13 +415,8 @@ impl Desk {
     }
 
     fn owned_expansion_input(&mut self, cx: &mut EventCx, event: &Event) {
-        if let Some(view) = self.expanded_mut() {
-            view.input(event);
-            if matches!(event, Event::Scroll(_) | Event::Magnify(_))
-                || matches!(event, Event::Key(k) if k.key == Key::Home && k.state == KeyState::Down)
-            {
-                cx.request_frame();
-            }
+        if self.expanded_mut().is_some_and(|view| view.input(event)) {
+            cx.request_frame();
         }
         match event {
             Event::Key(key) if key.key == Key::Escape && key.state == KeyState::Down => {

@@ -150,8 +150,9 @@ impl Expanded {
                 || (matches!(key, Key::Enter | Key::Space) && target == self.fit_button))
     }
 
-    pub(crate) fn input(&mut self, event: &ev_host::Event) {
+    pub(crate) fn input(&mut self, event: &ev_host::Event) -> bool {
         use ev_host::{Event, ScrollPhase as Phase, ScrollUnit};
+        let before = (self.viewport.zoom, self.viewport.pan);
         match event {
             Event::Magnify(m) if self.clip.contains(Point::new(m.position.0, m.position.1)) => {
                 self.viewport.magnify(
@@ -204,12 +205,16 @@ impl Expanded {
                     _ => {}
                 }
             }
-            Event::Focus(false) => self.fit_pressed = false,
+            Event::Focus(false) => {
+                self.fit_pressed = false;
+                self.scroll_canvas = None;
+            }
             Event::Key(k) if k.state == ev_host::KeyState::Down && k.key == ev_host::Key::Home => {
                 self.viewport.fit()
             }
             _ => {}
         }
+        (self.viewport.zoom, self.viewport.pan) != before
     }
 
     pub(crate) fn close(&mut self) {
