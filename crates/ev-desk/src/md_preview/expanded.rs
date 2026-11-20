@@ -141,10 +141,6 @@ impl Expanded {
         self.inline = inline;
     }
 
-    pub(crate) fn refinement_wants_frame(&self) -> bool {
-        self.refinement.wants_frame(&self.scene.pictures)
-    }
-
     pub(crate) fn routes_key(&self, target: Option<Id>, key: ev_host::Key) -> bool {
         use ev_host::Key;
         self.drawn.is_some()

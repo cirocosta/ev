@@ -515,13 +515,11 @@ impl Desk {
         let overview = self.pictures.sample_expanded(&self.cx.waker);
         let overview_changed = matches!(self.expansion.owner,
             Some(Resource::Session(owner) | Resource::View(owner)) if Some(owner) == overview);
-        self.expanded_mut().is_some_and(|view| {
-            if overview_changed {
-                view.changed();
-            }
-            // refinement does not change the overview row or its observed keys.
-            overview_changed || view.refinement_wants_frame()
-        })
+        if overview_changed && let Some(view) = self.expanded_mut() {
+            view.changed();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn paint_expansion(&mut self, cx: &mut PaintCx, float: Id) {

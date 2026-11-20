@@ -95,7 +95,8 @@ impl Refinement {
         self.themed = None;
     }
 
-    pub fn wants_frame(&self, pictures: &Pictures) -> bool {
+    #[cfg(test)]
+    fn wants_frame(&self, pictures: &Pictures) -> bool {
         self.current.iter().chain(&self.fallback).any(|tile| {
             tile.painted_ready
                 != matches!(
