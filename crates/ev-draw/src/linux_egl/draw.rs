@@ -2,6 +2,7 @@
 
 use super::glyph_pages::Pages;
 use super::image::{ImageWork, Images};
+use super::timer::Timer;
 use super::{
     RetainedBlocks,
     context::Gl,
@@ -102,10 +103,13 @@ pub struct FenceReport {
     pub serial: u64,
     /// The time of polling the signaled fence, not an exact GPU timestamp.
     pub observed_after_issue_start: Duration,
+    /// Optional elapsed time between timestamp queries around the draw pass.
+    pub draw_clock_ns: Option<u64>,
 }
 
 struct Flight {
     fence: glow::Fence,
+    timer: Option<Timer>,
     serial: u64,
     start: Instant,
 }
@@ -167,6 +171,7 @@ pub struct RetainedGl {
     glyph_buffer: Buffer,
     flight: Queue<Flight>,
     dynamic: [FrameBuffers; CAPACITY],
+    timers: [Option<Timer>; CAPACITY],
     block_buffers: Vec<Option<Buffer>>,
     scratch: Vec<Instance>,
     dirty_runs: Vec<(usize, Range<usize>)>,
@@ -319,6 +324,7 @@ impl RetainedGl {
             glyph_buffer,
             flight: Queue::default(),
             dynamic,
+            timers: [None; CAPACITY],
             block_buffers: Vec::new(),
             scratch: Vec::new(),
             dirty_runs: Vec::new(),
@@ -369,6 +375,16 @@ impl RetainedGl {
             + self.glyph_buffer.size
             + self.dynamic.iter().map(FrameBuffers::bytes).sum::<usize>();
         (buffers, self.glyph_pages.bytes())
+    }
+
+    pub(super) fn enable_draw_clock(&mut self) -> Result<(), String> {
+        self.context.make_current()?;
+        for slot in &mut self.timers {
+            if slot.is_none() {
+                *slot = Some(Timer::new(&self.context.gl)?);
+            }
+        }
+        Ok(())
     }
 
     /// The same decoded-image source used by Desk. Do not attach a GPU
@@ -586,6 +602,7 @@ impl RetainedGl {
             *report = Some(FenceReport {
                 serial: done.serial,
                 observed_after_issue_start: done.start.elapsed(),
+                draw_clock_ns: done.timer.and_then(|timer| timer.try_result(gl)),
             });
         }
         Ok(reports)
@@ -690,6 +707,10 @@ impl RetainedGl {
         }
         let color = rgba(frame.clear());
         let mut calls = 0u32;
+        let timer = self.timers[index];
+        if let Some(timer) = timer {
+            timer.start(gl);
+        }
         // SAFETY: validated counts/scopes and initialized buffers with current GL context.
         unsafe {
             gl.use_program(Some(self.program));
@@ -745,12 +766,16 @@ impl RetainedGl {
                 );
             }
         }
+        if let Some(timer) = timer {
+            timer.stop(gl);
+        }
         // SAFETY: submit a fence after this frame's buffer references. Earlier
         // contexts use separately owned buffers; the driver may still serialize
         // shared atlas/arena updates. No GL completion wait in this path.
         let fence = unsafe { gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)? };
         self.flight.push(Flight {
             fence,
+            timer,
             serial,
             start,
         });
@@ -1141,5 +1166,37 @@ mod tests {
             let at = (12 * 48 + x) * 4;
             assert_eq!(&pixels[at..at + 4], &wanted, "x={x}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn draw_clock_uses_only_retired_slots() {
+        let atlas = Atlas::default();
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), crate::arena::DEFAULT_BLOCK_CAPACITY);
+        let mut renderer = RetainedGl::new(blocks, arena, atlas, 64, 48).unwrap();
+        renderer.enable_draw_clock().unwrap();
+        let mut frame = Frame::new();
+        frame.begin(Size::new(64., 48.), Scale(1.), Rgba::hex(0xeeeeeeff));
+        let palette = Palette::default();
+        let result = (0..2)
+            .map(|_| renderer.try_draw(&frame, &palette).unwrap().is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(result, [true, true]);
+        assert!(renderer.try_draw(&frame, &palette).unwrap().is_none());
+        let finished = renderer.finish_pending().unwrap();
+        assert!(
+            finished
+                .iter()
+                .all(|p| p.is_some_and(|x| x.draw_clock_ns.is_some()))
+        );
+        assert!(finished[0].unwrap().serial < finished[1].unwrap().serial);
+        renderer.try_draw(&frame, &palette).unwrap().unwrap();
+        assert!(
+            renderer.finish_pending().unwrap()[0]
+                .unwrap()
+                .draw_clock_ns
+                .is_some()
+        );
     }
 }

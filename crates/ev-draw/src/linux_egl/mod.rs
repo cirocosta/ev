@@ -9,6 +9,7 @@ mod image;
 #[cfg(feature = "linux-sdl")]
 mod sdl;
 mod surface;
+mod timer;
 #[cfg(feature = "linux-sdl")]
 mod x11_wait;
 pub use blocks::RetainedBlocks;
