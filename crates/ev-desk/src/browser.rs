@@ -1,5 +1,7 @@
 //! A browser tab belongs to the viewing Mac and its opening session.
 #[cfg(feature = "native-browser")]
+mod grant;
+#[cfg(feature = "native-browser")]
 pub(crate) mod native;
 
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
@@ -11,6 +13,8 @@ use crate::views::Body;
 
 /// Desk owns the chrome while WebKit owns the document and history.
 pub struct BrowserTab {
+    #[cfg(feature = "native-browser")]
+    grant: grant::Grant,
     address: TextFieldState,
     viewport: Option<Id>,
     focus_address: bool,
@@ -23,6 +27,8 @@ impl Default for BrowserTab {
         let mut address = TextFieldState::bounded(4096);
         address.set_text("ev-browser://review");
         Self {
+            #[cfg(feature = "native-browser")]
+            grant: Default::default(),
             address,
             viewport: None,
             focus_address: false,
@@ -34,13 +40,15 @@ impl Default for BrowserTab {
 
 impl Desk {
     pub(crate) fn browser_page(&mut self, ui: &mut Ui, serial: u64) {
-        let Some(Body::Browser(tab)) = self
+        let Some(view) = self
             .views
             .list
             .iter_mut()
             .find(|view| view.serial == serial)
-            .map(|view| &mut view.body)
         else {
+            return;
+        };
+        let Body::Browser(tab) = &mut view.body else {
             return;
         };
         let row = Style::row()
@@ -70,10 +78,18 @@ impl Desk {
                     .text_field(id, &mut tab.address, "Web address", &field)
                     .submitted
                 {
+                    #[cfg(feature = "native-browser")]
+                    if !tab.grant.private() {
+                        return;
+                    }
                     tab.navigate = true;
                 }
             });
+            #[cfg(feature = "native-browser")]
+            tab.grant.controls(ui, &self.styles, tab.status.is_empty());
         });
+        #[cfg(feature = "native-browser")]
+        tab.grant.disclosure(ui, &self.styles, &view.owner);
         let id = Id::new("web-content");
         tab.viewport = Some(ui.scoped(id));
         ui.group(

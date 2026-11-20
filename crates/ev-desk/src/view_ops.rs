@@ -437,13 +437,17 @@ impl Desk {
                 key: key("app.terminal"),
                 enabled,
             },
-            #[cfg(all(target_os = "macos", feature = "native-browser"))]
-            Item {
+        ]);
+        #[cfg(all(target_os = "macos", feature = "native-browser"))]
+        if ev_host::native_browser_available()
+            && let Some(items) = &mut self.view_menu
+        {
+            items.push(Item {
                 label: "Browser",
                 key: String::new(),
                 enabled,
-            },
-        ]);
+            });
+        }
     }
 
     /// What the reader did in the view menu this frame.
@@ -506,7 +510,7 @@ impl Desk {
             return;
         }
         #[cfg(all(target_os = "macos", feature = "native-browser"))]
-        if choice == 5 {
+        if choice == 5 && ev_host::native_browser_available() {
             let existing = self
                 .views
                 .of(owner)
