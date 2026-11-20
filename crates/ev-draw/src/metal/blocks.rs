@@ -278,17 +278,17 @@ mod tests {
         arena.collect(Completed::new(arena.begin_frame()));
     }
 
-    fn fragmented(arena: &Arena, fit_first: bool) -> (Vec<Lease>, Range) {
+    fn fragmented(arena: &Arena, fit_first: bool, short_runs: u32) -> (Vec<Lease>, Range) {
         let one = [Instance::default()];
         let fit = arena.upload(&[Instance::default(); 65]);
         let range = fit.range();
         let mut live = vec![arena.upload(&one)];
         let mut short = Vec::new();
-        for _ in 0..16 {
+        for _ in 0..short_runs {
             short.push(arena.upload(&[Instance::default(); 64]));
             live.push(arena.upload(&one));
         }
-        let remaining = arena.block_capacity() - 66 - 16 * 65;
+        let remaining = arena.block_capacity() - 66 - short_runs * 65;
         live.push(arena.upload(&vec![Instance::default(); remaining as usize]));
 
         // Collect puts the last released run at the front of its class.
@@ -302,8 +302,8 @@ mod tests {
         collect(arena);
         let stats = arena.stats();
         assert_eq!(stats.blocks, 1);
-        assert_eq!(stats.free_ranges, 17);
-        assert_eq!(stats.free, 1089);
+        assert_eq!(stats.free_ranges, u64::from(short_runs) + 1);
+        assert_eq!(stats.free, u64::from(short_runs) * 64 + 65);
         (live, range)
     }
 
@@ -312,7 +312,7 @@ mod tests {
         for fit_first in [true, false] {
             let Some(blocks) = blocks() else { return };
             let arena = Arena::new(blocks.clone(), DEFAULT_BLOCK_CAPACITY);
-            let (live, fit) = fragmented(&arena, fit_first);
+            let (live, fit) = fragmented(&arena, fit_first, 16);
             let lease = arena.upload(&[Instance::default(); 65]);
             let buffers: Vec<_> = (0..blocks.count())
                 .map(|id| blocks.buffer(id).unwrap().length())
@@ -334,10 +334,30 @@ mod tests {
     }
 
     #[test]
+    fn the_growth_probe_checks_at_most_eighty_same_class_runs() {
+        let Some(first_blocks) = blocks() else { return };
+        let arena = Arena::new(first_blocks.clone(), DEFAULT_BLOCK_CAPACITY);
+        let (live, fit) = fragmented(&arena, false, 79);
+        let lease = arena.upload(&[Instance::default(); 65]);
+        assert_eq!(lease.range(), fit);
+        assert_eq!(first_blocks.count(), 1);
+        drop(lease);
+        drop(live);
+
+        let Some(blocks) = blocks() else { return };
+        let arena = Arena::new(blocks.clone(), DEFAULT_BLOCK_CAPACITY);
+        let (_live, fit) = fragmented(&arena, false, 80);
+        let lease = arena.upload(&[Instance::default(); 65]);
+        assert_eq!(fit.block, 0);
+        assert_eq!(lease.range().block, 1);
+        assert_eq!(blocks.count(), 2);
+    }
+
+    #[test]
     fn two_metal_uploaders_only_take_the_hidden_fit_once() {
         let Some(blocks) = blocks() else { return };
         let arena = Arena::new(blocks.clone(), DEFAULT_BLOCK_CAPACITY);
-        let (_live, fit) = fragmented(&arena, false);
+        let (_live, fit) = fragmented(&arena, false, 16);
         let start = Barrier::new(3);
         let mut results = std::thread::scope(|threads| {
             let upload = |marker| {
