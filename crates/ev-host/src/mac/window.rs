@@ -594,7 +594,7 @@ impl Window for MacWindow {
             return Err(BrowserError::InvalidId);
         }
         match command {
-            BrowserCommand::Open { url } => {
+            BrowserCommand::Open { url, notebook } => {
                 if !native_browser_available() {
                     return Err(BrowserError::Unsupported);
                 }
@@ -602,7 +602,7 @@ impl Window for MacWindow {
                 let tabs = self
                     .browsers
                     .get_or_insert_with(|| super::browser::Tabs::new(&self.window, &self.view));
-                tabs.open(self.shared.id, id, mode)
+                tabs.open(self.shared.id, id, mode, notebook)
             }
             BrowserCommand::Close => self
                 .browsers

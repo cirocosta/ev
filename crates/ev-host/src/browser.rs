@@ -38,8 +38,9 @@ pub struct BrowserPlacement {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BrowserCommand {
     /// Open a fresh blank tab or the bundled review notebook.
-    Open { url: String },
-    /// Close the view and retire its data store.
+    Open { url: String, notebook: Option<u64> },
+    /// Close the view. Its ephemeral store survives only while another
+    /// member of the same notebook owns it.
     Close,
     /// Move native keyboard focus to the visible browser.
     Focus,
