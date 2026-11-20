@@ -259,7 +259,7 @@ impl Grant {
             .expect("matched pending browser request");
         let reply = match (result, dispatch.command) {
             (Ok(BrowserReply::Screenshot { png, .. }), wire::Command::Screenshot { .. }) => {
-                wire::Reply::Screenshot(png.to_vec())
+                wire::Reply::Screenshot(Arc::clone(png))
             }
             (Ok(BrowserReply::Snapshot(s)), wire::Command::Open { .. }) => wire::Reply::Opened {
                 document: s.document,
