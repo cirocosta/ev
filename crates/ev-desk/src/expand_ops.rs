@@ -17,6 +17,10 @@ pub(crate) struct Input {
     barrier: bool,
     restore: Option<u64>,
     events_owned: bool,
+    scroll_tail: bool,
+    pinch_tail: bool,
+    scroll_cancelled: bool,
+    pinch_cancelled: bool,
 }
 
 impl Input {
@@ -64,6 +68,8 @@ impl Desk {
         {
             self.md_retirement.expanded(self.wiring.hub(), view);
         }
+        self.expansion.scroll_cancelled |= self.expansion.scroll_tail;
+        self.expansion.pinch_cancelled |= self.expansion.pinch_tail;
         self.expansion.barrier = true;
         self.expansion.restore = restore.then_some(serial);
         self.again = true;
@@ -89,6 +95,11 @@ impl Desk {
             return; // lifecycle still reaches driver cancellation and ordinary App::event
         }
         self.reconcile_expansion();
+        if self.gesture_tail(event) {
+            self.expansion.events_owned = true;
+            cx.handled();
+            return;
+        }
         if self.expansion.blocked() {
             self.owned_expansion_input(cx, event);
             return;
@@ -189,7 +200,48 @@ impl Desk {
         self.expansion.owner == Some(serial) && !self.expansion.release
     }
 
+    fn gesture_tail(&mut self, event: &Event) -> bool {
+        use ev_host::ScrollPhase as Phase;
+        let (tail, cancelled, phase, fresh, end) = match event {
+            Event::Scroll(s) => (
+                &mut self.expansion.scroll_tail,
+                &mut self.expansion.scroll_cancelled,
+                s.phase,
+                matches!(s.phase, Phase::None | Phase::Began | Phase::MayBegin),
+                matches!(s.phase, Phase::Cancelled | Phase::MomentumEnded),
+            ),
+            Event::Magnify(m) => (
+                &mut self.expansion.pinch_tail,
+                &mut self.expansion.pinch_cancelled,
+                m.phase,
+                m.phase == Phase::Began,
+                matches!(m.phase, Phase::Ended | Phase::Cancelled),
+            ),
+            _ => return false,
+        };
+        let suppress = *cancelled && !fresh;
+        if fresh || end {
+            *cancelled = false;
+            *tail = fresh && self.expansion.owner.is_some() && phase != Phase::None;
+        } else if self.expansion.owner.is_some() && phase != Phase::None {
+            *tail = true;
+        }
+        suppress
+    }
+
     fn owned_expansion_input(&mut self, cx: &mut EventCx, event: &Event) {
+        if let Some(view) = self
+            .expansion
+            .owner
+            .and_then(|serial| self.views.file_mut(serial))
+            .and_then(|tab| tab.preview.as_mut())
+            .and_then(|preview| preview.expanded.as_mut())
+        {
+            view.input(event);
+        }
+        if matches!(event, Event::Scroll(_) | Event::Magnify(_)) {
+            cx.request_frame();
+        }
         match event {
             Event::Key(key) if key.key == Key::Escape && key.state == KeyState::Down => {
                 self.dismiss_expansion(true);

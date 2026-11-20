@@ -25,6 +25,138 @@ fn ready_canvas_opens_on_primary_down_and_escape_returns_to_preview() {
     assert_rests(&mut rig, "dismissed diagram");
 }
 
+fn modal_images(
+    rig: &crate::common::Rig,
+) -> Vec<(ev_draw::image::ImageDraw, ev_draw::frame::Slot)> {
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .filter_map(|draw| {
+            if let ev_draw::render::Drawn::Image(image, slot, _) = draw {
+                // the modal's fixed clip has a 48px left inset, unlike the reader.
+                (slot.clip[0] == 48.0).then_some((image, slot))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
+    use ev_host::{Magnify, Scroll, ScrollUnit};
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.wait("expanded overview pixels", |desk| {
+        desk.pictures_pending() == 0
+    });
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    // a ready overview is observable in the renderer, not merely declared bounds.
+    rig.pump();
+    let before = modal_images(&rig);
+    assert!(!before.is_empty(), "ready modal imagery");
+    let clip = before[0].1.clip;
+    let panel = rig.rect_of("Expanded diagram").unwrap();
+    let anchor = (clip[0] + clip[2] * 0.4, clip[1] + clip[3] * 0.45);
+    let stats = rig.images.stats();
+    rig.send(Event::Magnify(Magnify::new(15.0, anchor)));
+    rig.pump();
+    let zoomed = modal_images(&rig);
+    assert!(!zoomed.is_empty());
+    assert_eq!(zoomed[0].0.key, before[0].0.key);
+    assert_eq!(zoomed[0].0.src, before[0].0.src);
+    assert!((zoomed[0].0.rect.w - before[0].0.rect.w * 16.0).abs() < 0.01);
+    assert_eq!(zoomed[0].1.clip, clip);
+    assert_eq!(rig.rect_of("Expanded diagram").unwrap(), panel);
+    rig.send(Event::Scroll(
+        Scroll::new((-50.0, -30.0), ScrollUnit::Pixels).with_position(anchor),
+    ));
+    rig.pump();
+    let panned = modal_images(&rig);
+    assert!(!panned.is_empty());
+    assert_eq!(panned[0].1.clip, clip);
+    assert!((panned[0].0.rect.x - zoomed[0].0.rect.x + 50.0).abs() < 0.01);
+    assert!((panned[0].0.rect.y - zoomed[0].0.rect.y + 30.0).abs() < 0.01);
+    rig.send(Event::Magnify(Magnify::new(-0.5, anchor)));
+    rig.pump();
+    assert!((modal_images(&rig)[0].0.rect.w - before[0].0.rect.w * 8.0).abs() < 0.01);
+    rig.click_label("Fit");
+    rig.pump();
+    assert_eq!(modal_images(&rig), before);
+    assert_eq!(rig.images.stats().entries, stats.entries);
+    assert_eq!(rig.images.stats().loads, stats.loads);
+    assert_rests(&mut rig, "fit overview");
+}
+
+#[test]
+fn dismissed_gesture_tails_are_owned_across_frames_and_reopening() {
+    use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    let scroll = |phase| {
+        Event::Scroll(
+            Scroll::new((0.0, -500.0), ScrollUnit::Pixels)
+                .with_position((200.0, 300.0))
+                .with_phase(phase),
+        )
+    };
+    rig.send(scroll(ScrollPhase::Began));
+    let mut pinch = Magnify::new(1.0, (200.0, 300.0));
+    pinch.phase = ScrollPhase::Began;
+    rig.send(Event::Magnify(pinch));
+    rig.pump();
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    let anchor = rig.desk().shown_preview().unwrap().view.surface().anchor();
+    for phase in [
+        ScrollPhase::Changed,
+        ScrollPhase::Ended,
+        ScrollPhase::MomentumBegan,
+        ScrollPhase::Momentum,
+    ] {
+        rig.send(scroll(phase));
+        pinch.phase = ScrollPhase::Changed;
+        rig.send(Event::Magnify(pinch));
+        rig.pump();
+        assert_eq!(
+            rig.desk().shown_preview().unwrap().view.surface().anchor(),
+            anchor
+        );
+        assert!(rig.rect_of("Expanded diagram").is_none());
+    }
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.send(Event::Visibility(true));
+    rig.pump();
+    let before = modal_images(&rig);
+    rig.send(scroll(ScrollPhase::Momentum));
+    rig.send(Event::Magnify(pinch));
+    rig.pump();
+    assert_eq!(
+        modal_images(&rig),
+        before,
+        "old tails cannot move a new modal"
+    );
+    rig.send(scroll(ScrollPhase::MomentumEnded));
+    pinch.phase = ScrollPhase::Ended;
+    rig.send(Event::Magnify(pinch));
+    rig.pump();
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.pump();
+    assert_rests(&mut rig, "gesture tails ended");
+}
+
 #[test]
 fn source_switch_and_secondary_buttons_do_not_open_expansion() {
     let mut rig = fixture();
