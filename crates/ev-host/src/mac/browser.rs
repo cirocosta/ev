@@ -395,6 +395,8 @@ define_class!(
 struct Tab {
     clip: Retained<NSView>,
     view: Retained<BrowserView>,
+    notebook: Option<u64>,
+    store: Retained<WKWebsiteDataStore>,
     shield: Retained<NSView>,
     state: Rc<State>,
     // WebKit keeps both delegate references weak.
@@ -403,7 +405,14 @@ struct Tab {
 }
 
 impl Tab {
-    fn new(mtm: MainThreadMarker, window: WindowId, id: BrowserId, mode: Mode) -> Self {
+    fn new(
+        mtm: MainThreadMarker,
+        window: WindowId,
+        id: BrowserId,
+        mode: Mode,
+        notebook: Option<u64>,
+        store: Retained<WKWebsiteDataStore>,
+    ) -> Self {
         let state = Rc::new(State {
             window,
             id,
@@ -425,7 +434,7 @@ impl Tab {
             // SAFETY: the configuration is fresh and remains live across
             // the designated initializer, which copies its data.
             let config = WKWebViewConfiguration::new(mtm);
-            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+            config.setWebsiteDataStore(&store);
             config
                 .preferences()
                 .setJavaScriptCanOpenWindowsAutomatically(false);
@@ -450,6 +459,8 @@ impl Tab {
         Self {
             clip,
             view,
+            notebook,
+            store,
             shield,
             state,
             _delegate: delegate,
@@ -499,7 +510,11 @@ impl Tab {
         if self.state.mode != Mode::Review {
             return Err(BrowserError::OriginDenied);
         }
-        self.require_ready()?;
+        // A notebook owns input in every member, even while a member is
+        // hidden or loading. Execution still requires a ready, visible tab.
+        if self.notebook.is_none() {
+            self.require_ready()?;
+        }
         if !self.restore_canvas_focus(window, canvas) {
             return Err(BrowserError::Denied);
         }
@@ -570,9 +585,13 @@ impl Tabs {
         window: WindowId,
         id: BrowserId,
         mode: Mode,
+        notebook: Option<u64>,
     ) -> Result<(), BrowserError> {
+        if notebook.is_some_and(|id| id == 0 || mode != Mode::Review) {
+            return Err(BrowserError::OriginDenied);
+        }
         if let Some(tab) = self.views.get(&id) {
-            return if tab.state.mode == mode {
+            return if tab.state.mode == mode && tab.notebook == notebook {
                 Ok(())
             } else {
                 Err(BrowserError::OriginDenied)
@@ -581,7 +600,16 @@ impl Tabs {
         if self.views.len() >= crate::MAX_BROWSER_TABS {
             return Err(BrowserError::Limit);
         }
-        let tab = Tab::new(self.root.mtm(), window, id, mode);
+        let mtm = self.root.mtm();
+        let store = match notebook {
+            Some(group) => self.views.values().find(|tab| tab.notebook == Some(group)),
+            None => None,
+        }
+        .map_or_else(
+            || WKWebsiteDataStore::nonPersistentDataStore(mtm),
+            |tab| tab.store.clone(),
+        );
+        let tab = Tab::new(mtm, window, id, mode, notebook, store);
         self.root.addSubview(&tab.clip);
         tab.start()?;
         if self.views.is_empty() {
