@@ -153,9 +153,13 @@ impl Gl {
     }
 
     #[cfg(feature = "linux-sdl")]
-    pub(super) fn event(&self, timeout_ms: i32) -> Result<Option<super::SdlEvent>, String> {
+    pub(super) fn event(
+        &self,
+        timeout_ms: i32,
+        measure: bool,
+    ) -> Result<Option<super::SdlStamped>, String> {
         match &self.target {
-            Target::Sdl(sdl) => sdl.event(timeout_ms),
+            Target::Sdl(sdl) => sdl.event(timeout_ms, measure),
             _ => Err("SDL events require the window-owning thread".into()),
         }
     }

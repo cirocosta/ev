@@ -1,13 +1,19 @@
 //! Offscreen diagnostic: real Desk Controls, Composers and a scripted feed on Linux.
 
 #[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+mod capture_writer;
+#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
 mod live;
+#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+mod metrics;
 #[cfg(target_os = "linux")]
 mod packet;
 #[cfg(target_os = "linux")]
 mod presenter;
 #[cfg(target_os = "linux")]
 mod raster;
+#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+mod replay;
 #[cfg(all(target_os = "linux", feature = "linux-egl-capture"))]
 mod worker;
 
@@ -657,8 +663,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(target_os = "linux")]
 fn write_png(path: &std::path::Path, image: &presenter::Snapshot<'_>) -> std::io::Result<()> {
+    encode_png(std::fs::File::create(path)?, image)
+}
+
+#[cfg(target_os = "linux")]
+fn encode_png(out: impl std::io::Write, image: &presenter::Snapshot<'_>) -> std::io::Result<()> {
     let mut encoder = png::Encoder::new(
-        std::fs::File::create(path)?,
+        out,
         u32::try_from(image.width).map_err(std::io::Error::other)?,
         u32::try_from(image.height).map_err(std::io::Error::other)?,
     );

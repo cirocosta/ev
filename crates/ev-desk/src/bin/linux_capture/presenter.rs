@@ -43,6 +43,25 @@ pub struct LiveStats {
     pub frames_saturated: u64,
     pub error: Option<String>,
     pub capture: Option<std::path::PathBuf>,
+    pub timing: Option<super::metrics::Graphics>,
+}
+
+#[cfg(feature = "linux-sdl-capture")]
+impl LiveStats {
+    pub fn new(measure: bool) -> Self {
+        Self {
+            timing: measure.then(super::metrics::Graphics::default),
+            ..Self::default()
+        }
+    }
+
+    pub fn note_swap(&mut self, d: std::time::Duration) {
+        self.swaps += 1;
+        self.swap_max = self.swap_max.max(d);
+        if let Some(metrics) = &mut self.timing {
+            metrics.swap.record(d);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -65,10 +84,17 @@ impl Backend {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
-    pub fn window_event(&self, ms: i32) -> io::Result<Option<ev_draw::linux_egl::SdlEvent>> {
+    pub fn window_event(
+        &self,
+        ms: i32,
+        measure: bool,
+    ) -> io::Result<Option<ev_draw::linux_egl::SdlStamped>> {
         match self {
-            Self::Gl(d) => d.renderer.window_event(ms).map_err(io::Error::other),
-            Self::Worker(w) => w.window_event(ms),
+            Self::Gl(d) => d
+                .renderer
+                .window_event(ms, measure)
+                .map_err(io::Error::other),
+            Self::Worker(w) => w.window_event(ms, measure),
             _ => Err(io::Error::other("SDL requires direct GL")),
         }
     }
@@ -379,8 +405,7 @@ impl Presenter for Backend {
                     let start = std::time::Instant::now();
                     match d.renderer.swap_window() {
                         Ok(()) => {
-                            live.swaps += 1;
-                            live.swap_max = live.swap_max.max(start.elapsed());
+                            live.note_swap(start.elapsed());
                         }
                         Err(error) => live.error = Some(error),
                     }
