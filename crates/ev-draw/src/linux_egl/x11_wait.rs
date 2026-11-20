@@ -20,7 +20,6 @@ struct WmInfo {
 
 #[link(name = "libSDL2-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
-    fn SDL_GetVersion(v: *mut u8);
     fn SDL_GetWindowWMInfo(window: *mut c_void, out: *mut WmInfo) -> i32;
 }
 
@@ -62,13 +61,12 @@ impl Wait {
     /// is never read by this code.
     pub(super) unsafe fn new(window: *mut c_void) -> Result<(Self, Arc<Signal>), String> {
         let mut info = WmInfo {
-            version: [0; 3],
+            version: super::sdl::linked_version(),
             subsystem: 0,
             payload: [0; 64 / size_of::<usize>()],
         };
         // SAFETY: the request/output is ABI-compatible and initialized.
         let x11 = unsafe {
-            SDL_GetVersion(info.version.as_mut_ptr());
             if SDL_GetWindowWMInfo(window, &mut info) == 0
                 || info.subsystem != 2
                 || info.payload[0] == 0
