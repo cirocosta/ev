@@ -35,7 +35,6 @@ pub mod timeline;
 #[cfg(feature = "probe")]
 pub mod trace;
 pub mod tree;
-pub use ev_client::ViewerBrowserConnection;
 
 pub use archive_ops::{
     ArchiveError, ArchiveMode, ArchiveReport, ArchiveStep, DeleteError, DeletePlan, DeleteReport,

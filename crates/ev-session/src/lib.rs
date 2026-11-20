@@ -34,9 +34,7 @@ pub(crate) use read_budget::ReadBudget;
 mod summaries;
 pub mod timing;
 mod unload;
-mod viewer_browser;
 mod voice;
-pub use viewer_browser::ViewerBrowserAttachment;
 mod volumes;
 pub(crate) use background::AuditBudget;
 pub use background::{Background, BackgroundConfig, MemoryPeer, MemoryPeers};
@@ -1389,7 +1387,6 @@ pub struct Session {
     subscribed: Mutex<Vec<Arc<Lag>>>,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
-    viewer_browser: Mutex<Option<Arc<viewer_browser::Lease>>>,
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
@@ -1627,7 +1624,6 @@ impl Session {
             subscribed: Mutex::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
-            viewer_browser: Mutex::default(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
@@ -2216,7 +2212,6 @@ impl Session {
     fn shutdown(&self) -> Result<()> {
         let mut owner = lock(&self.inner);
         owner.stopping = true;
-        self.revoke_viewer_browser();
         self.observer_cancel.set();
         self.cancel_work(&owner);
         owner = self.wait_work_settled(owner);
