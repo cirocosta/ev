@@ -1,7 +1,10 @@
 //! Plays one opt-in diagnostic packet produced by the actual Desk Driver.
 //! This proves pixels and fixed-scene GPU headroom, not native presentation.
 use std::ffi::{c_char, c_void};
-use std::io::{Read, Write};
+use std::io::Write;
+
+mod replay_packet;
+use replay_packet::Packet;
 use std::time::Instant;
 
 unsafe extern "C" {
@@ -30,70 +33,36 @@ impl Drop for Context {
     }
 }
 
-fn rgba(word: u32) -> [f32; 4] {
-    word.to_le_bytes().map(|byte| f32::from(byte) / 255.0)
-}
-
 fn main() -> std::io::Result<()> {
-    const HEAD: usize = 32 + 256 * 4;
-    const MAX_PACKET: u64 = 48 * 1024 * 1024;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [input, output] = args.as_slice() else {
         return Err(std::io::Error::other("usage: replay frame.evgl output.ppm"));
     };
-    let mut bytes = Vec::new();
-    std::fs::File::open(input)?
-        .take(MAX_PACKET + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() < HEAD || bytes.len() as u64 > MAX_PACKET || &bytes[..8] != b"EVGL0001" {
-        return Err(std::io::Error::other("invalid packet header/size"));
-    }
-    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    let [w, h, side, rows] = [word(8), word(12), word(16), word(20)];
-    let scale = f32::from_bits(word(24));
-    if [w, h, side].into_iter().any(|n| !(1..=4096).contains(&n))
-        || !(1..=200_000).contains(&rows)
-        || !scale.is_finite()
-        || !(0.5..=4.0).contains(&scale)
-    {
-        return Err(std::io::Error::other("packet exceeds probe limits"));
-    }
-    let mask_end = HEAD + side as usize * side as usize;
-    if bytes.len() != mask_end + rows as usize * 80 {
-        return Err(std::io::Error::other("invalid packet length"));
-    }
-    for row in bytes[mask_end..].chunks_exact(80) {
-        let xywh = |i: usize| u32::from_le_bytes(row[i..i + 4].try_into().unwrap());
-        let (x, y, w, h) = (xywh(64), xywh(68), xywh(72), xywh(76));
-        if x.saturating_add(w) > side || y.saturating_add(h) > side {
-            return Err(std::io::Error::other("invalid atlas bounds"));
-        }
-    }
+    let packet = Packet::load(input)?;
+    let (w, h, side, rows) = (packet.w, packet.h, packet.side, packet.count());
     let vs = concat!(include_str!("replay.vert"), "\0");
     let fs = concat!(include_str!("replay.frag"), "\0");
-    let (w, h, side, rows) = (w as i32, h as i32, side as i32, rows as i32);
     // SAFETY: both strings are static and NUL-terminated. Sizes were bounded.
     assert_eq!(
         unsafe { probe_open(w, h, vs.as_ptr().cast(), fs.as_ptr().cast()) },
         1
     );
     let _context = Context;
-    let palette: [[f32; 4]; 256] = std::array::from_fn(|i| rgba(word(32 + i * 4)));
-    let clear = rgba(word(28));
+
     // SAFETY: checked packet length, complete palette, and current GL context.
     unsafe {
         assert_eq!(
             probe_replay(
-                bytes[mask_end..].as_ptr().cast(),
+                packet.rows().as_ptr().cast(),
                 rows,
                 side,
-                bytes[HEAD..mask_end].as_ptr().cast(),
-                scale,
-                clear.as_ptr(),
+                packet.mask().as_ptr().cast(),
+                packet.scale,
+                packet.clear.as_ptr(),
             ),
             1
         );
-        probe_palette(palette.as_ptr());
+        probe_palette(packet.palette.as_ptr());
     }
     let draw = || {
         // SAFETY: upload put all rows in the current thread's GL buffer.
