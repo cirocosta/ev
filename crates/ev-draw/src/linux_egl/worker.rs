@@ -57,6 +57,12 @@ pub struct SubmissionReport {
     pub pixel_size: (i32, i32),
     pub image_upload_pending: bool,
     pub image_upload_bytes: usize,
+    pub retained_instance_bytes: usize,
+    pub retained_index_bytes: usize,
+    pub transform_bytes: usize,
+    /// Transient instances plus their reference entries.
+    pub transient_upload_bytes: usize,
+    pub glyph_upload_bytes: usize,
     pub image_draws: u32,
     pub image_missing: u32,
     pub image_resident_bytes: usize,
@@ -68,6 +74,11 @@ pub struct SubmissionReport {
     pub admitted_at: Instant,
     pub draw_at: Option<Instant>,
     pub draw_clock_ns: Option<u64>,
+    /// CPU clock of the GL-calling thread, not Mesa helper threads.
+    pub draw_thread_cpu: Option<Duration>,
+    pub draw_cpu_wall: Option<Duration>,
+    /// Worker CPU across the accepted packet, including issue and swap.
+    pub packet_thread_cpu: Option<Duration>,
     pub fence_at: Option<Instant>,
     /// Native swap API duration, not presentation.
     pub swap: Option<Duration>,
@@ -91,6 +102,11 @@ impl SubmissionReport {
             pixel_size: packet.configure.pixels().unwrap_or((0, 0)),
             image_upload_pending: false,
             image_upload_bytes: 0,
+            retained_instance_bytes: 0,
+            retained_index_bytes: 0,
+            transform_bytes: 0,
+            transient_upload_bytes: 0,
+            glyph_upload_bytes: 0,
             image_draws: 0,
             image_missing: 0,
             image_resident_bytes: 0,
@@ -102,6 +118,9 @@ impl SubmissionReport {
             admitted_at: packet.submitted,
             draw_at: None,
             draw_clock_ns: None,
+            draw_thread_cpu: None,
+            draw_cpu_wall: None,
+            packet_thread_cpu: None,
             fence_at: None,
             swap: None,
             swap_ack: None,
@@ -135,6 +154,15 @@ pub struct GraphicsConfig {
     pub delay: Duration,
     pub images: Option<ImageStore>,
     pub native_swap_first: bool,
+}
+
+fn trace_thread_cpu(enabled: bool) -> Option<Duration> {
+    #[cfg(feature = "linux-sdl")]
+    if enabled {
+        return ev_gauge::cpu::thread_cpu_time();
+    }
+    let _ = enabled;
+    None
 }
 
 fn pause(delay: Duration) {
@@ -314,6 +342,8 @@ impl GraphicsWorker {
                     }
                 };
                 let trace = native && std::env::var_os("EV_LINUX_SDL_TRACE").is_some();
+                let trace_cpu =
+                    trace && std::env::var_os("EV_LINUX_SDL_TRACE_THREAD_CPU").is_some();
                 let fence_only = native && std::env::var_os("EV_LINUX_X11_FENCE_ONLY").is_some();
 
                 if trace
@@ -344,6 +374,7 @@ impl GraphicsWorker {
                     };
                     let result = (|| {
                         let queue = packet.submitted.elapsed();
+                        let packet_cpu_start = trace_thread_cpu(trace_cpu);
                         before_draw();
                         pause(packet.hold);
                         if published.current() != packet.configure {
@@ -368,9 +399,14 @@ impl GraphicsWorker {
                             .ok_or("admitted only with a drawable")?;
                         renderer.configure(size)?;
                         let draw_at = trace.then(Instant::now);
+                        let draw_cpu_start = trace_thread_cpu(trace_cpu);
                         let (stats, timings) = renderer
                             .try_draw_reserved(&packet.frame, &packet.palette, Some(packet.serial))?
                             .ok_or("worker slot invariant")?;
+                        let draw_thread_cpu = draw_cpu_start
+                            .and_then(|start| trace_thread_cpu(trace_cpu)?.checked_sub(start));
+                        let draw_cpu_wall =
+                            draw_thread_cpu.and_then(|_| draw_at.map(|start| start.elapsed()));
                         // This A/B changes only the order of swap and GL
                         // completion observation. Capture always uses the
                         // pre-swap framebuffer. Resources remain reserved
@@ -433,12 +469,21 @@ impl GraphicsWorker {
                         };
                         #[cfg(not(feature = "linux-sdl"))]
                         let (swap, swap_ack) = (None, None);
+                        // Each transient instance has one eight-byte reference.
+                        let transient_index = timings.transient_bytes
+                            / size_of::<crate::instance::Instance>()
+                            * size_of::<[u32; 2]>();
                         Ok(SubmissionReport {
                             serial: packet.serial,
                             discarded: None,
                             pixel_size: size,
                             image_upload_pending: timings.image_upload_pending,
                             image_upload_bytes: timings.image_upload_bytes,
+                            retained_instance_bytes: timings.retained_bytes,
+                            retained_index_bytes: timings.references_bytes - transient_index,
+                            transform_bytes: timings.scope_bytes,
+                            transient_upload_bytes: timings.transient_bytes + transient_index,
+                            glyph_upload_bytes: timings.atlas_bytes,
                             image_draws: stats.images,
                             image_missing: stats.images_missing,
                             image_resident_bytes: renderer.allocated_image_bytes(),
@@ -450,6 +495,10 @@ impl GraphicsWorker {
                             admitted_at: packet.submitted,
                             draw_at,
                             draw_clock_ns: done.draw_clock_ns,
+                            draw_thread_cpu,
+                            draw_cpu_wall,
+                            packet_thread_cpu: packet_cpu_start
+                                .and_then(|start| trace_thread_cpu(trace_cpu)?.checked_sub(start)),
                             fence_at: trace.then_some(wait_at),
                             swap,
                             swap_ack,
