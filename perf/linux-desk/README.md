@@ -866,3 +866,31 @@ result](evidence/native-text-edit.png) · [run and unit-test evidence](evidence/
 The SDL decoder unit exercised multibyte UTF-8; this desktop exercise used
 ASCII only. It doesn't claim native preedit/IME, platform clipboard,
 global shortcuts, accessibility-tree parity, or Linux shipping support.
+
+### X11 presentation observability: checked, with an unavailable signal
+
+A sidecar on a separate XCB connection can request X Present completion
+events for the diagnostic's own window without modifying SDL's swap path
+or delaying its event loop. It sends a NotifyMSC timing marker to verify
+its subscription and decoding. This marker changes no pixels and is excluded
+from the drawable count. It logs only copy, flip, skip or other Pixmap
+completions for the exact window and subscription. See the
+[X Present protocol](https://cgit.freedesktop.org/xorg/proto/presentproto/tree/presentproto.txt)
+and [XCB wire layout](https://xcb.freedesktop.org/manual/present_8h_source.html).
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin linux_capture
+sh perf/linux-desk/native-present.sh /tmp/ev-desk-present
+```
+
+[Observed on the software X11 VM](evidence/native-x11-present.txt):
+X Present advertised and accepted the subscription; the exact control
+round-tripped. On the same window the 240-event Desk replay finished with
+189 acknowledged SDL swap calls, but the observer saw **zero Pixmap
+completions**. For this route, drawable completion cadence is unavailable.
+This does not mean zero visible frames. Even on hardware where Pixmap
+notifications exist, a redirected drawable may complete before the
+desktop compositor presents; never call this physical input-to-photon.
+The packaged runner repeated this with its default SDL session (233 swap
+returns) and with the SDL X11 force-EGL hint (234 returns). Both consumed all
+240 inputs, saw the exact NotifyMSC marker, and reported zero Pixmap events.
