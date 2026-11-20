@@ -88,6 +88,7 @@ impl Packet {
             out.write_all(&color.pack().to_le_bytes())?;
         }
         out.write_all(bytes)?;
-        out.write_all(&self.rows)
+        out.write_all(&self.rows)?;
+        out.flush()
     }
 }

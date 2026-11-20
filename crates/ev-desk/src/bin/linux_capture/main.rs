@@ -32,6 +32,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("expected light or dark".into()),
     };
     let replay = std::env::var_os("EV_LINUX_GL_PACKET");
+    let series = std::env::var_os("EV_LINUX_GL_SERIES").map(std::path::PathBuf::from);
+    if series.is_some() && section.is_some() {
+        return Err("EV_LINUX_GL_SERIES requires the feed scenario".into());
+    }
     let width: u16 = width.parse()?;
     if !(420..=1600).contains(&width) {
         return Err("capture width must be 420..=1600 points".into());
@@ -72,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let theme = desk.theme();
         Driver::new(
             desk,
-            raster::Raster::new(blocks, atlas.clone(), replay.is_some()),
+            raster::Raster::new(blocks, atlas.clone(), replay.is_some() || series.is_some()),
             shaper,
             atlas,
             arena,
@@ -132,12 +136,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .start
         };
         let before = row(&mut script);
-        for _ in 0..24 {
+        let emit = |frame: usize,
+                    visible: usize,
+                    driver: &Driver<Desk, raster::Raster>|
+         -> std::io::Result<()> {
+            if let Some(directory) = &series {
+                let path = directory.join(format!("{frame:03}.evgl"));
+                driver
+                    .presenter()
+                    .export(std::io::BufWriter::new(std::fs::File::create(path)?))?;
+                println!(
+                    "series {frame:03}: visible first row {visible}; Desk frame {}",
+                    driver.stats().frames
+                );
+            }
+            Ok(())
+        };
+        if let Some(directory) = &series {
+            std::fs::create_dir_all(directory)?;
+        }
+        emit(0, before, script.handler())?;
+        let mut previous = before;
+        for step in 1..=24 {
             script.send(
                 window,
                 Event::Scroll(Scroll::new((0.0, 196.0), ScrollUnit::Pixels).with_position(point)),
             );
             script.frame(window);
+            let visible = row(&mut script);
+            if series.is_some() {
+                assert!(
+                    visible < previous,
+                    "wheel step {step} did not change visible rows: {visible} >= {previous}"
+                );
+            }
+            previous = visible;
+            emit(step, visible, script.handler())?;
         }
         let after = row(&mut script);
         assert!(
