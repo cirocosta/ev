@@ -40,12 +40,21 @@ unsafe extern "C" {
     fn SDL_GL_GetDrawableSize(window: Handle, w: *mut i32, h: *mut i32);
     fn SDL_GL_GetProcAddress(procname: *const c_char) -> *const c_void;
     fn SDL_GL_SwapWindow(window: Handle);
+    fn SDL_GetWindowID(window: Handle) -> u32;
+    fn SDL_GetMouseState(x: *mut i32, y: *mut i32) -> u32;
+    fn SDL_GL_SetSwapInterval(interval: i32) -> i32;
+    fn SDL_RegisterEvents(num: i32) -> u32;
+    fn SDL_PushEvent(event: *mut RawEvent) -> i32;
+    fn SDL_PollEvent(event: *mut RawEvent) -> i32;
+    fn SDL_WaitEventTimeout(event: *mut RawEvent, timeout_ms: i32) -> i32;
+    fn SDL_free(data: Handle);
 }
 
 pub(super) struct Sdl {
     window: Handle,
     context: Handle,
     initialized: bool,
+    wake: Option<SdlWake>,
 }
 
 impl Sdl {
@@ -57,6 +66,7 @@ impl Sdl {
             window: null_mut(),
             context: null_mut(),
             initialized: false,
+            wake: None,
         };
         // SAFETY: atomic claim owns the subsystem. Output pointers and
         // strings are valid for each call. Drop handles partial setup.
@@ -120,6 +130,107 @@ impl Sdl {
         }
     }
 
+    pub(super) fn enable_events(&mut self) -> Result<SdlWake, String> {
+        if let Some(wake) = &self.wake {
+            return Ok(wake.clone());
+        }
+        // SAFETY: owns the video and event subsystem; register once.
+        let (kind, id) = unsafe { (SDL_RegisterEvents(1), SDL_GetWindowID(self.window)) };
+        if kind == u32::MAX || id == 0 {
+            return Err(error());
+        }
+        // For the lab, pace demand explicitly rather than asking SwapWindow
+        // for a second pacing policy. Some offscreen drivers reject this.
+        unsafe {
+            SDL_GL_SetSwapInterval(0);
+        }
+        let wake = SdlWake {
+            kind,
+            window: id,
+            active: std::sync::Arc::new(AtomicBool::new(true)),
+        };
+        self.wake = Some(wake.clone());
+        Ok(wake)
+    }
+
+    pub(super) fn event(&self, timeout_ms: i32) -> Result<Option<SdlEvent>, String> {
+        let wake = self.wake.as_ref().ok_or("SDL events not enabled")?;
+        // SAFETY: owned video thread. RawEvent matches SDL2's 56-byte
+        // ABI on Linux 32-/64-bit. SDL owns any reported drop data.
+        unsafe {
+            let mut raw = RawEvent::default();
+            SDL_ClearError();
+            let n = if timeout_ms == 0 {
+                SDL_PollEvent(&mut raw)
+            } else {
+                SDL_WaitEventTimeout(&mut raw, timeout_ms)
+            };
+            if n == 0 {
+                let msg = SDL_GetError();
+                if !msg.is_null() && *msg != 0 {
+                    return Err(error());
+                }
+                return Ok(None);
+            }
+            let kind = raw.u32(0);
+            if matches!(kind, 0x1000 | 0x1001) {
+                let at = 8;
+                let mut address = [0; size_of::<usize>()];
+                address.copy_from_slice(&raw.bytes[at..at + size_of::<usize>()]);
+                let address = usize::from_ne_bytes(address);
+                if address != 0 {
+                    SDL_free(address as Handle);
+                }
+                return Ok(Some(SdlEvent::Other));
+            }
+            if kind == 0x100 {
+                return Ok(Some(SdlEvent::Close));
+            }
+            if raw.u32(8) != wake.window {
+                return Ok(Some(SdlEvent::Other));
+            }
+            let on = match kind {
+                kind if kind == wake.kind => SdlEvent::Wake,
+                0x200 => match raw.bytes[12] {
+                    1 | 3 | 9 => SdlEvent::Reveal,
+                    2 | 7 => SdlEvent::Hide,
+                    12 => SdlEvent::Focus(true),
+                    13 => SdlEvent::Focus(false),
+                    14 => SdlEvent::Close,
+                    _ => SdlEvent::Other,
+                },
+                0x300 if raw.i32(20) == 27 => SdlEvent::Close,
+                0x300 if raw.i32(20) == (1 << 30) | 69 => SdlEvent::Capture,
+                0x400 => SdlEvent::Motion(raw.i32(20), raw.i32(24)),
+                0x401 | 0x402 => SdlEvent::Button {
+                    down: kind == 0x401,
+                    button: raw.bytes[16],
+                    clicks: raw.bytes[18],
+                    at: (raw.i32(20), raw.i32(24)),
+                },
+                0x403 => {
+                    let (mut x, mut y) = (0, 0);
+                    SDL_GetMouseState(&mut x, &mut y);
+                    let sign = if raw.u32(24) == 1 { -1.0 } else { 1.0 };
+                    let delta = |offset, fallback| {
+                        let n = f32::from_bits(raw.u32(offset));
+                        if n.is_finite() && n != 0.0 {
+                            n
+                        } else {
+                            raw.i32(fallback) as f32
+                        }
+                    };
+                    SdlEvent::Wheel {
+                        delta: (delta(28, 16) * sign, delta(32, 20) * sign),
+                        at: (x, y),
+                    }
+                }
+                _ => SdlEvent::Other,
+            };
+            Ok(Some(on))
+        }
+    }
+
     pub(super) fn swap(&self) -> Result<(), String> {
         // SAFETY: caller made our owned GL context current on this thread.
         unsafe {
@@ -136,6 +247,9 @@ impl Sdl {
 
 impl Drop for Sdl {
     fn drop(&mut self) {
+        if let Some(wake) = &self.wake {
+            wake.active.store(false, Ordering::Release);
+        }
         // SAFETY: only releases what this owner successfully created.
         unsafe {
             if !self.context.is_null() {
@@ -161,5 +275,74 @@ fn error() -> String {
         } else {
             CStr::from_ptr(p).to_string_lossy().into_owned()
         }
+    }
+}
+
+/// One supported SDL window event. The diagnostic does not route text
+/// input, system clipboard, IME or other native window services.
+#[derive(Debug, Clone, Copy)]
+pub enum SdlEvent {
+    Other,
+    Wake,
+    Close,
+    Capture,
+    Reveal,
+    Hide,
+    Focus(bool),
+    Motion(i32, i32),
+    Button {
+        down: bool,
+        button: u8,
+        clicks: u8,
+        at: (i32, i32),
+    },
+    Wheel {
+        delta: (f32, f32),
+        at: (i32, i32),
+    },
+}
+
+/// Cloneable wake signal with no window or context handle. SDL documents
+/// PushEvent as safe from other threads; Script coalesces calls to this.
+#[derive(Clone)]
+pub struct SdlWake {
+    kind: u32,
+    window: u32,
+    active: std::sync::Arc<AtomicBool>,
+}
+
+impl SdlWake {
+    pub fn signal(&self) {
+        if self.active.load(Ordering::Acquire) {
+            let mut raw = RawEvent::default();
+            raw.bytes[..4].copy_from_slice(&self.kind.to_ne_bytes());
+            raw.bytes[8..12].copy_from_slice(&self.window.to_ne_bytes());
+            // SAFETY: SDL copies this initialized event before returning.
+            // A full queue already contains events that wake the reader.
+            unsafe {
+                SDL_PushEvent(&mut raw);
+            }
+        }
+    }
+}
+
+#[repr(C, align(8))]
+struct RawEvent {
+    bytes: [u8; 56],
+}
+
+impl Default for RawEvent {
+    fn default() -> Self {
+        Self { bytes: [0; 56] }
+    }
+}
+
+impl RawEvent {
+    fn u32(&self, at: usize) -> u32 {
+        u32::from_ne_bytes(self.bytes[at..at + 4].try_into().unwrap())
+    }
+
+    fn i32(&self, at: usize) -> i32 {
+        i32::from_ne_bytes(self.bytes[at..at + 4].try_into().unwrap())
     }
 }

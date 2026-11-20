@@ -11,3 +11,6 @@ pub use blocks::RetainedBlocks;
 
 mod draw;
 pub use draw::{FenceReport, RetainedGl, TimedFrame};
+
+#[cfg(feature = "linux-sdl")]
+pub use sdl::{SdlEvent, SdlWake};

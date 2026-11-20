@@ -1,0 +1,170 @@
+//! A fixed-size SDL window exercising actual Desk actions from real input.
+//! This is a probe, not EV's supported Linux Host. Swap is a CPU API call,
+//! not a compositor presentation event or a measured FPS.
+use std::io;
+use std::time::{Duration, Instant};
+
+use ev_desk::app::Desk;
+use ev_draw::linux_egl::SdlEvent;
+use ev_host::{Button, Event, Host, Pointer, PointerKind, Script, Scroll, ScrollUnit, WindowId};
+use ev_ui::Driver;
+
+use super::presenter::{Backend, LiveStats};
+
+const DEMAND_INTERVAL: Duration = Duration::from_micros(8_333);
+
+pub fn run(
+    script: &mut Script<Driver<Desk, Backend>>,
+    window: WindowId,
+    span: Duration,
+    capture: std::path::PathBuf,
+) -> io::Result<()> {
+    let Backend::Gl(direct) = script.handler_mut().presenter_mut() else {
+        return Err(io::Error::other("native diagnostic needs the GL presenter"));
+    };
+    direct.measuring = false;
+    direct.pipelined = true;
+    direct.live = Some(LiveStats::default());
+    script.set_refresh_interval(DEMAND_INTERVAL);
+    let mut last = Instant::now();
+    let end = last + span;
+    let mut next_frame = last;
+    let mut visible = true;
+    let mut events = 0u64;
+    let mut input = 0u64;
+    let mut wakes = 0u64;
+    let mut frames = 0u64;
+    let mut waits = 0u64;
+    let mut held = None;
+
+    while last < end {
+        let wants = visible && script.window(window).is_some_and(|w| w.frame_requested());
+        let mut wake_at = end;
+        if let Some(delay) = script.next_timer_delay() {
+            wake_at = wake_at.min(last + delay);
+        }
+        if wants {
+            wake_at = wake_at.min(next_frame);
+        }
+        let remaining = wake_at.saturating_duration_since(Instant::now());
+        // Service one message then reevaluate deadlines, so a sustained
+        // pointer burst cannot monopolize rendering or timers.
+        let timeout = ((remaining.as_nanos().div_ceil(1_000_000)).min(300_000)) as i32;
+        if timeout != 0 {
+            waits += 1;
+        }
+        let event = script.handler().presenter().window_event(timeout)?;
+        let now = Instant::now();
+        script.advance(now - last);
+        last = now;
+        let stamped = script.host().now();
+        if let Some(event) = event {
+            events += 1;
+            let translated = match event {
+                SdlEvent::Close => break,
+                SdlEvent::Capture => {
+                    if let Backend::Gl(direct) = script.handler_mut().presenter_mut()
+                        && let Some(live) = &mut direct.live
+                    {
+                        live.capture = Some(capture.clone());
+                    }
+                    if let Some(w) = script.host_mut().window(window) {
+                        w.request_frame();
+                    }
+                    None
+                }
+                SdlEvent::Reveal => {
+                    visible = true;
+                    // Reveal requests a repair even if the model is unchanged.
+                    script.send(window, Event::Visibility(true));
+                    let size = script.window(window).map(|w| ev_host::Window::size(w));
+                    if let Some(size) = size {
+                        script.send(window, Event::Resized { size, scale: 1.0 });
+                    }
+                    None
+                }
+                SdlEvent::Hide => {
+                    visible = false;
+                    Some(Event::Visibility(false))
+                }
+                SdlEvent::Focus(focus) => {
+                    if !focus {
+                        held = None;
+                    }
+                    Some(Event::Focus(focus))
+                }
+                SdlEvent::Motion(x, y) => {
+                    let mut pointer =
+                        Pointer::new(PointerKind::Moved, point((x, y))).with_time(stamped);
+                    pointer.button = held;
+                    Some(Event::Pointer(pointer))
+                }
+                SdlEvent::Button {
+                    down,
+                    button,
+                    clicks,
+                    at,
+                } => {
+                    let button = match button {
+                        1 => Button::Left,
+                        3 => Button::Right,
+                        n => Button::Other(n),
+                    };
+                    held = down.then_some(button);
+                    let kind = if down {
+                        PointerKind::Down
+                    } else {
+                        PointerKind::Up
+                    };
+                    Some(Event::Pointer(
+                        Pointer::new(kind, point(at))
+                            .with_button(button)
+                            .with_clicks(clicks)
+                            .with_time(stamped),
+                    ))
+                }
+                SdlEvent::Wheel { delta, at } => Some(Event::Scroll(
+                    Scroll::new(delta, ScrollUnit::Lines)
+                        .with_position(point(at))
+                        .with_time(stamped),
+                )),
+                SdlEvent::Wake | SdlEvent::Other => None,
+            };
+            if let Some(event) = translated {
+                input += u64::from(event.time().is_some());
+                script.send(window, event);
+            }
+        }
+        wakes += u64::from(script.wake_pending());
+        let due = visible
+            && now >= next_frame
+            && script.window(window).is_some_and(|w| w.frame_requested());
+        if due && script.frame_now(window) {
+            frames += 1;
+            next_frame = now + DEMAND_INTERVAL;
+            if let Backend::Gl(direct) = script.handler_mut().presenter_mut()
+                && let Some(error) = direct.live.as_mut().and_then(|live| live.error.take())
+            {
+                return Err(io::Error::other(error));
+            }
+        }
+    }
+
+    let Backend::Gl(direct) = script.handler_mut().presenter_mut() else {
+        unreachable!()
+    };
+    let stats = direct.live.take().unwrap_or_default();
+    direct.renderer.finish_pending().map_err(io::Error::other)?;
+    println!(
+        "SDL live: events={events} inputs={input} wakes={wakes} waits={waits} callbacks={frames} swaps={} saturated={} longest_swap_us={}; not presentation timing",
+        stats.swaps,
+        stats.frames_saturated,
+        stats.swap_max.as_micros()
+    );
+    Ok(())
+}
+
+#[allow(clippy::cast_precision_loss)] // SDL pixel positions only span the window.
+fn point(at: (i32, i32)) -> (f32, f32) {
+    (at.0 as f32, at.1 as f32)
+}
