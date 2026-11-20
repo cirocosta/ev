@@ -148,6 +148,11 @@ impl<L: RowList> TextSelection<L> {
         self.anchor.zip(self.focus).is_some_and(|(a, b)| a != b)
     }
 
+    #[cfg(feature = "async-pointer-scene")]
+    pub(crate) fn anchor_row(&self) -> Option<u64> {
+        self.anchor.map(|point| point.row)
+    }
+
     #[cfg(feature = "native-measure")]
     pub(crate) fn extent(&self) -> Option<crate::selection_measure::Extent> {
         let key = |point: TextPoint| (point.row, point.rev, point.byte);

@@ -293,14 +293,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
                             if e.press_owner() != Some(self.full) {
                                 continue;
                             }
+                            let anchor = selection.anchor_row();
                             let current = match checked_scene {
-                                Some((checked, current)) if checked == token => current,
+                                Some((checked, current)) if checked == (token, anchor) => current,
                                 _ => {
                                     let current =
                                         self.selection_scene.as_mut().is_some_and(|stamp| {
-                                            stamp.model_matches(token, &self.surface)
+                                            stamp.model_matches(token, anchor, &self.surface)
                                         });
-                                    checked_scene = Some((token, current));
+                                    checked_scene = Some(((token, anchor), current));
                                     current
                                 }
                             };

@@ -475,6 +475,7 @@ mod selectable {
         view: SurfaceView<Rows, Text>,
         other_height: f32,
         clip_height: f32,
+        view_height: f32,
         early_held: usize,
         public_held: usize,
         clicks: usize,
@@ -491,9 +492,11 @@ mod selectable {
                 .size(Sizing::Fixed(240.0), Sizing::Fixed(self.clip_height))
                 .clip();
             ui.container(CLIPPER, &style, |ui| {
-                let reply = self
-                    .view
-                    .declare_sized(ui, Sizing::Fixed(240.0), Sizing::Fixed(80.0));
+                let reply = self.view.declare_sized(
+                    ui,
+                    Sizing::Fixed(240.0),
+                    Sizing::Fixed(self.view_height),
+                );
                 self.clicks += usize::from(reply.click.is_some());
                 if let Some((_, text)) = reply.selection_copy {
                     ui.clipboard_set(&text);
@@ -570,6 +573,7 @@ mod selectable {
                     view,
                     other_height: 10.0,
                     clip_height: 80.0,
+                    view_height: 80.0,
                     early_held: 0,
                     public_held: 0,
                     clicks: 0,
@@ -1045,6 +1049,75 @@ mod selectable {
                 }
             );
         }
+    }
+
+    #[test]
+    fn private_drag_rejects_a_range_starting_outside_its_proof() {
+        let mut rig = Test::new();
+        let app = rig.script.handler_mut().app_mut();
+        app.view_height = 40.0;
+        let surface = app.view.surface_mut();
+        surface.set_rows(
+            Rows(
+                TextRow {
+                    id: 1,
+                    revision: 0,
+                    text: "alpha beta",
+                },
+                Some(TextRow {
+                    id: 4,
+                    revision: 0,
+                    text: "HIDDEN CHILD",
+                }),
+                Some(TextRow {
+                    id: 2,
+                    revision: 0,
+                    text: "delta beta",
+                }),
+            ),
+            &[Change {
+                old: 1..1,
+                new: 1..3,
+            }],
+        );
+        surface.set_folded(1, true);
+        for at in 8..12 {
+            rig.pool.run_pending(16);
+            rig.script.wake_pending();
+            rig.script.send(rig.window, Event::Visibility(true));
+            assert!(rig.script.frame_now(rig.window));
+            rig.display(at);
+        }
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.pointer(PointerKind::Up, 13, FROM);
+        assert!(rig.script.frame_now(rig.window));
+        rig.script
+            .handler_mut()
+            .app_mut()
+            .view
+            .surface_mut()
+            .scroll_to(ev_ui::surface::Anchor::Row { id: 2, offset: 0.0 });
+        for at in 15..20 {
+            rig.pool.run_pending(16);
+            rig.script.wake_pending();
+            rig.script.send(rig.window, Event::Visibility(true));
+            assert!(rig.script.frame_now(rig.window));
+            rig.display(at);
+        }
+        let surface = rig.script.handler().app().view.surface();
+        assert_eq!(surface.shown_rows().map(|r| r.id).collect::<Vec<_>>(), [2]);
+        let mut shift_down = Pointer::new(PointerKind::Down, rig.absolute(FROM))
+            .with_button(Button::Left)
+            .with_clicks(1)
+            .with_time(Time::from_nanos(19));
+        shift_down.modifiers = Modifiers::SHIFT;
+        rig.script.send(rig.window, Event::Pointer(shift_down));
+        rig.redraw(false);
+        rig.drag_end(21);
+        let app = rig.script.handler_mut().app_mut();
+        assert_eq!((app.canceled, app.early_held), (1, 1)); // initial Up and private cleanup
+        app.view.surface_mut().set_folded(1, false);
+        assert_eq!(rig.copy(), ("untouched", 0));
     }
 
     #[test]
