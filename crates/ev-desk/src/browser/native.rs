@@ -41,6 +41,14 @@ impl Desk {
             let Body::Browser(tab) = &mut view.body else {
                 return false;
             };
+            tab.grant.advance(
+                cx,
+                id,
+                &view.owner,
+                self.wiring.hub(),
+                &self.inbox,
+                &self.cx.waker,
+            );
             if std::mem::take(&mut tab.navigate) {
                 tab.status = match cx.browser_command(
                     id,
@@ -83,9 +91,15 @@ impl Desk {
             return;
         };
         tab.status = match event.kind {
+            BrowserEventKind::Reply { .. } => {
+                tab.grant.event(&event.kind);
+                cx.request_frame();
+                return;
+            }
             BrowserEventKind::Ready => "",
             BrowserEventKind::Failed => "Page could not load.",
             BrowserEventKind::ContentTerminated => {
+                tab.grant.content_stopped();
                 "Web content stopped. Reload the page to continue."
             }
         };
