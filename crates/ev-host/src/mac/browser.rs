@@ -625,6 +625,7 @@ impl Tabs {
             BrowserCommand::Reload => tab.navigate_history(BrowserHistory::Reload)?,
             BrowserCommand::TakeControl => tab.take_control(),
             BrowserCommand::ReturnToAgent => tab.return_to_agent(window, self.root.ivars())?,
+            BrowserCommand::OpenHome { request } => tab.open_home(request)?,
             BrowserCommand::History {
                 request,
                 document,

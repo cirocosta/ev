@@ -248,6 +248,31 @@ impl Tab {
         result
     }
 
+    pub(super) fn open_home(&self, request: u64) -> Result<(), BrowserError> {
+        if self.state.mode != Mode::Review {
+            return Err(BrowserError::OriginDenied);
+        }
+        self.require_ready()?;
+        let ticket = self.state.lease.borrow_mut().begin(request, None)?;
+        if matches!(self.state.page.get(), Page::Home) {
+            self.state.lease.borrow_mut().finish(ticket);
+            self.state.notify_reply(
+                ticket,
+                Ok(crate::BrowserReply::Opened {
+                    document: ticket.document,
+                }),
+            );
+            return Ok(());
+        }
+        let result = self
+            .state
+            .track_navigation(load_page(&self.view, Page::Home), Some(ticket));
+        if result.is_err() {
+            self.state.lease.borrow_mut().finish(ticket);
+        }
+        result
+    }
+
     fn require_private(&self) -> Result<(), BrowserError> {
         if self.state.mode == Mode::Private {
             Ok(())
