@@ -238,6 +238,20 @@ impl GraphicsWorker {
         config: GraphicsConfig,
         notify: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
+        // SAFETY: the caller provides the same native video contract.
+        unsafe { Self::start_x11_with_title(config, super::sdl::DIAGNOSTIC_TITLE, notify) }
+    }
+
+    /// Creates the X11 window with the supplied title before showing it.
+    ///
+    /// # Safety
+    /// The initial-thread and ownership requirements of [`Self::start_x11`] apply.
+    #[cfg(feature = "linux-sdl")]
+    pub unsafe fn start_x11_with_title(
+        config: GraphicsConfig,
+        title: &std::ffi::CStr,
+        notify: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
         let GraphicsConfig {
             blocks,
             arena,
@@ -249,7 +263,7 @@ impl GraphicsWorker {
         } = config;
         // SAFETY: caller provides the fresh-process native video contract above.
         let (window, checkout) =
-            unsafe { super::sdl::Sdl::new_x11_checkout(pixel_size.0, pixel_size.1)? };
+            unsafe { super::sdl::Sdl::new_x11_checkout(pixel_size.0, pixel_size.1, title)? };
         let graphics_arena = arena.clone();
         let mut worker = Self::launch(
             arena,

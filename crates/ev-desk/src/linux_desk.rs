@@ -946,8 +946,8 @@ pub fn preview(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     // SAFETY: the preview is dispatched at process entry, before any SDL or Xlib use.
     #[allow(unsafe_code)]
-    let graphics =
-        unsafe { GraphicsWorker::start_x11(graphics, notify) }.map_err(std::io::Error::other)?;
+    let graphics = unsafe { GraphicsWorker::start_x11_with_title(graphics, c"ev", notify) }
+        .map_err(std::io::Error::other)?;
     let mut backend = presenter::Backend::Worker(Box::new(worker::Worker::new(
         graphics,
         width as usize,
