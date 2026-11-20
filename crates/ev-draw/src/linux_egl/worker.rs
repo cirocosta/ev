@@ -63,6 +63,7 @@ pub struct SubmissionReport {
     pub queue: Duration,
     pub issue: Duration,
     pub complete_from_admission: Duration,
+    pub fence_wait: Duration,
     /// Native swap API duration, not presentation.
     pub swap: Option<Duration>,
     /// Worker monotonic clock at swap return, not display feedback.
@@ -91,6 +92,7 @@ impl SubmissionReport {
             queue,
             issue: Duration::ZERO,
             complete_from_admission: packet.submitted.elapsed(),
+            fence_wait: Duration::ZERO,
             swap: None,
             swap_ack: None,
             pixels: None,
@@ -122,6 +124,7 @@ pub struct GraphicsConfig {
     pub pixel_size: (i32, i32),
     pub delay: Duration,
     pub images: Option<ImageStore>,
+    pub native_swap_first: bool,
 }
 
 fn pause(delay: Duration) {
@@ -144,6 +147,7 @@ impl GraphicsWorker {
             pixel_size,
             delay,
             images,
+            native_swap_first: _,
         } = config;
         let graphics_arena = arena.clone();
         Self::launch(
@@ -151,7 +155,7 @@ impl GraphicsWorker {
             pixel_size,
             notify,
             move || pause(delay),
-            false,
+            (false, false),
             move || {
                 let mut renderer =
                     RetainedGl::new(blocks, graphics_arena, atlas, pixel_size.0, pixel_size.1)?;
@@ -173,9 +177,14 @@ impl GraphicsWorker {
         before_draw: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
         let graphics_arena = arena.clone();
-        Self::launch(arena, pixel_size, notify, before_draw, false, move || {
-            RetainedGl::new(blocks, graphics_arena, atlas, pixel_size.0, pixel_size.1)
-        })
+        Self::launch(
+            arena,
+            pixel_size,
+            notify,
+            before_draw,
+            (false, false),
+            move || RetainedGl::new(blocks, graphics_arena, atlas, pixel_size.0, pixel_size.1),
+        )
     }
 
     /// SDL's native window and event owner remains on the calling
@@ -198,6 +207,7 @@ impl GraphicsWorker {
             pixel_size,
             delay,
             images,
+            native_swap_first,
         } = config;
         // SAFETY: caller provides the fresh-process native video contract above.
         let (window, checkout) =
@@ -208,7 +218,7 @@ impl GraphicsWorker {
             pixel_size,
             notify,
             move || pause(delay),
-            true,
+            (true, native_swap_first),
             move || {
                 let mut renderer = RetainedGl::new_x11_worker(
                     checkout,
@@ -264,7 +274,7 @@ impl GraphicsWorker {
         pixel_size: (i32, i32),
         notify: impl Fn() + Send + 'static,
         before_draw: impl Fn() + Send + 'static,
-        native: bool,
+        (native, swap_first): (bool, bool),
         init: impl FnOnce() -> Result<RetainedGl, String> + Send + 'static,
     ) -> Result<Self, String> {
         let surface = Arc::new(Surface::new(pixel_size)?);
@@ -332,7 +342,31 @@ impl GraphicsWorker {
                         let (stats, timings) = renderer
                             .try_draw_reserved(&packet.frame, &packet.palette, Some(packet.serial))?
                             .ok_or("worker slot invariant")?;
+                        // This A/B changes only the order of swap and GL
+                        // completion observation. Capture always uses the
+                        // pre-swap framebuffer. Resources remain reserved
+                        // until the same fence retires in both variants.
+                        #[cfg(feature = "linux-sdl")]
+                        let early = if native
+                            && swap_first
+                            && !packet.capture
+                            && published.current() == packet.configure
+                        {
+                            let at = Instant::now();
+                            renderer.swap_window()?;
+                            let ack = Instant::now();
+                            Some((ack - at, ack))
+                        } else {
+                            None
+                        };
+                        #[cfg(not(feature = "linux-sdl"))]
+                        let early: Option<(Duration, Instant)> = {
+                            let _ = swap_first;
+                            None
+                        };
+                        let wait_at = Instant::now();
                         let done = renderer.finish_pending()?;
+                        let fence_wait = wait_at.elapsed();
                         if done[0].is_none_or(|report| report.serial != packet.serial) {
                             return Err("unexpected retirement serial".to_owned());
                         }
@@ -345,7 +379,7 @@ impl GraphicsWorker {
                         } else {
                             None
                         };
-                        if published.current() != packet.configure {
+                        if early.is_none() && published.current() != packet.configure {
                             // Fence already observed; no obsolete window swap.
                             return Ok(SubmissionReport::discarded(
                                 &packet,
@@ -354,7 +388,9 @@ impl GraphicsWorker {
                             ));
                         }
                         #[cfg(feature = "linux-sdl")]
-                        let (swap, swap_ack) = if native {
+                        let (swap, swap_ack) = if let Some((duration, ack)) = early {
+                            (Some(duration), Some(ack))
+                        } else if native {
                             let at = Instant::now();
                             renderer.swap_window()?;
                             let ack = Instant::now();
@@ -376,6 +412,7 @@ impl GraphicsWorker {
                             queue,
                             issue: timings.issue,
                             complete_from_admission,
+                            fence_wait,
                             swap,
                             swap_ack,
                             pixels,
