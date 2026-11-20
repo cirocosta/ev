@@ -35,6 +35,13 @@ The [same-binary VM check](evidence/native-hardware-harness-aa.txt)
 validated the harness and illustrates how much a shared-VM outlier can
 move a p95 with nothing changed in the binary.
 
+The harness reports GL draw-query coverage as valid/eligible, and withholds
+GL percentiles unless every submitted draw span has a positive score and
+there are at least 100 samples. Incomplete GPU coverage does not invalidate
+independent CPU results. The [input-to-swap tails](evidence/input-swap-tails.txt)
+are CPU/API milestones and show why foreground callback time alone is not
+an interaction-latency metric.
+
 Review each paired run, including tail outliers, not only the median of
 p95s: SDL enqueue-to-dequeue, UI dispatch and frame callback, queue age,
 [GL draw timestamp query](https://github.com/KhronosGroup/OpenGL-Registry/blob/main/extensions/ARB/ARB_timer_query.txt) (not a host timestamp), and swap API return
