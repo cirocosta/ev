@@ -74,7 +74,7 @@ libraries, run these commands to install the optional viewer and try the demo.
 
 ```sh
 cargo install --locked --path crates/ev-desk --features linux-sdl-capture --bin ev-view
-SDL_VIDEODRIVER=x11 ev view --linux-preview --demo
+ev view --linux-preview --demo
 ```
 
 Keep `ev-view` beside `ev` or on your `PATH`. The demo uses synthetic

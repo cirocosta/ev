@@ -104,8 +104,8 @@ not OS sandboxes. Keep optional browser, desktop, Model Context Protocol
 
 Install the prerequisites in the [README](README.md#build-and-install). The root
 [rust-toolchain.toml](rust-toolchain.toml) selects Rust, rustfmt, and clippy.
-A C compiler and CMake build bundled audio dependencies. The viewer runs only
-on macOS; its headless tests also run on Linux.
+A C compiler and CMake build bundled audio dependencies. The viewer runs on macOS.
+Linux supports headless tests and an [experimental X11 viewer](perf/linux-desk/README.md).
 
 Use private scratch paths for branch builds. Do not replace an installation or
 state directory used by a running personal or shared server.
