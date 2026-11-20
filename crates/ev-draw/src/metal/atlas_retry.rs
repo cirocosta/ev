@@ -299,8 +299,7 @@ fn a_new_epoch_supersedes_a_detached_batch_even_at_zero_quota() {
     scene.assert_recovery(&mut control);
 }
 
-#[test]
-fn an_epoch_advance_during_replay_applies_the_reset_before_drawing() {
+fn epoch_advance_during_replay(fail_reset: bool) {
     let Some(mut scene) = Scene::new(2) else {
         return;
     };
@@ -319,12 +318,33 @@ fn an_epoch_advance_during_replay_applies_the_reset_before_drawing() {
         assert_eq!(producer.epoch(), 1);
     }));
 
+    if fail_reset {
+        scene.fail(AtlasAllocation::Reset);
+    }
     let old_only = scene.render().unwrap();
     let obsolete_ink = ink(&old_only);
     eprintln!("old-slot frame after producer reset drew {obsolete_ink} stale ink pixels");
     assert_eq!(obsolete_ink, 0, "the frame must apply the new reset");
+    let applied_pages = if fail_reset { 1 } else { 3 };
     assert_eq!(
         scene.renderer.last_atlas_cost().uploaded_bytes,
-        3 * 192 * 160
+        applied_pages * 192 * 160
     );
+
+    let mut control = Scene::new(2).unwrap();
+    let fresh = scene.glyph(2);
+    let expected = control.glyph(2);
+    scene.set_glyphs(&[fresh]);
+    control.set_glyphs(&[expected]);
+    scene.assert_recovery(&mut control);
+}
+
+#[test]
+fn an_epoch_advance_during_replay_applies_the_reset_before_drawing() {
+    epoch_advance_during_replay(false);
+}
+
+#[test]
+fn an_epoch_advance_during_replay_retries_a_failed_reset() {
+    epoch_advance_during_replay(true);
 }
