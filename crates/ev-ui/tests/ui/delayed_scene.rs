@@ -352,10 +352,11 @@ fn canceled_release_does_not_keep_a_closed_modal_capturing_reader_scroll() {
 
 mod selectable {
     use std::ops::Range;
+    use std::time::Duration;
 
     use super::*;
     use ev_draw::color::Paint;
-    use ev_draw::geom::{Point, Rect, Size};
+    use ev_draw::geom::{Point, Rect, Scale, Size};
     use ev_draw::text::{FontId, Lines, ShapeCache, StyleRun, TextStyle};
     use ev_host::{Button, Key, Modifiers, Pointer};
     use ev_ui::surface::{Change, Pool, Prepare, PrepareCx, Prepared, Row, RowList, Surface};
@@ -364,16 +365,18 @@ mod selectable {
     const FEED: Id = Id::new("selectable-feed");
     const FROM: (f32, f32) = (8.0, 14.0);
     const TO: (f32, f32) = (38.0, 14.0);
+    const CLIPPER: Id = Id::new("clipper");
 
     #[derive(Clone, Copy)]
     struct TextRow {
+        id: u64,
         revision: u32,
         text: &'static str,
     }
 
     impl Row for TextRow {
         fn id(&self) -> u64 {
-            1
+            self.id
         }
 
         fn rev(&self) -> u32 {
@@ -386,17 +389,21 @@ mod selectable {
     }
 
     #[derive(Clone)]
-    struct OneRow(TextRow);
+    struct Rows(TextRow, Option<TextRow>);
 
-    impl RowList for OneRow {
+    impl RowList for Rows {
         type Row = TextRow;
 
         fn len(&self) -> usize {
-            1
+            1 + usize::from(self.1.is_some())
         }
 
         fn get(&self, index: usize) -> Option<TextRow> {
-            (index == 0).then_some(self.0)
+            match index {
+                0 => Some(self.0),
+                1 => self.1,
+                _ => None,
+            }
         }
     }
 
@@ -463,26 +470,44 @@ mod selectable {
     }
 
     struct Reader {
-        view: SurfaceView<OneRow, Text>,
+        view: SurfaceView<Rows, Text>,
         other_height: f32,
+        clip_height: f32,
+        early_held: usize,
+        public_held: usize,
         clicks: usize,
         canceled: usize,
     }
 
     impl App for Reader {
         fn build(&mut self, ui: &mut Ui) {
-            let reply = self
-                .view
-                .declare_sized(ui, Sizing::Fixed(240.0), Sizing::Fixed(80.0));
-            self.clicks += usize::from(reply.click.is_some());
-            if let Some((_, text)) = reply.selection_copy {
-                ui.clipboard_set(&text);
-            }
+            self.public_held += ui.events().filter(|e| {
+                matches!(&e.event, Event::Pointer(p) if p.kind == PointerKind::Moved || p.kind == PointerKind::Up)
+            }).count();
+            let style = Style::column()
+                .size(Sizing::Fixed(240.0), Sizing::Fixed(self.clip_height))
+                .clip();
+            ui.container(CLIPPER, &style, |ui| {
+                let reply = self
+                    .view
+                    .declare_sized(ui, Sizing::Fixed(240.0), Sizing::Fixed(80.0));
+                self.clicks += usize::from(reply.click.is_some());
+                if let Some((_, text)) = reply.selection_copy {
+                    ui.clipboard_set(&text);
+                }
+            });
             ui.spacer(Sizing::Fixed(5.0), Sizing::Fixed(self.other_height));
         }
 
         fn paint(&mut self, cx: &mut PaintCx) {
             self.view.paint(cx);
+        }
+
+        fn pre_input(&mut self, _: &mut EventCx, _: Option<Id>, e: &Event) {
+            if matches!(e, Event::Pointer(p) if p.kind == PointerKind::Moved || p.kind == PointerKind::Up)
+            {
+                self.early_held += 1;
+            }
         }
 
         fn pointer_gesture_canceled(&mut self, _: &mut EventCx) {
@@ -498,19 +523,31 @@ mod selectable {
 
     impl Test {
         fn new() -> Self {
+            Self::with_rows(false)
+        }
+
+        fn with_rows(two: bool) -> Self {
             let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 14);
             let atlas = Atlas::default();
             let shaper = Arc::new(FixedShaper);
             let pool = Pool::inline(shaper.clone(), atlas.clone(), arena.clone());
             let mut surface = Surface::new(Arc::new(Text(ShapeCache::default())), &pool);
             surface.set_rows(
-                OneRow(TextRow {
-                    revision: 0,
-                    text: "alpha beta",
-                }),
+                Rows(
+                    TextRow {
+                        id: 1,
+                        revision: 0,
+                        text: "alpha beta",
+                    },
+                    two.then_some(TextRow {
+                        id: 2,
+                        revision: 0,
+                        text: "delta beta",
+                    }),
+                ),
                 &[Change {
                     old: 0..0,
-                    new: 0..1,
+                    new: 0..if two { 2 } else { 1 },
                 }],
             );
             surface.scroll_to_top();
@@ -520,6 +557,9 @@ mod selectable {
                 Reader {
                     view,
                     other_height: 10.0,
+                    clip_height: 80.0,
+                    early_held: 0,
+                    public_held: 0,
                     clicks: 0,
                     canceled: 0,
                 },
@@ -557,10 +597,14 @@ mod selectable {
             app.other_height = 12.0;
             if replacement {
                 app.view.surface_mut().set_rows(
-                    OneRow(TextRow {
-                        revision: 1,
-                        text: "gamma beta",
-                    }),
+                    Rows(
+                        TextRow {
+                            id: 1,
+                            revision: 1,
+                            text: "gamma beta",
+                        },
+                        None,
+                    ),
                     &[Change {
                         old: 0..1,
                         new: 0..1,
@@ -586,9 +630,23 @@ mod selectable {
             self.display(20);
         }
 
+        fn absolute(&self, local: (f32, f32)) -> (f32, f32) {
+            let rect = self
+                .script
+                .handler()
+                .geometry()
+                .get(Id::within(CLIPPER, FEED))
+                .unwrap()
+                .rect();
+            (rect.x + local.0, rect.y + local.1)
+        }
+
         fn pointer(&mut self, kind: PointerKind, at: u64, local: (f32, f32)) {
-            let rect = self.script.handler().geometry().get(FEED).unwrap().rect();
-            let p = Pointer::new(kind, (rect.x + local.0, rect.y + local.1))
+            self.pointer_absolute(kind, at, self.absolute(local));
+        }
+
+        fn pointer_absolute(&mut self, kind: PointerKind, at: u64, pos: (f32, f32)) {
+            let p = Pointer::new(kind, pos)
                 .with_button(Button::Left)
                 .with_clicks(1)
                 .with_time(Time::from_nanos(at));
@@ -658,7 +716,6 @@ mod selectable {
     }
 
     #[test]
-    #[ignore = "requires bounded row/caret proof across presentation serials"]
     fn selectable_drag_survives_unrelated_presented_redraw() {
         let mut rig = Test::new();
         let before = rig.presented_row();
@@ -671,6 +728,110 @@ mod selectable {
         assert_ne!(rig.script.handler().presenter().serial(), serial);
         rig.drag_end(21);
         assert_eq!(rig.copy(), ("alpha", 1));
-        assert_eq!(rig.script.handler().app().canceled, 0);
+        let app = rig.script.handler().app();
+        assert_eq!(
+            (app.canceled, app.clicks, app.early_held, app.public_held),
+            (0, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn selectable_drag_outlives_history_but_stale_move_is_rejected() {
+        for stale in [false, true] {
+            let mut rig = Test::new();
+            rig.pointer(PointerKind::Down, 12, FROM);
+            let to = rig.absolute(TO);
+            for at in 20..27 {
+                rig.redraw(false);
+                rig.display(at);
+            }
+            let at = if stale { 15 } else { 28 };
+            rig.pointer_absolute(PointerKind::Moved, at, to);
+            rig.pointer_absolute(PointerKind::Up, at + 1, to);
+            assert_eq!(
+                rig.copy(),
+                if stale {
+                    ("untouched", 0)
+                } else {
+                    ("alpha", 1)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn held_selectable_press_never_becomes_a_cross_scene_click() {
+        let mut rig = Test::new();
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.redraw(false);
+        rig.pointer(PointerKind::Up, 21, FROM);
+        assert_eq!(rig.copy(), ("untouched", 0));
+        let app = rig.script.handler().app();
+        assert_eq!((app.canceled, app.clicks, app.early_held), (1, 0, 0));
+    }
+
+    #[test]
+    fn held_selection_stops_when_clip_changes_even_inside_both_clips() {
+        let mut rig = Test::new();
+        let before = rig.presented_row();
+        let chunk = rig.presented_chunk();
+        let to = rig.absolute(TO);
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.script.handler_mut().app_mut().clip_height = 60.0;
+        rig.redraw(false);
+        assert_eq!(rig.presented_row(), before);
+        assert_eq!(rig.presented_chunk(), chunk);
+        assert_eq!(rig.script.handler().app().view.presented_clip().h, 60.0);
+        rig.pointer_absolute(PointerKind::Moved, 21, to);
+        rig.pointer_absolute(PointerKind::Up, 22, to);
+        assert_eq!(rig.copy(), ("untouched", 0));
+        assert_eq!(rig.script.handler().app().canceled, 1);
+    }
+
+    #[test]
+    fn queued_drag_does_not_retarget_after_a_model_change_before_build() {
+        let mut rig = Test::with_rows(true);
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.redraw(false);
+        let to = (TO.0, TO.1 + 40.0);
+        rig.pointer(PointerKind::Moved, 21, to);
+        rig.pointer(PointerKind::Up, 22, to);
+        let app = rig.script.handler_mut().app_mut();
+        assert_eq!(app.canceled, 0, "the move and release were admitted");
+        app.view.surface_mut().set_rows(
+            Rows(
+                TextRow {
+                    id: 1,
+                    revision: 0,
+                    text: "alpha beta",
+                },
+                Some(TextRow {
+                    id: 2,
+                    revision: 1,
+                    text: "omega beta",
+                }),
+            ),
+            &[Change {
+                old: 1..2,
+                new: 1..2,
+            }],
+        );
+        assert_eq!(rig.copy(), ("untouched", 0));
+        assert_eq!(rig.script.handler().app().clicks, 0);
+    }
+
+    #[test]
+    fn queued_drag_does_not_retarget_after_relayout_before_build() {
+        let mut rig = Test::new();
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.redraw(false);
+        rig.drag_end(21);
+        let app = rig.script.handler_mut().app_mut();
+        assert_eq!(app.canceled, 0, "the move and release were admitted");
+        let surface = app.view.surface_mut();
+        let rect = surface.shown_viewport().translate(12.0, 0.0);
+        surface.layout(rect, Scale(1.0), Duration::ZERO);
+        assert_eq!(surface.shown_viewport(), rect);
+        assert_eq!(rig.copy(), ("untouched", 0));
     }
 }

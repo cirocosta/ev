@@ -827,7 +827,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
         true
     }
 
-    fn input(&mut self, host: &mut dyn Host, event: &Event) {
+    fn input(
+        &mut self,
+        host: &mut dyn Host,
+        event: &Event,
+        #[cfg(feature = "async-pointer-scene")] selection_scene: Option<std::num::NonZeroU64>,
+    ) {
         let started = Instant::now();
         let core = &mut self.core;
         let order = next_event_order(&core.events);
@@ -869,6 +874,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 // a modal float swallows what lands outside it
                 let blocked = at.is_some() && hit.is_none() && core.prev.modal_root().is_some();
                 let used = edge && (blocked || primary && press_owner.is_some());
+                #[cfg(feature = "async-pointer-scene")]
+                let used = used || selection_scene.is_some();
                 // a primary press or release on nothing is queued for the
                 // next frame without asking for one (an idle window stays
                 // idle); the other buttons have no response to wait for
@@ -883,6 +890,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     queued.pointer_press = press_owner;
                     queued.pointer_dragging = dragging;
                     queued.pointer_epoch = epoch;
+                    #[cfg(feature = "async-pointer-scene")]
+                    {
+                        queued.selection_scene = selection_scene;
+                    }
                     wanted |= urgent;
                 }
                 if hover_changed {
@@ -1172,6 +1183,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let mut paint_request = None;
         let mut paint_at = None;
         core.trace.surfaces.clear();
+        #[cfg(feature = "async-pointer-scene")]
+        if let Some(guard) = &mut self.scene_guard {
+            guard.begin_paint();
+        }
         self.app.paint(&mut PaintCx {
             table: &core.table,
             frame: &mut self.frame,
@@ -1180,6 +1195,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             request_at: &mut paint_at,
             capture: &mut core.capture,
             trace: core.trace.on.then_some(&mut core.trace),
+            #[cfg(feature = "async-pointer-scene")]
+            scene: self.scene_guard.as_deref_mut(),
             window,
             now,
             target: time.target,
@@ -1201,6 +1218,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     request_at: &mut paint_at,
                     capture: &mut core.capture,
                     trace: None,
+                    // Proof is limited to main-tree SurfaceViews.
+                    #[cfg(feature = "async-pointer-scene")]
+                    scene: None,
                     window,
                     now,
                     target: time.target,
@@ -1495,6 +1515,8 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
         // an adopted window never passed through `start`
         self.ensure_started(host);
         #[cfg(feature = "async-pointer-scene")]
+        let mut selection_scene = None;
+        #[cfg(feature = "async-pointer-scene")]
         if let Some(guard) = &mut self.scene_guard {
             let had_press = guard.has_press();
             if matches!(
@@ -1503,22 +1525,39 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             ) {
                 guard.invalidate();
                 self.cancel_async_pointer(host, window, had_press);
-            } else if let Event::Pointer(p) = &event
-                && !guard.allow(&self.presenter, &self.core.prev, p)
-            {
-                self.cancel_async_pointer(host, window, had_press);
-                return;
+            } else if let Event::Pointer(p) = &event {
+                use crate::scene_guard::Route;
+                match guard.route(
+                    &self.presenter,
+                    &self.core.prev,
+                    p,
+                    &self.core.inter,
+                    self.core.theme.drag_threshold,
+                ) {
+                    Route::Ordinary => {}
+                    Route::Selection(token) => selection_scene = Some(token),
+                    Route::Reject => {
+                        self.cancel_async_pointer(host, window, had_press);
+                        return;
+                    }
+                }
             }
         }
-        if matches!(
-            event,
-            Event::Pointer(_)
-                | Event::Scroll(_)
-                | Event::Magnify(_)
-                | Event::Key(_)
-                | Event::Text(..)
-                | Event::Focus(false)
-        ) && self.pre_input(host, window, &event)
+        #[cfg(feature = "async-pointer-scene")]
+        let ordinary_input = selection_scene.is_none();
+        #[cfg(not(feature = "async-pointer-scene"))]
+        let ordinary_input = true;
+        if ordinary_input
+            && matches!(
+                event,
+                Event::Pointer(_)
+                    | Event::Scroll(_)
+                    | Event::Magnify(_)
+                    | Event::Key(_)
+                    | Event::Text(..)
+                    | Event::Focus(false)
+            )
+            && self.pre_input(host, window, &event)
             && !matches!(event, Event::Focus(false))
         {
             return;
@@ -1533,7 +1572,12 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 self.want(host, Cause::of("resize"));
             }
             Event::Pointer(_) | Event::Scroll(_) | Event::Magnify(_) | Event::Key(_) => {
-                self.input(host, &event);
+                self.input(
+                    host,
+                    &event,
+                    #[cfg(feature = "async-pointer-scene")]
+                    selection_scene,
+                );
             }
             Event::Focus(focused) => {
                 // losing key focus cancels a press: no click can follow

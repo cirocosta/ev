@@ -309,6 +309,13 @@ impl Interaction {
         }
     }
 
+    #[cfg(feature = "async-pointer-scene")]
+    pub fn selection_drag_only(&self, at: Point, threshold: f32, kind: PointerKind) -> bool {
+        self.drag.is_some_and(|drag| {
+            drag.payload.is_none() && (kind == PointerKind::Moved || drag.started_at(at, threshold))
+        })
+    }
+
     pub fn primary_click(&self, target: Option<Id>, at: Point, threshold: f32) -> Option<Id> {
         self.pressed.filter(|id| {
             target == Some(*id)
