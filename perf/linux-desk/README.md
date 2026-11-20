@@ -25,6 +25,30 @@ F12 saves the true pre-swap drawable to `/tmp/desk.png.live.png`; Esc closes.
 Use `feed`, `terminal`, `terminal-top`, or `images` for the other fixtures.
 Use 980 points of height for the full attachment fixture.
 
+### Try a real session on an isolated EV test server
+
+The Linux window can optionally use Desk's regular client-backed session
+and terminal sources instead of its fixtures. Start a test EV server
+with a separate `EV_STATE` and a working provider using the existing EV
+server workflow. Give the viewer that server's explicit socket path;
+never point the diagnostic at a server whose sessions you don't intend
+to view. With `EV_LINUX_SESSION_ID` omitted you can pick a session in
+Desk; supplying a full ID opens it directly.
+
+```sh
+SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
+  EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_SDL_LIVE_MS=240000 \
+  EV_LINUX_SESSION_SOCKET=/absolute/path/to/isolated/ev.sock \
+  target/release/linux_capture /tmp/private-desk.png session dark 1200
+```
+
+This experimental mode has no automatic PNG or layout export and rejects
+benchmark replays and traces. F12 is still an explicit local screenshot;
+do not publish screenshots of real sessions. Provider credentials remain
+with the server, not the viewer. The Linux VM build and launcher guards
+were verified; live EV provider and terminal traffic still require a
+host where local Unix sockets work.
+
 | Question | Evidence |
 | --- | --- |
 | Does it render the real UI? | [Native History](evidence/native-resize-narrow.png), [attachment](evidence/native-attachment-preview.png), [terminal](evidence/native-terminal-top.png), [terminal input](evidence/native-terminal-input.png), [editing](evidence/native-text-edit.png) |
