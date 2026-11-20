@@ -1,0 +1,25 @@
+   Compiling ev-draw v0.1.0 (/workspace/shared/ev-linux-desk/ev-source/crates/ev-draw)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.54s
+     Running unittests src/lib.rs (target/debug/deps/ev_draw-3dd0f4c1f487817a)
+
+running 6 tests
+test linux_egl::draw::tests::saturated_pbuffer_submits_only_after_a_slot_retires ... ok
+test linux_egl::worker::tests::queued_surface_serials_do_not_revive_after_resize_a_b_a ... ok
+test linux_egl::draw::tests::clipped_round_segments_match_point_distance_oracle ... ok
+test linux_egl::worker::tests::held_worker_does_not_block_admission_or_lose_the_last_frame ... ok
+test linux_egl::worker::tests::reset_discards_queued_and_mixed_atlas_slots_but_fresh_frame_draws ... ok
+test linux_egl::draw::tests::image_upload_is_bounded_preserves_layer_order_and_reuses_texture ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.41s
+
+separate graphics worker: surfaceless EGL; diagnostic delay=0 us
+image GL upload=2718576 bytes in 6 frames; drew 1 images, peak requested GL image storage=2718576
+actual Desk, 1200×980 render target; 0 non-atlas images omitted; no display timing
+direct retained EGL: llvmpipe (LLVM 19.1.7, 256 bits)
+image GL resident bytes=2718576
+actual Desk, 1200×980 render target; 0 non-atlas images omitted; no display timing
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+image GL upload=2718576 bytes in 6 frames; drew 2 images, peak requested GL image storage=2718576
+actual Desk, 1200×980 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL live: events=23 inputs=11 wakes=5 waits=30 callbacks=4 slot-gated-checks=0 swaps=4 saturated=0 longest_swap_us=22518; not presentation timing

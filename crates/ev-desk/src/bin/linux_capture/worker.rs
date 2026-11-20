@@ -24,6 +24,7 @@ pub struct Worker {
     counts: [u64; 2],
     submit: Vec<Duration>,
     reports: Vec<SubmissionReport>,
+    image_activity: [usize; 4],
     native: bool,
     capture: bool,
     capture_serial: Option<u64>,
@@ -49,6 +50,7 @@ impl Worker {
             counts: [0; 2],
             submit: Vec::with_capacity(64),
             reports: Vec::with_capacity(32),
+            image_activity: [0; 4],
             native,
             capture: false,
             capture_serial: None,
@@ -153,7 +155,7 @@ impl Worker {
             self.queued -= 1;
             if self.capture_serial == Some(report.serial) {
                 self.capture_serial = None;
-                if report.discarded.is_some() {
+                if report.discarded.is_some() || report.image_upload_pending {
                     self.capture = true;
                     self.retry = true;
                 }
@@ -185,6 +187,13 @@ impl Worker {
                     }
                 }
             }
+            if report.image_upload_pending && report.serial == self.newest {
+                self.retry = true;
+            }
+            self.image_activity[0] += report.image_upload_bytes;
+            self.image_activity[1] += usize::from(report.image_upload_bytes > 0);
+            self.image_activity[2] += report.image_draws as usize;
+            self.image_activity[3] = self.image_activity[3].max(report.image_resident_bytes);
             if let Some(reason) = report.discarded {
                 if report.serial == self.newest {
                     self.retry = true;
@@ -251,6 +260,16 @@ impl Worker {
             skipped,
             ..RenderStats::default()
         }
+    }
+
+    pub fn report_images(&self) {
+        println!(
+            "image GL upload={} bytes in {} frames; drew {} images, peak requested GL image storage={}",
+            self.image_activity[0],
+            self.image_activity[1],
+            self.image_activity[2],
+            self.image_activity[3]
+        );
     }
 
     pub fn report(&self) {
