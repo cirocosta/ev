@@ -53,7 +53,6 @@ unsafe extern "C" {
     fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32);
     fn SDL_SetWindowMinimumSize(window: Handle, w: i32, h: i32);
     fn SDL_SetWindowMaximumSize(window: Handle, w: i32, h: i32);
-    fn SDL_GetMouseState(x: *mut i32, y: *mut i32) -> u32;
     fn SDL_GL_SetSwapInterval(interval: i32) -> i32;
     fn SDL_GL_GetSwapInterval() -> i32;
     fn SDL_RegisterEvents(num: i32) -> u32;
@@ -389,15 +388,7 @@ impl Sdl {
                     clicks: raw.bytes[18],
                     at: (raw.i32(20), raw.i32(24)),
                 },
-                0x403 => decode_wheel(&raw, self.wheel, || {
-                    input.position.unwrap_or_else(|| {
-                        // Older SDL has no wheel coordinates. Sample
-                        // only until we have a dequeued pointer position.
-                        let (mut x, mut y) = (0, 0);
-                        SDL_GetMouseState(&mut x, &mut y);
-                        (x, y)
-                    })
-                }),
+                0x403 => decode_wheel(&raw, self.wheel, input.position),
                 _ => SdlEvent::Other,
             };
             // SDL integer ticks are paired with a monotonic reading
@@ -663,13 +654,17 @@ impl WheelFields {
 fn decode_wheel(
     raw: &RawEvent,
     fields: WheelFields,
-    legacy_position: impl FnOnce() -> (i32, i32),
+    queued_position: Option<(i32, i32)>,
 ) -> SdlEvent {
     let replay = raw.u32(12) == REPLAY_WHEEL;
     let at = if fields.position || replay {
         (raw.i32(36), raw.i32(40))
+    } else if let Some(position) = queued_position {
+        position
     } else {
-        legacy_position()
+        // Older SDL has no wheel coordinates. After blur or startup a
+        // later, already-pumped pointer motion may belong to another pane.
+        return SdlEvent::Other;
     };
     let sign = if raw.u32(24) == 1 { -1.0 } else { 1.0 };
     let delta = |precise, integer| {
@@ -694,7 +689,7 @@ mod tests {
         queue_age,
     };
 
-    fn wheel(which: u32, version: [u8; 3], moved_to: impl FnOnce() -> (i32, i32)) {
+    fn wheel(which: u32, version: [u8; 3], queued_position: Option<(i32, i32)>) {
         let mut raw = RawEvent::default();
         for (at, value) in [
             (12, which),
@@ -710,7 +705,7 @@ mod tests {
         }
         let replay = which == REPLAY_WHEEL;
         let SdlEvent::Wheel { at, delta } =
-            decode_wheel(&raw, WheelFields::from_version(version), moved_to)
+            decode_wheel(&raw, WheelFields::from_version(version), queued_position)
         else {
             panic!("wheel event expected");
         };
@@ -734,18 +729,15 @@ mod tests {
 
     #[test]
     fn native_wheel_uses_enqueued_coordinates_even_at_zero() {
-        wheel(0, [2, 26, 0], || {
-            panic!("must not sample the moved pointer")
-        });
+        wheel(0, [2, 26, 0], Some((90, 100)));
+        wheel(0, [2, 26, 0], None);
     }
 
     #[test]
-    fn older_sdl_uses_live_pointer_but_replay_preserves_its_coordinates() {
-        wheel(0, [2, 24, 0], || (90, 100));
-        wheel(0, [2, 0, 17], || (90, 100));
-        wheel(REPLAY_WHEEL, [2, 0, 17], || {
-            panic!("replay stores coordinates")
-        });
+    fn older_sdl_uses_queued_position_and_replay_uses_recorded_coordinates() {
+        wheel(0, [2, 24, 0], Some((90, 100)));
+        wheel(0, [2, 0, 17], Some((90, 100)));
+        wheel(REPLAY_WHEEL, [2, 0, 17], None);
     }
 
     #[test]
@@ -768,11 +760,8 @@ mod tests {
         ordered.observe(&raw(0x300, (1 << 30) | 225, 1)); // Shift down
         let wheel = raw(0x403, 1, 0);
         assert!(!ordered.observe(&wheel));
-        let SdlEvent::Wheel { at, .. } =
-            decode_wheel(&wheel, WheelFields::from_version([2, 24, 0]), || {
-                ordered.position.unwrap()
-            })
-        else {
+        let fields = WheelFields::from_version([2, 24, 0]);
+        let SdlEvent::Wheel { at, .. } = decode_wheel(&wheel, fields, ordered.position) else {
             panic!("expected queued wheel");
         };
         assert_eq!(at, (10, 20));
@@ -785,6 +774,15 @@ mod tests {
         ordered.observe(&blur);
         assert_eq!(ordered.position, None);
         assert_eq!(ordered.modifiers, 0);
+        assert!(matches!(
+            decode_wheel(&wheel, fields, ordered.position),
+            SdlEvent::Other
+        ));
+        ordered.observe(&raw(0x400, 0, 40));
+        assert!(matches!(
+            decode_wheel(&wheel, fields, ordered.position),
+            SdlEvent::Wheel { at: (0, 40), .. }
+        ));
     }
 
     #[test]
