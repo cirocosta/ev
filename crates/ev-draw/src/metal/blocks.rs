@@ -222,10 +222,10 @@ impl Blocks for MetalBlocks {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
 
     use super::*;
-    use crate::arena::Arena;
+    use crate::arena::{Arena, Completed, DEFAULT_BLOCK_CAPACITY, Lease, Range};
     use crate::metal::MetalRenderer;
 
     fn blocks() -> Option<Arc<MetalBlocks>> {
@@ -272,5 +272,113 @@ mod tests {
         let first = unsafe { buffer.contents().cast::<Instance>().as_ref() };
         assert_eq!(first.rect[0], 3.0);
         assert_eq!(lease.range().len, 4);
+    }
+
+    fn collect(arena: &Arena) {
+        arena.collect(Completed::new(arena.begin_frame()));
+    }
+
+    fn fragmented(arena: &Arena, fit_first: bool) -> (Vec<Lease>, Range) {
+        let one = [Instance::default()];
+        let fit = arena.upload(&[Instance::default(); 65]);
+        let range = fit.range();
+        let mut live = vec![arena.upload(&one)];
+        let mut short = Vec::new();
+        for _ in 0..16 {
+            short.push(arena.upload(&[Instance::default(); 64]));
+            live.push(arena.upload(&one));
+        }
+        let remaining = arena.block_capacity() - 66 - 16 * 65;
+        live.push(arena.upload(&vec![Instance::default(); remaining as usize]));
+
+        // Collect puts the last released run at the front of its class.
+        if fit_first {
+            drop(short);
+            drop(fit);
+        } else {
+            drop(fit);
+            drop(short);
+        }
+        collect(arena);
+        let stats = arena.stats();
+        assert_eq!(stats.blocks, 1);
+        assert_eq!(stats.free_ranges, 17);
+        assert_eq!(stats.free, 1089);
+        (live, range)
+    }
+
+    #[test]
+    fn either_release_order_reuses_the_same_metal_buffer() {
+        for fit_first in [true, false] {
+            let Some(blocks) = blocks() else { return };
+            let arena = Arena::new(blocks.clone(), DEFAULT_BLOCK_CAPACITY);
+            let (live, fit) = fragmented(&arena, fit_first);
+            let lease = arena.upload(&[Instance::default(); 65]);
+            let buffers: Vec<_> = (0..blocks.count())
+                .map(|id| blocks.buffer(id).unwrap().length())
+                .collect();
+            eprintln!(
+                "fit_first={fit_first} destination={:?} buffer_bytes={buffers:?}",
+                lease.range()
+            );
+            assert_eq!(lease.range(), fit);
+            let initial = DEFAULT_BLOCK_CAPACITY as usize * size_of::<Instance>();
+            assert_eq!(buffers, [initial]);
+
+            drop(lease);
+            drop(live);
+            collect(&arena);
+            assert_eq!(arena.stats().free_ranges, 1);
+            assert_eq!(blocks.count(), 1);
+        }
+    }
+
+    #[test]
+    fn two_metal_uploaders_only_take_the_hidden_fit_once() {
+        let Some(blocks) = blocks() else { return };
+        let arena = Arena::new(blocks.clone(), DEFAULT_BLOCK_CAPACITY);
+        let (_live, fit) = fragmented(&arena, false);
+        let start = Barrier::new(3);
+        let mut results = std::thread::scope(|threads| {
+            let upload = |marker| {
+                let start = &start;
+                let arena = &arena;
+                threads.spawn(move || {
+                    start.wait();
+                    let data = [Instance {
+                        fill: marker,
+                        ..Instance::default()
+                    }; 65];
+                    (arena.upload(&data), marker)
+                })
+            };
+            let left = upload(11);
+            let right = upload(29);
+            start.wait();
+            [left.join().unwrap(), right.join().unwrap()]
+        });
+        results.sort_by_key(|(lease, _)| lease.range().block);
+        assert_eq!(blocks.count(), 2);
+        assert_eq!(results[0].0.range(), fit);
+        assert_eq!(results[1].0.range().block, 1);
+
+        for (lease, marker) in &results {
+            let range = lease.range();
+            let buffer = blocks.buffer(u32::from(range.block)).unwrap();
+            assert!(buffer.length() >= (range.start + range.len) as usize * size_of::<Instance>());
+            // SAFETY: both producers have joined and these live leases
+            // prevent reuse. Each in-bounds range holds initialized instances.
+            let pixels = unsafe {
+                std::slice::from_raw_parts(
+                    buffer
+                        .contents()
+                        .cast::<Instance>()
+                        .as_ptr()
+                        .add(range.start as usize),
+                    range.len as usize,
+                )
+            };
+            assert!(pixels.iter().all(|instance| instance.fill == *marker));
+        }
     }
 }

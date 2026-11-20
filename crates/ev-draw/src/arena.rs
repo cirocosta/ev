@@ -39,17 +39,19 @@
 //!
 //! Allocation: free ranges sit in size classes (two levels, 16 classes per
 //! power of two, as in TLSF) and carry boundary tags beside each block, so
-//! `upload`, `release` and `collect` cost O(1) per range however many
-//! holes the arena has. An upload takes from the request's own class or
-//! the next nonempty larger one (a good fit, not the first address); a
-//! freed range merges with free neighbors through the tags. The tags are
+//! ordinary uploads, releases and collects cost O(1) per range however
+//! many holes the arena has. An upload probes the request's own class or
+//! takes from the next nonempty larger one. Before growing, it checks the
+//! rest of the request's own class for a fit. A freed range merges with
+//! free neighbors through the tags. The tags are
 //! 4 bytes of ordinary memory per instance (a 32-byte instance), allocated
 //! zeroed with the block.
 //!
 //! Locking: one mutex guards the allocator state (free ranges, pending
-//! list, counters) and is held for O(1) work: one allocation, one release,
-//! or at most [`COLLECT_BATCH`] frees of a `collect`, which lets go of it
-//! between batches. Copying data into a block happens after it is
+//! list, counters). It is held for one allocation, one release, or at
+//! most [`COLLECT_BATCH`] frees of a `collect`, which lets go of it between
+//! batches. The growth recheck scans at most one size class under this
+//! lock. Copying data into a block happens after the state lock is
 //! released, under the block's own synchronization, and blocks are read
 //! through a table that takes no lock. Opening a block calls the provider
 //! (a GPU allocation) holding only a growth mutex that no other operation
@@ -334,6 +336,12 @@ struct State {
 }
 
 impl State {
+    fn record_take(&mut self, range: Range) -> Range {
+        self.live += u64::from(range.len);
+        self.room_for_releases();
+        range
+    }
+
     /// Room in the release queue for every range that is out: a release
     /// (a chunk dropped, often on the frame path) then never grows it.
     fn room_for_releases(&mut self) {
@@ -434,9 +442,9 @@ impl Arena {
 
     /// Allocates a free range, writes `data`, and returns the lease that
     /// owns the range. Many threads may call it
-    /// at once. It costs O(1) however many holes the arena has, unless no
-    /// range fits and a block opens; opening a block asks the provider for
-    /// memory outside the allocator lock, so uploads that fit in existing
+    /// at once. The ordinary search is bounded. If it misses, the growth
+    /// path rechecks the request's class before asking the provider for
+    /// memory outside the allocator lock, so uploads with an ordinary fit in
     /// blocks, `release`, `begin_frame` and `collect` do not wait for it.
     /// A block that becomes entirely free stays allocated (blocks are
     /// never returned) and is reused before a new one opens. Panics when
@@ -548,21 +556,24 @@ impl Inner {
     fn take(&self, len: u32) -> Option<Range> {
         let mut st = self.state.lock();
         let range = st.free.take(len)?;
-        st.live += u64::from(len);
-        st.room_for_releases();
-        Some(range)
+        Some(st.record_take(range))
     }
 
     /// Opens a block unless another thread already made room, and takes
     /// `len` from the result. The provider runs under `growth` only.
     fn grow(&self, len: u32) -> Option<Range> {
         let _growing = self.growth.lock();
-        // somebody may have opened a block or collected while we waited
-        if let Some(range) = self.take(len) {
-            return Some(range);
-        }
-        // only a holder of `growth` changes the count, so it is stable here
-        let opened = self.state.lock().blocks;
+        let opened = {
+            let mut st = self.state.lock();
+            // a collect or another grower may have made room while we waited.
+            let range = st.free.take(len).or_else(|| st.free.take_hidden_fit(len));
+            if let Some(range) = range {
+                return Some(st.record_take(range));
+            }
+            // only a holder of growth changes the count, so it is stable
+            // after we drop the state lock to ask the provider.
+            st.blocks
+        };
         let Ok(id) = u16::try_from(opened) else {
             panic!("arena: more than 65536 blocks");
         };
@@ -581,9 +592,7 @@ impl Inner {
         st.free.open_block(id, tags, self.capacity);
         // the fresh block is one run that holds any upload
         let range = st.free.take(len)?;
-        st.live += u64::from(len);
-        st.room_for_releases();
-        Some(range)
+        Some(st.record_take(range))
     }
 }
 
@@ -803,6 +812,31 @@ impl FreeList {
     /// returns its first `len` positions; the rest of it stays free.
     fn take(&mut self, len: u32) -> Option<Range> {
         let at = self.find(len)?;
+        Some(self.take_at(at, len))
+    }
+
+    /// The ordinary search already checked the first nodes and the larger
+    /// classes. Search only its own-class suffix before growing.
+    fn take_hidden_fit(&mut self, len: u32) -> Option<Range> {
+        let (row, sub) = class_of(len);
+        let mut at = self.heads[row * SUBS as usize + sub];
+        for _ in 0..OWN_CLASS_SCAN {
+            if at == NIL {
+                return None;
+            }
+            at = self.nodes[at as usize].next;
+        }
+        while at != NIL {
+            let node = self.nodes[at as usize];
+            if node.len >= len {
+                return Some(self.take_at(at, len));
+            }
+            at = node.next;
+        }
+        None
+    }
+
+    fn take_at(&mut self, at: u32, len: u32) -> Range {
         let node = self.nodes[at as usize];
         if node.len == len {
             self.remove(at);
@@ -819,11 +853,11 @@ impl FreeList {
         }
         self.out += 1;
         self.reserve();
-        Some(Range {
+        Range {
             block: node.block,
             start: node.start,
             len,
-        })
+        }
     }
 
     /// A free run of at least `len`: a few from the request's own class
