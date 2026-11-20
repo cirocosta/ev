@@ -235,7 +235,7 @@ fn browser(action: &str, element: bool) -> Words {
         "fill" => ("fill", "Filling", "Filled"),
         "select" => ("select in", "Selecting in", "Selected in"),
         "press" => ("press", "Pressing", "Pressed"),
-        "scroll" => ("scroll", "Scrolling", "Scrolled"),
+        "scroll" => ("request scroll", "Requesting scroll", "Requested scroll"),
         "wait" => ("wait for", "Waiting for", "Waited for"),
         "read" => ("read page", "Reading page", "Read page"),
         "screenshot" => ("take screenshot", "Taking screenshot", "Took screenshot"),
