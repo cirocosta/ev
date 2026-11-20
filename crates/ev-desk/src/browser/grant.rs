@@ -285,6 +285,17 @@ impl Grant {
                 },
                 amount: *amount,
             }),
+            wire::Command::Back { document }
+            | wire::Command::Forward { document }
+            | wire::Command::Reload { document } => Some(BrowserCommand::History {
+                request,
+                document: *document,
+                movement: match dispatch.command {
+                    wire::Command::Back { .. } => ev_host::BrowserHistory::Back,
+                    wire::Command::Forward { .. } => ev_host::BrowserHistory::Forward,
+                    _ => ev_host::BrowserHistory::Reload,
+                },
+            }),
             wire::Command::Click { r#ref } => Some(BrowserCommand::Click {
                 request,
                 target: target(r#ref),
@@ -324,9 +335,24 @@ impl Grant {
             (Ok(BrowserReply::Screenshot { png, .. }), wire::Command::Screenshot { .. }) => {
                 wire::Reply::Screenshot(Arc::clone(png))
             }
-            (Ok(BrowserReply::Snapshot(s)), wire::Command::Open { .. }) => wire::Reply::Opened {
-                document: s.document,
+            (Ok(BrowserReply::Snapshot(s)), wire::Command::Open { url }) if s.url == url => {
+                wire::Reply::Opened {
+                    document: s.document,
+                }
+            }
+            (
+                Ok(BrowserReply::Opened { document }),
+                wire::Command::Back { .. }
+                | wire::Command::Forward { .. }
+                | wire::Command::Reload { .. },
+            ) => wire::Reply::Opened {
+                document: *document,
             },
+            (Ok(BrowserReply::Opened { document }), wire::Command::Click { .. }) => {
+                wire::Reply::Changed {
+                    document: *document,
+                }
+            }
             (Ok(BrowserReply::Snapshot(s)), wire::Command::Snapshot) => wire::Reply::Snapshot {
                 document: s.document,
                 text: s.text.clone(),

@@ -187,14 +187,17 @@ impl Desk {
                     BrowserShortcut::Forward if tab.history.1 => {
                         tab.command = Some(BrowserCommand::Forward)
                     }
-                    BrowserShortcut::Reload if !tab.notebook => {
+                    BrowserShortcut::Reload if tab.grant.private() => {
                         tab.command = Some(BrowserCommand::Reload)
                     }
                     _ => (),
                 }
                 tab.status
             }
-            BrowserEventKind::Failed => "Page could not load.",
+            BrowserEventKind::Failed => {
+                tab.grant.content_stopped();
+                "Page could not load."
+            }
             BrowserEventKind::ContentTerminated => {
                 tab.grant.content_stopped();
                 if tab.notebook {
