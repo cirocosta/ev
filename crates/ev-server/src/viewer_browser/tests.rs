@@ -201,7 +201,7 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
     };
     assert_eq!(first.command, wire::Command::Screenshot { document: 1 });
     viewer
-        .respond(first.ticket, wire::Reply::Screenshot(PNG.to_vec()))
+        .respond(first.ticket, wire::Reply::Screenshot(Arc::from(PNG)))
         .unwrap();
     let accepted = nested_result(&session, "before-revoke").await;
     assert_eq!(accepted["failed"], false, "{accepted}");
@@ -217,7 +217,7 @@ async fn private_browser_attaches_captures_and_revokes_without_fallback() {
     assert_eq!(next(&viewer).await.unwrap(), wire::ViewerEvent::Revoked);
     assert!(
         viewer
-            .respond(second.ticket, wire::Reply::Screenshot(PNG.to_vec()))
+            .respond(second.ticket, wire::Reply::Screenshot(Arc::from(PNG)))
             .is_err()
     );
     let denied = nested_result(&session, "during-revoke").await;

@@ -5,7 +5,11 @@ use crate::{
     auth::Admission,
     routes::{Call, Pending},
 };
-use axum::{body::Body, http::Request, response::Response};
+use axum::{
+    body::{Body, Bytes},
+    http::Request,
+    response::Response,
+};
 use ev_protocol::viewer_browser as wire;
 use ev_session::ViewerBrowserAttachment;
 use futures_util::{SinkExt, StreamExt};
@@ -180,7 +184,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                     Message::Binary(bytes) if bytes.len() >= 8 => {
                         let ticket = u64::from_be_bytes(bytes[..8].try_into().unwrap());
-                        attachment.reply(ticket, wire::Reply::Screenshot(bytes[8..].to_vec()));
+                        attachment.reply(ticket, wire::Reply::Screenshot(Arc::from(&bytes[8..])));
                     }
                     Message::Ping(_) | Message::Pong(_) => (),
                     _ => return,
@@ -193,7 +197,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             _ = liveness.tick() => {
-                if last_frame.elapsed() >= LIVENESS || !matches!(tokio::time::timeout(SEND_LIMIT, socket.send(Message::Ping(Default::default()))).await, Ok(Ok(()))) {
+                if last_frame.elapsed() >= LIVENESS || !matches!(tokio::time::timeout(SEND_LIMIT, socket.send(Message::Ping(Bytes::new()))).await, Ok(Ok(()))) {
                     return;
                 }
             }

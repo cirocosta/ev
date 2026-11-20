@@ -299,6 +299,7 @@ mod tests {
         let mut admitted_reference = String::new();
         let cancelled = AtomicBool::new(false);
         for (revoke_first, bytes) in [(false, accepted.clone()), (true, late)] {
+            let bytes: Arc<[u8]> = bytes.into();
             let attachment = session.attach_viewer_browser().unwrap();
             let target = attachment.target().to_owned();
             let transport = Mutex::new(attachment);
