@@ -6,6 +6,45 @@ use std::time::{Duration, Instant};
 
 const SPANS: usize = 8192;
 
+#[derive(Clone, Copy, Default)]
+pub struct InputDemand {
+    pub first: u64,
+    pub last: u64,
+    pub count: u64,
+    pub oldest_dequeue: Option<Instant>,
+}
+
+impl InputDemand {
+    pub fn record(&mut self, sequence: u64, at: Instant) {
+        if self.count == 0 {
+            self.first = sequence;
+            self.oldest_dequeue = Some(at);
+        }
+        self.last = sequence;
+        self.count += 1;
+    }
+
+    /// A frame that could not submit retains demand for the next admission.
+    pub fn admitted(&mut self, serial: u64) -> Self {
+        if serial == 0 {
+            Self::default()
+        } else {
+            std::mem::take(self)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum Detail {
+    #[default]
+    None,
+    Input {
+        sequence: u64,
+        demanded: bool,
+    },
+    Admission(InputDemand),
+}
+
 struct Span {
     name: &'static str,
     track: u8,
@@ -13,6 +52,7 @@ struct Span {
     at: Duration,
     duration: Duration,
     draw_clock_ns: Option<u64>,
+    detail: Detail,
 }
 
 pub struct Timeline {
@@ -20,6 +60,7 @@ pub struct Timeline {
     origin: Instant,
     spans: Vec<Span>,
     lost: u64,
+    pending: u64,
     queue_free: [Instant; 2],
 }
 
@@ -31,12 +72,25 @@ impl Timeline {
             origin,
             spans: Vec::with_capacity(SPANS),
             lost: 0,
+            pending: 0,
             queue_free: [origin; 2],
         }
     }
 
-    pub fn foreground(&mut self, name: &'static str, serial: u64, start: Instant, span: Duration) {
-        self.mark(name, 1, serial, start, span);
+    pub fn input(&mut self, sequence: u64, demanded: bool, start: Instant, span: Duration) {
+        if let Some(event) = self.mark("SDL input dispatch", 1, 0, start, span) {
+            event.detail = Detail::Input { sequence, demanded };
+        }
+    }
+
+    pub fn admission(&mut self, serial: u64, start: Instant, span: Duration, inputs: InputDemand) {
+        if let Some(event) = self.mark("Desk frame callback", 1, serial, start, span) {
+            event.detail = Detail::Admission(inputs);
+        }
+    }
+
+    pub fn pending(&mut self, inputs: InputDemand) {
+        self.pending = inputs.count;
     }
 
     fn mark(
@@ -46,13 +100,13 @@ impl Timeline {
         serial: u64,
         start: Instant,
         duration: Duration,
-    ) {
+    ) -> Option<&mut Span> {
         if start < self.origin {
-            return;
+            return None;
         }
         if self.spans.len() >= SPANS {
             self.lost += 1;
-            return;
+            return None;
         }
         self.spans.push(Span {
             name,
@@ -61,7 +115,9 @@ impl Timeline {
             at: start - self.origin,
             duration,
             draw_clock_ns: None,
+            detail: Detail::None,
         });
+        self.spans.last_mut()
     }
 
     pub fn result(&mut self, r: &SubmissionReport) {
@@ -73,11 +129,7 @@ impl Timeline {
         self.mark("Packet in queue", [3, 4][lane], serial, submit, r.queue);
         if let Some(draw) = r.draw_at {
             self.mark("Worker setup / hold", 2, serial, dequeue, draw - dequeue);
-            self.mark("GL commands issued", 2, serial, draw, r.issue);
-            if let Some(s) = self.spans.last_mut()
-                && s.serial == serial
-                && s.name == "GL commands issued"
-            {
+            if let Some(s) = self.mark("GL commands issued", 2, serial, draw, r.issue) {
                 s.draw_clock_ns = r.draw_clock_ns;
             }
         }
@@ -137,6 +189,24 @@ impl Timeline {
             if let Some(ns) = span.draw_clock_ns {
                 args["gl_draw_clock_ns"] = ns.into();
             }
+            match span.detail {
+                Detail::Input { sequence, demanded } => {
+                    args["input_sequence"] = sequence.into();
+                    args["input_requested_frame"] = demanded.into();
+                }
+                Detail::Admission(inputs) if inputs.count != 0 => {
+                    args["demand_first_input"] = inputs.first.into();
+                    args["demand_last_input"] = inputs.last.into();
+                    args["demand_input_count"] = inputs.count.into();
+                    if let Some(at) = inputs.oldest_dequeue {
+                        args["demand_oldest_dequeue_us"] =
+                            u64::try_from(at.saturating_duration_since(self.origin).as_micros())
+                                .unwrap_or(u64::MAX)
+                                .into();
+                    }
+                }
+                _ => {}
+            }
             serde_json::to_writer(
                 &mut out,
                 &serde_json::json!({
@@ -153,8 +223,8 @@ impl Timeline {
         }
         writeln!(
             out,
-            "],\"metadata\":{{\"overflow_spans\":{},\"clock\":\"process monotonic, not hardware presentation\"}}}}",
-            self.lost
+            "],\"metadata\":{{\"overflow_spans\":{},\"unadmitted_demand_inputs\":{},\"clock\":\"process monotonic, not hardware presentation\"}}}}",
+            self.lost, self.pending
         )?;
         out.flush()?;
         println!(
@@ -163,5 +233,24 @@ impl Timeline {
             self.lost
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InputDemand;
+    use std::time::Instant;
+
+    #[test]
+    fn gap_and_skipped_frame_keep_correct_demand_for_first_admitted_frame() {
+        let mut pending = InputDemand::default();
+        let oldest = Instant::now();
+        pending.record(3, oldest);
+        assert_eq!(pending.admitted(0).count, 0);
+        pending.record(7, Instant::now());
+        let attached = pending.admitted(22);
+        assert_eq!((attached.first, attached.last, attached.count), (3, 7, 2));
+        assert_eq!(attached.oldest_dequeue, Some(oldest));
+        assert_eq!(pending.count, 0);
     }
 }

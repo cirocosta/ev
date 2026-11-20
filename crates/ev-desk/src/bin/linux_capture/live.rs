@@ -64,6 +64,7 @@ pub fn run(
 
     let trace = std::env::var_os("EV_LINUX_SDL_TRACE").map(std::path::PathBuf::from);
     let trace_on = trace.is_some();
+    let mut trace_demand = super::timeline::InputDemand::default();
     let measure =
         trace_on || replay_settings.is_some() || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
     let mut replay = None;
@@ -328,13 +329,18 @@ pub fn run(
                 {
                     let counts = ev_gauge::alloc::thread_counts();
                     let start = Instant::now();
+                    let demand_before = trace_on.then(|| script.handler().input_demand());
                     script.send(window, event);
                     let spent = start.elapsed();
                     m.input_dispatch.record(spent);
-                    if trace_on
-                        && let Backend::Worker(worker) = script.handler_mut().presenter_mut()
-                    {
-                        worker.trace_foreground("SDL input dispatch", 0, start, spent);
+                    if let Some(before) = demand_before {
+                        let demanded = script.handler().input_demand() != before;
+                        if demanded {
+                            trace_demand.record(input, start);
+                        }
+                        if let Backend::Worker(worker) = script.handler_mut().presenter_mut() {
+                            worker.trace_input(input, demanded, start, spent);
+                        }
                     }
                     super::metrics::Frontend::record_alloc(&mut m.input_alloc, counts);
                 } else {
@@ -377,11 +383,12 @@ pub fn run(
                         && let Backend::Worker(worker) = script.handler_mut().presenter_mut()
                     {
                         let serial = worker.hit_serials().1;
-                        worker.trace_foreground(
-                            "Desk frame callback",
-                            if serial == prior { 0 } else { serial },
+                        let admitted = if serial == prior { 0 } else { serial };
+                        worker.trace_admission(
+                            admitted,
                             start,
                             spent,
+                            trace_demand.admitted(admitted),
                         );
                     }
                     super::metrics::Frontend::record_alloc(&mut m.frame_alloc, counts);
@@ -465,7 +472,10 @@ pub fn run(
             direct.renderer.finish_pending().map_err(io::Error::other)?;
             direct.live.take().unwrap_or_default()
         }
-        Backend::Worker(worker) => worker.finish_live()?,
+        Backend::Worker(worker) => {
+            worker.trace_pending(trace_demand);
+            worker.finish_live()?
+        }
         Backend::Cpu(_) => unreachable!(),
     };
     println!(

@@ -358,15 +358,29 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
-    pub fn trace_foreground(
+    pub fn trace_input(&mut self, sequence: u64, demanded: bool, at: Instant, span: Duration) {
+        if let Some(trace) = &mut self.trace {
+            trace.input(sequence, demanded, at, span);
+        }
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn trace_admission(
         &mut self,
-        label: &'static str,
         serial: u64,
         at: Instant,
         span: Duration,
+        inputs: super::timeline::InputDemand,
     ) {
         if let Some(trace) = &mut self.trace {
-            trace.foreground(label, serial, at, span);
+            trace.admission(serial, at, span, inputs);
+        }
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn trace_pending(&mut self, inputs: super::timeline::InputDemand) {
+        if let Some(trace) = &mut self.trace {
+            trace.pending(inputs);
         }
     }
 

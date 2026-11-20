@@ -72,9 +72,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if series.is_some() && section.is_some() {
         return Err("EV_LINUX_GL_SERIES requires the feed scenario".into());
     }
-    let workers: usize = std::env::var("EV_LINUX_PREPARE_WORKERS")
+    let worker_override: Option<usize> = std::env::var("EV_LINUX_PREPARE_WORKERS")
         .ok()
-        .map_or(Ok(0), |v| v.parse())?;
+        .map(|v| v.parse())
+        .transpose()?;
     let step_us: u64 = std::env::var("EV_LINUX_EGL_STEP_US")
         .ok()
         .map_or(Ok(0), |v| v.parse())?;
@@ -84,16 +85,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_or(Ok(0), |v| v.parse())?;
     if trace_at > 24 || (trace_at != 0 && section.is_some()) {
         return Err("allocation tracing can sample one feed gesture, 1..=24".into());
-    }
-    if workers > 8 || step_us > 50_000 {
-        return Err(
-            "diagnostic bounds: up to 8 prepare workers and 50,000 microseconds per step".into(),
-        );
-    }
-    if series.is_some() && (workers != 0 || neutral) {
-        return Err(
-            "frame tape uses the deterministic inline pool and original pointer pose".into(),
-        );
     }
     let width: u16 = width.parse()?;
     if !(420..=1600).contains(&width) {
@@ -135,6 +126,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_or(Ok(0), |v| v.parse())?;
     if live_ms > 300_000 || (live_ms != 0 && (!sdl || step_us != 0 || trace_at != 0)) {
         return Err("SDL live mode requires its drawable, no scorer, and at most 300000 ms".into());
+    }
+    // Interactive windows should not rasterize and prepare feed rows on
+    // the foreground. Keep the offscreen default deterministic; zero is
+    // available explicitly as an A/B control.
+    let workers = worker_override.unwrap_or(if live_ms == 0 { 0 } else { 2 });
+    if workers > 8 || step_us > 50_000 {
+        return Err(
+            "diagnostic bounds: up to 8 prepare workers and 50,000 microseconds per step".into(),
+        );
+    }
+    if series.is_some() && (workers != 0 || neutral) {
+        return Err(
+            "frame tape uses the deterministic inline pool and original pointer pose".into(),
+        );
     }
     // The live session can contain private output. No startup image or
     // layout export; F12 is a deliberate capture to a local path.

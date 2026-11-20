@@ -18,7 +18,7 @@ path = "src/main.rs"
 [features]
 linux-capture = ["ev-draw/linux-fonts"]
 linux-egl-capture = ["linux-capture", "ev-draw/linux-egl"]
-linux-sdl-capture = ["linux-egl-capture", "ev-draw/linux-sdl", "ev-ui/async-pointer-scene"]
+linux-sdl-capture = ["linux-egl-capture", "ev-draw/linux-sdl", "ev-ui/async-pointer-scene", "ev-ui/input-trace"]
 # the other crates' cases join this list; `ev-desk perf` runs them all.
 perf = ["probe", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
 # counters that tests and the perf cases read, on paths that run per
