@@ -94,3 +94,51 @@ Use presentation and input evidence together to set release thresholds on
 a named hardware tier. A fast offscreen render or a good average FPS is
 not a waiver for stalls, discarded frames, incorrect clicks, or visual
 regressions.
+
+## Wayland availability check before porting the graphics worker
+
+On a native **1× Wayland session** with SDL2 Wayland support, first use the
+existing direct SDL branch to prove the window can open. It leaves the
+GL context on the foreground thread; this is **not** the X11 worker
+running on Wayland or the production architecture.
+
+To also probe presentation without changing EV, arrange an active Mesa
+[Perfetto trace](https://docs.mesa3d.org/perfetto.html#cpu-tracing) on a
+Perfetto-enabled Mesa 25.2 or newer build (include EGL's `mesa.default`
+category). Mesa 25.2.0's [EGL code calls the helper just before commit](https://github.com/chaotic-cx/mesa-mirror/blob/0b97dcdd9424fce130054e1972a610b765644003/src/egl/drivers/dri2/platform_wayland.c#L1850-L1854),
+but has [no presentation callbacks](https://github.com/chaotic-cx/mesa-mirror/blob/0b97dcdd9424fce130054e1972a610b765644003/src/egl/drivers/dri2/platform_wayland.c#L786-L793).
+The [helper does not send feedback](https://github.com/chaotic-cx/mesa-mirror/blob/0b97dcdd9424fce130054e1972a610b765644003/src/loader/loader_wayland_helper.c#L399-L429)
+without active tracing or an explicit callback, and the compositor
+must advertise the [presentation protocol](https://github.com/wayland-mirror/wayland-protocols/blob/0091197f5c1b1f2c131f1410e99f9c95d50646be4/stable/presentation-time/presentation-time.xml).
+`WAYLAND_DEBUG=client` only exposes protocol traffic; it does not request
+feedback. In the same release, the [software SHM branch commits without
+that helper](https://github.com/chaotic-cx/mesa-mirror/blob/0b97dcdd9424fce130054e1972a610b765644003/src/egl/drivers/dri2/platform_wayland.c#L2828-L2852).
+For a portable implementation, use an app-owned feedback object on
+the native surface before commit instead of relying on the driver path.
+SDL2 exposes the existing display and surface through
+[`SDL_GetWindowWMInfo`](https://wiki.libsdl.org/SDL2/SDL_GetWindowWMInfo).
+Use that connection and order the request before the EGL commit; do not
+manufacture an extra empty commit. Let the SDL owner dispatch the display
+or coordinate the [Wayland read protocol](https://github.com/wayland-mirror/wayland/blob/a9fec8dd65977c57f4039ced34327204d9b9d7791/src/wayland-client.c#L1842-L1883)
+before introducing a separate event queue.
+
+```sh
+env -u EV_LINUX_GRAPHICS_WORKER -u EV_LINUX_X11_FD_WAKE -u EV_LINUX_SDL_TRACE \
+    SDL_VIDEODRIVER=wayland WAYLAND_DEBUG=client EV_LINUX_SDL=1 EV_LINUX_DIRECT_EGL=1 \
+    EV_LINUX_SDL_REPLAY_COUNT=240 EV_LINUX_SDL_REPLAY_US=8333 EV_LINUX_SDL_LIVE_MS=3400 \
+    EV_LINUX_SDL_NO_START_CAPTURE=1 \
+    target/release/linux_capture /tmp/desk-wayland.png feed dark 1200 \
+    >/tmp/desk-wayland.stdout 2>/tmp/desk-wayland.protocol
+grep -E 'wp_presentation|wl_surface[#@][0-9]+\.commit' /tmp/desk-wayland.protocol
+```
+
+A positive check requires a `wp_presentation.feedback` request for Desk's
+actual surface, a matching surface commit, and a reply on that same
+feedback object. A registry advertisement, `wl_surface.frame` callback,
+or buffer release is not presentation. Check the observed clock and
+output, keep presented, discarded and unanswered at exit separate, and
+report quality flags. This is a capability check only: turn protocol
+debug logging off for scored runs. A nested compositor can validate the
+mechanics, but cannot certify hardware scanout. The current X11-only VM
+rejects this probe with `wayland not available`; it has no active Wayland
+socket or installed compositor for a nested run.
