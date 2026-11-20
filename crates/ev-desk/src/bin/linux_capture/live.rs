@@ -496,6 +496,11 @@ pub fn run(
         } else {
             false
         };
+        // Hover and cursor changes can be delivered by input or by the
+        // next layout. Neither needs a swap or an available frame slot.
+        if let Some(w) = script.window(window) {
+            script.handler().presenter().set_cursor(w.cursor());
+        }
         if built {
             let host = script.host();
             let writes = host.clipboard_writes();

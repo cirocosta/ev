@@ -299,6 +299,13 @@ impl GraphicsWorker {
     }
 
     #[cfg(feature = "linux-sdl")]
+    pub fn set_cursor(&self, cursor: super::SdlCursor) {
+        if let Some(owner) = &self.native {
+            owner.set_cursor(cursor);
+        }
+    }
+
+    #[cfg(feature = "linux-sdl")]
     pub fn publish_copy(&self, text: &str) -> Result<(), String> {
         self.native
             .as_ref()

@@ -19,7 +19,7 @@ mod glyph_pages;
 pub use draw::{FenceReport, RetainedGl, TimedFrame};
 
 #[cfg(feature = "linux-sdl")]
-pub use sdl::{SdlEvent, SdlSize, SdlStamped, SdlWake};
+pub use sdl::{SdlCursor, SdlEvent, SdlSize, SdlStamped, SdlWake};
 
 mod worker;
 pub use worker::{DiscardCause, GraphicsConfig, GraphicsWorker, SubmissionReport};

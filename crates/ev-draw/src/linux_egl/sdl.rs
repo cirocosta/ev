@@ -1,6 +1,6 @@
 //! Optional diagnostic drawable. SDL owns the window and GL context;
 //! the exact same retained renderer owns resources created inside it.
-//! ABI definitions are from SDL2's SDL_video.h and SDL_error.h.
+//! ABI definitions are from SDL2's SDL_video.h, SDL_mouse.h and SDL_error.h.
 
 use core::ffi::{c_char, c_void};
 use std::cell::Cell;
@@ -48,6 +48,11 @@ unsafe extern "C" {
     fn SDL_GL_SwapWindow(window: Handle);
     fn SDL_GetWindowID(window: Handle) -> u32;
     fn SDL_StartTextInput();
+    fn SDL_CreateSystemCursor(id: i32) -> Handle;
+    fn SDL_GetDefaultCursor() -> Handle;
+    fn SDL_SetCursor(cursor: Handle);
+    fn SDL_FreeCursor(cursor: Handle);
+    fn SDL_ShowCursor(toggle: i32) -> i32;
     fn SDL_SetClipboardText(text: *const c_char) -> i32;
     fn SDL_StopTextInput();
     fn SDL_GetTicks() -> u32;
@@ -117,10 +122,29 @@ impl Drop for DetachedGl {
     }
 }
 
+/// System shapes supported by SDL2. Discriminants index the fixed cache,
+/// not the platform ABI (see `SYSTEM_CURSORS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SdlCursor {
+    #[default]
+    Arrow,
+    IBeam,
+    Crosshair,
+    Hand,
+    ResizeHorizontal,
+    ResizeVertical,
+    Hidden,
+}
+
+// SDL_SystemCursor IDs in the order of SdlCursor, excluding Hidden.
+const SYSTEM_CURSORS: [i32; 6] = [0, 1, 3, 11, 7, 8];
+
 pub(super) struct Sdl {
     window: Handle,
     context: Handle,
     initialized: bool,
+    cursors: [Handle; SYSTEM_CURSORS.len()],
+    cursor: Cell<Option<SdlCursor>>,
     detached: bool,
     wheel: WheelFields,
     input: Cell<QueuedInput>,
@@ -146,6 +170,8 @@ impl Sdl {
             window: null_mut(),
             context: null_mut(),
             initialized: false,
+            cursors: [null_mut(); SYSTEM_CURSORS.len()],
+            cursor: Cell::default(),
             detached: false,
             wheel: WheelFields::from_version(linked_version()),
             input: Cell::default(),
@@ -277,7 +303,12 @@ impl Sdl {
         };
         // Keep committed text separate from physical key events. SDL
         // collects XKB/dead-key text on the video owner, not the GL thread.
-        unsafe { SDL_StartTextInput() };
+        unsafe {
+            SDL_StartTextInput();
+            // Loading a theme cursor may talk to the window server. Do it
+            // once before input; a missing shape falls back to the arrow.
+            self.cursors = SYSTEM_CURSORS.map(|id| SDL_CreateSystemCursor(id));
+        }
         self.wake = Some(wake.clone());
         Ok(wake)
     }
@@ -433,6 +464,33 @@ impl Sdl {
         }
     }
 
+    pub(super) fn set_cursor(&self, cursor: SdlCursor) {
+        let before = self.cursor.replace(Some(cursor));
+        if before == Some(cursor) {
+            return;
+        }
+        // SAFETY: all cursors belong to this video owner; SDL calls only
+        // happen on the same thread as its event loop, never the GL worker.
+        unsafe {
+            if cursor == SdlCursor::Hidden {
+                SDL_ShowCursor(0);
+            } else {
+                let owned = self.cursors[cursor as usize];
+                let handle = if owned.is_null() {
+                    SDL_GetDefaultCursor()
+                } else {
+                    owned
+                };
+                if !handle.is_null() {
+                    SDL_SetCursor(handle);
+                }
+                if before == Some(SdlCursor::Hidden) {
+                    SDL_ShowCursor(1);
+                }
+            }
+        }
+    }
+
     pub(super) fn publish_copy(&self, text: &str) -> Result<(), String> {
         let text = CString::new(text).map_err(|_| "clipboard text contains a NUL byte")?;
         // SAFETY: SDL video/event owner thread; SDL copies the UTF-8
@@ -490,6 +548,18 @@ impl Drop for Sdl {
         // SAFETY: only releases what this owner successfully created.
         unsafe {
             if self.wake.is_some() {
+                let default = SDL_GetDefaultCursor();
+                if !default.is_null() {
+                    SDL_SetCursor(default);
+                }
+                if self.cursor.get() == Some(SdlCursor::Hidden) {
+                    SDL_ShowCursor(1);
+                }
+                for handle in self.cursors {
+                    if !handle.is_null() {
+                        SDL_FreeCursor(handle);
+                    }
+                }
                 SDL_StopTextInput();
             }
             if !self.context.is_null() {
