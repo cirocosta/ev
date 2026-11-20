@@ -24,6 +24,8 @@ pub struct BrowserTools {
 }
 
 type ViewerExecute = dyn Fn(&str, wire::Command, &AtomicBool) -> wire::Reply + Send + Sync;
+const VIEWER_NOT_DISPATCHED: &str =
+    "viewer browser action not dispatched: check the grant and use a current reference";
 
 struct ViewerBrowser {
     target: Box<dyn Fn() -> Option<String> + Send + Sync>,
@@ -114,18 +116,17 @@ impl BrowserTools {
         self
     }
 
+    fn viewer_target(&self) -> Option<String> {
+        self.viewer.as_ref().and_then(|viewer| (viewer.target)())
+    }
+
     fn viewer_result(
         &self,
         target: &str,
         command: wire::Command,
         cancelled: &AtomicBool,
     ) -> Result<ToolResult> {
-        let not_dispatched = || {
-            ToolError(
-                "viewer browser action not dispatched: check the grant and use a current reference"
-                    .into(),
-            )
-        };
+        let not_dispatched = || ToolError(VIEWER_NOT_DISPATCHED.into());
         let execute = &self.viewer.as_ref().ok_or_else(not_dispatched)?.execute;
         // Both direct tools and Codemode reach this point after effect
         // approval. The owning session admits a reply before we store any bytes.
@@ -145,7 +146,7 @@ impl ToolExtension for BrowserTools {
             json!({"action":{"type":"string","enum":["open","snapshot","click","fill","select","press","scroll","wait","read","screenshot","tabs","tab_new","tab_switch","tab_close","viewport","back","forward","reload","console","errors","close"]},"url":{"type":"string"},"selector":{"type":"string"},"text":{"type":"string"},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":10000},"tab":{"type":"string"},"width":{"type":"integer","minimum":240,"maximum":2560},"height":{"type":"integer","minimum":240,"maximum":2560},"snapshot":{"type":"boolean"},"interactive":{"type":"boolean"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000}}),
             &["action"],
         );
-        if let Some(target) = self.viewer.as_ref().and_then(|viewer| (viewer.target)()) {
+        if let Some(target) = self.viewer_target() {
             let _ = write!(
                 tool.description,
                 " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), fill(ref,text), click(ref), or screenshot(document). Read returns a control's visible label, never its editable value. Refs and document IDs come from the current viewer snapshot. The grant belongs to the viewer's pane and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
@@ -160,8 +161,15 @@ impl ToolExtension for BrowserTools {
         vec![tool]
     }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
-        (call.name == "browser")
-            .then(|| BrowserRequest::parse(&call.arguments).map(|request| request.effect()))
+        (call.name == "browser").then(|| {
+            let request = BrowserRequest::parse(&call.arguments)?;
+            if let BrowserRequest::Viewer { target, .. } = &request
+                && self.viewer_target().as_deref() != Some(target.as_str())
+            {
+                return Err(ToolError(VIEWER_NOT_DISPATCHED.into()));
+            }
+            Ok(request.effect())
+        })
     }
     fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> Option<ToolResult> {
         if call.name != "browser" {

@@ -32,6 +32,17 @@ fn browser_and_computer_validate_effects_before_execution() {
         .with_extension(Arc::new(ComputerTools::new("fixture", blobs())));
     assert!(tools.specs().iter().any(|spec| spec.name == "browser"));
     assert!(tools.specs().iter().any(|spec| spec.name == "computer"));
+    let stale = call(
+        "browser",
+        json!({"backend":"viewer","target":"0".repeat(32),"action":"open","url":ev_protocol::viewer_browser::REVIEW_URL}),
+    );
+    assert!(
+        tools
+            .effect(&stale)
+            .unwrap_err()
+            .to_string()
+            .contains("not dispatched")
+    );
     assert!(
         tools
             .effect(&call(
