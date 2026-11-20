@@ -15,6 +15,7 @@ flat out vec4 fill;
 flat out vec4 border;
 flat out vec4 geometry;
 flat out uvec4 texels;
+flat out uint glyph_location;
 flat out uint mode;
 out vec2 local;
 
@@ -58,15 +59,19 @@ void main() {
         border = clip * pixel_scale;
         geometry = vec4(half_size, radius, 0.0);
         texels = uvec4(0);
+        glyph_location = 0u;
         mode = 4u;
         return;
     }
     uint glyph_id = raw.z - 1u;
     uint relative = glyph_id - glyph_base;
-    texels = (raw.z != 0u && relative < glyph_count) ? glyphs[relative] : uvec4(0);
+    uvec4 record = (raw.z != 0u && relative < glyph_count) ? glyphs[relative] : uvec4(0);
+    texels = uvec4(record.x & 65535u, record.x >> 16u, record.y & 65535u, record.y >> 16u);
+    glyph_location = record.z;
     bool glyph = raw.z != 0u;
     bool shadow = !glyph && (raw.w & (1u << 27u)) != 0u;
     bool icon = glyph && (raw.w & (1u << 29u)) != 0u;
+    if (icon) glyph_location |= (1u << 17u);
     vec2 size = rect.zw * pixel_scale;
     vec2 lo = rect.xy * pixel_scale;
     if (glyph && !icon) {

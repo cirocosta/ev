@@ -923,3 +923,32 @@ shared-memory attachment warnings per run; there were none in the default
 arm. The two paths may use different software fallbacks, and similar or
 worse tail swap gaps can coexist with much shorter swap API calls. Neither
 path delivered actual drawable/compositor presentation feedback here.
+
+### Paged glyph Atlas, without per-glyph allocation or producer uploads
+
+The retained GL renderer accepts interleaved A8 and RGBA8 Atlas pages and
+maps them to separate lazy arrays. The GPU slot is still 16 bytes. The
+ordinary first mask page costs one R8 layer and no RGBA array is allocated
+until needed. Growth copies the existing layer prefix on the graphics
+owner, never through the UI or a full CPU pixel copy. Premultiplied color
+respects opacity; scaled image glyphs use filtered sampling constrained
+to their slot. One actual EGL test forces mixed page growth, tests exact
+mask and color pixels, and sees zero new atlas upload on the warm frame.
+
+The normal 1200 × 800 History and Controls native captures were exactly
+byte-identical before/after. Three native feed pairs each delivered 240
+wheel events. Foreground callback p95 upper bounds were 0.75–1.25 ms before
+and 0.50–1.00 ms after; process peak RSS was 148,024–148,628 KiB before and
+146,932–153,604 KiB after. With only three software pairs and known run
+variability, this does not establish a latency or memory win. See
+[actual tests, paired logs and image hashes](evidence/native-glyph-pages.txt).
+
+The Atlas still owns its original pixel/epoch rules and Linux font
+rasterization still does not generate color font bitmaps. RGBA slots are
+verified at the renderer boundary, not a claim of OS color font support.
+The lab arrays have a 16-layer cap per kind; growth can temporarily keep
+the old and new server storage alive. At the inherited 2048-pixel page
+size, large color banks would be expensive. Before making this a default
+host, test smaller per-kind pages and apply an explicit texture budget.
+[WebRender's texture cache](https://github.com/mozilla-firefox/firefox/blob/6d6f414f5eda7c235b51625748e35f21edeafc76/gfx/wr/webrender/src/texture_cache.rs#L255-L284)
+is precedent for separating memory budgets by format and use.
