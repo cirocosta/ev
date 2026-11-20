@@ -7,8 +7,9 @@ cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin ev-
 SDL_VIDEODRIVER=x11 target/release/ev-view --linux-preview --demo
 ```
 
-This opens the native Desk UI on an X11 desktop and runs until the window
-closes. The demo uses synthetic session data. No screenshots, traces or
+This opens the native Desk UI on an X11 desktop. Escape goes to the active
+Desk control or terminal. Use the window manager's close action to exit.
+The demo uses synthetic session data. No screenshots, traces or
 replays are written by the preview command. It does not change macOS launch
 behavior or make Linux support a default feature.
 

@@ -239,7 +239,7 @@ pub fn run(
                 m.input_queue.record(Duration::from_millis(u64::from(age)));
             }
             let modifiers = sdl_modifiers(native.modifiers);
-            let translated = match native.event {
+            let translated = match window_input(native.event, diagnostic) {
                 SdlEvent::Close => break,
                 SdlEvent::HitProbe => {
                     if diagnostic
@@ -320,9 +320,6 @@ pub fn run(
                     repeat,
                     ..
                 } => {
-                    if diagnostic && down && symbol == 27 {
-                        break;
-                    }
                     let special = edit_key(symbol).map(|(key, code)| (key, code, modifiers));
                     let decoded = special.or_else(|| {
                         if !copy_symbol(symbol, modifiers) {
@@ -725,6 +722,18 @@ fn point(at: (i32, i32)) -> (f32, f32) {
     (at.0 as f32, at.1 as f32)
 }
 
+fn window_input(event: SdlEvent, diagnostic: bool) -> SdlEvent {
+    match event {
+        SdlEvent::Key {
+            symbol: 27,
+            down: true,
+            ..
+        } if diagnostic => SdlEvent::Close,
+        SdlEvent::Key { symbol: 27, .. } if diagnostic => SdlEvent::Other,
+        event => event,
+    }
+}
+
 // Physical/layout-independent editing subset. Printable keys are left
 // entirely to SDL_TEXTINPUT, never inferred or inserted twice here.
 // SDL2 keycodes > ASCII set the scancode mask on USB usage values.
@@ -792,12 +801,41 @@ fn sdl_modifiers(bits: u16) -> Modifiers {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEMAND_INTERVAL, Key, Modifiers, StartFence, code, copy_key, edit_key, next_demand,
+        DEMAND_INTERVAL, Key, Modifiers, SdlEvent, StartFence, code, copy_key, edit_key,
+        next_demand, window_input,
     };
 
     #[test]
-    fn escape_has_a_physical_key_for_desk_and_terminal_input() {
-        assert_eq!(edit_key(27), Some((Key::Escape, code::ESCAPE)));
+    fn preview_delivers_both_escape_edges_and_diagnostics_quit_on_press() {
+        for down in [true, false] {
+            let escape = SdlEvent::Key {
+                symbol: 27,
+                down,
+                modifiers: 0,
+                repeat: false,
+            };
+            let SdlEvent::Key {
+                down: forwarded,
+                symbol,
+                ..
+            } = window_input(escape, false)
+            else {
+                panic!("preview must deliver Escape to Desk");
+            };
+            assert_eq!(forwarded, down);
+            assert_eq!(edit_key(symbol), Some((Key::Escape, code::ESCAPE)));
+            let routed = window_input(escape, true);
+            assert!(matches!(
+                (down, routed),
+                (true, SdlEvent::Close) | (false, SdlEvent::Other)
+            ));
+        }
+        for diagnostic in [false, true] {
+            assert!(matches!(
+                window_input(SdlEvent::Close, diagnostic),
+                SdlEvent::Close
+            ));
+        }
     }
 
     #[test]
