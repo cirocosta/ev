@@ -566,7 +566,7 @@ impl Window for MacWindow {
         id: crate::BrowserId,
         command: crate::BrowserCommand,
     ) -> Result<(), crate::BrowserError> {
-        use crate::{BROWSER_REVIEW_URL, BrowserCommand, BrowserError, native_browser_available};
+        use crate::{BrowserCommand, BrowserError, native_browser_available};
 
         if id.0 == 0 {
             return Err(BrowserError::InvalidId);
@@ -576,13 +576,11 @@ impl Window for MacWindow {
                 if !native_browser_available() {
                     return Err(BrowserError::Unsupported);
                 }
-                if url != BROWSER_REVIEW_URL {
-                    return Err(BrowserError::OriginDenied);
-                }
+                let mode = super::browser::Mode::for_open(&url)?;
                 let tabs = self
                     .browsers
                     .get_or_insert_with(|| super::browser::Tabs::new(&self.window, &self.view));
-                tabs.open(self.shared.id, id)
+                tabs.open(self.shared.id, id, mode)
             }
             BrowserCommand::Close => self
                 .browsers
