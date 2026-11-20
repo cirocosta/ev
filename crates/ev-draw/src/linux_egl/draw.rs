@@ -1,6 +1,10 @@
 //! Production Frame consumer, currently offscreen and single-mask-page.
 
-use super::{RetainedBlocks, context::Gl};
+use super::{
+    RetainedBlocks,
+    context::Gl,
+    flight::{CAPACITY, Queue},
+};
 use crate::arena::{Arena, Completed};
 use crate::atlas::{Atlas, BatchLimits, UploadBatch};
 use crate::color::{Palette, Rgba};
@@ -77,11 +81,48 @@ fn rgba(c: Rgba) -> [f32; 4] {
 pub struct TimedFrame {
     pub issue: Duration,
     pub complete: Duration,
+    pub retained_upload: Duration,
+    pub atlas_upload: Duration,
+    pub frame_local_upload: Duration,
+    pub draw_flush: Duration,
     pub retained_bytes: usize,
     pub atlas_bytes: usize,
     pub references_bytes: usize,
     pub scope_bytes: usize,
     pub transient_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FenceReport {
+    pub serial: u64,
+    /// The time of polling the signaled fence, not an exact GPU timestamp.
+    pub observed_after_issue_start: Duration,
+}
+
+struct Flight {
+    fence: glow::Fence,
+    serial: u64,
+    start: Instant,
+}
+
+struct FrameBuffers {
+    scopes: Buffer,
+    refs: Buffer,
+    transient: Buffer,
+}
+
+impl FrameBuffers {
+    fn new(gl: &glow::Context) -> Result<Self, String> {
+        Ok(Self {
+            scopes: Buffer::new(gl)?,
+            refs: Buffer::new(gl)?,
+            transient: Buffer::new(gl)?,
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        self.scopes.size + self.refs.size + self.transient.size
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -112,9 +153,8 @@ pub struct RetainedGl {
     glyphs: Vec<[u32; WORDS]>,
     base: u32,
     glyph_buffer: Buffer,
-    scopes_buffer: Buffer,
-    refs_buffer: Buffer,
-    transient_buffer: Buffer,
+    flight: Queue<Flight>,
+    dynamic: [FrameBuffers; CAPACITY],
     block_buffers: Vec<Option<Buffer>>,
     scratch: Vec<Instance>,
     dirty_runs: Vec<(usize, Range<usize>)>,
@@ -166,12 +206,8 @@ impl RetainedGl {
                 uniform("palette[0]")?,
             )
         };
-        let (glyph_buffer, scopes_buffer, refs_buffer, transient_buffer) = (
-            Buffer::new(gl)?,
-            Buffer::new(gl)?,
-            Buffer::new(gl)?,
-            Buffer::new(gl)?,
-        );
+        let glyph_buffer = Buffer::new(gl)?;
+        let dynamic = [FrameBuffers::new(gl)?, FrameBuffers::new(gl)?];
         Ok(Self {
             context,
             width,
@@ -191,9 +227,8 @@ impl RetainedGl {
             glyphs: Vec::new(),
             base: 0,
             glyph_buffer,
-            scopes_buffer,
-            refs_buffer,
-            transient_buffer,
+            flight: Queue::default(),
+            dynamic,
             block_buffers: Vec::new(),
             scratch: Vec::new(),
             dirty_runs: Vec::new(),
@@ -219,9 +254,7 @@ impl RetainedGl {
             .map(|buffer| buffer.size)
             .sum::<usize>()
             + self.glyph_buffer.size
-            + self.scopes_buffer.size
-            + self.refs_buffer.size
-            + self.transient_buffer.size;
+            + self.dynamic.iter().map(FrameBuffers::bytes).sum::<usize>();
         let side = usize::from(self.atlas.page_size());
         (buffers, self.mask.map_or(0, |_| side * side))
     }
@@ -433,14 +466,77 @@ impl RetainedGl {
         Ok(total)
     }
 
-    /// Runs one real production frame. The wait here is intentionally for a
-    /// lab sample, not an interactive presentation or native frame clock.
-    #[allow(clippy::cast_precision_loss)]
+    /// Runs the synchronous diagnostic control. Interactive clients
+    /// should use try_draw and poll_fences instead.
     pub fn draw(
         &mut self,
         frame: &Frame,
         palette: &Palette,
     ) -> Result<(RenderStats, TimedFrame), String> {
+        let start = Instant::now();
+        let (stats, mut timing) = self
+            .try_draw(frame, palette)?
+            .ok_or("synchronous control was saturated")?;
+        self.finish_pending()?;
+        timing.complete = start.elapsed();
+        Ok((stats, timing))
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.flight.len()
+    }
+
+    /// Observe completion, without requesting a wait. Reports are in order.
+    pub fn poll_fences(&mut self) -> Result<[Option<FenceReport>; CAPACITY], String> {
+        self.context.make_current()?;
+        let mut reports = [None; CAPACITY];
+        let gl = &self.context.gl;
+        for report in &mut reports {
+            let Some(front) = self.flight.front() else {
+                break;
+            };
+            // SAFETY: this fence belongs to the current context. Zero timeout is a poll.
+            match unsafe { gl.client_wait_sync(front.fence, 0, 0) } {
+                glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => (),
+                glow::TIMEOUT_EXPIRED => break,
+                _ => return Err("could not poll GL fence".into()),
+            }
+            let done = self.flight.pop().expect("checked front");
+            // SAFETY: retire once, on the owning context after observing the signal.
+            unsafe {
+                gl.delete_sync(done.fence);
+            }
+            self.arena.collect(Completed::new(done.serial));
+            *report = Some(FenceReport {
+                serial: done.serial,
+                observed_after_issue_start: done.start.elapsed(),
+            });
+        }
+        Ok(reports)
+    }
+
+    /// Used only by an explicit diagnostic barrier before readback/teardown.
+    pub fn finish_pending(&mut self) -> Result<[Option<FenceReport>; CAPACITY], String> {
+        self.context.make_current()?;
+        // SAFETY: all pending commands belong to this current context.
+        unsafe {
+            self.context.gl.finish();
+        }
+        self.poll_fences()
+    }
+
+    /// Submits one production Frame if an independently buffered slot is
+    /// free. None does not touch uploads, draw serials or retained memory.
+    /// The caller preserves its latest dirty state and schedules a retry.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn try_draw(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+    ) -> Result<Option<(RenderStats, TimedFrame)>, String> {
+        let Some(index) = self.flight.next_slot() else {
+            return Ok(None);
+        };
         let start = Instant::now();
         let scale = frame.scale().0;
         let rect = frame.size();
@@ -451,22 +547,27 @@ impl RetainedGl {
         }
         self.context.make_current()?;
         self.references(frame)?;
+        let before_retained = Instant::now();
         let retained_bytes = self.sync_blocks()?;
+        let before_atlas = Instant::now();
         let atlas_bytes = self.atlas(frame.atlas_slot_limit())?;
+        let before_frame_local = Instant::now();
         let gl = &self.context.gl;
         // SAFETY: arrays, Instance and Slot are repr(C) initialized records;
         // Slot.offset + clip + opacity + explicit pad total 32 bytes.
         let scopes = unsafe { packed_bytes(frame.slots()) };
         let refs = unsafe { packed_bytes(&self.refs) };
         let transient = unsafe { packed_bytes(&self.transient) };
+        let dynamic = &mut self.dynamic[index];
         for (buf, bytes) in [
-            (&mut self.scopes_buffer, scopes),
-            (&mut self.refs_buffer, refs),
-            (&mut self.transient_buffer, transient),
+            (&mut dynamic.scopes, scopes),
+            (&mut dynamic.refs, refs),
+            (&mut dynamic.transient, transient),
         ] {
             buf.reserve(gl, bytes.len().max(16))?;
             buf.write(gl, 0, bytes);
         }
+        let before_draw = Instant::now();
         let serial = self.arena.begin_frame();
         let color = rgba(frame.clear());
         // SAFETY: validated counts/scopes and initialized buffers with current GL context.
@@ -475,8 +576,8 @@ impl RetainedGl {
             gl.bind_vertex_array(Some(self.vao));
             gl.clear_color(color[0], color[1], color[2], color[3]);
             gl.clear(glow::COLOR_BUFFER_BIT);
-            gl.bind_buffer_base(SSBO, 1, Some(self.scopes_buffer.name));
-            gl.bind_buffer_base(SSBO, 2, Some(self.refs_buffer.name));
+            gl.bind_buffer_base(SSBO, 1, Some(dynamic.scopes.name));
+            gl.bind_buffer_base(SSBO, 2, Some(dynamic.refs.name));
             gl.bind_buffer_base(SSBO, 3, Some(self.glyph_buffer.name));
             gl.uniform_1_u32(Some(&self.glyph_base), self.base);
             gl.uniform_1_u32(
@@ -490,7 +591,7 @@ impl RetainedGl {
                 self.palette = Some(palette.clone());
             }
             for group in &self.groups {
-                let buf = group.block.map_or(&self.transient_buffer, |id| {
+                let buf = group.block.map_or(&dynamic.transient, |id| {
                     self.block_buffers[usize::from(id)]
                         .as_ref()
                         .expect("synced block")
@@ -505,19 +606,25 @@ impl RetainedGl {
                 );
             }
         }
-        let issue = start.elapsed();
-        // SAFETY: completion makes every submitted read safe to retire.
+        // SAFETY: submit a fence after this frame's buffer references. Earlier
+        // contexts use separately owned buffers; the driver may still serialize
+        // shared atlas/arena updates. No GL completion wait in this path.
+        let fence = unsafe { gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)? };
+        self.flight.push(Flight {
+            fence,
+            serial,
+            start,
+        });
         unsafe {
-            gl.finish();
+            gl.flush();
         }
-        self.arena.collect(Completed::new(serial));
-        let complete = start.elapsed();
+        let issue = start.elapsed();
         // SAFETY: read the status of this thread's current GL context.
         if unsafe { gl.get_error() } != glow::NO_ERROR {
             return Err("OpenGL reported a render error".into());
         }
         let as32 = |n: usize| n.try_into().unwrap_or(u32::MAX);
-        Ok((
+        Ok(Some((
             RenderStats {
                 draw_calls: as32(self.groups.len()),
                 instances: as32(self.refs.len()),
@@ -528,14 +635,18 @@ impl RetainedGl {
             },
             TimedFrame {
                 issue,
-                complete,
+                complete: Duration::ZERO,
+                retained_upload: before_atlas - before_retained,
+                atlas_upload: before_frame_local - before_atlas,
+                frame_local_upload: before_draw - before_frame_local,
+                draw_flush: before_draw.elapsed(),
                 retained_bytes,
                 atlas_bytes,
                 references_bytes: refs.len(),
                 scope_bytes: scopes.len(),
                 transient_bytes: transient.len(),
             },
-        ))
+        )))
     }
 
     /// Reads one final frame (bottom-up actual EGL RGBA).
@@ -583,5 +694,46 @@ fn program(gl: &glow::Context) -> Result<glow::Program, String> {
             return Err(gl.get_program_info_log(program));
         }
         Ok(program)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{Scale, Size};
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn saturated_pbuffer_submits_only_after_a_slot_retires() {
+        let blocks = Arc::new(RetainedBlocks::default());
+        let atlas = Atlas::default();
+        let arena = Arena::new(blocks.clone(), 256);
+        let mut renderer = RetainedGl::new(blocks, arena, atlas, 16, 16).unwrap();
+        let domains = [
+            Rgba::hex(0x1100_00ff),
+            Rgba::hex(0x0022_00ff),
+            Rgba::hex(0x0000_33ff),
+        ];
+        let mut frame = Frame::new();
+        let palette = Palette::default();
+        for (i, color) in domains.into_iter().enumerate() {
+            frame.begin(Size { w: 16.0, h: 16.0 }, Scale(1.0), color);
+            let submitted = renderer.try_draw(&frame, &palette).unwrap();
+            assert_eq!(submitted.is_some(), i < 2, "step {i}");
+        }
+        assert_eq!(renderer.in_flight(), 2);
+        let reports = renderer.finish_pending().unwrap();
+        assert_eq!(reports.map(|r| r.map(|r| r.serial)), [Some(1), Some(2)]);
+        assert_eq!(renderer.in_flight(), 0);
+        assert!(renderer.try_draw(&frame, &palette).unwrap().is_some());
+        let reports = renderer.finish_pending().unwrap();
+        assert_eq!(reports.map(|r| r.map(|r| r.serial)), [Some(3), None]);
+        let mut pixels = [0u8; 16 * 16 * 4];
+        renderer.read_rgba(&mut pixels).unwrap();
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .all(|pixel| pixel == [0, 0, 0x33, 0xff])
+        );
     }
 }

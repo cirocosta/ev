@@ -288,3 +288,70 @@ pass an interactive 120 Hz tail gate. Priorities: replace forced
 completion with bounded per-frame buffers and fence polling, attribute
 hot-thread allocations, then exercise a native compositor with real
 presentation feedback. The macOS path remains unchanged.
+
+### Two-slot fence experiment: separate issue from completion
+
+Run both modes from the same binary, with a paced synthetic input driver.
+The scorer first scrolls the path once, puts the feed back at the same
+tail anchor, then measures 24 wheel gestures. This is warmed and differs
+from the first-pass scroll numbers above. It is not actual display refresh.
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-egl-capture --bin linux_capture
+export EV_LINUX_DIRECT_EGL=1 EV_LINUX_EGL_STEP_US=8333 EV_LINUX_NEUTRAL_SNAPSHOT=1
+target/release/linux_capture /tmp/sync.png feed dark 1200
+EV_LINUX_EGL_PIPELINE=1 target/release/linux_capture /tmp/fenced.png feed dark 1200
+EV_LINUX_EGL_PIPELINE=1 EV_LINUX_EGL_TEST_HOLD=1 \
+  target/release/linux_capture /tmp/held.png feed dark 1200
+python3 perf/linux-desk/compare.py /tmp/sync.png /tmp/fenced.png --caret 374 750 376 772
+python3 perf/linux-desk/compare.py /tmp/sync.png /tmp/held.png --caret 374 750 376 772
+cargo test --locked -p ev-draw --features linux-egl --lib linux_egl
+cargo test --locked -p ev-draw --features linux-egl --lib saturated_pbuffer -- --ignored
+```
+
+The fenced mode rotates the frame-local scope/order/transient buffers,
+polls the front GL fence with zero timeout, and retires arena serials in
+submission order. Full slots touch no uploads or serials. Desk requests
+another frame; after the last input the test waits only for that pending
+redraw. Forced completion is confined to the separate synchronous control,
+start-of-sample barrier and final readback, not the fenced frame call.
+OpenGL APIs may still wait inside the driver, especially shared resource
+updates or flush. The probe measures those stages separately.
+
+The held test deliberately withholds poll observations for the last
+three attempts. It sees two occupied slots and rejects the final attempt.
+Without any new input it retries and moves from first visible row 8,088
+to 7,863. A separate EGL unit test verifies serials 1/2 then 3 and exact
+final pixels. For the comparison snapshot only, the harness then moves the
+pointer outside the feed to normalize the hover rail; the scrolling result
+is asserted first. All four normalized pairs matched in every feed pixel
+and outside the fixed 2×22 blinking caret rectangle. Two were exact as
+whole frames; the other two differed only in that rectangle. The comparator
+ignores nothing by default and refuses a caret mask larger than 3×32.
+
+| Matched run | Whole scripted gesture p95/max, sync | Whole scripted gesture p95/max, fenced | GL fence observed p95/max |
+| --- | ---: | ---: | ---: |
+| 1 | 4.185 / 6.759 ms | 7.932 / 8.777 ms | 12.393 / 17.530 ms |
+| 2 | 4.029 / 4.437 ms | 1.586 / 1.691 ms | 8.548 / 8.717 ms |
+| 3 | 6.981 / 8.298 ms | 1.372 / 1.937 ms | 8.553 / 8.556 ms |
+
+All three paced fenced runs submitted all 24 inputs. The held case rejected
+one attempt then submitted the final state. An unpaced trial deliberately
+stressed scheduling; it had 16 saturated attempts including retries
+and accepted 11 submissions. Small callback time with coalescing is not
+proof that every input produced a frame. Fence observation includes the
+next poll's delay; it is not the actual moment of hardware completion or
+presentation.
+
+In these warmed pairs, the renderer made zero Rust allocator calls during
+scoring and the whole scripted path made 100 calls per run, requesting
+about 31 KiB across 24 inputs. This is not a cold-path or native
+main-thread number; the deterministic fixture uses an inline prepare pool.
+Attribution with `EV_LINUX_ALLOC_TRACE_AT=1` in a **separate unscored run**
+found one warmed allocation in the prepare queue. A first-pass gesture
+without pacing/warmup recorded 85 allocations, including glyph bitmaps,
+shaping plans and buffers. The optional `EV_LINUX_PREPARE_WORKERS=2` mode
+exercises background prepare, but don't mix its numbers with the inline
+oracle. Most issue time in the paced pairs was in draw/fence/flush, not
+the frame-local buffer copy. This is not a reliable win for all tails,
+and no physical compositor/hardware performance is proven.
