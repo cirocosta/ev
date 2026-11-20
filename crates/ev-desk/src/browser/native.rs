@@ -42,7 +42,9 @@ impl Desk {
                 return false;
             };
             if let Some(command) = tab.command.take() {
+                let opening = matches!(command, BrowserCommand::Open { .. });
                 tab.status = match cx.browser_command(id, command) {
+                    Ok(()) if opening => "Opening page…",
                     Ok(()) => "",
                     Err(BrowserError::OriginDenied) => "This address is unavailable.",
                     Err(BrowserError::Limit) => "Close a browser tab to open another.",

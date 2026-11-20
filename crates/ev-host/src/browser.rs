@@ -1,5 +1,8 @@
 //! Platform-neutral commands for a native, ephemeral browser pane.
 
+/// Maximum number of live WebKit tabs per viewer window.
+pub const MAX_BROWSER_TABS: usize = 8;
+
 /// Viewer-local address of the bundled, network-free review notebook.
 pub const BROWSER_REVIEW_URL: &str = "ev-browser://review";
 /// The initial address of a new private tab.
