@@ -1,6 +1,9 @@
-//! AppKit hosts the WebKit viewport as a sibling of the layer-hosting EvView.
+//! `AppKit` hosts the `WebKit` viewport as a sibling of the layer-hosting `EvView`.
 
-use std::cell::Cell;
+mod action;
+mod lease;
+
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -9,7 +12,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView, NSWindow};
-use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSPoint, NSProcessInfo, NSRect,
+    NSSize, NSString,
+};
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationType, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
@@ -20,12 +26,23 @@ use super::app::{Queued, post};
 use super::guard::guard;
 use super::view::EvView;
 use crate::{
-    BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserPlacement, Event, Rect,
-    WindowId,
+    BrowserCommand, BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserPlacement,
+    Event, Rect, WindowId,
 };
+
+use self::action::Action;
+use self::lease::Lease;
 
 const REVIEW_HTML: &str = include_str!("../../fixtures/browser-review.html");
 const MAX_TABS: usize = 8;
+
+pub(crate) fn available() -> bool {
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+        majorVersion: 15,
+        minorVersion: 6,
+        patchVersion: 0,
+    })
+}
 
 define_class!(
     // SAFETY: this class uses the designated NSView initializer and does
@@ -75,12 +92,29 @@ define_class!(
     #[unsafe(super(WKWebView, NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "EvFixtureWebView"]
+    #[ivars = Rc<State>]
     struct FixtureView;
 
     impl FixtureView {
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(&self, _event: &NSEvent) -> Option<Retained<NSMenu>> {
             None
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            guard(|| {
+                if self.ivars().lease.borrow().permitted() {
+                    return false;
+                }
+                // SAFETY: forwards the WKWebView selector with its own signature.
+                unsafe { msg_send![super(self), acceptsFirstResponder] }
+            })
+        }
+
+        #[unsafe(method(isAccessibilityHidden))]
+        fn accessibility_hidden(&self) -> bool {
+            guard(|| self.ivars().lease.borrow().permitted())
         }
     }
 );
@@ -98,6 +132,7 @@ struct State {
     id: BrowserId,
     phase: Cell<Phase>,
     initial: Cell<bool>,
+    lease: RefCell<Lease>,
 }
 
 impl State {
@@ -108,9 +143,26 @@ impl State {
         ));
     }
 
+    fn notify_reply(
+        &self,
+        document: u64,
+        request: u64,
+        result: Result<crate::BrowserReply, BrowserError>,
+    ) {
+        post(Queued::BrowserReply {
+            window: self.window,
+            document,
+            event: BrowserEvent {
+                id: self.id,
+                kind: BrowserEventKind::Reply { request, result },
+            },
+        });
+    }
+
     fn failed(&self, kind: BrowserEventKind) {
         if !matches!(self.phase.get(), Phase::Closed | Phase::Failed) {
             self.phase.set(Phase::Failed);
+            self.lease.borrow_mut().revoke();
             self.notify(kind);
         }
     }
@@ -221,6 +273,7 @@ define_class!(
 struct Tab {
     clip: Retained<NSView>,
     view: Retained<FixtureView>,
+    shield: Retained<NSView>,
     state: Rc<State>,
     // WebKit keeps both delegate references weak.
     _delegate: Retained<Delegate>,
@@ -234,6 +287,7 @@ impl Tab {
             id,
             phase: Cell::new(Phase::Loading),
             initial: Cell::new(true),
+            lease: RefCell::new(Lease::default()),
         });
         let delegate = Delegate::alloc(mtm).set_ivars(Rc::clone(&state));
         // SAFETY: NSObject's init initializes the allocated, main-thread delegate.
@@ -246,7 +300,7 @@ impl Tab {
             config
                 .preferences()
                 .setJavaScriptCanOpenWindowsAutomatically(false);
-            let this = FixtureView::alloc(mtm).set_ivars(());
+            let this = FixtureView::alloc(mtm).set_ivars(Rc::clone(&state));
             let view: Retained<FixtureView> =
                 msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: &*config];
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -255,12 +309,16 @@ impl Tab {
             view
         };
         let clip = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        let shield = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
         clip.setClipsToBounds(true);
         clip.setHidden(true);
+        shield.setHidden(true);
         clip.addSubview(&view);
+        clip.addSubview(&shield);
         Self {
             clip,
             view,
+            shield,
             state,
             _delegate: delegate,
             placement: None,
@@ -276,14 +334,12 @@ impl Tab {
         .is_some()
     }
 
-    fn restore_canvas_focus(&self, window: &NSWindow, canvas: &EvView) {
+    fn restore_canvas_focus(&self, window: &NSWindow, canvas: &EvView) -> bool {
         let focuses_browser = window
             .firstResponder()
             .and_then(|responder| responder.downcast::<NSView>().ok())
             .is_some_and(|view| view.isDescendantOf(&self.view));
-        if focuses_browser {
-            window.makeFirstResponder(Some(canvas));
-        }
+        !focuses_browser || window.makeFirstResponder(Some(canvas))
     }
 
     fn place(&mut self, placement: Option<Frames>, window: &NSWindow, canvas: &EvView) {
@@ -294,17 +350,50 @@ impl Tab {
         if let Some(frames) = placement {
             self.clip.setFrame(frames.clip);
             self.view.setFrame(frames.page);
+            self.shield.setFrame(self.clip.bounds());
             self.clip.setHidden(false);
         } else {
+            self.state.lease.borrow_mut().cancel();
             self.restore_canvas_focus(window, canvas);
             self.clip.setHidden(true);
         }
+    }
+
+    fn take_control(&self) {
+        self.state.lease.borrow_mut().revoke();
+        self.shield.setHidden(true);
+    }
+
+    fn return_to_agent(&self, window: &NSWindow, canvas: &EvView) -> Result<(), BrowserError> {
+        self.require_ready()?;
+        if !self.restore_canvas_focus(window, canvas) {
+            return Err(BrowserError::Denied);
+        }
+        self.state.lease.borrow_mut().grant()?;
+        self.shield.setHidden(false);
+        Ok(())
+    }
+
+    fn require_ready(&self) -> Result<(), BrowserError> {
+        if self.placement.is_none()
+            || !self
+                .clip
+                .window()
+                .is_some_and(|window| window.isVisible() && !window.isMiniaturized())
+        {
+            return Err(BrowserError::Hidden);
+        }
+        if self.state.phase.get() != Phase::Ready {
+            return Err(BrowserError::Loading);
+        }
+        Ok(())
     }
 }
 
 impl Drop for Tab {
     fn drop(&mut self) {
         self.state.phase.set(Phase::Closed);
+        self.state.lease.borrow_mut().revoke();
         // SAFETY: this is the owning tab, on the main thread. Disable
         // callbacks before stopping the load and detaching the view.
         unsafe {
@@ -354,10 +443,47 @@ impl Tabs {
 
     pub(super) fn focus(&self, id: BrowserId, window: &NSWindow) -> Result<(), BrowserError> {
         let tab = self.tabs.get(&id).ok_or(BrowserError::Missing)?;
+        if tab.state.lease.borrow().permitted() {
+            return Err(BrowserError::Denied);
+        }
         if tab.placement.is_none() || !window.makeFirstResponder(Some(&tab.view)) {
             return Err(BrowserError::Hidden);
         }
         Ok(())
+    }
+
+    pub(super) fn command(
+        &self,
+        id: BrowserId,
+        command: BrowserCommand,
+        window: &NSWindow,
+    ) -> Result<(), BrowserError> {
+        let tab = self.tabs.get(&id).ok_or(BrowserError::Missing)?;
+        match command {
+            BrowserCommand::TakeControl => tab.take_control(),
+            BrowserCommand::ReturnToAgent => tab.return_to_agent(window, self.root.ivars())?,
+            BrowserCommand::Snapshot { request } => tab.run(request, &Action::Snapshot)?,
+            BrowserCommand::Fill {
+                request,
+                target,
+                text,
+            } => {
+                tab.run(request, &Action::Fill(target, text))?;
+            }
+            BrowserCommand::Click { request, target } => {
+                tab.run(request, &Action::Click(target))?;
+            }
+            BrowserCommand::Open { .. } | BrowserCommand::Close | BrowserCommand::Focus => {
+                unreachable!("the window handles browser lifecycle and focus");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn document_matches(&self, id: BrowserId, document: u64) -> bool {
+        self.tabs.get(&id).is_some_and(|tab| {
+            tab.require_ready().is_ok() && tab.state.lease.borrow().permits_document(document)
+        })
     }
 
     pub(super) fn place(&mut self, placements: &[BrowserPlacement], window: &NSWindow) {

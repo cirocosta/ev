@@ -85,6 +85,8 @@ mod wake;
 mod window;
 
 pub use app::run;
+#[cfg(feature = "native-browser")]
+pub(super) use browser::available as native_browser_available;
 #[cfg(feature = "native-measure")]
 pub use host::measurement_now;
 pub use present::on_presented;
