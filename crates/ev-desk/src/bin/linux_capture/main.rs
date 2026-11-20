@@ -102,6 +102,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let direct = std::env::var_os("EV_LINUX_DIRECT_EGL").is_some();
     let sdl = std::env::var_os("EV_LINUX_SDL").is_some();
+    let quarters: u16 = match std::env::var("EV_LINUX_CAPTURE_SCALE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("1") => 4,
+        Ok("1.25") => 5,
+        Ok("1.5") => 6,
+        Ok("2") => 8,
+        _ => return Err("capture scale must be 1, 1.25, 1.5 or 2".into()),
+    };
+    if sdl && quarters != 4 {
+        return Err(
+            "fractional/HiDPI capture is offscreen only; SDL still needs a 1x drawable".into(),
+        );
+    }
+    let scale = f32::from(quarters) / 4.0;
+    let pixels = |points: u16| (u32::from(points) * u32::from(quarters) + 2) / 4;
+    let (pixel_width, pixel_height) = (pixels(width), pixels(height));
     if sdl && !cfg!(feature = "linux-sdl-capture") {
         return Err("EV_LINUX_SDL needs feature linux-sdl-capture".into());
     }
@@ -138,7 +153,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("hit-probe needs a live SDL graphics worker".into());
     }
     let graphics_wake = Arc::new(std::sync::OnceLock::<ev_host::Waker>::new());
-    let atlas = Atlas::default();
+    let atlas_page = std::env::var("EV_LINUX_ATLAS_PAGE")
+        .ok()
+        .map(|v| v.parse::<u16>())
+        .transpose()?;
+    let atlas = if let Some(edge) = atlas_page {
+        if !matches!(edge, 256 | 512 | 1024 | 2048) || !direct {
+            return Err("atlas page lab needs direct GL and edge 256, 512, 1024 or 2048".into());
+        }
+        Atlas::new(edge)
+    } else {
+        Atlas::default()
+    };
     let image_fixture = section == Some(Section::Images);
     if image_fixture && !direct {
         return Err("the separate-image gallery needs the direct or worker GL backend".into());
@@ -180,7 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let arena = Arena::new(blocks.clone(), ev_draw::arena::DEFAULT_BLOCK_CAPACITY);
             if graphics_worker {
                 let signal = graphics_wake.clone();
-                let size = (i32::from(width), i32::from(height));
+                let size = (i32::try_from(pixel_width)?, i32::try_from(pixel_height)?);
                 let config = ev_draw::linux_egl::GraphicsConfig {
                     blocks,
                     arena: arena.clone(),
@@ -228,8 +254,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     arena,
                     presenter::Backend::Worker(Box::new(worker::Worker::new(
                         renderer,
-                        usize::from(width),
-                        usize::from(height),
+                        usize::try_from(pixel_width)?,
+                        usize::try_from(pixel_height)?,
                         sdl,
                     ))),
                 )
@@ -240,8 +266,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         blocks.clone(),
                         arena.clone(),
                         atlas.clone(),
-                        i32::from(width),
-                        i32::from(height),
+                        i32::try_from(pixel_width)?,
+                        i32::try_from(pixel_height)?,
                     )
                     .map_err(std::io::Error::other)?;
                     println!(
@@ -259,8 +285,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         blocks,
                         arena.clone(),
                         atlas.clone(),
-                        i32::from(width),
-                        i32::from(height),
+                        i32::try_from(pixel_width)?,
+                        i32::try_from(pixel_height)?,
                     )
                     .map_err(std::io::Error::other)?,
                 };
@@ -272,8 +298,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("direct retained EGL: {}", renderer.adapter());
                 let backend = presenter::Backend::Gl(Box::new(presenter::Direct {
                     renderer,
-                    width: usize::from(width),
-                    height: usize::from(height),
+                    width: usize::try_from(pixel_width)?,
+                    height: usize::try_from(pixel_height)?,
                     measuring: false,
                     frames: Vec::with_capacity(32),
                     allocations: [0; 2],
@@ -359,7 +385,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             atlas: atlas.clone(),
             arena: arena.clone(),
             pool: Arc::new(pool),
-            scale: 1.0,
+            scale,
             appearance,
             waker,
         };
@@ -369,7 +395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             desk,
             backend,
             shaper,
-            atlas,
+            atlas.clone(),
             arena,
             WindowOptions {
                 size,
@@ -386,7 +412,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         script.handler_mut().presenter_mut().finish_pending()
     };
-    script.send(window, Event::Resized { size, scale: 1.0 });
+    script.send(window, Event::Resized { size, scale });
     script.set_appearance(appearance);
     for _ in 0..16 {
         script.wake_pending();
@@ -660,6 +686,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         script.frame_now(window);
         settle(&mut script)?;
     }
+    if let Some(edge) = atlas_page {
+        println!("atlas page lab at startup edge={edge}: {:?}", atlas.stats());
+    }
     let handler = script.handler();
     if image_fixture {
         handler.presenter().report_images();
@@ -667,7 +696,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let image = handler.presenter().snapshot()?;
     assert_eq!(
         (image.width, image.height),
-        (usize::from(width), usize::from(height))
+        (
+            usize::try_from(pixel_width)?,
+            usize::try_from(pixel_height)?
+        )
     );
     assert!(
         image.rgba.chunks_exact(4).any(|p| p != &image.rgba[..4]),
@@ -706,6 +738,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::time::Duration::from_millis(live_ms),
             std::path::PathBuf::from(format!("{path}.live.png")),
         )?;
+    }
+    if let Some(edge) = atlas_page {
+        println!("atlas page lab at exit edge={edge}: {:?}", atlas.stats());
     }
     Ok(())
 }

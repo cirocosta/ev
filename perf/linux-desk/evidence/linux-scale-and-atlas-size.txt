@@ -1,0 +1,55 @@
+edge,trial,start_pages,end_pages,start_bytes,end_bytes,start_epoch,end_epoch,end_misses,swaps,callback_p95_us,complete_p95_us,max_rss_kib
+1024,1,1,1,1048576,1048576,0,0,393,215,1000,20000,142880
+1024,2,1,1,1048576,1048576,0,0,393,220,500,16666,143660
+1024,3,1,1,1048576,1048576,0,0,398,227,500,7000,142168
+2048,1,1,1,4194304,4194304,0,0,394,218,750,16666,147996
+2048,2,1,1,4194304,4194304,0,0,394,225,500,12000,147680
+2048,3,1,1,4194304,4194304,0,0,436,230,500,10000,148764
+256,1,1,1,65536,65536,0,0,393,224,500,10000,143488
+512,1,1,1,262144,262144,0,0,393,212,750,16666,143372
+512,2,1,1,262144,262144,0,0,451,225,500,10000,143832
+512,3,1,1,262144,262144,0,0,393,230,500,12000,140888
+
+Static native PNGs:
+040be5f624e71ee5c4c461f99e8f9187de95b361d04460d065e6ec6865172517  atlas-size-native/changes-history-512.png
+040be5f624e71ee5c4c461f99e8f9187de95b361d04460d065e6ec6865172517  atlas-size-native/changes-history-1024.png
+040be5f624e71ee5c4c461f99e8f9187de95b361d04460d065e6ec6865172517  atlas-size-native/changes-history-2048.png
+b7cb8ff572a442e87f0de71739397212deca9f54d012c9b185e3c8adde344916  atlas-size-native/controls-512.png
+b7cb8ff572a442e87f0de71739397212deca9f54d012c9b185e3c8adde344916  atlas-size-native/controls-1024.png
+b7cb8ff572a442e87f0de71739397212deca9f54d012c9b185e3c8adde344916  atlas-size-native/controls-2048.png
+22ef523c491699647ab6359d38c935015f8b93b7ea6d4afbc42b507ca2dfa67c  atlas-size-native/composers-512.png
+22ef523c491699647ab6359d38c935015f8b93b7ea6d4afbc42b507ca2dfa67c  atlas-size-native/composers-1024.png
+22ef523c491699647ab6359d38c935015f8b93b7ea6d4afbc42b507ca2dfa67c  atlas-size-native/composers-2048.png
+
+Scale tests:
+1.25 controls CPU,direct: 1046×1000: exact pixels=1025761, RGB maxima=[1, 1, 1], pixels > 2=0
+1.25 controls direct,worker: 1046×1000: exact pixels=1046000, RGB maxima=[0, 0, 0], pixels > 2=0
+1.25 composers CPU,direct: 1046×1000: exact pixels=1008686, RGB maxima=[1, 1, 1], pixels > 2=0
+1.25 composers direct,worker: 1046×1000: exact pixels=1046000, RGB maxima=[0, 0, 0], pixels > 2=0
+1.25 changes-history CPU,direct: 1046×1000: exact pixels=977359, RGB maxima=[2, 1, 2], pixels > 2=0
+1.25 changes-history direct,worker: 1046×1000: exact pixels=1046000, RGB maxima=[0, 0, 0], pixels > 2=0
+1.5 controls CPU,direct: 1256×1200: exact pixels=1480713, RGB maxima=[1, 1, 1], pixels > 2=0
+1.5 controls direct,worker: 1256×1200: exact pixels=1507200, RGB maxima=[0, 0, 0], pixels > 2=0
+1.5 composers CPU,direct: 1256×1200: exact pixels=1458296, RGB maxima=[1, 1, 1], pixels > 2=0
+1.5 composers direct,worker: 1256×1200: exact pixels=1507200, RGB maxima=[0, 0, 0], pixels > 2=0
+1.5 changes-history CPU,direct: 1256×1200: exact pixels=1409911, RGB maxima=[2, 1, 1], pixels > 2=0
+1.5 changes-history direct,worker: 1256×1200: exact pixels=1507200, RGB maxima=[0, 0, 0], pixels > 2=0
+2 controls CPU,direct: 1674×1600: exact pixels=2637799, RGB maxima=[1, 1, 1], pixels > 2=0
+2 controls direct,worker: 1674×1600: exact pixels=2678400, RGB maxima=[0, 0, 0], pixels > 2=0
+2 composers CPU,direct: 1674×1600: exact pixels=2636584, RGB maxima=[1, 1, 1], pixels > 2=0
+2 composers direct,worker: 1674×1600: exact pixels=2678400, RGB maxima=[0, 0, 0], pixels > 2=0
+2 changes-history CPU,direct: 1674×1600: exact pixels=2511949, RGB maxima=[2, 1, 1], pixels > 2=0
+2 changes-history direct,worker: 1674×1600: exact pixels=2678400, RGB maxima=[0, 0, 0], pixels > 2=0
+1674×1930: exact pixels=3230820, RGB maxima=[0, 0, 0], pixels > 2=0
+
+2x attachment render logs:
+direct retained EGL: llvmpipe (LLVM 19.1.7, 256 bits)
+atlas page lab at startup edge=512: AtlasStats { pages: 1, slots: 110, misses: 110, page_bytes: 262144, epoch: 0 }
+image GL resident bytes=2718576
+actual Desk, 1674×1930 render target; 0 non-atlas images omitted; no display timing
+atlas page lab at exit edge=512: AtlasStats { pages: 1, slots: 110, misses: 110, page_bytes: 262144, epoch: 0 }
+separate graphics worker: surfaceless EGL; diagnostic delay=0 us
+atlas page lab at startup edge=512: AtlasStats { pages: 1, slots: 110, misses: 110, page_bytes: 262144, epoch: 0 }
+image GL upload=2718576 bytes in 6 frames; drew 1 images, peak requested GL image storage=2718576
+actual Desk, 1674×1930 render target; 0 non-atlas images omitted; no display timing
+atlas page lab at exit edge=512: AtlasStats { pages: 1, slots: 110, misses: 110, page_bytes: 262144, epoch: 0 }

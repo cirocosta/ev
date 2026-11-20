@@ -952,3 +952,32 @@ size, large color banks would be expensive. Before making this a default
 host, test smaller per-kind pages and apply an explicit texture budget.
 [WebRender's texture cache](https://github.com/mozilla-firefox/firefox/blob/6d6f414f5eda7c235b51625748e35f21edeafc76/gfx/wr/webrender/src/texture_cache.rs#L255-L284)
 is precedent for separating memory budgets by format and use.
+
+### Smaller atlas pages and 125%–200% offscreen validation
+
+In three rotating native runs per size, the 240-event feed stayed on
+one R8 page and never reset. At 512 px the active page footprint was
+256 KiB instead of 4 MiB at 2048 px. Peak process RSS was 140,888–143,832 KiB
+at 512 px versus 147,680–148,764 KiB at 2048 px. Foreground callback
+p95 was 0.50–0.75 ms for both, and the GL-completion p95 ranges
+overlapped. 1024 px and a single exploratory 256 px run also had no reset.
+The native Controls, Composers and History images were PNG-byte-identical
+at 512, 1024 and 2048 px. The 512 px mode is still optional: this feed
+mostly shares the same glyphs, so one page here does not establish its
+capacity for mixed scripts or very large glyphs.
+
+```sh
+EV_LINUX_CAPTURE_SCALE=1.5 EV_LINUX_ATLAS_PAGE=512 EV_LINUX_DIRECT_EGL=1 \
+  EV_LINUX_GRAPHICS_WORKER=1 target/release/linux_capture history.png changes-history dark 837
+```
+
+Offscreen Desk at 125%, 150% and 200% re-rasterized and laid out real UI on
+an 837-point-wide canvas. Across Controls, Composers and History, the
+512-px worker and default-atlas direct EGL captures had identical RGB.
+The separate CPU reference stayed within 2 per 8-bit RGB channel on all
+nine comparisons. At 200%, progressive and direct attachment renders
+also matched in all pixels. [150% actual Desk PNG](evidence/history-150pct.png) ·
+[full readings and parity checks](evidence/linux-scale-and-atlas-size.txt).
+This is raster/geometry parity at these device scales, not evidence of
+monitor-scale changes, live X11 fractional input or compositor pacing.
+Native SDL explicitly remains a 1× test backend for now.
