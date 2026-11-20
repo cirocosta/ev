@@ -1,10 +1,6 @@
 //! A browser tab belongs to the viewing Mac and its opening session.
 #[cfg(feature = "native-browser")]
-mod grant;
-#[cfg(feature = "native-browser")]
 pub(crate) mod native;
-#[cfg(feature = "native-browser")]
-mod notebook;
 
 use ev_ui::{Align, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
@@ -32,7 +28,6 @@ pub struct BrowserTab {
     history: (bool, bool),
     #[cfg(feature = "native-browser")]
     editing_address: bool,
-    pub(crate) notebook: Option<u64>,
     pub(crate) title: String,
     status: &'static str,
     #[cfg(feature = "native-browser")]
@@ -50,25 +45,19 @@ impl BrowserTab {
     }
 
     #[cfg(feature = "native-browser")]
-    pub(crate) fn at(url: &str, notebook: Option<u64>) -> Self {
+    pub(crate) fn at(url: &str) -> Self {
         let mut address = TextFieldState::bounded(4096);
-        if notebook.is_some() {
+        if url != ev_host::BROWSER_BLANK_URL {
             address.set_text(url);
         }
         Self {
             address,
             viewport: None,
-            focus_address: notebook.is_none(),
-            notebook,
-            title: if notebook.is_some() {
-                "Review notebook"
-            } else {
-                "Browser"
-            }
-            .into(),
+            focus_address: true,
+            title: "Browser".into(),
             command: Some(ev_host::BrowserCommand::Open {
                 url: url.to_owned(),
-                notebook,
+                notebook: None,
             }),
             history: (false, false),
             editing_address: false,
@@ -118,16 +107,7 @@ impl BrowserTab {
         }
     }
 
-    fn address_bar(&mut self, ui: &mut Ui, styles: &Styles) -> bool {
-        if self.notebook.is_some() {
-            ui.label(
-                Id::new("notebook-url"),
-                self.address.text(),
-                &styles.label,
-                false,
-            );
-            return false;
-        }
+    fn address_bar(&mut self, ui: &mut Ui, styles: &Styles) {
         let mut field = TextFieldStyle::from_theme(ui.theme()).single_line();
         field.text = styles.ui;
         field.padding = Edges::xy(space::S8, (height::CONTROL - field.text.line_height) / 2.0);
@@ -150,17 +130,12 @@ impl BrowserTab {
         #[cfg(feature = "native-browser")]
         if submitted {
             self.editing_address = false;
-            let url = self.address.text().trim();
-            if url == ev_host::BROWSER_REVIEW_URL {
-                return true;
-            }
             self.command = Some(ev_host::BrowserCommand::Navigate {
-                url: url.to_owned(),
+                url: self.address.text().trim().to_owned(),
             });
         }
         #[cfg(not(feature = "native-browser"))]
         let _ = submitted;
-        false
     }
 }
 
@@ -179,22 +154,15 @@ impl Desk {
         let Body::Browser(tab) = &mut view.body else {
             return;
         };
-        #[cfg(feature = "native-browser")]
-        let mut notebook = tab
-            .notebook
-            .and_then(|id| self.native_browsers.notebook_mut(id));
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges::xy(space::S8, space::S4))
             .gap(space::S8)
             .align(Align::Start, Align::Center);
-        let mut open_notebook = false;
         ui.container(Id::new("navigation"), &row, |ui| {
             #[cfg(feature = "native-browser")]
-            if notebook.as_ref().is_none_or(|book| book.grant.private()) {
-                tab.history_buttons(ui, &mut self.marks);
-            }
-            open_notebook = tab.address_bar(ui, &self.styles);
+            tab.history_buttons(ui, &mut self.marks);
+            tab.address_bar(ui, &self.styles);
         });
         ui.container(Id::new("ownership"), &row, |ui| {
             ui.label(
@@ -203,41 +171,7 @@ impl Desk {
                 &self.styles.label,
                 false,
             );
-            ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
-            #[cfg(feature = "native-browser")]
-            if let Some(book) = notebook.as_mut() {
-                if book
-                    .grant
-                    .controls(ui, &self.styles, tab.load == Load::Ready)
-                {
-                    book.active = ev_host::BrowserId(serial);
-                }
-            } else if controls::text_button(
-                ui,
-                Id::new("notebook"),
-                "Review notebook",
-                &self.styles.ui,
-                Edges::xy(space::S8, space::S4),
-                true,
-            ) {
-                open_notebook = true;
-            }
         });
-        #[cfg(feature = "native-browser")]
-        if let Some(book) = notebook.as_mut() {
-            let title = self
-                .tabs
-                .find(&view.owner)
-                .and_then(|at| self.tabs.get(at))
-                .map_or(view.owner.id.as_ref(), |tab| tab.data.label());
-            book.grant.disclosure(
-                ui,
-                &self.styles,
-                title,
-                &view.owner,
-                book.active.0 == serial,
-            );
-        }
         status_line(ui, &self.styles, Id::new("status"), tab.status);
         let id = Id::new("web-content");
         tab.viewport = Some(ui.scoped(id));
@@ -245,7 +179,7 @@ impl Desk {
         ui.native_browser_viewport(
             id,
             &Style::column().grow(),
-            !covered && tab.can_focus_page(notebook.as_deref()),
+            !covered && tab.load == Load::Ready,
         );
         #[cfg(not(feature = "native-browser"))]
         ui.group(
@@ -255,13 +189,6 @@ impl Desk {
             &Style::column().grow(),
             |_| {},
         );
-        #[cfg(all(target_os = "macos", feature = "native-browser"))]
-        if open_notebook {
-            let owner = view.owner.clone();
-            self.open_browser_in(self.panes.command(), &owner, ev_host::BROWSER_REVIEW_URL);
-        }
-        #[cfg(not(all(target_os = "macos", feature = "native-browser")))]
-        let _ = open_notebook;
     }
 }
 

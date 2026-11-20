@@ -178,16 +178,6 @@ impl Desk {
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::File(_)) => return self.close_file(serial),
             Some(Body::Terminal(_)) => return self.close_terminal(serial),
-            #[cfg(feature = "native-browser")]
-            Some(Body::Browser(tab)) => {
-                if let (Some(notebook), Some(pane)) = (
-                    tab.notebook,
-                    self.panes.placement(crate::panes::Resource::View(serial)),
-                ) {
-                    self.native_browsers
-                        .member_closing(notebook, ev_host::BrowserId(serial), pane);
-                }
-            }
             Some(_) => {}
             None => return,
         }
@@ -515,15 +505,11 @@ impl Desk {
         if !ev_host::native_browser_available() {
             return;
         }
-        let is_notebook = url == ev_host::BROWSER_REVIEW_URL;
-        let existing = if is_notebook {
-            self.native_browsers.active_tab(&self.views, owner)
-        } else {
-            self.views
-                .of(owner)
-                .find(|view| matches!(&view.body, Body::Browser(tab) if tab.notebook.is_none()))
-                .map(|view| view.serial)
-        };
+        let existing = self
+            .views
+            .of(owner)
+            .find(|view| matches!(&view.body, Body::Browser(_)))
+            .map(|view| view.serial);
         let serial = if let Some(serial) = existing {
             serial
         } else {
@@ -531,27 +517,9 @@ impl Desk {
                 self.notify("Close a browser tab to open another.".to_owned());
                 return;
             }
-            let notebook = is_notebook.then(|| self.native_browsers.next_notebook());
-            let body = Body::Browser(Box::new(crate::browser::BrowserTab::at(url, notebook)));
-            let in_browser = self
-                .panes
-                .pane(origin)
-                .and_then(crate::panes::Pane::selected)
-                .is_some_and(|resource| {
-                    matches!(resource, crate::panes::Resource::View(id)
-                    if self.views.get(id).is_some_and(|view| matches!(view.body, Body::Browser(_))))
-                });
-            let serial = if in_browser {
-                self.push_view_in(origin, owner, body)
-            } else {
-                self.push_companion_view(origin, owner, body)
-            };
-            let id = ev_host::BrowserId(serial);
-            self.native_browsers.open.push(id);
-            if let Some(notebook) = notebook {
-                self.native_browsers
-                    .add_notebook(notebook, owner.clone(), id);
-            }
+            let body = Body::Browser(Box::new(crate::browser::BrowserTab::at(url)));
+            let serial = self.push_companion_view(origin, owner, body);
+            self.native_browsers.open.push(ev_host::BrowserId(serial));
             serial
         };
         self.show_view(serial);

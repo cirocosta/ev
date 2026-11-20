@@ -28,7 +28,7 @@ pub fn run(args: &Showcase, capture: bool) -> ! {
     let (setup, hose) = crate::showcase::setup(params, 1);
     #[cfg(feature = "native-browser")]
     let setup = crate::app::Setup {
-        browser_fixture: args.browser,
+        browser_url: args.browser.then(|| ev_host::BROWSER_BLANK_URL.to_owned()),
         ..setup
     };
     let script = ResizeRun {

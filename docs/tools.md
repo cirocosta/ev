@@ -399,35 +399,9 @@ working directory, and the session's environment. `close` ends the
 browser and removes its state; the next `open` starts a fresh one.
 
 On macOS 15.6 or later, a standard Desk install offers **+ > Browser**
-beside a session. The label **On this Mac** identifies the viewer's WebKit
-tab. Open `ev-browser://review` for an offline notebook.
-**Share with session** shows which session and
-machine will receive access. Confirm to let that session read visible
-text, interact with controls, and take screenshots in this notebook.
-Ask the session to use the `viewer` backend. Its browser tool receives
-the target for the grant.
-
-The session can list its notebook tabs, open one in the background,
-switch tabs, and close a tab. After switching, take a fresh snapshot
-for element references. Other private Browser tabs stay outside the
-grant. Close the last notebook tab in Desk.
-
-Viewer snapshots describe visible DOM text and simple controls. The
-observer follows open shadow roots and same-origin frames when the page's
-navigation policy admits them. Sandboxed or cross-origin frames and
-closed shadow roots require human interaction. Use **Take control** to
-interact with those surfaces in the same tab.
-
-**Take control** stops local tool actions and asks the session server to
-revoke the grant. Text and screenshots already admitted by the server
-remain in the session. Sharing again exposes the current document,
-including edits you made while in control. Closing the last notebook
-tab releases its private WebKit data store. Try the pane beside a
-synthetic feed with this command.
-
-```sh
-cargo run -p ev-desk --bin ev-view -- showcase --browser
-```
+beside a session. Enter an HTTP or HTTPS address in the tab's address bar.
+**On this Mac** identifies the tab's WebKit browser, so `localhost` refers
+to your Mac. The tab keeps its browsing data until you close it.
 
 ev looks for the Chrome binary in this order:
 
