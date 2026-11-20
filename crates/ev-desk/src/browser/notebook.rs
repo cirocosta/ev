@@ -148,7 +148,7 @@ impl Notebook {
         if let Some(dispatch) = dispatch {
             if selection.is_none()
                 && !self.grant.has_pending_reply()
-                && visible(self.active)
+                && self.visible_target(&dispatch.command, visible)
                 && self.grant.commands_allowed()
             {
                 self.dispatch(desk, cx, dispatch);
@@ -258,6 +258,11 @@ impl Notebook {
                 .grant
                 .refuse(dispatch.ticket, wire::Outcome::NotDispatched),
         }
+    }
+
+    fn visible_target(&self, command: &wire::Command, visible: impl Fn(BrowserId) -> bool) -> bool {
+        visible(self.active)
+            || matches!(command, wire::Command::TabSwitch { tab } if self.member(tab).is_some_and(visible))
     }
 
     fn member(&self, handle: &str) -> Option<BrowserId> {
@@ -374,6 +379,28 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::views::View;
+
+    #[test]
+    fn offscreen_active_tab_allows_only_a_switch_to_a_visible_member() {
+        let [a, b, outsider] = [BrowserId(1), BrowserId(2), BrowserId(3)];
+        let mut book = Notebook::new(5, SessionKey::new("local", "one"), a);
+        book.members.push(b);
+        let visible = |id| id == b || id == outsider;
+        let switch = |id| wire::Command::TabSwitch { tab: handle(id) };
+
+        assert!(book.visible_target(&switch(b), visible));
+        assert!(!book.visible_target(&switch(b), |_| false));
+        for command in [
+            wire::Command::Snapshot,
+            wire::Command::Tabs,
+            wire::Command::TabNew,
+            wire::Command::TabClose { tab: handle(b) },
+            switch(a),
+            switch(outsider),
+        ] {
+            assert!(!book.visible_target(&command, visible), "{command:?}");
+        }
+    }
 
     #[test]
     fn switching_defers_reply_until_the_visible_page_is_ready() {
