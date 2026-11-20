@@ -71,6 +71,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let direct = std::env::var_os("EV_LINUX_DIRECT_EGL").is_some();
+    let sdl = std::env::var_os("EV_LINUX_SDL").is_some();
+    if sdl && !cfg!(feature = "linux-sdl-capture") {
+        return Err("EV_LINUX_SDL needs feature linux-sdl-capture".into());
+    }
+    if sdl && !direct {
+        return Err("EV_LINUX_SDL needs EV_LINUX_DIRECT_EGL".into());
+    }
     let pipelined = std::env::var_os("EV_LINUX_EGL_PIPELINE").is_some();
     let test_hold = std::env::var_os("EV_LINUX_EGL_TEST_HOLD").is_some();
     if (pipelined && !direct) || (test_hold && !pipelined) {
@@ -86,9 +93,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             use ev_draw::linux_egl::{RetainedBlocks, RetainedGl};
             let blocks = Arc::new(RetainedBlocks::default());
             let arena = Arena::new(blocks.clone(), ev_draw::arena::DEFAULT_BLOCK_CAPACITY);
-            let renderer =
-                RetainedGl::new(blocks, arena.clone(), atlas.clone(), i32::from(width), 800)
-                    .map_err(std::io::Error::other)?;
+            #[cfg(feature = "linux-sdl-capture")]
+            let renderer = if sdl {
+                let (renderer, driver) = RetainedGl::new_sdl(
+                    blocks.clone(),
+                    arena.clone(),
+                    atlas.clone(),
+                    i32::from(width),
+                    800,
+                )
+                .map_err(std::io::Error::other)?;
+                println!("SDL video driver: {driver}; final swap only, no presentation timing");
+                Some(renderer)
+            } else {
+                None
+            };
+            #[cfg(not(feature = "linux-sdl-capture"))]
+            let renderer: Option<RetainedGl> = None;
+            let renderer = match renderer {
+                Some(renderer) => renderer,
+                None => {
+                    RetainedGl::new(blocks, arena.clone(), atlas.clone(), i32::from(width), 800)
+                        .map_err(std::io::Error::other)?
+                }
+            };
             println!("direct retained EGL: {}", renderer.adapter());
             let backend = presenter::Backend::Gl(Box::new(presenter::Direct {
                 renderer,
@@ -429,9 +457,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::write(format!("{path}.json"), handler.layout_json())?;
     println!(
-        "actual Desk, {}×{} offscreen; {} non-atlas images and {} segments omitted; no display timing",
+        "actual Desk, {}×{} render target; {} non-atlas images and {} segments omitted; no display timing",
         image.width, image.height, image.images_omitted, image.segments_omitted
     );
+    #[cfg(feature = "linux-sdl-capture")]
+    if sdl {
+        handler.presenter().swap_window()?;
+        println!("SDL accepted final swap; not proof of scanout");
+    }
     Ok(())
 }
 
