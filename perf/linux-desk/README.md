@@ -848,3 +848,21 @@ completion separately from desktop composition if using
 [GLX_OML_sync_control](https://registry.khronos.org/OpenGL/extensions/OML/GLX_OML_sync_control.txt).
 Use Wayland presentation feedback for a native Wayland host, and external
 measurement for a literal input-to-photon claim.
+
+### Real X11 keyboard editing
+
+The diagnostic forwards actual committed SDL UTF-8 into the existing EV
+text event; it doesn't decode printable key symbols into a second insert.
+Navigation/editing keys carry Shift and repeat state separately. The SDL
+payload is stack-resident; the existing EV event owns one String for the
+commit. No new GL/layout paint path is involved. See the
+[SDL2 event contract](https://github.com/libsdl-org/SDL/blob/SDL2/include/SDL_events.h#L245-L270).
+
+Verified on the real Controls gallery in an X11 window: typed into the
+focused second field, navigated Home and Right, used Delete, selected
+with Shift+Left and replaced the selection, then Tab-focused and filled
+the required field. The existing validation error cleared. [Native F12
+result](evidence/native-text-edit.png) · [run and unit-test evidence](evidence/native-text-edit.txt).
+The SDL decoder unit exercised multibyte UTF-8; this desktop exercise used
+ASCII only. It doesn't claim native preedit/IME, platform clipboard,
+global shortcuts, accessibility-tree parity, or Linux shipping support.
