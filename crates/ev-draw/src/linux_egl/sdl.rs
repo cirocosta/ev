@@ -15,6 +15,7 @@ type Handle = *mut c_void;
 // pointers make the owner !Send and !Sync (all video calls stay on one
 // thread). External SDL users must not coexist with this diagnostic.
 static VIDEO: AtomicBool = AtomicBool::new(false);
+pub(super) const DIAGNOSTIC_TITLE: &CStr = c"EV Desk Linux renderer diagnostic";
 const INIT_VIDEO: u32 = 0x20;
 const REPLAY_WHEEL: u32 = u32::MAX - 1;
 const WINDOW_OPENGL: u32 = 0x2;
@@ -129,10 +130,15 @@ pub(super) struct Sdl {
 
 impl Sdl {
     pub(super) fn new(w: i32, h: i32) -> Result<(Self, glow::Context, String), String> {
-        Self::with_flags(w, h, 0)
+        Self::with_flags(w, h, 0, DIAGNOSTIC_TITLE)
     }
 
-    fn with_flags(w: i32, h: i32, flags: u32) -> Result<(Self, glow::Context, String), String> {
+    fn with_flags(
+        w: i32,
+        h: i32,
+        flags: u32,
+        title: &CStr,
+    ) -> Result<(Self, glow::Context, String), String> {
         if VIDEO.swap(true, Ordering::AcqRel) {
             return Err("the SDL diagnostic only owns one video target".into());
         }
@@ -164,7 +170,7 @@ impl Sdl {
                 }
             }
             out.window = SDL_CreateWindow(
-                c"EV Desk Linux renderer diagnostic".as_ptr(),
+                title.as_ptr(),
                 WINDOWPOS_CENTERED,
                 WINDOWPOS_CENTERED,
                 w,
@@ -198,7 +204,11 @@ impl Sdl {
     // Lab only: this constructor must be the process's first Xlib use.
     // Reject other SDL backends rather than assuming the X11 handoff is
     // valid on Wayland or a future platform.
-    pub(super) unsafe fn new_x11_checkout(w: i32, h: i32) -> Result<(Self, DetachedGl), String> {
+    pub(super) unsafe fn new_x11_checkout(
+        w: i32,
+        h: i32,
+        title: &CStr,
+    ) -> Result<(Self, DetachedGl), String> {
         if std::env::var_os("SDL_VIDEODRIVER").as_deref() != Some(std::ffi::OsStr::new("x11")) {
             return Err("explicit SDL_VIDEODRIVER=x11 required for GL handoff".into());
         }
@@ -206,7 +216,7 @@ impl Sdl {
         if unsafe { XInitThreads() } == 0 {
             return Err("X11 did not enable threaded use".into());
         }
-        let (mut owner, _, driver) = Self::with_flags(w, h, WINDOW_RESIZABLE)?;
+        let (mut owner, _, driver) = Self::with_flags(w, h, WINDOW_RESIZABLE, title)?;
         // SAFETY: frontend owns the shown SDL window and its event pump.
         unsafe {
             SDL_SetWindowMinimumSize(owner.window, 420, 360);
