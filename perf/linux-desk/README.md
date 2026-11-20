@@ -981,3 +981,33 @@ also matched in all pixels. [150% actual Desk PNG](evidence/history-150pct.png) 
 This is raster/geometry parity at these device scales, not evidence of
 monitor-scale changes, live X11 fractional input or compositor pacing.
 Native SDL explicitly remains a 1× test backend for now.
+
+### Inspect a frame in a native trace
+
+This lab can export a [Chrome JSON trace](https://perfetto.dev/docs/getting-started/other-formats#chrome-json-format) with the input dispatch,
+Desk callback, packet queue, worker setup, GL issue/finish and SDL swap API
+on a shared process-monotonic clock. Match the frame serial across lanes.
+Two queue lanes reflect the two admitted packets without overlapping sync
+slices. It does **not** record keystroke text, input-to-pixel causality, or
+GPU/display timestamps. For ordinary comparisons, prefer the lighter
+histograms. Tracing reserves 8,192 spans and writes after the loop ends;
+overflow is counted rather than silently overwritten.
+
+```sh
+SDL_VIDEODRIVER=x11 EV_LINUX_X11_FD_WAKE=1 EV_LINUX_DIRECT_EGL=1 \
+  EV_LINUX_SDL=1 EV_LINUX_GRAPHICS_WORKER=1 EV_LINUX_PREPARE_WORKERS=2 \
+  EV_LINUX_SDL_REPLAY_COUNT=240 EV_LINUX_SDL_REPLAY_US=8333 \
+  EV_LINUX_SDL_LIVE_MS=3400 EV_LINUX_SDL_TRACE=/tmp/desk.json \
+  target/release/linux_capture /tmp/feed.png feed dark 1200
+```
+
+[Normal trace](evidence/desk-trace-normal.json.gz) ·
+[30 ms worker-delay trace](evidence/desk-trace-delayed.json.gz) ·
+[raw summaries](evidence/native-desktop-traces.txt).
+Decompress before opening in a compatible viewer. The checked traces contain
+145/57 fully linked frame serials, 241 foreground dispatches each and zero
+overflow. Injecting 30 ms shifted the median worker setup from 0 µs
+(at trace resolution) to 30,105 µs. Both replays delivered all 240
+offered wheel events. These traces prove attribution and queue behavior
+under one controlled delay, not a general frame-rate estimate or a detached
+hardware benchmark.
