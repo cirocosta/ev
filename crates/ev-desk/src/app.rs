@@ -1893,6 +1893,7 @@ impl App for Desk {
         self.workbench_input(cx, target, event);
         self.pane_input(cx, target, event);
         self.expansion_input(cx, target, event);
+        self.files_input(cx, target, event);
     }
 
     fn event(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
