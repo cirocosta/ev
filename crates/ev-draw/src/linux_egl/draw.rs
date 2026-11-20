@@ -1,5 +1,6 @@
 //! Production Frame consumer, currently offscreen and single-mask-page.
 
+use super::glyph_pages::Pages;
 use super::image::{ImageWork, Images};
 use super::{
     RetainedBlocks,
@@ -160,7 +161,7 @@ pub struct RetainedGl {
     arena: Arena,
     atlas: Atlas,
     batches: Vec<UploadBatch>,
-    mask: Option<glow::Texture>,
+    glyph_pages: Pages,
     glyphs: Vec<[u32; WORDS]>,
     base: u32,
     glyph_buffer: Buffer,
@@ -280,6 +281,8 @@ impl RetainedGl {
                 gl.get_uniform_location(program, n)
                     .ok_or_else(|| format!("missing shader uniform {n}"))
             };
+            gl.uniform_1_i32(Some(&uniform("mask")?), 0);
+            gl.uniform_1_i32(Some(&uniform("color_glyph")?), 2);
             let viewport = uniform("viewport")?;
             gl.uniform_2_f32(Some(&viewport), width as f32, height as f32);
             (
@@ -310,7 +313,7 @@ impl RetainedGl {
             arena,
             atlas,
             batches: Vec::new(),
-            mask: None,
+            glyph_pages: Pages::default(),
             glyphs: Vec::new(),
             base: 0,
             glyph_buffer,
@@ -365,8 +368,7 @@ impl RetainedGl {
             .sum::<usize>()
             + self.glyph_buffer.size
             + self.dynamic.iter().map(FrameBuffers::bytes).sum::<usize>();
-        let side = usize::from(self.atlas.page_size());
-        (buffers, self.mask.map_or(0, |_| side * side))
+        (buffers, self.glyph_pages.bytes())
     }
 
     /// The same decoded-image source used by Desk. Do not attach a GPU
@@ -508,74 +510,19 @@ impl RetainedGl {
                 self.glyphs.clear();
                 self.base = batch.slot_base;
                 first = 0;
-                if let Some(mask) = self.mask.take() {
-                    // SAFETY: destroys only our previous epoch's texture.
-                    unsafe {
-                        gl.delete_texture(mask);
-                    }
-                }
+                self.glyph_pages.reset(gl);
             }
-            for page in &batch.new_pages {
-                if page.page != 0 || page.kind != 0 || self.mask.is_some() {
-                    return Err("Linux EGL diagnostic supports one monochrome mask page".into());
-                }
-                // SAFETY: creates a bounded texture in the current EGL context.
-                unsafe {
-                    let mask = gl.create_texture()?;
-                    gl.bind_texture(glow::TEXTURE_2D, Some(mask));
-                    let side = i32::from(page.size);
-                    gl.tex_image_2d(
-                        glow::TEXTURE_2D,
-                        0,
-                        glow::R8 as i32,
-                        side,
-                        side,
-                        0,
-                        glow::RED,
-                        glow::UNSIGNED_BYTE,
-                        glow::PixelUnpackData::Slice(None),
-                    );
-                    for param in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                        gl.tex_parameter_i32(glow::TEXTURE_2D, param, glow::NEAREST as i32);
-                    }
-                    self.mask = Some(mask);
-                }
+            for &page in &batch.new_pages {
+                self.glyph_pages.open(gl, page)?;
             }
-            for rect in &batch.rects {
-                if self.mask.is_none() || rect.kind != 0 || rect.page != 0 {
-                    return Err("missing monochrome mask texture".into());
-                }
-                let last = rect.offset
-                    + usize::from(rect.h.saturating_sub(1)) * usize::from(rect.stride)
-                    + usize::from(rect.w);
-                let bytes = batch
-                    .bytes
-                    .get(rect.offset..last)
-                    .ok_or("bad atlas upload range")?;
-                // SAFETY: exact validated byte range, texture and valid upstream batch layout.
-                unsafe {
-                    gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, i32::from(rect.stride));
-                    gl.tex_sub_image_2d(
-                        glow::TEXTURE_2D,
-                        0,
-                        i32::from(rect.x),
-                        i32::from(rect.y),
-                        i32::from(rect.w),
-                        i32::from(rect.h),
-                        glow::RED,
-                        glow::UNSIGNED_BYTE,
-                        glow::PixelUnpackData::Slice(Some(bytes)),
-                    );
-                    gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
-                }
-                total += usize::from(rect.w) * usize::from(rect.h);
+            for &rect in &batch.rects {
+                total += self.glyph_pages.upload(gl, rect, &batch.bytes)?;
             }
             for (id, entry) in &batch.entries {
                 if id.0.checked_sub(self.base).map(|n| n as usize) != Some(self.glyphs.len()) {
                     return Err("noncontiguous atlas slots".into());
                 }
-                self.glyphs
-                    .push([entry.x, entry.y, entry.w, entry.h].map(u32::from));
+                self.glyphs.push(self.glyph_pages.slot(*entry)?);
             }
         }
         let item = size_of::<[u32; WORDS]>();
@@ -1118,6 +1065,81 @@ mod tests {
                 got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
                 "{x},{y}: {got:?} != {want:?}"
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn mixed_atlas_pages_grow_without_reuploading_or_losing_old_pixels() {
+        use crate::atlas::GlyphKey;
+        let atlas = Atlas::with_page_limit(8, 3);
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), crate::arena::DEFAULT_BLOCK_CAPACITY);
+        let mut renderer = RetainedGl::new(blocks, arena, atlas.clone(), 48, 16).unwrap();
+        let mask = |id, coverage| {
+            atlas.glyph(
+                GlyphKey {
+                    font: crate::text::FontId(0),
+                    glyph: id,
+                    size_q: 32,
+                    subpixel: 0,
+                },
+                &mut |b| {
+                    b.width = 8;
+                    b.height = 8;
+                    b.data.resize(64, coverage);
+                },
+            )
+        };
+        let raw_color = |red, green, blue, alpha| [red, green, blue, alpha].repeat(64);
+        let a = mask(1, 255);
+        let red = atlas.image(8, 8, &raw_color(128, 0, 0, 128));
+        let mut frame = Frame::new();
+        let fg: crate::color::Paint = Rgba::hex(0xffffffff).into();
+        let black = Rgba::hex(0x000000ff);
+        let size = Size::new(48.0, 16.0);
+        frame.begin(size, Scale(1.0), black);
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        frame.mid(Instance::glyph(Rect::new(0.0, 0.0, 8.0, 8.0), a, fg), slot);
+        frame.mid(
+            Instance::image_glyph(Rect::new(8.0, 0.0, 8.0, 8.0), red, fg).color_bitmap(),
+            slot,
+        );
+        let palette = Palette::default();
+        let (_, t) = renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(t.atlas_bytes, 320);
+        assert_eq!(renderer.glyph_pages.bytes(), 320);
+
+        // Interleaved global page IDs, with independent array growth.
+        let b = mask(2, 128);
+        let blue = atlas.image(8, 8, &raw_color(0, 0, 255, 255));
+        let green = atlas.image(8, 8, &raw_color(0, 255, 0, 255));
+        frame.mid(Instance::glyph(Rect::new(16.0, 0.0, 8.0, 8.0), b, fg), slot);
+        frame.mid(
+            Instance::image_glyph(Rect::new(24.0, 0.0, 8.0, 8.0), blue, fg).color_bitmap(),
+            slot,
+        );
+        frame.mid(
+            Instance::image_glyph(Rect::new(32.0, 0.0, 16.0, 12.0), green, fg).color_bitmap(),
+            slot,
+        );
+        let (_, t) = renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(t.atlas_bytes, 576);
+        assert_eq!(renderer.glyph_pages.bytes(), 64 * (2 + 4 * 4));
+        let (_, t) = renderer.draw(&frame, &palette).unwrap();
+        assert_eq!(t.atlas_bytes, 0);
+
+        let mut pixels = [0; 48 * 16 * 4];
+        renderer.read_rgba(&mut pixels).unwrap();
+        for (x, wanted) in [
+            (3, [255, 255, 255, 255]),
+            (11, [128, 0, 0, 255]),
+            (19, [128, 128, 128, 255]),
+            (27, [0, 0, 255, 255]),
+            (45, [0, 255, 0, 255]),
+        ] {
+            let at = (12 * 48 + x) * 4;
+            assert_eq!(&pixels[at..at + 4], &wanted, "x={x}");
         }
     }
 }

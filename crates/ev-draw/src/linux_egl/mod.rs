@@ -14,6 +14,7 @@ mod x11_wait;
 pub use blocks::RetainedBlocks;
 
 mod draw;
+mod glyph_pages;
 pub use draw::{FenceReport, RetainedGl, TimedFrame};
 
 #[cfg(feature = "linux-sdl")]
