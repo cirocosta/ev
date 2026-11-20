@@ -73,7 +73,7 @@ fn cold_markdown_fallback_uses_painted_pan_at_right_edge() {
 
 #[test]
 fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
-    use ev_host::{Magnify, Scroll, ScrollUnit};
+    use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
     let mut rig = fixture();
     let point = body(&mut rig);
     pointer(&mut rig, PointerKind::Down, Button::Left, point);
@@ -111,6 +111,31 @@ fn retained_overview_pinch_pan_and_fit_change_only_draw_rectangles() {
     assert_eq!(panned[0].1.clip, clip);
     assert!((panned[0].0.rect.x - zoomed[0].0.rect.x + 50.0).abs() < 0.01);
     assert!((panned[0].0.rect.y - zoomed[0].0.rect.y + 30.0).abs() < 0.01);
+    let (x, y, w, h) = rig.rect_of("Fit").unwrap();
+    let header = (x + w / 2.0, y + h / 2.0);
+    for (start, tail, owned) in [(anchor, header, true), (header, anchor, false)] {
+        let x = modal_images(&rig)[0].0.rect.x;
+        for (phase, position, dx) in [
+            (ScrollPhase::Began, start, 0.0),
+            (ScrollPhase::Changed, tail, -10.0),
+            (ScrollPhase::Ended, tail, 0.0),
+            (ScrollPhase::MomentumBegan, tail, -10.0),
+            (ScrollPhase::Momentum, tail, -10.0),
+            (ScrollPhase::MomentumEnded, tail, 0.0),
+        ] {
+            rig.send(Event::Scroll(
+                Scroll::new((dx, 0.0), ScrollUnit::Pixels)
+                    .with_position(position)
+                    .with_phase(phase),
+            ));
+            rig.pump();
+        }
+        let expected = if owned { x - 30.0 } else { x };
+        assert!(
+            (modal_images(&rig)[0].0.rect.x - expected).abs() < 0.01,
+            "scroll from {start:?} to {tail:?} must retain its starting owner"
+        );
+    }
     rig.send(Event::Magnify(Magnify::new(-0.5, anchor)));
     rig.pump();
     assert!((modal_images(&rig)[0].0.rect.w - before[0].0.rect.w * 8.0).abs() < 0.01);

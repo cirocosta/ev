@@ -47,6 +47,7 @@ pub(crate) struct Expanded {
     clip: Rect,
     layout: Option<ev_ui::surface::SurfaceLayout>,
     viewport: viewport::Viewport,
+    scroll_canvas: Option<bool>,
     refinement: refine::Refinement,
     inline: Vec<ImageDraw>,
     waker: ev_host::Waker,
@@ -124,6 +125,7 @@ impl Expanded {
             clip: Rect::default(),
             layout: None,
             viewport: viewport::Viewport::default(),
+            scroll_canvas: None,
             refinement: refine::Refinement::default(),
             inline: Vec::new(),
             waker: cx.waker.clone(),
@@ -151,7 +153,7 @@ impl Expanded {
     }
 
     pub(crate) fn input(&mut self, event: &ev_host::Event) {
-        use ev_host::{Event, ScrollUnit};
+        use ev_host::{Event, ScrollPhase as Phase, ScrollUnit};
         match event {
             Event::Magnify(m) if self.clip.contains(Point::new(m.position.0, m.position.1)) => {
                 self.viewport.magnify(
@@ -159,13 +161,33 @@ impl Expanded {
                     Point::new(m.position.0 - self.clip.x, m.position.1 - self.clip.y),
                 );
             }
-            Event::Scroll(s) if self.clip.contains(Point::new(s.position.0, s.position.1)) => {
-                let unit = if s.unit == ScrollUnit::Lines {
-                    24.0
-                } else {
-                    1.0
+            Event::Scroll(s) => {
+                let inside = self.clip.contains(Point::new(s.position.0, s.position.1));
+                let canvas = match s.phase {
+                    Phase::None => {
+                        self.scroll_canvas = None;
+                        inside
+                    }
+                    Phase::MayBegin | Phase::Began => {
+                        self.scroll_canvas = Some(inside);
+                        inside
+                    }
+                    Phase::Cancelled => {
+                        self.scroll_canvas = Some(false);
+                        false
+                    }
+                    Phase::MomentumEnded => self.scroll_canvas.take().unwrap_or(false),
+                    // finger-up is not the end of ownership: inertia keeps the same target.
+                    _ => *self.scroll_canvas.get_or_insert(inside),
                 };
-                self.viewport.scroll((s.delta.0 * unit, s.delta.1 * unit));
+                if canvas {
+                    let unit = if s.unit == ScrollUnit::Lines {
+                        24.0
+                    } else {
+                        1.0
+                    };
+                    self.viewport.scroll((s.delta.0 * unit, s.delta.1 * unit));
+                }
             }
             Event::Pointer(p)
                 if p.kind == ev_host::PointerKind::Down
