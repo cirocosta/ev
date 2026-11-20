@@ -13,7 +13,7 @@ use ev_draw::render::RenderStats;
 use ev_host::{FrameTime, Window};
 use ev_ui::Presenter;
 
-use crate::packet::Packet;
+use super::packet::Packet;
 
 pub struct Raster {
     blocks: Arc<HeapBlocks>,

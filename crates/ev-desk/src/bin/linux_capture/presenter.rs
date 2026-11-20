@@ -7,7 +7,7 @@ use ev_host::{FrameTime, Window};
 use ev_ui::Presenter;
 use std::io;
 
-use crate::raster::Raster;
+use super::raster::Raster;
 
 pub enum Backend {
     Cpu(Box<Raster>),

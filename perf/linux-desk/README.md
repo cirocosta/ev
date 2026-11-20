@@ -1,5 +1,23 @@
 # Linux Desk renderer bring-up
 
+## Launch the experimental `ev-view` window
+
+```sh
+cargo build --locked --release -p ev-desk --features linux-sdl-capture --bin ev-view
+SDL_VIDEODRIVER=x11 target/release/ev-view --linux-preview --demo
+```
+
+This opens the native Desk UI on an X11 desktop and runs until the window
+closes. The demo uses synthetic session data. No screenshots, traces or
+replays are written by the preview command. It does not change macOS launch
+behavior or make Linux support a default feature.
+
+To connect to a deliberately started EV server, replace `--demo` with
+`--socket /absolute/path/to/ev.sock`. This uses the normal Desk session and
+terminal clients. A live provider/PTY run and hardware display timing are
+separate acceptance checks, not implied by the demo.
+
+
 **Working scope:** an opt-in Linux X11 diagnostic running the real EV Desk
 application and existing design system. It is not a replacement for
 `ev view`, a default macOS change, or a verified 120 Hz release.
