@@ -353,29 +353,54 @@ impl Editor {
             return;
         }
         let active = find.active();
+        let mut slot = None;
+        let mut draw = |r, active| {
+            let flat =
+                *slot.get_or_insert_with(|| frame.slot(Slot::new(Point::default(), clip, 1.0)));
+            let paint = Paint::indexed(pslot::FIND_MATCH);
+            frame.mid(Instance::quad(r, paint).radius(2.0), flat);
+            if active {
+                // the outline keeps the text's contrast
+                let ring = Instance::quad(r, Paint::Literal(ev_draw::color::Rgba::TRANSPARENT))
+                    .radius(2.0)
+                    .border(1.5, Paint::indexed(pslot::FIND_ACTIVE));
+                frame.mid(ring, flat);
+            }
+        };
+        // earlier results are guaranteed a place whenever they are visible.
+        // project a later active result on its own before spending the budget.
+        let reserved = active.filter(|&index| {
+            if index < MAX_VISIBLE_MATCHES {
+                return false;
+            }
+            let Some(range) = matches.get(index) else {
+                return false;
+            };
+            let mut visible = false;
+            self.view
+                .visible_matches(&self.doc.buf, std::slice::from_ref(range), clip, |_, r| {
+                    visible = true;
+                    draw(r, true);
+                    ControlFlow::Continue(())
+                });
+            visible
+        });
+        let budget = MAX_VISIBLE_MATCHES - usize::from(reserved.is_some());
         let mut previous = None;
         let mut drawn = 0;
-        let mut slot = None;
         self.view
             .visible_matches(&self.doc.buf, matches, clip, |index, r| {
+                if Some(index) == reserved {
+                    return ControlFlow::Continue(());
+                }
                 if previous != Some(index) {
-                    if drawn == MAX_VISIBLE_MATCHES {
+                    if drawn == budget {
                         return ControlFlow::Break(());
                     }
                     drawn += 1;
                     previous = Some(index);
                 }
-                let flat =
-                    *slot.get_or_insert_with(|| frame.slot(Slot::new(Point::default(), clip, 1.0)));
-                let paint = Paint::indexed(pslot::FIND_MATCH);
-                frame.mid(Instance::quad(r, paint).radius(2.0), flat);
-                if Some(index) == active {
-                    // the outline keeps the text's contrast
-                    let ring = Instance::quad(r, Paint::Literal(ev_draw::color::Rgba::TRANSPARENT))
-                        .radius(2.0)
-                        .border(1.5, Paint::indexed(pslot::FIND_ACTIVE));
-                    frame.mid(ring, flat);
-                }
+                draw(r, Some(index) == active);
                 ControlFlow::Continue(())
             });
     }

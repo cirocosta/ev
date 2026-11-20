@@ -604,6 +604,9 @@ impl View {
         clip: Rect,
         mut draw: impl FnMut(usize, Rect) -> ControlFlow<()>,
     ) {
+        let Some((first_match, last_match)) = matches.first().zip(matches.last()) else {
+            return;
+        };
         let x = self.text.x + PAD_X - self.scroll_x;
         let left = ((clip.x - x) / self.cw).floor().max(0.0) as usize;
         let right = ((clip.x + clip.w - x) / self.cw).ceil().max(0.0) as usize;
@@ -613,6 +616,9 @@ impl View {
                 continue;
             };
             let map = &entry.map;
+            if map.end <= first_match.start || map.start >= last_match.end {
+                continue;
+            }
             let top = self.rect.y + v.y;
             let first = ((clip.y - top) / self.lh).floor().max(0.0) as usize;
             let end = ((bottom - top) / self.lh).ceil().max(0.0) as usize;
