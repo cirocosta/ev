@@ -171,8 +171,10 @@ impl Notebook {
             .and_then(Pane::selected);
         if let Some(Resource::View(id)) = selected {
             let id = BrowserId(id);
-            if self.members.contains(&id) && eligible(id) {
-                return Some(id);
+            if self.members.contains(&id) {
+                // A deliberate selection owns the target even before its
+                // document is ready. It must never route a read to another pane.
+                return (id != self.active).then_some(id);
             }
         }
         self.members
@@ -482,6 +484,9 @@ mod tests {
         assert!(panes.select_in(origin, c_resource));
 
         assert_eq!(book.replacement(&panes, |id| id == b || id == c), Some(c));
+        assert_eq!(book.replacement(&panes, |id| id == b), Some(c));
+        assert!(panes.select_in(origin, a_resource));
+        assert_eq!(book.replacement(&panes, |id| id == b), None);
     }
 
     #[test]
