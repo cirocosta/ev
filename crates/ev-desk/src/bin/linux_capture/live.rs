@@ -320,6 +320,9 @@ pub fn run(
                     repeat,
                     ..
                 } => {
+                    if diagnostic && down && symbol == 27 {
+                        break;
+                    }
                     let special = edit_key(symbol).map(|(key, code)| (key, code, modifiers));
                     let decoded = special.or_else(|| {
                         if !copy_symbol(symbol, modifiers) {
@@ -731,6 +734,7 @@ fn edit_key(symbol: i32) -> Option<(Key, u16)> {
         8 => (Key::Backspace, code::BACKSPACE),
         9 => (Key::Tab, code::TAB),
         13 => (Key::Enter, code::RETURN),
+        27 => (Key::Escape, code::ESCAPE),
         127 => (Key::Delete, code::FORWARD_DELETE),
         _ if symbol & SC != 0 => match symbol & !SC {
             74 => (Key::Home, code::HOME),
@@ -787,7 +791,14 @@ fn sdl_modifiers(bits: u16) -> Modifiers {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEMAND_INTERVAL, Modifiers, StartFence, copy_key, next_demand};
+    use super::{
+        DEMAND_INTERVAL, Key, Modifiers, StartFence, code, copy_key, edit_key, next_demand,
+    };
+
+    #[test]
+    fn escape_has_a_physical_key_for_desk_and_terminal_input() {
+        assert_eq!(edit_key(27), Some((Key::Escape, code::ESCAPE)));
+    }
 
     #[test]
     fn desktop_copy_preserves_terminal_interrupt_and_plain_text_events() {

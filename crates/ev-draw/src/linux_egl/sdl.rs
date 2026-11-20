@@ -371,7 +371,6 @@ impl Sdl {
                     14 => SdlEvent::Close,
                     _ => SdlEvent::Other,
                 },
-                0x300 if raw.i32(20) == 27 => SdlEvent::Close,
                 0x300 if raw.i32(20) == (1 << 30) | 69 => SdlEvent::Capture,
                 0x300 if raw.i32(20) == (1 << 30) | 68 && raw.bytes[13] == 0 => SdlEvent::HitProbe,
                 0x300 | 0x301 => SdlEvent::Key {
