@@ -84,6 +84,7 @@ pub struct FeedTab {
     /// is closed already never gets.
     live_seen: bool,
     view: SurfaceView<FeedList, FeedPrepare>,
+    pub(crate) presented_node: Option<Id>,
     changes: Vec<Change>,
     live: Vec<ev_live::Change>,
     /// A recorded anchor whose row has not arrived yet.
@@ -253,6 +254,7 @@ impl FeedTab {
             list,
             live_seen,
             view,
+            presented_node: None,
             changes: Vec::with_capacity(16),
             live: Vec::with_capacity(16),
             restore: restore

@@ -9,7 +9,14 @@ use super::Expanded;
 
 impl Expanded {
     pub(crate) fn pose_ready(&self, key: ImageKey, document: &Arc<Document>) -> bool {
-        if self.closed || self.scene.key != key || !Arc::ptr_eq(&self.scene.document, document) {
+        if self.closed
+            || self.scene.key != key
+            || !self
+                .scene
+                .document
+                .as_ref()
+                .is_some_and(|doc| Arc::ptr_eq(doc, document))
+        {
             return false;
         }
         let Some(layout) = self.layout.as_ref() else {

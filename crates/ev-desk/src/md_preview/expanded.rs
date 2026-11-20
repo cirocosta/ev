@@ -1,4 +1,4 @@
-//! The document-owned expanded Mermaid canvas. Only this owner subscribes
+//! The expanded Mermaid canvas shared by documents and feed rows. Only this owner subscribes
 //! to its finite visible tile set; inline diagrams keep their existing path.
 
 use std::sync::Arc;
@@ -68,8 +68,9 @@ impl Expanded {
         owner: u64,
         key: ImageKey,
         diagram: Arc<Diagram>,
-        doc: Arc<Document>,
+        doc: impl Into<Option<Arc<Document>>>,
     ) -> Self {
+        let doc = doc.into();
         let observer = Arc::new(Observer::new(owner));
         pictures.attach_expanded(&observer);
         let scene = Arc::new(Scene {
