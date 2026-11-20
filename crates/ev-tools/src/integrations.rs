@@ -86,8 +86,11 @@ impl BrowserRequest {
                     wire::Command::Open { .. } => "open the review fixture",
                     wire::Command::Fill { .. } => "fill a control",
                     wire::Command::Click { .. } => "click a control",
+                    wire::Command::Select { .. } => "select a visible option",
+                    wire::Command::Scroll { .. } => "scroll the page",
                     wire::Command::Snapshot
                     | wire::Command::Read { .. }
+                    | wire::Command::Wait { .. }
                     | wire::Command::Screenshot { .. } => return None,
                 };
                 Some(format!("viewer browser {target}: {effect}"))
@@ -133,6 +136,7 @@ impl BrowserTools {
         match execute(target, command, cancelled) {
             wire::Reply::Failed { outcome: wire::Outcome::NotDispatched } => Err(not_dispatched()),
             wire::Reply::Failed { outcome: wire::Outcome::Unknown } => Err(ToolError("viewer browser action outcome unknown; inspect the pane before making another change".into())),
+            wire::Reply::Failed { outcome: wire::Outcome::TimedOut } => Err(ToolError("viewer browser wait timed out before the rendered condition was satisfied".into())),
             wire::Reply::Screenshot(png) => Ok(screenshot_result("Viewer browser screenshot".into(), &png, "Viewer browser screenshot", &self.blobs)),
             reply => Ok(ToolResult::text(serde_json::to_string(&reply)?)),
         }
@@ -149,7 +153,7 @@ impl ToolExtension for BrowserTools {
         if let Some(target) = self.viewer_target() {
             let _ = write!(
                 tool.description,
-                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), fill(ref,text), click(ref), or screenshot(document). Read returns a control's visible label, never its editable value. Refs and document IDs come from the current viewer snapshot. The grant belongs to the viewer's pane and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
+                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), wait(ref,timeout_ms,text?), fill(ref,text), click(ref), select(ref,text), scroll(document,direction,amount), or screenshot(document). Read and wait use visible labels, never editable values. Wait takes up to 5000 ms. Select takes an exact option label from the snapshot. Refs and document IDs come from the current viewer snapshot. The grant belongs to the viewer's pane and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
                 wire::REVIEW_URL
             );
             tool.parameters["properties"]["backend"] =

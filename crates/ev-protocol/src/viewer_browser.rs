@@ -8,6 +8,9 @@ pub const REVIEW_URL: &str = "ev-browser://review";
 pub const MAX_TEXT: usize = 4096;
 pub const MAX_LABEL: usize = 256;
 pub const MAX_ELEMENTS: usize = 32;
+pub const MAX_OPTIONS: usize = 16;
+pub const MAX_WAIT_MS: u32 = 5000;
+pub const MAX_SCROLL: u16 = 10_000;
 pub const MAX_JSON: usize = 64 << 10;
 pub const MAX_PNG: usize = 2 << 20;
 pub const MAX_REPLY: usize = MAX_PNG + 8;
@@ -19,31 +22,85 @@ pub struct ElementRef {
     pub element: u32,
 }
 
+impl ElementRef {
+    fn valid(self) -> bool {
+        self.document != 0 && self.element != 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Open { url: String },
+    Open {
+        url: String,
+    },
     Snapshot,
-    Read { r#ref: ElementRef },
-    Fill { r#ref: ElementRef, text: String },
-    Click { r#ref: ElementRef },
-    Screenshot { document: u64 },
+    Read {
+        r#ref: ElementRef,
+    },
+    Wait {
+        r#ref: ElementRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        timeout_ms: u32,
+    },
+    Fill {
+        r#ref: ElementRef,
+        text: String,
+    },
+    Click {
+        r#ref: ElementRef,
+    },
+    Select {
+        r#ref: ElementRef,
+        text: String,
+    },
+    Scroll {
+        document: u64,
+        direction: Direction,
+        amount: u16,
+    },
+    Screenshot {
+        document: u64,
+    },
 }
 
 impl Command {
     pub fn within_fixture_scope(&self) -> bool {
         match self {
             Self::Open { url } => url == REVIEW_URL,
-            Self::Fill { r#ref, text } => {
-                r#ref.document != 0 && r#ref.element != 0 && text.len() <= MAX_TEXT
+            Self::Fill { r#ref, text } => r#ref.valid() && text.len() <= MAX_TEXT,
+            Self::Read { r#ref } | Self::Click { r#ref } => r#ref.valid(),
+            Self::Wait {
+                r#ref,
+                text,
+                timeout_ms,
+            } => {
+                r#ref.valid()
+                    && (1..=MAX_WAIT_MS).contains(timeout_ms)
+                    && text
+                        .as_ref()
+                        .is_none_or(|text| !text.is_empty() && text.len() <= MAX_LABEL)
             }
-            Self::Read { r#ref } | Self::Click { r#ref } => {
-                r#ref.document != 0 && r#ref.element != 0
+            Self::Select { r#ref, text } => {
+                r#ref.valid() && !text.is_empty() && text.len() <= MAX_LABEL
             }
+            Self::Scroll {
+                document, amount, ..
+            } => *document != 0 && (1..=MAX_SCROLL).contains(amount),
             Self::Screenshot { document } => *document != 0,
             Self::Snapshot => true,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +123,7 @@ pub enum ViewerEvent {
 pub enum Outcome {
     NotDispatched,
     Unknown,
+    TimedOut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +131,7 @@ pub enum Outcome {
 pub enum Control {
     Click,
     Fill,
+    Select,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +140,8 @@ pub struct Element {
     pub r#ref: ElementRef,
     pub control: Control,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,11 +173,23 @@ pub enum Reply {
 impl Reply {
     pub fn matches(&self, command: &Command) -> bool {
         match (command, self) {
-            (_, Self::Failed { .. }) => true,
+            (
+                _,
+                Self::Failed {
+                    outcome: Outcome::NotDispatched | Outcome::Unknown,
+                },
+            )
+            | (
+                Command::Wait { .. },
+                Self::Failed {
+                    outcome: Outcome::TimedOut,
+                },
+            ) => true,
             (Command::Open { .. }, Self::Opened { document }) => *document != 0,
-            (Command::Read { r#ref }, Self::Read { document, text }) => {
-                *document == r#ref.document && r#ref.document != 0 && text.len() <= MAX_TEXT
-            }
+            (
+                Command::Read { r#ref } | Command::Wait { r#ref, .. },
+                Self::Read { document, text },
+            ) => *document == r#ref.document && r#ref.document != 0 && text.len() <= MAX_TEXT,
             (
                 Command::Snapshot,
                 Self::Snapshot {
@@ -130,14 +203,25 @@ impl Reply {
                     && elements.len() <= MAX_ELEMENTS
                     && elements.iter().all(|element| {
                         element.r#ref.document == *document
-                            && element.r#ref.element != 0
+                            && element.r#ref.valid()
                             && element.label.len() <= MAX_LABEL
+                            && (element.control == Control::Select || element.options.is_empty())
+                            && element.options.len() <= MAX_OPTIONS
+                            && element
+                                .options
+                                .iter()
+                                .all(|label| !label.is_empty() && label.len() <= MAX_LABEL)
                     })
             }
             (
-                Command::Fill { r#ref, .. } | Command::Click { r#ref },
+                Command::Fill { r#ref, .. }
+                | Command::Click { r#ref }
+                | Command::Select { r#ref, .. },
                 Self::Changed { document },
             ) => *document >= r#ref.document && r#ref.document != 0,
+            (Command::Scroll { document, .. }, Self::Changed { document: returned }) => {
+                document == returned && *document != 0
+            }
             (Command::Screenshot { .. }, Self::Screenshot(bytes)) => {
                 bytes.len() <= MAX_PNG && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
             }
@@ -175,6 +259,63 @@ mod tests {
                 .matches(&command),
                 admitted
             );
+        }
+    }
+
+    #[test]
+    fn waits_selects_and_scrolls_stay_in_scope() {
+        let observed = ElementRef {
+            document: 7,
+            element: 1,
+        };
+        let wait = Command::Wait {
+            r#ref: observed,
+            text: None,
+            timeout_ms: MAX_WAIT_MS,
+        };
+        assert!(wait.within_fixture_scope());
+        let over_budget = Command::Wait {
+            r#ref: observed,
+            text: None,
+            timeout_ms: MAX_WAIT_MS + 1,
+        };
+        assert!(!over_budget.within_fixture_scope());
+        let timeout = Reply::Failed {
+            outcome: Outcome::TimedOut,
+        };
+        assert!(timeout.matches(&wait));
+
+        let scroll = Command::Scroll {
+            document: 7,
+            direction: Direction::Down,
+            amount: MAX_SCROLL,
+        };
+        assert!(scroll.within_fixture_scope());
+        assert!(Reply::Changed { document: 7 }.matches(&scroll));
+        assert!(!Reply::Changed { document: 8 }.matches(&scroll));
+        assert!(!timeout.matches(&scroll));
+
+        let select = Command::Select {
+            r#ref: observed,
+            text: "Ready".into(),
+        };
+        assert!(select.within_fixture_scope());
+        for (control, count, admitted) in [
+            (Control::Select, MAX_OPTIONS, true),
+            (Control::Select, MAX_OPTIONS + 1, false),
+            (Control::Click, 1, false),
+        ] {
+            let reply = Reply::Snapshot {
+                document: 7,
+                text: "Choose".into(),
+                elements: vec![Element {
+                    r#ref: observed,
+                    control,
+                    label: "Status".into(),
+                    options: vec!["Ready".into(); count],
+                }],
+            };
+            assert_eq!(reply.matches(&Command::Snapshot), admitted);
         }
     }
 }
