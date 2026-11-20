@@ -251,6 +251,10 @@ impl Evaluation {
             self.stop_timer();
             return;
         }
+        if self.until.is_some_and(|deadline| Instant::now() >= deadline) {
+            self.finish(Err(BrowserError::TimedOut));
+            return;
+        }
         if self.until.is_some()
             && value
                 .as_deref()
