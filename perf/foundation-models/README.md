@@ -44,7 +44,8 @@ deadline for a bounded run and record timeouts separately.
 
 Compare the sentence and claims by meaning with the deterministic
 sentence in each fixture. Count unsupported claims, missed required
-facts, and wrong attribution separately. For each supported claim,
+facts, and wrong attribution separately. Score statements about missing
+evidence against packet coverage. For each supported event claim,
 check that the cited IDs actually support it. The swapped-process
 controls use valid IDs that support different facts. The probe checks
 response shape and ID membership. Score semantic support and attribution
