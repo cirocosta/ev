@@ -190,6 +190,89 @@ fn settle_images(rig: &mut Rig, what: &str, done: impl Fn(&ev_draw::image::Image
 }
 
 #[test]
+fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use ev_desk::app::Setup;
+    use ev_draw::image::{Budgets, ImageStore, Pixels, TextureFactory};
+    use ev_live::{Firehose, Params, SessionKey};
+
+    struct HeldUpload {
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl TextureFactory for HeldUpload {
+        fn create(&self, _: &Pixels) -> Result<Box<dyn std::any::Any + Send + Sync>, String> {
+            self.entered.send(()).map_err(|e| e.to_string())?;
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|e| e.to_string())?;
+            Ok(Box::new(()))
+        }
+    }
+
+    let (entered, waiting) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let store = ImageStore::new();
+    store.attach_textures(Arc::new(HeldUpload {
+        entered,
+        release: Mutex::new(held),
+    }));
+    let answer = "```svg\n<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24'/></svg>\n```";
+    let mut setup = Setup::new(Arc::new(common::Fixture::parse(&journal(&[(
+        "draw", answer,
+    )]))));
+    setup.images = Some(store.clone());
+    setup.open = vec![SessionKey::new("alpha", "fixture")];
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 1,
+        ..common::calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the SVG row is presented", |desk| {
+        diagram_row(desk, false).is_some()
+    });
+    let revision = |rig: &mut Rig| {
+        let id = diagram_row(rig.desk(), false).unwrap().id;
+        let feed = rig.desk().feed().unwrap();
+        feed.row_rev(feed.index_of(id).unwrap())
+    };
+    let before = revision(&mut rig);
+    for load in 1..=2 {
+        waiting
+            .recv_timeout(Duration::from_secs(10))
+            .expect("upload entered");
+        rig.pump();
+        assert_eq!(rig.pump(), 0, "the pane is idle while the texture is held");
+        assert_eq!(store.stats().pending, 1);
+        assert_eq!(rig.script.handler().stats().render.images, 0);
+        release.send(()).unwrap();
+        assert!(store.wait_idle(Duration::from_secs(10)));
+        assert_eq!(store.stats().loads, load);
+        assert!(rig.script.wake_pending(), "the worker notified the host");
+        assert!(rig.script.frame(rig.window), "publication requests a frame");
+        assert_eq!(rig.script.handler().stats().render.images, 1);
+        assert_eq!(revision(&mut rig), before, "no row reprepare");
+        if load == 1 {
+            store.set_budgets(Budgets {
+                decoded: 0,
+                textures: 0,
+            });
+            for _ in 0..3 {
+                store.advance_frame();
+            }
+            assert_eq!(store.stats().ready, 0, "the raster was evicted");
+            // the retained chunk starts a reload on its first draw after eviction
+            rig.nudge();
+        }
+    }
+}
+
+#[test]
 fn a_diagram_is_laid_out_on_a_worker_drawn_in_tiles_and_redrawn_in_the_other_theme() {
     let mut rig = Rig::with_journal(&journal(&[("draw it", ANSWER)]));
     // the layout is one load; the row paints again when it lands, and the

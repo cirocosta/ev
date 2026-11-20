@@ -343,19 +343,19 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
         }
     };
     let key = registration.key();
-    // the failed source panel also keeps the result for the life of its row
-    c.cx.builder.keep_image(registration);
     let rect = Rect::new(x + PAD, top + HEADER, display.0, display.1);
     let style = ImageStyle {
         placeholder: Paint::Literal(Rgba::TRANSPARENT),
         ..ImageStyle::default()
     };
     let placed = place_image_with(c.cx.builder, rect, key, c.pictures.store(), &style);
+    if matches!(placed, Placed::Pending { .. }) {
+        c.pictures.note_pending_svg(&registration, c.session, row);
+    }
+    // the failed source panel also keeps the result for the life of its row
+    c.cx.builder.keep_image(registration);
     if let Placed::Failed(reason) = placed {
         return TOP + source_panel(c, b, "svg", (x, top, w), Some(&format!("svg: {reason}")));
-    }
-    if matches!(placed, Placed::Pending { .. }) {
-        c.pictures.note(key, c.session, row);
     }
     let height = HEADER + display.1 + PAD;
     chrome(

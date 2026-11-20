@@ -1,5 +1,6 @@
 //! Image registrations owned by the prepared chunks that can draw them.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{Class, Entry, Handle, ImageKey, ImageStore, Kind, LoadCtx, Pixels};
@@ -19,6 +20,33 @@ pub struct ImageRegistration {
 impl ImageRegistration {
     pub fn key(&self) -> ImageKey {
         self.key
+    }
+
+    /// Arms a row's watch after the application recorded it, and reports an
+    /// earlier failure if the worker finished before that record was ready.
+    pub fn watch_failure(&self) {
+        let Some(handle) = self.handle.upgrade() else {
+            return;
+        };
+        let failed = {
+            let mut table = handle.shared.table.write();
+            let Some(entry) = table.map.get_mut(&self.key) else {
+                return;
+            };
+            if entry.incarnation != self.incarnation {
+                return;
+            }
+            entry.watched = true;
+            entry.scoped_watched = true;
+            let failed = entry.kind == Kind::Failed;
+            if failed {
+                table.changed_watched(self.key);
+            }
+            failed
+        };
+        if failed {
+            handle.shared.notify();
+        }
     }
 }
 
@@ -55,6 +83,12 @@ impl Drop for ImageRegistration {
 }
 
 impl ImageStore {
+    /// Advances whenever a scoped image becomes ready, including after
+    /// eviction. An application can request a frame without preparing rows.
+    pub fn scoped_ready_generation(&self) -> u64 {
+        self.shared().scoped_ready.load(Ordering::Acquire)
+    }
+
     /// Registers a reloadable image until the last returned owner drops.
     /// Other owners of the same key share its loader, pixels, and workers.
     /// As with `register`, a draw or explicit demand starts the load.

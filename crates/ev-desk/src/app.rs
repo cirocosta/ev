@@ -440,14 +440,15 @@ impl Drop for Desk {
 }
 
 impl Desk {
-    /// Prepares again the rows whose pictures the store reports: an image
-    /// whose size was not known, or that failed. `O(changed keys)`.
+    /// Redraws ready SVGs and prepares again only the rows the store reports
+    /// for changed geometry or failures. `O(changed keys)`.
     fn pictures_changed(&mut self) -> bool {
+        let redraw = self.pictures.take_svg_redraw();
         let changed = self.pictures.changed();
         if changed.is_empty() {
-            return false;
+            return redraw;
         }
-        let mut any = false;
+        let mut any = redraw;
         for tab in self.tabs.iter_mut() {
             any |= tab.data.pictures_changed(&changed);
         }

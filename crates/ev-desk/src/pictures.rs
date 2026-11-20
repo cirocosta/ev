@@ -22,7 +22,7 @@
 //! chunk holds the draw, which shows the picture as soon as the renderer
 //! finds it ready.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -81,6 +81,7 @@ pub struct Pictures {
     fetch: Mutex<Fetch>,
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
+    svg_ready_seen: AtomicU64,
     dark: AtomicBool,
     document_bytes: Arc<AtomicUsize>,
     document_rows: Mutex<FxHashMap<ImageKey, SessionKey>>,
@@ -125,11 +126,13 @@ pub enum Layout {
 impl Pictures {
     /// Pictures that draw from `store` and fetch blobs with `fetch`.
     pub fn new(store: ImageStore, fetch: Fetch) -> Self {
+        let svg_ready_seen = AtomicU64::new(store.scoped_ready_generation());
         Self {
             store,
             expanded: Mutex::default(),
             fetch: Mutex::new(fetch),
             rows: Mutex::new(FxHashMap::default()),
+            svg_ready_seen,
             dark: AtomicBool::new(true),
             document_bytes: Arc::default(),
             document_rows: Mutex::default(),
@@ -468,6 +471,21 @@ impl Pictures {
         }
     }
 
+    pub(crate) fn note_pending_svg(
+        &self,
+        registration: &ImageRegistration,
+        session: &SessionKey,
+        row: u64,
+    ) {
+        self.note(registration.key(), session, row);
+        registration.watch_failure();
+    }
+
+    pub(crate) fn take_svg_redraw(&self) -> bool {
+        let generation = self.store.scoped_ready_generation();
+        self.svg_ready_seen.swap(generation, Ordering::Relaxed) != generation
+    }
+
     #[cfg(test)]
     pub(crate) fn noted_rows(&self) -> usize {
         self.rows.lock().values().map(Vec::len).sum()
@@ -565,6 +583,33 @@ mod tests {
         let weak = Arc::downgrade(&pictures);
         drop(pictures);
         assert!(weak.upgrade().is_none(), "the loader kept the pictures");
+    }
+
+    #[test]
+    fn recording_a_pending_svg_row_replays_a_failure_that_already_finished() {
+        for initially_watched in [false, true] {
+            let pictures = Pictures::none();
+            let store = pictures.store();
+            let key = ImageKey::of(b"failed scope");
+            let registration = store
+                .register_scoped(key, Some((32, 16)), |_| Err("bad SVG".into()))
+                .unwrap();
+            if initially_watched {
+                store.watch(key);
+            }
+            store.demand(key);
+            assert!(store.wait_idle(Duration::from_secs(10)));
+            assert!(pictures.changed().is_empty(), "no row was recorded yet");
+
+            let session = SessionKey::new("local", "feed");
+            pictures.note_pending_svg(&registration, &session, 7);
+            assert_eq!(pictures.changed(), [(session, 7)]);
+            assert!(pictures.changed().is_empty());
+            assert!(
+                !pictures.take_svg_redraw(),
+                "the failure used the row watch"
+            );
+        }
     }
 
     #[test]
