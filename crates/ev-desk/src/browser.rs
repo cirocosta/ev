@@ -10,7 +10,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyl
 
 use crate::app::Desk;
 use crate::chrome::controls;
-use crate::theme::{height, space};
+use crate::theme::{Styles, height, space};
 use crate::views::Body;
 
 #[cfg(feature = "native-browser")]
@@ -224,9 +224,7 @@ impl Desk {
                 book.active.0 == serial,
             );
         }
-        if !tab.status.is_empty() {
-            ui.label(Id::new("status"), tab.status, &self.styles.label, true);
-        }
+        status_line(ui, &self.styles, Id::new("status"), tab.status);
         let id = Id::new("web-content");
         tab.viewport = Some(ui.scoped(id));
         ui.group(
@@ -244,4 +242,16 @@ impl Desk {
         #[cfg(not(all(target_os = "macos", feature = "native-browser")))]
         let _ = &mut open_notebook;
     }
+}
+
+fn status_line(ui: &mut Ui, styles: &Styles, id: Id, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let row = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(space::S8, space::S4));
+    ui.container(id, &row, |ui| {
+        ui.label(Id::new("text"), text, &styles.label, true);
+    });
 }

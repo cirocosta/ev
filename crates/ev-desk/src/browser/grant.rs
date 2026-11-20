@@ -123,9 +123,7 @@ impl Grant {
                 Phase::Revoking => "Local control restored. Waiting for session confirmation…",
                 _ => self.notice,
             };
-            if !status.is_empty() {
-                ui.label(Id::new("control-status"), status, &styles.label, true);
-            }
+            super::status_line(ui, styles, Id::new("control-status"), status);
         }
     }
 
