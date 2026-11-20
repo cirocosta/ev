@@ -41,14 +41,9 @@ impl Desk {
             let Body::Browser(tab) = &mut view.body else {
                 return false;
             };
-            if std::mem::take(&mut tab.navigate) {
-                tab.status = match cx.browser_command(
-                    id,
-                    BrowserCommand::Open {
-                        url: tab.address.text().to_owned(),
-                    },
-                ) {
-                    Ok(()) => "Loading page…",
+            if let Some(command) = tab.command.take() {
+                tab.status = match cx.browser_command(id, command) {
+                    Ok(()) => "",
                     Err(BrowserError::OriginDenied) => "This address is unavailable.",
                     Err(BrowserError::Limit) => "Close a browser tab to open another.",
                     Err(_) => "Browser unavailable.",
@@ -88,6 +83,14 @@ impl Desk {
     }
 
     pub(crate) fn browser_event(&mut self, cx: &mut EventCx, event: &BrowserEvent) {
+        if matches!(event.kind, BrowserEventKind::Focused) {
+            let resource = crate::panes::Resource::View(event.id.0);
+            if let Some(pane) = self.panes.placement(resource) {
+                self.panes.focus(pane);
+            }
+            cx.request_frame();
+            return;
+        }
         let Some(view) = self
             .views
             .list
@@ -105,11 +108,58 @@ impl Desk {
                 cx.request_frame();
                 return;
             }
-            BrowserEventKind::Ready => "",
+            BrowserEventKind::Ready | BrowserEventKind::Focused => "",
+            BrowserEventKind::Navigation(ref nav) => {
+                tab.history = (nav.can_go_back, nav.can_go_forward);
+                let title = if nav.title.trim().is_empty() {
+                    "Browser"
+                } else {
+                    &nav.title
+                };
+                if tab.title != title {
+                    title.clone_into(&mut tab.title);
+                    self.tabs_dirty = true;
+                }
+                if !tab.editing_address {
+                    let url = if nav.url == ev_host::BROWSER_BLANK_URL {
+                        ""
+                    } else {
+                        &nav.url
+                    };
+                    if tab.address.text() != url {
+                        tab.address.set_text(url);
+                    }
+                }
+                if nav.loading { "Loading page…" } else { "" }
+            }
+            BrowserEventKind::Shortcut(key) => {
+                use ev_host::BrowserShortcut;
+                match key {
+                    BrowserShortcut::Address if !tab.notebook => {
+                        let _ = cx.browser_command(event.id, BrowserCommand::FocusChrome);
+                        tab.focus_address = true;
+                    }
+                    BrowserShortcut::Back if tab.history.0 => {
+                        tab.command = Some(BrowserCommand::Back)
+                    }
+                    BrowserShortcut::Forward if tab.history.1 => {
+                        tab.command = Some(BrowserCommand::Forward)
+                    }
+                    BrowserShortcut::Reload if !tab.notebook => {
+                        tab.command = Some(BrowserCommand::Reload)
+                    }
+                    _ => (),
+                }
+                tab.status
+            }
             BrowserEventKind::Failed => "Page could not load.",
             BrowserEventKind::ContentTerminated => {
                 tab.grant.content_stopped();
-                "Web content stopped. Reload the page to continue."
+                if tab.notebook {
+                    "Web content stopped. Close and reopen the notebook."
+                } else {
+                    "Web content stopped. Reload the page to continue."
+                }
             }
         };
         cx.request_frame();

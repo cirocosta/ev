@@ -83,7 +83,7 @@ impl View {
         match &self.body {
             Body::File(tab) => &tab.label,
             Body::Terminal(tab) => tab.label(),
-            Body::Browser(_) => "Browser",
+            Body::Browser(tab) => &tab.title,
             Body::Files(view) => &view.label,
             Body::Details => "Details",
             Body::Prompt(_) => "Prompt",
