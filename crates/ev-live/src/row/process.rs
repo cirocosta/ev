@@ -58,9 +58,14 @@ pub fn consumed(transcript: &Transcript, entry: usize, at: usize, tool: &ToolCal
     !kept
 }
 
+const RETAINED_PREVIEWS: usize = 64;
+
 /// Preview state for the originating tools in one derived transcript.
 #[derive(Default)]
-pub(super) struct Previews(FxHashMap<(usize, usize), Preview>);
+pub(super) struct Previews {
+    by_origin: FxHashMap<(usize, usize), Preview>,
+    clock: u64,
+}
 
 impl Previews {
     pub(super) fn surface(&mut self, process: &ShellProcess) -> Surface<'_> {
@@ -76,18 +81,27 @@ impl Previews {
                 originals: preview.originals,
             };
         }
-        let preview = self.0.entry(process.origin).or_default();
+        if self.by_origin.len() == RETAINED_PREVIEWS
+            && !self.by_origin.contains_key(&process.origin)
+            && let Some((&oldest, _)) = self.by_origin.iter().min_by_key(|(_, p)| p.last_access)
+        {
+            self.remove(oldest);
+        }
+        self.clock = self.clock.saturating_add(1);
+        let preview = self.by_origin.entry(process.origin).or_default();
         preview.update(process);
+        preview.last_access = self.clock;
         preview.surface()
     }
 
     pub(super) fn remove(&mut self, origin: (usize, usize)) {
-        self.0.remove(&origin);
+        self.by_origin.remove(&origin);
     }
 }
 
 #[derive(Default)]
 struct Preview {
+    last_access: u64,
     used: usize,
     last_seq: u64,
     running: Option<bool>,
@@ -411,6 +425,57 @@ mod tests {
     }
 
     #[test]
+    fn completed_processes_share_a_bounded_preview_cache() {
+        let output = "x".repeat(TAIL_BYTES);
+        let mut process = ShellProcess {
+            origin: (0, 0),
+            id: "synthetic".into(),
+            observations: vec![
+                observation(1, Some(&output), false, Some(true), None),
+                observation(2, Some("done"), false, Some(false), Some(0)),
+            ],
+            revision: 0,
+        };
+        let mut retained = Vec::new();
+        for origins in [100, 1_000] {
+            let mut previews = Previews::default();
+            for origin in 0..origins {
+                process.origin = (origin, 0);
+                let surface = previews.surface(&process);
+                assert_eq!(surface.status, ProcessStatus::Completed);
+            }
+            let bytes = previews
+                .by_origin
+                .values()
+                .map(|p| p.tail.capacity())
+                .sum::<usize>();
+            retained.push((previews.by_origin.len(), bytes));
+            eprintln!(
+                "{origins} completed origins: {} cached previews, {bytes} tail bytes",
+                previews.by_origin.len()
+            );
+            process.origin = (0, 0);
+            let mut late = process.clone();
+            late.observations
+                .push(observation(3, Some(" late"), true, None, None));
+            let (status, expected, omitted, originals) = reference(&late);
+            let restored = previews.surface(&late);
+            assert_eq!(
+                (
+                    restored.status,
+                    restored.tail.as_ref(),
+                    restored.omitted,
+                    restored.originals
+                ),
+                (status, expected.as_str(), omitted, originals),
+            );
+            previews = Previews::default();
+            assert_eq!(previews.by_origin.capacity(), 0);
+        }
+        assert_eq!(retained, [(64, 64 * TAIL_BYTES), (64, 64 * TAIL_BYTES)]);
+    }
+
+    #[test]
     fn a_one_shot_shell_command_has_no_retained_preview() {
         let process = ShellProcess {
             origin: (0, 0),
@@ -428,6 +493,6 @@ mod tests {
         let surface = previews.surface(&process);
         assert_eq!(surface.status, ProcessStatus::Completed);
         assert_eq!(surface.tail, "complete");
-        assert!(previews.0.is_empty());
+        assert!(previews.by_origin.is_empty());
     }
 }
