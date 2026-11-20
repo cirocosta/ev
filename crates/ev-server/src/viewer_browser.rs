@@ -85,13 +85,14 @@ pub(crate) fn attach(mut call: Call) -> Pending {
             .take()
             .ok_or_else(|| ServerError::invalid("viewer browser requires an HTTP/1 upgrade"))?;
         let session = call.params.remove(0);
+        let client = call.client;
         let sessions = call.app.sessions.clone();
         let stop = call.app.shutdown.subscribe();
         call.app.viewer_browsers.tasks.spawn(async move {
             let _permit = permit;
             tokio::select! {
                 () = crate::wait_shutdown(stop) => {},
-                () = upgraded(upgrade, sessions, session) => {},
+                () = upgraded(upgrade, sessions, session, client) => {},
             }
         });
         let (head, ()) = handshake.into_parts();
@@ -103,6 +104,7 @@ async fn upgraded(
     upgrade: hyper::upgrade::OnUpgrade,
     sessions: Arc<ev_session::Manager>,
     session: String,
+    client: String,
 ) {
     let Ok(Ok(io)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await else {
         return;
@@ -121,15 +123,21 @@ async fn upgraded(
     // Reading a dormant session may require I/O. A cancelled upgrade's result
     // loses the attachment handle and cannot leave an active grant behind.
     let attachment =
-        tokio::task::spawn_blocking(move || sessions.get(&session)?.attach_viewer_browser()).await;
+        tokio::task::spawn_blocking(move || sessions.get(&session)?.attach_viewer_browser(&client))
+            .await;
     match attachment {
         Ok(Ok(attachment)) => exchange(socket, attachment).await,
-        Ok(Err(_)) => {
+        Ok(Err(error)) => {
             // A grant is live only after Ready. Never carry session or browser data here.
             use tungstenite::protocol::frame::coding::CloseCode;
+            let reason = if error.code == ev_session::ErrorCode::NotController {
+                "another client controls this session"
+            } else {
+                "session unavailable or already has a browser grant"
+            };
             let close = Message::Close(Some(tungstenite::protocol::CloseFrame {
                 code: CloseCode::Policy,
-                reason: "session unavailable or already has a browser grant".into(),
+                reason: reason.into(),
             }));
             let _ = tokio::time::timeout(SEND_LIMIT, socket.send(close)).await;
         }
