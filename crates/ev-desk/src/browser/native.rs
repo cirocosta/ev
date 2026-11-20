@@ -23,6 +23,46 @@ fn host_rect(rect: ev_draw::geom::Rect) -> ev_host::Rect {
 }
 
 impl Desk {
+    pub(crate) fn browser_address_shortcut(
+        &mut self,
+        cx: &mut EventCx,
+        target: Option<ev_ui::Id>,
+        event: &ev_host::Event,
+    ) -> bool {
+        let ev_host::Event::Key(key) = event else {
+            return false;
+        };
+        if key.state != ev_host::KeyState::Down
+            || key.modifiers != ev_host::Modifiers::META
+            || !matches!(
+                key.key,
+                ev_host::Key::Char {
+                    base: 'l' | 'L',
+                    ..
+                }
+            )
+            || self.covered()
+        {
+            return false;
+        }
+        let Some(crate::panes::Resource::View(id)) = self.presented_resource(cx, target) else {
+            return false;
+        };
+        let Some(view) = self.views.list.iter_mut().find(|v| v.serial == id) else {
+            return false;
+        };
+        let Body::Browser(tab) = &mut view.body else {
+            return false;
+        };
+        if tab.notebook {
+            return false;
+        }
+        tab.focus_address = true;
+        cx.handled();
+        cx.request_frame();
+        true
+    }
+
     pub(crate) fn place_browser_views(&mut self, cx: &mut EventCx) {
         if self.native_browsers.open.is_empty() {
             return;
