@@ -3,7 +3,7 @@
 //! `term_demo` and the tests all run this adapter.
 
 use ev_live::terminal::{Colors, CursorShape as Shape, TerminalSnap, flag};
-use ev_ui::grid::{CursorShape, GridColors, GridCursor, GridLines, LineBuf, attr};
+use ev_ui::grid::{CursorShape, GridColors, GridCursor, GridLines, LineBuf, LineOrigin, attr};
 
 /// The terminal's dark defaults when a snapshot has lines but no palette.
 static FALLBACK: Colors = {
@@ -32,6 +32,14 @@ impl GridLines for TermLines<'_> {
 
     fn id(&self, i: usize) -> u64 {
         self.0.line(i).map_or(0, |l| l.id)
+    }
+
+    fn origin(&self) -> Option<LineOrigin> {
+        let (generation, dropped) = self.0.history_origin();
+        Some(LineOrigin {
+            generation,
+            dropped,
+        })
     }
 
     fn revision(&self, i: usize) -> u64 {

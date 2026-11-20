@@ -230,6 +230,8 @@ pub(crate) struct History {
     /// Lines of the first block that were dropped.
     pub(crate) head: usize,
     pub(crate) len: usize,
+    pub(crate) start: u64,
+    pub(crate) generation: u64,
 }
 
 impl History {
@@ -310,6 +312,12 @@ impl TerminalSnap {
     /// Lines of scrollback.
     pub fn history_len(&self) -> usize {
         self.history.len
+    }
+
+    /// The local history generation and the number dropped since its baseline.
+    /// A resync starts a new baseline even when the wire epoch is unchanged.
+    pub fn history_origin(&self) -> (u64, u64) {
+        (self.history.generation, self.history.start)
     }
 
     /// Lines in all: the scrollback, then the screen.

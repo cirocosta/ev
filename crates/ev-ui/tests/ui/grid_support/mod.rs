@@ -28,7 +28,7 @@ use ev_draw::text::{FixedShaper, FontId, FontMetrics, ShapeCache, ShapedGlyph, S
 use ev_host::Script;
 use ev_ui::grid::{
     CursorShape, GridColors, GridCursor, GridEvent, GridLines, GridResponse, GridStyle, GridView,
-    LineBuf, attr,
+    LineBuf, LineOrigin, attr,
 };
 use ev_ui::{Id, Sizing, Style, Ui};
 
@@ -146,6 +146,8 @@ pub struct Lines {
     pub epoch: u64,
     pub style_rev: u64,
     pub fills: Cell<u64>,
+    pub ids: Cell<u64>,
+    pub origin: Option<LineOrigin>,
 }
 
 impl Lines {
@@ -160,6 +162,8 @@ impl Lines {
             epoch: 0,
             style_rev: 0,
             fills: Cell::new(0),
+            ids: Cell::new(0),
+            origin: None,
         }
     }
 
@@ -193,7 +197,12 @@ impl GridLines for Lines {
     }
 
     fn id(&self, i: usize) -> u64 {
+        self.ids.set(self.ids.get() + 1);
         self.lines[i].id
+    }
+
+    fn origin(&self) -> Option<LineOrigin> {
+        self.origin
     }
 
     fn revision(&self, i: usize) -> u64 {

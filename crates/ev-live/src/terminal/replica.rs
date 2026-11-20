@@ -34,6 +34,8 @@ pub(crate) struct Replica {
     /// How many history lines were dropped since the baseline: the
     /// absolute number of the oldest line.
     start: u64,
+    /// Changes on every full state, including a resync in the same epoch.
+    history_generation: u64,
     /// History line id to absolute number.
     index: FxHashMap<u64, u64>,
     live: Vec<Arc<Line>>,
@@ -58,6 +60,7 @@ impl Replica {
             head: 0,
             len: 0,
             start: 0,
+            history_generation: 0,
             index: FxHashMap::default(),
             live: Vec::new(),
             live_by_id: FxHashMap::default(),
@@ -124,6 +127,7 @@ impl Replica {
             self.head = 0;
             self.len = 0;
             self.start = 0;
+            self.history_generation += 1;
             self.index.clear();
             self.live.clear();
             self.live_by_id.clear();
@@ -305,6 +309,8 @@ impl Replica {
             blocks: self.blocks.iter().cloned().collect(),
             head: self.head,
             len: self.len,
+            start: self.start,
+            generation: self.history_generation,
         };
         snap.live = self.live.iter().cloned().collect();
         snap.cursor = self.cursor;

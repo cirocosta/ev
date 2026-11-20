@@ -1299,4 +1299,50 @@ mod tests {
         assert!(snap.history_len() > 10);
         assert_eq!(snap.live().len(), 8);
     }
+
+    #[test]
+    fn a_same_epoch_baseline_restarts_the_history_origin() {
+        use crate::terminal::replica::Replica;
+        use crate::terminal::snap::{BLOCK, START, TerminalSnap};
+
+        let mut engine = Engine::new(START.wire());
+        engine.scrollback = BLOCK;
+        let mut replica = Replica::new(START, BLOCK);
+        while engine.history.len() < BLOCK {
+            engine.write_line("fill");
+        }
+        assert!(replica.apply(engine.frame(false)));
+        for _ in 0..BLOCK - 1 {
+            engine.write_line("scroll");
+        }
+        assert!(replica.apply(engine.frame(false)));
+        let mut before = TerminalSnap::connecting("t".into(), "d".into(), "t".into(), START);
+        replica.fill(&mut before);
+        let (generation, dropped) = before.history_origin();
+        assert_eq!(dropped, (BLOCK - 1) as u64);
+
+        engine.write_line("cross block");
+        assert!(replica.apply(engine.frame(false)));
+        let mut current = before.clone();
+        replica.fill(&mut current);
+        assert_eq!(current.history_origin(), (generation, BLOCK as u64));
+        assert!(Arc::ptr_eq(
+            current.line(0).unwrap(),
+            before.line(1).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            current.line(BLOCK - 1).unwrap(),
+            before.live().first().unwrap()
+        ));
+
+        let baseline = engine.frame(true);
+        assert_eq!(baseline.base, 0);
+        assert_eq!(baseline.epoch, current.epoch);
+        assert!(replica.apply(baseline));
+        let first = current.line(0).unwrap().id;
+        replica.fill(&mut current);
+        assert_eq!(current.history_origin(), (generation + 1, 0));
+        assert_eq!(current.line(0).unwrap().id, first);
+        assert_eq!(before.history_origin(), (generation, dropped));
+    }
 }
