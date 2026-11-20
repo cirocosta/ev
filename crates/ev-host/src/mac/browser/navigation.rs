@@ -209,10 +209,16 @@ impl Tab {
 
     pub(super) fn navigate_history(&self, movement: BrowserHistory) -> Result<(), BrowserError> {
         if self.state.mode == Mode::Review {
-            self.require_ready()?;
             if self.state.lease.borrow().permitted() {
                 return Err(BrowserError::Denied);
             }
+            if movement == BrowserHistory::Reload && self.state.phase.get() == Phase::Failed {
+                self.require_visible()?;
+                let nav = traverse(&self.view, movement)
+                    .or_else(|| load_page(&self.view, self.state.page.get()));
+                return self.state.track_navigation(nav, None);
+            }
+            self.require_ready()?;
         }
         if !history_available(&self.view, movement) {
             return Ok(());
