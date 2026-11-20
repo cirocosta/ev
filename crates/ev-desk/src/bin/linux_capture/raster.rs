@@ -13,9 +13,12 @@ use ev_draw::render::RenderStats;
 use ev_host::{FrameTime, Window};
 use ev_ui::Presenter;
 
+use crate::packet::Packet;
+
 pub struct Raster {
     blocks: Arc<HeapBlocks>,
     atlas: Atlas,
+    packet: Option<Packet>,
     updates: AtlasUpdates,
     pages: HashMap<(u16, u16), Page>,
     glyphs: HashMap<u32, SlotEntry>,
@@ -32,10 +35,11 @@ struct Page {
 }
 
 impl Raster {
-    pub fn new(blocks: Arc<HeapBlocks>, atlas: Atlas) -> Self {
+    pub fn new(blocks: Arc<HeapBlocks>, atlas: Atlas, replay: bool) -> Self {
         Self {
             blocks,
             atlas,
+            packet: replay.then(Packet::new),
             updates: AtlasUpdates::default(),
             pages: HashMap::new(),
             glyphs: HashMap::new(),
@@ -45,6 +49,20 @@ impl Raster {
             images_omitted: 0,
             segments_omitted: 0,
         }
+    }
+
+    pub fn export(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        self.packet
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("replay not requested"))?
+            .write(
+                out,
+                self.width,
+                self.height,
+                self.pages
+                    .get(&(0, 0))
+                    .map(|p| (p.side, p.bytes.as_slice())),
+            )
     }
 
     fn atlas(&mut self) {
@@ -102,6 +120,12 @@ impl Raster {
         let mut low = [x * scale, y * scale];
         let mut span = [w * scale, h * scale];
         let glyph = item.glyph_slot();
+        if let Some(packet) = &mut self.packet {
+            let entry = glyph.and_then(|id| self.glyphs.get(&id.0));
+            if glyph.is_none() || entry.is_some() {
+                packet.push(item, slot, entry);
+            }
+        }
         if glyph.is_some() && item.flags() & GLYPH_IMAGE == 0 {
             low = low.map(|v| (v + 0.5).floor());
             span = span.map(|v| (v + 0.5).floor());
@@ -277,6 +301,9 @@ impl Presenter for Raster {
             .for_each(|p| p.copy_from_slice(&[c.r, c.g, c.b, c.a]));
         let slots = frame.slots();
         self.images_omitted = frame.image_draws().len();
+        if let Some(packet) = &mut self.packet {
+            packet.begin(palette, c, scale, self.images_omitted);
+        }
         self.segments_omitted = 0;
         for layer in frame.layers() {
             self.spans(layer.back, slots, scale, palette);

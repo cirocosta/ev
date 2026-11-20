@@ -1,6 +1,8 @@
 //! Offscreen diagnostic: real Desk Controls and Composers on Linux.
 
 #[cfg(target_os = "linux")]
+mod packet;
+#[cfg(target_os = "linux")]
 mod raster;
 
 #[cfg(target_os = "linux")]
@@ -28,6 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "dark" => (true, Appearance::Dark),
         _ => return Err("expected light or dark".into()),
     };
+    let replay = std::env::var_os("EV_LINUX_GL_PACKET");
     let width: u16 = width.parse()?;
     if !(420..=1600).contains(&width) {
         return Err("capture width must be 420..=1600 points".into());
@@ -65,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let theme = desk.theme();
         Driver::new(
             desk,
-            raster::Raster::new(blocks, atlas.clone()),
+            raster::Raster::new(blocks, atlas.clone(), replay.is_some()),
             shaper,
             atlas,
             arena,
@@ -109,6 +112,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&image.pixels)?;
+    if let Some(replay) = replay {
+        image.export(std::io::BufWriter::new(std::fs::File::create(replay)?))?;
+    }
     std::fs::write(format!("{path}.json"), handler.layout_json())?;
     println!(
         "actual Desk gallery, {}×{} offscreen; {} non-atlas images and {} segments omitted; no display timing",
