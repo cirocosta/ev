@@ -8,7 +8,7 @@ use ev_ui::EventCx;
 use super::{BrowserTab, grant::Grant};
 use crate::app::Desk;
 use crate::pane_ops::pane_node;
-use crate::panes::Resource;
+use crate::panes::{PaneId, Resource};
 use crate::views::{Body, Views};
 
 pub(super) struct Notebook {
@@ -149,6 +149,8 @@ impl Notebook {
                 Some(id) if id == self.active => Some(wire::Reply::TabSelected { tab: handle(id) }),
                 Some(id) if select(desk, cx, id) => {
                     self.selecting = Some((dispatch.ticket, id));
+                    desk.tabs_changed();
+                    cx.request_frame();
                     return;
                 }
                 _ => None,
@@ -264,13 +266,79 @@ fn select(desk: &mut Desk, cx: &EventCx, id: BrowserId) -> bool {
     cx.geometry()
         .get(pane_node(pane))
         .is_some_and(|node| !node.rect().intersect(node.clip()).is_empty())
-        && desk.panes.select_in(pane, resource)
+        && desk.select_browser_tab(pane, resource)
+}
+
+impl Desk {
+    fn select_browser_tab(&mut self, pane: PaneId, resource: Resource) -> bool {
+        if !self.panes.select_in(pane, resource) {
+            return false;
+        }
+        self.derive_selection();
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::views::View;
+
+    #[test]
+    fn close_tab_targets_the_tool_selected_browser() {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        use ev_draw::arena::{Arena, HeapBlocks};
+        use ev_draw::atlas::Atlas;
+        use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
+        use ev_host::{Appearance, Waker};
+        use ev_ui::{Context, surface::Pool};
+
+        let params = ev_live::Params {
+            sessions: 1,
+            replay_events: 8,
+            ..ev_live::Params::default()
+        };
+        let (mut setup, firehose) = crate::showcase::setup(params, 1);
+        firehose.pause_live();
+        setup.images = Some(ev_draw::image::ImageStore::new());
+        let owner = setup.open[0].clone();
+        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+        let atlas = Atlas::default();
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 16);
+        let context = Context {
+            shapes: Arc::new(ShapeCache::new(1 << 16)),
+            pool: Arc::new(Pool::inline(
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+            )),
+            shaper,
+            atlas,
+            arena,
+            scale: 1.0,
+            waker: Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {})),
+            appearance: Appearance::Dark,
+        };
+        let mut desk = Desk::new(&context, setup);
+        let pane = desk.panes.command();
+        let open = |desk: &mut Desk| {
+            let body = Body::Browser(Box::new(BrowserTab::at(
+                ev_host::BROWSER_REVIEW_URL,
+                Some(5),
+            )));
+            desk.push_view_in(pane, &owner, body)
+        };
+        let first = open(&mut desk);
+        let second = open(&mut desk);
+        desk.show_view(first);
+        assert_eq!(desk.views.shown, Some(first));
+        assert!(desk.select_browser_tab(pane, Resource::View(second)));
+        assert_eq!(desk.panes.command(), pane);
+        desk.run(crate::keys::Action::CloseTab);
+        assert!(desk.views.get(first).is_some());
+        assert!(desk.views.get(second).is_none());
+    }
 
     #[test]
     fn closing_the_active_tab_keeps_the_existing_context() {
