@@ -81,17 +81,23 @@ impl FrameImages {
         Self::default()
     }
 
-    /// Resolves the frame's image draws, layer by layer, and starts the
-    /// store's next frame. Without a store every draw counts as missing.
-    pub fn resolve(&mut self, store: Option<&ImageStore>, frame: &Frame) {
-        let started = Instant::now();
+    /// Starts a new pass without resolving any image layers.
+    pub(crate) fn begin_frame(&mut self, store: Option<&ImageStore>) {
         self.resolved.clear();
         self.layers.clear();
         self.drawn = 0;
         self.missing = 0;
+        self.nanos = 0;
         if let Some(store) = store {
             store.advance_frame();
         }
+    }
+
+    /// Resolves the frame's image draws, layer by layer, and starts the
+    /// store's next frame. Without a store every draw counts as missing.
+    pub fn resolve(&mut self, store: Option<&ImageStore>, frame: &Frame) {
+        let started = Instant::now();
+        self.begin_frame(store);
         for layer in frame.layers() {
             let first = self.resolved.len();
             for (draw, slot_id) in layer.images {

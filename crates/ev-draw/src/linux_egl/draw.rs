@@ -693,6 +693,11 @@ impl RetainedGl {
         self.context.make_current()?;
         self.references(frame)?;
         let mut images = if frame.image_draws().is_empty() {
+            // Keep the GL image pipeline lazy, but do not keep CPU pixels
+            // from the last image frame alive when its owner is gone.
+            if let Some(pass) = &mut self.images {
+                pass.empty_frame(self.image_store.as_ref());
+            }
             ImageWork::default()
         } else {
             if self.images.is_none() {
@@ -1003,6 +1008,53 @@ mod tests {
             pixels
                 .chunks_exact(4)
                 .all(|pixel| pixel == [0, 0, 0x33, 0xff])
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an EGL surfaceless OpenGL 4.3 adapter"]
+    fn first_text_only_frame_releases_previous_oversize_attachment() {
+        use crate::image::{ImageDraw, ImageKey};
+        let blocks = Arc::new(RetainedBlocks::default());
+        let arena = Arena::new(blocks.clone(), 256);
+        let store = ImageStore::new();
+        let mut renderer = RetainedGl::new(blocks, arena, Atlas::default(), 16, 16)
+            .unwrap()
+            .with_images(store.clone());
+        let size = Size::new(16.0, 16.0);
+        let mut frame = Frame::new();
+        let clear = Rgba::hex(0x000000ff);
+        frame.begin(size, Scale(1.0), clear);
+        renderer.draw(&frame, &Palette::default()).unwrap();
+        assert!(
+            renderer.images.is_none(),
+            "empty frame must not initialize the image pipeline"
+        );
+        let key = ImageKey(0x1443);
+        let bytes = 4096 * 2049 * 4;
+        store
+            .insert_rgba(key, 4096, 2049, vec![255; bytes])
+            .unwrap();
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        frame.image(ImageDraw::new(Rect::new(0.0, 0.0, 8.0, 8.0), key), slot);
+        renderer.draw(&frame, &Palette::default()).unwrap();
+        assert_eq!(
+            renderer.allocated_image_bytes(),
+            0,
+            "texture exceeds the GPU cache budget"
+        );
+        store.remove(key);
+        assert_eq!(
+            store.stats().live_bytes,
+            bytes as u64,
+            "the resolved frame still owns pixels"
+        );
+        frame.begin(size, Scale(1.0), clear);
+        renderer.draw(&frame, &Palette::default()).unwrap();
+        assert_eq!(
+            store.stats().live_bytes,
+            0,
+            "a text frame must release resolved pixels"
         );
     }
 

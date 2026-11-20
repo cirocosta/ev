@@ -141,6 +141,7 @@ pub fn run(
             {
                 m.input_queue.record(Duration::from_millis(u64::from(age)));
             }
+            let modifiers = sdl_modifiers(native.modifiers);
             let translated = match native.event {
                 SdlEvent::Close => break,
                 SdlEvent::HitProbe => {
@@ -216,20 +217,21 @@ pub fn run(
                 SdlEvent::Key {
                     down,
                     symbol,
-                    modifiers,
                     repeat,
+                    ..
                 } => edit_key(symbol).map(|(key, code)| {
                     let mut key =
                         KeyEvent::new(if down { KeyState::Down } else { KeyState::Up }, key)
                             .with_code(code)
-                            .with_modifiers(sdl_modifiers(modifiers))
+                            .with_modifiers(modifiers)
                             .with_time(stamped);
                     key.repeat = repeat;
                     Event::Key(key)
                 }),
                 SdlEvent::Motion(x, y) => {
-                    let mut pointer =
-                        Pointer::new(PointerKind::Moved, point((x, y))).with_time(stamped);
+                    let mut pointer = Pointer::new(PointerKind::Moved, point((x, y)))
+                        .with_modifiers(modifiers)
+                        .with_time(stamped);
                     pointer.button = held;
                     Some(Event::Pointer(pointer))
                 }
@@ -277,6 +279,7 @@ pub fn run(
                             Pointer::new(kind, point(at))
                                 .with_button(button)
                                 .with_clicks(clicks)
+                                .with_modifiers(modifiers)
                                 .with_time(stamped),
                         )
                     })
@@ -284,6 +287,7 @@ pub fn run(
                 SdlEvent::Wheel { delta, at } => Some(Event::Scroll(
                     Scroll::new(delta, ScrollUnit::Lines)
                         .with_position(point(at))
+                        .with_modifiers(modifiers)
                         .with_time(stamped),
                 )),
                 SdlEvent::Wake | SdlEvent::Other => None,
