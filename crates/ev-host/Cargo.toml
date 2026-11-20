@@ -10,7 +10,15 @@ doctest = false
 
 [features]
 native-measure = []
-native-browser = ["dep:objc2-web-kit"]
+native-browser = [
+    "dep:objc2-web-kit",
+    "objc2-app-kit/NSBitmapImageRep",
+    "objc2-app-kit/NSImage",
+    "objc2-app-kit/NSImageRep",
+    "objc2-core-graphics/CGImage",
+    "objc2-web-kit/objc2-core-foundation",
+    "objc2-web-kit/WKSnapshotConfiguration",
+]
 perf = ["dep:ev-gauge"]
 
 [dependencies]
