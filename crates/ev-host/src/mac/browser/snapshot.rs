@@ -18,7 +18,7 @@ const PIXEL_EDGE: u32 = 720;
 const PNG_LIMIT: usize = 2 * 1024 * 1024;
 
 impl Tab {
-    pub(super) fn screenshot(&self, request: u64) -> Result<(), BrowserError> {
+    pub(super) fn screenshot(&self, request: u64, document: u64) -> Result<(), BrowserError> {
         self.require_ready()?;
         let window = self.view.window().ok_or(BrowserError::Hidden)?;
         let rect = self
@@ -35,7 +35,7 @@ impl Tab {
             return Err(BrowserError::ExecutionFailed);
         }
 
-        let ticket = self.state.lease.borrow_mut().begin(None)?;
+        let ticket = self.state.lease.borrow_mut().begin(Some(document))?;
         let state = Rc::downgrade(&self.state);
         let done = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
             guard(|| {

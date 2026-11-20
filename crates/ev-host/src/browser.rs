@@ -56,7 +56,7 @@ pub enum BrowserCommand {
         target: BrowserElementRef,
     },
     /// Capture the visible viewport in the current lease.
-    Screenshot { request: u64 },
+    Screenshot { request: u64, document: u64 },
 }
 
 /// Why a command could not be dispatched.
