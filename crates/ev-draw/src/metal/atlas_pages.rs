@@ -83,6 +83,13 @@ pub(super) struct AtlasPages {
     pub(super) fail: Option<AtlasAllocation>,
 }
 
+#[derive(Default)]
+pub(super) struct AtlasUpload {
+    pub bytes: usize,
+    #[cfg(feature = "perf")]
+    pub regions: usize,
+}
+
 fn texture(
     device: &Device,
     format: MTLPixelFormat,
@@ -177,7 +184,7 @@ impl AtlasPages {
         &mut self,
         batch: &UploadBatch,
         installed: &mut Option<usize>,
-    ) -> Result<usize, MetalError> {
+    ) -> Result<AtlasUpload, MetalError> {
         if installed.is_none() {
             if batch.reset {
                 self.reset()?;
@@ -204,11 +211,15 @@ impl AtlasPages {
             return Err(error);
         }
 
-        let uploaded = batch
-            .rects
-            .iter()
-            .map(|rect| self.upload(rect, &batch.bytes))
-            .sum();
+        let mut uploaded = AtlasUpload::default();
+        for rect in &batch.rects {
+            let bytes = self.upload(rect, &batch.bytes);
+            uploaded.bytes += bytes;
+            #[cfg(feature = "perf")]
+            {
+                uploaded.regions += usize::from(bytes != 0);
+            }
+        }
         for (slot, entry) in &batch.entries {
             if let Some(index) = slot.0.checked_sub(self.base) {
                 self.set_entry(index as usize, *entry);

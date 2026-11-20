@@ -242,7 +242,9 @@ fn an_applied_prefix_stays_applied_while_the_following_batch_retries() {
             target.glyph(3),
         ]);
     }
-    scene.renderer.set_atlas_quota(1);
+    // Two masks fit in 64 KiB when staged tight, but their full shelf runs
+    // exhaust the quota even on a retry.
+    scene.renderer.set_atlas_quota(64 * 1024);
     scene.fail(AtlasAllocation::Page(2));
     let two_pages = 2 * 192 * 160;
     assert_eq!(scene.renderer.last_atlas_cost().uploaded_bytes, two_pages);
