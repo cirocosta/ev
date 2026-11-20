@@ -55,6 +55,31 @@ commit messages and file patches. Switch among Compare, History and
 Commit walk, open a commit, or try the loading, empty and unavailable
 states. Light/Dark applies the same palette used in a live review.
 
+## Explorer filename find
+
+The auto specimens `393-explorer-find-light` and `394-explorer-find-dark`
+show the production Files pane with 245 synthetic rows, three expanded
+folders and 20 matching filenames. The first match starts below the viewport
+and is revealed by the real find path. Each matching filename contains two
+highlighted occurrences; navigation counts rows, not occurrences. The query
+and listings are seeded locally; this is an appearance specimen, not OS input
+or recursive discovery.
+
+```sh
+EV_DESK_SHOTS=393-explorer-find-light,394-explorer-find-dark \
+  cargo run -p ev-desk -- showcase --auto --screenshot target/explorer-find
+```
+
+For captures without a foreground window on macOS, the explicit test uses
+Desk's actual offscreen Metal presenter, CoreText and bundled fonts on a
+scripted host. It writes PNGs and layout JSON at 1200 × 800 points (scale two):
+
+```sh
+EV_EXPLORER_FIND_CAPTURE="$PWD/.agi.local/explorer-find/captures" \
+  cargo test -p ev-desk --all-features --lib \
+  auto::explorer_find::tests::native_find_captures -- --exact --ignored --nocapture
+```
+
 ## Details title editor
 
 These native poses show the focused title editor in dark mode and its

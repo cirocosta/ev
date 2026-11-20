@@ -106,6 +106,21 @@ struct Find {
 }
 
 impl Find {
+    fn new(saved_focus: Option<Id>, saved_scroll: f32) -> Self {
+        Self {
+            field: ev_ui::TextFieldState::default(),
+            query: String::new(),
+            hits: Vec::new(),
+            current: None,
+            revision: 0,
+            count: String::new(),
+            focus: true,
+            saved_focus,
+            saved_scroll,
+            reveal: 0,
+        }
+    }
+
     fn active(&self) -> Option<Id> {
         self.current
     }
@@ -187,6 +202,14 @@ impl Presentation {
         self.start = true;
     }
 
+    /// Appearance-only query for the synthetic native showcase.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pose_find(&mut self, query: &str) {
+        let mut find = Find::new(None, 0.0);
+        find.field.set_text(query);
+        self.find = Some(find);
+    }
+
     fn find_keys(&mut self, ui: &Ui) -> super::search::Outcome {
         use ev_host::{Event, Key, KeyState, Modifiers};
         let mut out = super::search::Outcome::default();
@@ -237,18 +260,10 @@ impl Presentation {
                 find.field.select(0, find.field.text().len());
                 find.focus = true;
             } else {
-                self.find = Some(Find {
-                    field: ev_ui::TextFieldState::default(),
-                    query: String::new(),
-                    hits: Vec::new(),
-                    current: None,
-                    revision: 0,
-                    count: String::new(),
-                    focus: true,
-                    saved_focus: ui.focused(),
-                    saved_scroll: ui.scroll_offset_of(Id::new("files-list")),
-                    reveal: 0,
-                });
+                self.find = Some(Find::new(
+                    ui.focused(),
+                    ui.scroll_offset_of(Id::new("files-list")),
+                ));
             }
             ui.request_frame();
         }
