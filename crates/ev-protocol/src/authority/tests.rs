@@ -888,6 +888,82 @@ fn message_indices_match_a_scan_of_the_records() {
 }
 
 #[test]
+fn skill_lookup_matches_the_latest_record_in_value_and_text_folds() {
+    let mut values = state();
+    let mut lines = values.clone();
+    start(&mut values);
+    start(&mut lines);
+    let draft = r#"/skills/"l'idée"/SKILL.md"#;
+    let review = "/skills/review/SKILL.md";
+    for (kind, payload, body, fast_message) in [
+        (
+            "message",
+            "message",
+            json!({"role":"user","text":"first draft","skill":draft}),
+            true,
+        ),
+        (
+            "message",
+            "message",
+            json!({"role":"user","text":"review","skill":review}),
+            true,
+        ),
+        (
+            "compact",
+            "compact",
+            json!({"start":2,"summary":"earlier"}),
+            false,
+        ),
+        (
+            "message",
+            "message",
+            json!({"role":"assistant","text":"latest draft","skill":draft,"legacy_marker":true}),
+            false,
+        ),
+        (
+            "message",
+            "message",
+            json!({"role":"user","text":"empty skill","skill":""}),
+            true,
+        ),
+    ] {
+        let raw = event(&values, kind, payload, body);
+        let line = Bytes::from(serde_json::to_vec(&raw).unwrap());
+        let text_line = std::str::from_utf8(&line).unwrap();
+        assert_eq!(super::message::decode(text_line).is_some(), fast_message);
+        values.apply(&raw).unwrap();
+        lines.apply_text(text_line, &line).unwrap();
+        if kind == "compact" {
+            assert!(values.last_skill(draft, 2).is_none());
+            assert!(lines.last_skill(draft, 2).is_none());
+        }
+    }
+    assert_eq!(
+        values.conversation("codex", "m"),
+        lines.conversation("codex", "m")
+    );
+    assert_eq!(values.last_skills.len(), 2);
+    assert_eq!(values.last_skills, lines.last_skills);
+    for state in [&values, &lines] {
+        for start in 0..=state.message_records.len() {
+            for path in [draft, review, "/missing/SKILL.md"] {
+                let expected = state.message_records[start..]
+                    .iter()
+                    .rev()
+                    .find(|record| text(&record.value(), "skill") == path);
+                assert_eq!(state.last_skill(path, start), expected);
+            }
+        }
+    }
+    let last_draft = lines.last_skills[draft];
+    lines.message_records[last_draft].make_mut()["text"] = json!("amended body");
+    assert_eq!(
+        text(&lines.last_skill(draft, 2).unwrap().value(), "text"),
+        "amended body"
+    );
+}
+
+#[test]
 fn native_checkpoint_falls_back_to_original_history_after_model_switch() {
     let mut s = state();
     start(&mut s);
