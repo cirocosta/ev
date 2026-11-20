@@ -763,7 +763,8 @@ mod browser_tests {
                     .is_some()
             );
         }
-        let last = run(&call("tab_close", Some(tab)));
+        let close = call("tab_close", Some(tab));
+        let last = run(&close);
         assert!(last.failed);
         assert!(last.text.contains("last tab can only be closed in Desk"));
         assert!(!run(&list).failed);
