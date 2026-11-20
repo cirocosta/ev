@@ -38,6 +38,10 @@ impl Images {
         })
     }
 
+    pub(super) fn empty_frame(&mut self, store: Option<&ImageStore>) {
+        self.resolved.begin_frame(store);
+    }
+
     pub(super) fn resolve(&mut self, store: Option<&ImageStore>, frame: &Frame) -> ImageWork {
         self.resolved.resolve(store, frame);
         ImageWork {
