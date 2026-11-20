@@ -218,6 +218,10 @@ impl Worker {
                     if let Some(metrics) = &mut live.timing {
                         metrics.worker.queue.record(report.queue);
                         metrics.worker.issue.record(report.issue);
+                        metrics.worker.fence.record(report.fence_wait);
+                        if let Some(ack) = report.swap_ack {
+                            metrics.worker.note_ack(ack);
+                        }
                         metrics.worker.retire.record(report.complete_from_admission);
                     }
                 }

@@ -1,7 +1,7 @@
 //! Allocation-free lab counters. Neither SDL times nor swap returns
 //! are compositor presentation timestamps.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const UPPER: [u64; 32] = [
     25, 50, 100, 125, 250, 500, 750, 1_000, 1_250, 1_500, 2_000, 2_500, 3_000, 4_000, 5_000, 6_000,
@@ -70,7 +70,18 @@ pub struct Graphics {
 pub struct Worker {
     pub queue: Histogram,
     pub issue: Histogram,
+    pub fence: Histogram,
+    ack_gap: Histogram,
+    previous_ack: Option<Instant>,
     pub retire: Histogram,
+}
+
+impl Worker {
+    pub fn note_ack(&mut self, at: Instant) {
+        if let Some(previous) = self.previous_ack.replace(at) {
+            self.ack_gap.record(at - previous);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -109,6 +120,10 @@ impl Frontend {
         gfx.worker
             .retire
             .report("graphics admission to observed GL completion");
+        gfx.worker.fence.report("graphics explicit GL finish wait");
+        gfx.worker
+            .ack_gap
+            .report("graphics consecutive swap-return gaps (includes idle)");
         gfx.swap.report("graphics swap API");
         println!(
             "native lab Rust foreground allocations input={}/{} B frame={}/{} B; no driver counts; no scanout timestamps",

@@ -47,7 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "feed" => None,
         _ => {
             return Err(
-                "expected controls, composers, changes, changes-history, images, hit-probe or feed".into(),
+                "expected controls, composers, changes, changes-history, images, hit-probe or feed"
+                    .into(),
             );
         }
     };
@@ -187,6 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     pixel_size: size,
                     delay: std::time::Duration::from_micros(fault_us),
                     images: images.clone(),
+                    native_swap_first: sdl && std::env::var_os("EV_LINUX_X11_SWAP_FIRST").is_some(),
                 };
                 let notify = move || {
                     if let Some(wake) = signal.get() {
