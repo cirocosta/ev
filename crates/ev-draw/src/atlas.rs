@@ -535,9 +535,37 @@ impl Atlas {
     /// few pointer moves: nothing is copied. Hand the batches back with
     /// [`Atlas::recycle`] after applying them.
     pub fn take_batches(&self, limits: BatchLimits, out: &mut Vec<UploadBatch>) -> Duration {
+        self.take_batches_with_quota(limits, out, |_, quota| quota)
+    }
+
+    /// The producer may have reset while the renderer was replaying a batch.
+    /// Force that reset even if the remaining quota and required slots are zero.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn take_batches_after_retry(
+        &self,
+        limits: BatchLimits,
+        out: &mut Vec<UploadBatch>,
+        retried_epoch: u64,
+    ) -> Duration {
+        self.take_batches_with_quota(limits, out, |core, quota| {
+            if core.epoch == retried_epoch {
+                quota
+            } else {
+                quota.max(1)
+            }
+        })
+    }
+
+    fn take_batches_with_quota(
+        &self,
+        limits: BatchLimits,
+        out: &mut Vec<UploadBatch>,
+        quota: impl FnOnce(&Core, usize) -> usize,
+    ) -> Duration {
         let waiting = Instant::now();
         let mut core = self.inner.core.lock();
         let waited = waiting.elapsed();
+        let quota = quota(&core, limits.quota);
         // the open batch joins the queue when the frame needs a slot in it
         if limits.needed > core.open.first_slot && !core.open.is_empty() {
             self.inner.seal(&mut core);
@@ -555,7 +583,7 @@ impl Atlas {
             }
         }
         // the background share: whatever else is ready, up to the quota
-        while taken < limits.quota {
+        while taken < quota {
             if core.sealed.is_empty() && !core.open.is_empty() {
                 self.inner.seal(&mut core);
             }

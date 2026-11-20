@@ -291,3 +291,33 @@ fn a_new_epoch_supersedes_a_detached_batch_even_at_zero_quota() {
     scene.set_glyphs(&[fresh]);
     scene.assert_recovery(&mut control);
 }
+
+#[test]
+fn an_epoch_advance_during_replay_applies_the_reset_before_drawing() {
+    let Some(mut scene) = Scene::new(2) else {
+        return;
+    };
+    scene.renderer.set_atlas_quota(0);
+    let old = [scene.glyph(0), scene.glyph(1)];
+    scene.set_glyphs(&old);
+    scene.fail(AtlasAllocation::Page(1));
+
+    let producer = scene.atlas.clone();
+    scene.renderer.before_retry_take = Some(Box::new(move || {
+        producer.glyph(key(2), &mut |bitmap| {
+            bitmap.width = 192;
+            bitmap.height = 160;
+            bitmap.data.resize(192 * 160, 255);
+        });
+        assert_eq!(producer.epoch(), 1);
+    }));
+
+    let old_only = scene.render().unwrap();
+    let obsolete_ink = ink(&old_only);
+    eprintln!("old-slot frame after producer reset drew {obsolete_ink} stale ink pixels");
+    assert_eq!(obsolete_ink, 0, "the frame must apply the new reset");
+    assert_eq!(
+        scene.renderer.last_atlas_cost().uploaded_bytes,
+        3 * 192 * 160
+    );
+}

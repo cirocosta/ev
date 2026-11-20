@@ -240,6 +240,8 @@ pub struct MetalRenderer {
     batches: Vec<UploadBatch>,
     // Present only when the front batch has already installed some backing.
     installed_pages: Option<usize>,
+    #[cfg(test)]
+    before_retry_take: Option<Box<dyn FnOnce()>>,
     atlas_quota: usize,
     atlas_cost: AtlasCost,
     pages: AtlasPages,
@@ -387,6 +389,8 @@ impl MetalRenderer {
             atlas,
             batches: Vec::new(),
             installed_pages: None,
+            #[cfg(test)]
+            before_retry_take: None,
             atlas_quota: DEFAULT_ATLAS_QUOTA,
             atlas_cost: AtlasCost::default(),
             pages: AtlasPages::new(&device)?,
@@ -601,25 +605,29 @@ impl MetalRenderer {
     /// uploads the staged regions. Returns the bytes uploaded.
     fn upload_atlas(&mut self, frame: &Frame) -> Result<usize, MetalError> {
         self.atlas_cost = AtlasCost::default();
-        let mut quota = self.atlas_quota;
-        if let Some(batch) = self.batches.first() {
-            if batch.epoch != self.atlas.epoch() {
-                // The producer discarded this epoch. Its new reset must
-                // apply before drawing from partial backing, even at zero quota.
-                self.atlas.recycle(&mut self.batches);
-                self.installed_pages = None;
-                quota = quota.max(1);
-            } else {
+        let mut limits = BatchLimits {
+            needed: frame.atlas_slot_limit(),
+            quota: self.atlas_quota,
+        };
+        self.atlas_cost.lock_wait = if let Some(batch) = self.batches.first() {
+            let epoch = batch.epoch;
+            if epoch == self.atlas.epoch() {
                 let pending = self.batches.iter().map(|batch| batch.bytes.len()).sum();
                 self.apply_atlas_batches()?;
-                quota = quota.saturating_sub(pending);
+                limits.quota = limits.quota.saturating_sub(pending);
+                #[cfg(test)]
+                if let Some(before_take) = self.before_retry_take.take() {
+                    before_take();
+                }
+            } else {
+                self.atlas.recycle(&mut self.batches);
+                self.installed_pages = None;
             }
-        }
-        let limits = BatchLimits {
-            needed: frame.atlas_slot_limit(),
-            quota,
+            self.atlas
+                .take_batches_after_retry(limits, &mut self.batches, epoch)
+        } else {
+            self.atlas.take_batches(limits, &mut self.batches)
         };
-        self.atlas_cost.lock_wait = self.atlas.take_batches(limits, &mut self.batches);
         self.apply_atlas_batches()?;
         Ok(self.atlas_cost.uploaded_bytes)
     }
@@ -639,8 +647,8 @@ impl MetalRenderer {
     }
 
     /// Sets the bytes of atlas pixels a frame uploads beyond what its own
-    /// glyphs need (default [`DEFAULT_ATLAS_QUOTA`]). Zero uploads only
-    /// what frames draw.
+    /// glyphs need (default [`DEFAULT_ATLAS_QUOTA`]). Zero still permits
+    /// a newer epoch's reset after interrupted upload work.
     pub fn set_atlas_quota(&mut self, bytes: usize) {
         self.atlas_quota = bytes;
     }
