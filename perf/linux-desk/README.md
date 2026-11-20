@@ -816,3 +816,35 @@ explicit platform evidence. Test resize, overlay/modal changes, and rows
 moving between press and release on real GPU-backed X11/Wayland before
 making an input contract. This fixture isolates one failure of changing
 widget identity; it doesn't cover all of those interactions.
+
+### Swap-order A/B: the synchronization cost moved
+
+In five alternating native X11 pairs, both variants delivered all 240
+software-fed wheel events to the same real Desk feed. The early-swap
+variant moved the swap API ahead of the explicit GL completion barrier; it
+still observes the same fence before freeing resources. Pre-swap PNG
+capture always uses the original order. No driver hooks changed between arms.
+
+| p95 bucket across 5 runs per variant | Finish then swap (default) | Swap then finish |
+| --- | ---: | ---: |
+| SDL stamp to dequeue | 2–5 ms | 2–3 ms |
+| Foreground frame callback | 0.50–0.75 ms | 0.50–0.75 ms |
+| Explicit GL finish call | 4–6 ms | 25–50 µs |
+| Swap API call | 5–7 ms | 8.333–12 ms |
+| Consecutive swap-return gaps (includes idle) | 16.666–20 ms | 16.666–20 ms |
+| Warm foreground frame allocations per full replay | 5 | 5–7 |
+
+This llvmpipe result does **not** justify moving the default barrier.
+The synchronous cost largely shifted to the next API. Tail bounds are
+histogram upper bounds; no input-to-presentation or scanout clock exists in
+this experiment. Use `EV_LINUX_X11_SWAP_FIRST=1` only to reproduce the
+experimental arm, with the native worker, FD wake, `EV_LINUX_SDL_REPLAY_COUNT=240`,
+`EV_LINUX_SDL_REPLAY_US=8333`, `EV_LINUX_SDL_LIVE_MS=3400`, and
+`EV_LINUX_PREPARE_WORKERS=2`. See [all ten runs](evidence/native-swap-order.txt).
+
+A future accelerated test should capture native presentation feedback rather
+than drawing a cadence conclusion from the swap API. Measure X11 drawable
+completion separately from desktop composition if using
+[GLX_OML_sync_control](https://registry.khronos.org/OpenGL/extensions/OML/GLX_OML_sync_control.txt).
+Use Wayland presentation feedback for a native Wayland host, and external
+measurement for a literal input-to-photon claim.
