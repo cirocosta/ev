@@ -164,7 +164,7 @@ async fn query_and_echo_at_the_first_boundary(single_chunks: bool) {
         before_echo.pending.is_empty(),
         "the submit published eagerly"
     );
-    tokio::time::advance(REPLAY_INTERVAL - Duration::from_millis(1)).await;
+    tokio::time::advance(REPLAY_INTERVAL.saturating_sub(Duration::from_millis(1))).await;
     assert!(follow.slot.load().pending.is_empty());
     let echo = follow.snapshot(|snap| !snap.pending.is_empty()).await;
     let echo_age = admitted.elapsed();
