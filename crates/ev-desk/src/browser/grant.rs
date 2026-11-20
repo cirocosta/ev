@@ -246,6 +246,40 @@ impl Grant {
             wire::Command::Open { url } if url == wire::REVIEW_URL => {
                 Some(BrowserCommand::Snapshot { request })
             }
+            wire::Command::Read { r#ref } => Some(BrowserCommand::Read {
+                request,
+                target: target(r#ref),
+            }),
+            wire::Command::Wait {
+                r#ref,
+                text,
+                timeout_ms,
+            } => Some(BrowserCommand::Wait {
+                request,
+                target: target(r#ref),
+                text: text.clone(),
+                timeout_ms: *timeout_ms,
+            }),
+            wire::Command::Select { r#ref, text } => Some(BrowserCommand::Select {
+                request,
+                target: target(r#ref),
+                text: text.clone(),
+            }),
+            wire::Command::Scroll {
+                document,
+                direction,
+                amount,
+            } => Some(BrowserCommand::Scroll {
+                request,
+                document: *document,
+                direction: match direction {
+                    wire::Direction::Up => ev_host::BrowserDirection::Up,
+                    wire::Direction::Down => ev_host::BrowserDirection::Down,
+                    wire::Direction::Left => ev_host::BrowserDirection::Left,
+                    wire::Direction::Right => ev_host::BrowserDirection::Right,
+                },
+                amount: *amount,
+            }),
             wire::Command::Click { r#ref } => Some(BrowserCommand::Click {
                 request,
                 target: target(r#ref),
@@ -302,17 +336,36 @@ impl Grant {
                         control: match c.kind {
                             ev_host::BrowserControlKind::Click => wire::Control::Click,
                             ev_host::BrowserControlKind::Fill => wire::Control::Fill,
+                            ev_host::BrowserControlKind::Select => wire::Control::Select,
                         },
-                        label: c.name.to_owned(),
+                        label: c.name.clone(),
+                        options: c.options.clone(),
                     })
                     .collect(),
             },
             (
                 Ok(BrowserReply::Changed),
-                wire::Command::Click { r#ref } | wire::Command::Fill { r#ref, .. },
+                wire::Command::Click { r#ref }
+                | wire::Command::Fill { r#ref, .. }
+                | wire::Command::Select { r#ref, .. },
             ) => wire::Reply::Changed {
                 document: r#ref.document,
             },
+            (Ok(BrowserReply::Changed), wire::Command::Scroll { document, .. }) => {
+                wire::Reply::Changed { document }
+            }
+            (
+                Ok(BrowserReply::Read { document, text }),
+                wire::Command::Read { .. } | wire::Command::Wait { .. },
+            ) => wire::Reply::Read {
+                document: *document,
+                text: text.clone(),
+            },
+            (Err(ev_host::BrowserError::TimedOut), wire::Command::Wait { .. }) => {
+                wire::Reply::Failed {
+                    outcome: wire::Outcome::TimedOut,
+                }
+            }
             _ => wire::Reply::Failed {
                 outcome: wire::Outcome::Unknown,
             },
