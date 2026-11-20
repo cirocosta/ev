@@ -1,0 +1,42 @@
+X Present subscribed: window=0x1e00006 eid=0x2400000 opcode=147
+NotifyMSC control verified: ust_us=54165097029 msc=3250036
+drawable pixmap completions=0 modes={}
+
+Actual EV
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+X11 lab drawable=0x1e00006
+whole scripted gesture us n=24 p50=48 p95=474 max=487; thread allocations=362 requested bytes=130040
+worker foreground admission us n=25 p50=0 p95=1 p99=18 max=18
+worker queued us n=3 p50=10481 p95=18721 p99=18721 max=18721
+worker GL issue us n=3 p50=1551 p95=1805 p99=1805 max=1805
+worker accepted-to-completed us n=3 p50=14569 p95=25334 p99=25334 max=25334
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=6 bytes=3792; not presented frames
+real feed after 24 wheel steps: visible first row 8093 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=348 waits=841 callbacks=189 slot-gated-checks=14 swaps=189 saturated=0 longest_swap_us=112455; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=20000 p99_upper=25000 max=113000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=50 max=593
+native lab foreground frame callback us n=189 p50_upper=250 p95_upper=750 p99_upper=7000 max=7484
+native lab graphics admission to worker dequeue us n=189 p50_upper=6000 p95_upper=25000 p99_upper=66666 max=119336
+native lab graphics GL issue us n=189 p50_upper=1500 p95_upper=6000 p99_upper=33333 max=64076
+native lab graphics admission to observed GL completion us n=189 p50_upper=16666 p95_upper=33333 p99_upper=150000 max=174390
+native lab graphics explicit GL finish wait us n=189 p50_upper=5000 p95_upper=16666 p99_upper=20000 max=89448
+native lab graphics consecutive swap-return gaps (includes idle) us n=188 p50_upper=12000 p95_upper=50000 p99_upper=671084 max=671084
+native lab graphics swap API us n=189 p50_upper=2000 p95_upper=12000 p99_upper=50000 max=112456
+native lab Rust foreground allocations input=2/3072 B frame=6/4480 B; no driver counts; no scanout timestamps
+
+Repeat with the checked-in runner (default binding):
+X Present subscribed: window=0x1e00006 eid=0x2400000 opcode=147
+NotifyMSC control verified: ust_us=54255105194 msc=3255437
+drawable pixmap completions=0 modes={}
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=442 waits=1050 callbacks=233 slot-gated-checks=0 swaps=233 saturated=0 longest_swap_us=22604; not presentation timing
+
+Repeat with SDL_VIDEO_X11_FORCE_EGL=1:
+X Present subscribed: window=0x1e00002 eid=0x2400000 opcode=147
+NotifyMSC control verified: ust_us=54260815174 msc=3255779
+drawable pixmap completions=0 modes={}
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+SDL live: events=250 inputs=241 wakes=455 waits=1292 callbacks=234 slot-gated-checks=0 swaps=234 saturated=0 longest_swap_us=3264; not presentation timing
