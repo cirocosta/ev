@@ -1909,6 +1909,10 @@ impl App for Desk {
         if self.canvas_input(cx, target, event) {
             return;
         }
+        #[cfg(feature = "native-browser")]
+        if self.browser_address_shortcut(cx, target, event) {
+            return;
+        }
         self.pane_drag_input(cx, target, event);
         self.workbench_input(cx, target, event);
         self.pane_input(cx, target, event);
