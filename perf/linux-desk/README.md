@@ -124,3 +124,46 @@ then measure retaining the arena and atlas data during scroll. This VM
 does not expose a physical GPU or native display; an optional dummy Xorg
 launch could not create its local listening socket. Software captures are
 not evidence of display FPS.
+
+### Actual Desk pixels through Linux OpenGL
+
+The same diagnostic binary can export its final Desk frame as a small
+opt-in binary packet. The EGL replay consumes its packed EV instances,
+paint palette, slot offsets/clips/opacities and glyph mask page, in original
+paint order. It rejects separate images, segments, color glyphs or multiple
+mask pages; no synthetic HTML, screen remapping or CPU-produced final pixels
+are fed to OpenGL. This is a **fixed-frame, offscreen replay**, not the
+future presenter: the packet flattens the scene only for verification.
+
+```sh
+EV_LINUX_GL_PACKET=/tmp/desk.evgl \
+  cargo run --locked --release -p ev-desk --features linux-capture \
+  --bin linux_capture -- /tmp/desk-cpu.png controls light 1200
+sh perf/linux-desk/replay.sh /tmp/desk.evgl /tmp/desk-gl.ppm
+python3 perf/linux-desk/compare.py /tmp/desk-cpu.png /tmp/desk-gl.ppm
+```
+
+Verified CPU versus EGL output for all four gallery poses. Maximum numeric
+difference across **every** RGB channel of **every** pixel: two levels on
+the Controls scenes and one on Composers. The first image had 913,074 of
+960,000 exact RGB pixels. These differences are from the two local
+rasterizers; we haven't measured equivalence against Metal. You can view
+the [EGL light Controls image](evidence/controls-light-egl.png).
+
+Four optimized Mesa llvmpipe runs, 16 warm-ups and 240 samples each, upload
+once and no screenshot readback in the timed loop. Each sample is an
+offscreen draw + forced GL completion; it excludes Desk layout, live
+updates, native input, buffer presentation and compositor. Reported peak
+RSS is the whole process including Mesa and packet, not GPU memory.
+
+| Real frame | p50 ms | p95 ms | p99 ms | max ms | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Controls, light wide | 2.281 | 3.404 | 10.717 | 11.449 | 87592 KiB |
+| Controls, dark wide | 2.205 | 4.291 | 6.763 | 13.299 | 85060 KiB |
+| Controls, dark narrow | 1.578 | 2.827 | 8.916 | 13.510 | 75376 KiB |
+| Composers, dark wide | 3.576 | 7.000 | 13.378 | 39.208 | 79372 KiB |
+
+These tails are not good enough to claim 120 Hz, even with static content.
+The next performance step is input-driven changes with no forced wait on
+each normal frame, measured CPU adoption/upload, GPU completion and
+presentation as separate stages, bounded buffers and warmed reuse.
