@@ -83,6 +83,7 @@ pub(crate) struct Route {
 /// One request, as its handler sees it.
 pub(crate) struct Call {
     pub app: App,
+    pub admission: crate::auth::Admission,
     /// Percent-decoded path parameters, in order.
     pub params: Vec<String>,
     pub query: HashMap<String, String>,
@@ -245,7 +246,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions", CLIENT, Empty, Blocking(sessions::list)),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
         route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
-        route(M::GET, "/v1/sessions/{}/viewer-browser", LOCAL, Empty, Async(crate::viewer_browser::attach)),
+        route(M::GET, "/v1/sessions/{}/viewer-browser", CLIENT, Empty, Async(crate::viewer_browser::attach)),
         // every command a client sends a session; each takes any client.
         route(M::POST, "/v1/sessions/{}/commands", CLIENT, JSON, Blocking(sessions::command)),
         route(M::PUT, "/v1/sessions/{}/archive", CLIENT, JSON, Blocking(sessions::archive)),

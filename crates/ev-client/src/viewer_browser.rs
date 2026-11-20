@@ -1,14 +1,14 @@
 //! A cancellable, non-reconnecting connection to one viewer browser grant.
 
-use crate::{Client, Endpoint, Error};
+use crate::{
+    Client, Endpoint, Error,
+    websocket::{self, Socket},
+};
 use ev_protocol::viewer_browser as wire;
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
-use tokio::{net::UnixStream, sync::mpsc};
-use tokio_tungstenite::{
-    WebSocketStream,
-    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
-};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::{Message, http::Request, protocol::WebSocketConfig};
 use tokio_util::sync::CancellationToken;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -58,42 +58,18 @@ impl Drop for ViewerBrowserConnection {
 }
 
 impl Client {
-    /// Begin connecting after local consent for this pane. This is a private
-    /// Unix transport prototype, so an unsupported machine is refused.
+    /// Begin connecting after local consent for this pane. The transport must
+    /// be a private Unix socket (including SSH) or a saved HTTPS origin.
     pub fn attach_viewer_browser(
         &self,
         session: &str,
         allowed_url: &str,
     ) -> Result<ViewerBrowserConnection, Error> {
-        let Endpoint::Socket(path) = &self.endpoint else {
-            return Err(Error::Invalid(
-                "the viewer browser is available on the local machine only".into(),
-            ));
-        };
-        if allowed_url != wire::REVIEW_URL {
-            return Err(Error::Invalid(
-                "only the bundled viewer browser fixture is available".into(),
-            ));
-        }
-        let uri = format!(
-            "ws://localhost/v1/sessions/{}/viewer-browser?{}={}",
-            crate::escape(session),
-            wire::ATTACH_QUERY,
-            crate::escape(allowed_url)
-        );
-        let mut request = uri
-            .into_client_request()
-            .map_err(|_| Error::Invalid("invalid browser attachment address".into()))?;
-        request.headers_mut().insert(
-            "X-Ev-Client",
-            self.id
-                .parse()
-                .map_err(|_| Error::Invalid("invalid client header".into()))?,
-        );
+        let request = request(&self.endpoint, &self.id, session, allowed_url)?;
         let (replies, pending) = mpsc::channel(1);
         let (events, receiver) = async_channel::bounded(3);
         let (stop, revoke) = (CancellationToken::new(), CancellationToken::new());
-        let path = path.clone();
+        let endpoint = self.endpoint.clone();
         let (stopping, revoking) = (stop.clone(), revoke.clone());
         crate::http::runtime()?.spawn(async move {
             let work = async {
@@ -102,12 +78,11 @@ impl Client {
                     .max_frame_size(Some(wire::MAX_JSON))
                     .write_buffer_size(0)
                     .max_write_buffer_size(wire::MAX_REPLY + 1024);
-                let connect = async {
-                    let stream = UnixStream::connect(path).await.map_err(|_| "could not reach the browser grant service")?;
-                    tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await
-                        .map_err(|_| "server refused the browser attachment")
-                };
-                let (socket, _) = tokio::time::timeout(Duration::from_secs(5), connect).await.map_err(|_| "browser attachment timed out")??;
+                let connector = matches!(endpoint, Endpoint::Remote { .. }).then(websocket::tls_connector);
+                let connect = websocket::connect(endpoint, request, config, connector);
+                let (socket, _) = tokio::time::timeout(Duration::from_secs(5), connect)
+                    .await.map_err(|_| "browser attachment timed out")?
+                    .map_err(|_| "server refused the browser attachment")?;
                 exchange(socket, pending, &events, &revoking).await
             };
             tokio::select! {
@@ -125,6 +100,34 @@ impl Client {
     }
 }
 
+fn request(
+    endpoint: &Endpoint,
+    client: &str,
+    session: &str,
+    allowed_url: &str,
+) -> Result<Request<()>, Error> {
+    if allowed_url != wire::REVIEW_URL {
+        return Err(Error::Invalid(
+            "only the bundled viewer browser fixture is available".into(),
+        ));
+    }
+    let path = format!(
+        "/v1/sessions/{}/viewer-browser?{}={}",
+        crate::escape(session),
+        wire::ATTACH_QUERY,
+        crate::escape(allowed_url)
+    );
+    let request = websocket::request(endpoint, client, &path)?;
+    if matches!(endpoint, Endpoint::Socket(_))
+        || (request.uri().scheme_str() == Some("wss")
+            && request.headers().contains_key("Authorization"))
+    {
+        Ok(request)
+    } else {
+        Err(Error::Invalid("the viewer browser needs a private Unix socket or a saved HTTPS server with a bearer token".into()))
+    }
+}
+
 fn text(message: &wire::ViewerMessage) -> Result<Message, String> {
     let text = serde_json::to_string(message).map_err(|_| "invalid browser result")?;
     if text.len() > wire::MAX_JSON {
@@ -133,7 +136,7 @@ fn text(message: &wire::ViewerMessage) -> Result<Message, String> {
     Ok(Message::Text(text.into()))
 }
 
-async fn send(socket: &mut WebSocketStream<UnixStream>, message: Message) -> Result<(), String> {
+async fn send(socket: &mut Socket, message: Message) -> Result<(), String> {
     tokio::time::timeout(IO_TIMEOUT, socket.send(message))
         .await
         .map_err(|_| String::from("browser connection stalled"))?
@@ -141,7 +144,7 @@ async fn send(socket: &mut WebSocketStream<UnixStream>, message: Message) -> Res
 }
 
 async fn exchange(
-    mut socket: WebSocketStream<UnixStream>,
+    mut socket: Socket,
     mut pending: mpsc::Receiver<Message>,
     events: &async_channel::Sender<Result<wire::ViewerEvent, String>>,
     revoke: &CancellationToken,
@@ -194,6 +197,34 @@ async fn exchange(
                 }
                 send(&mut socket, Message::Ping(Default::default())).await?;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_viewer_requires_wss_and_server_credentials() {
+        let url = "https://example.invalid:444";
+        let endpoint = Client::remote(url, "bearer", "desk").unwrap().endpoint;
+        let request = request(&endpoint, "desk", "session", wire::REVIEW_URL).unwrap();
+        assert_eq!(request.uri().scheme_str(), Some("wss"));
+        assert_eq!(
+            request.uri().authority().unwrap().as_str(),
+            "example.invalid:444"
+        );
+        assert_eq!(request.headers()["Authorization"], "Bearer bearer");
+        assert!(!request.headers().contains_key("Origin"));
+        for endpoint in [
+            Endpoint::Tcp("100.64.1.2:7448".into()),
+            Client::remote("http://example.invalid", "bearer", "desk")
+                .unwrap()
+                .endpoint,
+            Client::remote(url, "", "desk").unwrap().endpoint,
+        ] {
+            assert!(super::request(&endpoint, "desk", "session", wire::REVIEW_URL).is_err());
         }
     }
 }
