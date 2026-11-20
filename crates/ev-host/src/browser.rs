@@ -1,6 +1,6 @@
 //! Platform-neutral commands for a native, ephemeral browser pane.
 
-/// Maximum number of live WebKit tabs per viewer window.
+/// Maximum number of live `WebKit` tabs per viewer window.
 pub const MAX_BROWSER_TABS: usize = 8;
 
 /// Viewer-local address of the bundled, network-free review notebook.

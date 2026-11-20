@@ -133,7 +133,7 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             guard(|| {
-                if self.ivars().lease.borrow().permitted() {
+                if self.ivars().agent_input.get() {
                     return false;
                 }
                 // SAFETY: forwards the WKWebView selector with its own signature.
@@ -141,15 +141,48 @@ define_class!(
             })
         }
 
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            guard(|| {
+                // Explicit makeFirstResponder can skip acceptsFirstResponder.
+                if self.ivars().agent_input.get() {
+                    return false;
+                }
+                // SAFETY: forwards the inherited AppKit selector with its own signature.
+                unsafe { msg_send![super(self), becomeFirstResponder] }
+            })
+        }
+
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            guard(|| {
+                if self.ivars().agent_input.get() {
+                    return None;
+                }
+                // SAFETY: forwards the inherited hit test in superview coordinates.
+                unsafe { msg_send![super(self), hitTest: point] }
+            })
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            guard(|| {
+                if !self.ivars().agent_input.get() {
+                    // SAFETY: forwards the AppKit event with the inherited selector's signature.
+                    let _: () = unsafe { msg_send![super(self), keyDown: event] };
+                }
+            });
+        }
+
         #[unsafe(method(isAccessibilityHidden))]
         fn accessibility_hidden(&self) -> bool {
-            guard(|| self.ivars().lease.borrow().permitted())
+            guard(|| self.ivars().agent_input.get())
         }
 
         #[unsafe(method_id(accessibilityChildren))]
         fn accessibility_children(&self) -> Option<Retained<NSArray<AnyObject>>> {
             guard(|| {
-                if self.ivars().lease.borrow().permitted() {
+                if self.ivars().agent_input.get() {
                     return None;
                 }
                 // SAFETY: forwards the documented accessibility selector.
@@ -176,6 +209,8 @@ struct State {
     // keep the named world alive for observations that span delegate callbacks.
     world: Option<Retained<WKContentWorld>>,
     lease: RefCell<Lease>,
+    // Native ownership is released by TakeControl, even if the lease fails first.
+    agent_input: Cell<bool>,
     navigation: RefCell<Option<Retained<WKNavigation>>>,
     navigation_ticket: Cell<Option<Ticket>>,
 }
@@ -444,6 +479,7 @@ impl Tab {
                 WKContentWorld::worldWithName(&NSString::from_str("EvReview"), mtm)
             }),
             lease: RefCell::new(Lease::default()),
+            agent_input: Cell::new(false),
             navigation: RefCell::new(None),
             navigation_ticket: Cell::new(None),
         });
@@ -551,6 +587,7 @@ impl Tab {
     }
 
     fn set_agent_input(&self, agent: bool) {
+        self.state.agent_input.set(agent);
         self.shield.setHidden(!agent);
         // SAFETY: NSView implements the public NSAccessibility setter.
         let _: () = unsafe { msg_send![&*self.clip, setAccessibilityHidden: agent] };
@@ -661,7 +698,7 @@ impl Tabs {
 
     pub(super) fn focus(&self, id: BrowserId, window: &NSWindow) -> Result<(), BrowserError> {
         let tab = self.views.get(&id).ok_or(BrowserError::Missing)?;
-        if tab.state.lease.borrow().permitted() {
+        if tab.state.agent_input.get() {
             return Err(BrowserError::Denied);
         }
         if tab.placement.is_none() || !window.makeFirstResponder(Some(&tab.view)) {
