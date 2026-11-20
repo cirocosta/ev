@@ -55,6 +55,7 @@ pub use terminal::{TerminalConnection, TerminalInput};
 mod viewer_browser;
 pub use viewer_browser::ViewerBrowserConnection;
 mod voice;
+mod websocket;
 pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};
 
 use std::fmt;
