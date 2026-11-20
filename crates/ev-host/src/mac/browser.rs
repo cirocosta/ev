@@ -606,7 +606,10 @@ impl Tabs {
             None => None,
         }
         .map_or_else(
-            || WKWebsiteDataStore::nonPersistentDataStore(mtm),
+            || {
+                // SAFETY: a new WebKit store is created on the AppKit main thread.
+                unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
+            },
             |tab| tab.store.clone(),
         );
         let tab = Tab::new(mtm, window, id, mode, notebook, store);
