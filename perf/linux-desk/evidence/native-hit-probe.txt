@@ -1,0 +1,35 @@
+Unguarded (same test fixture, pre-fence build):
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+hit-probe button true at (54, 138), last swap API serial=7, latest admitted=8
+hit-probe button false at (54, 138), last swap API serial=7, latest admitted=9
+hit-probe activated B
+SDL live: events=27 inputs=13 wakes=9 waits=54 callbacks=8 slot-gated-checks=1 swaps=8 saturated=0 longest_swap_us=33339; not presentation timing
+
+Guarded (opt-in):
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+hit-probe button true at (54, 138), last swap API serial=6, latest admitted=7, dispatched=false
+hit-probe button false at (54, 138), last swap API serial=6, latest admitted=7, dispatched=false
+hit-probe button true at (54, 138), last swap API serial=8, latest admitted=8, dispatched=true
+hit-probe button false at (54, 138), last swap API serial=9, latest admitted=9, dispatched=true
+hit-probe activated B
+SDL live: events=20 inputs=4 wakes=8 waits=45 callbacks=7 slot-gated-checks=0 swaps=7 saturated=0 longest_swap_us=16631; not presentation timing
+
+Tests:
+
+running 1 test
+test tests::refused_press_cannot_replay_after_swap ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+test arena_tests::scale::a_big_collect_does_not_hold_the_lock_for_long ... ok
+
+test result: ok. 118 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.34s
+
+test linux_egl::draw::tests::image_upload_is_bounded_preserves_layer_order_and_reuses_texture ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.25s
+

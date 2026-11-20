@@ -1019,6 +1019,11 @@ impl Desk {
     }
 
     /// Shows or hides the page of every button kind and state.
+    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    pub fn toggle_linux_hit_probe(&mut self) -> bool {
+        self.gallery.as_mut().is_some_and(|g| g.hit_probe())
+    }
+
     pub fn set_buttons_gallery(&mut self, open: bool) {
         self.gallery = open.then(|| {
             Box::new(crate::chrome::gallery::Gallery::new(

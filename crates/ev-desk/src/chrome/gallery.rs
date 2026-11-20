@@ -21,6 +21,8 @@ pub enum Section {
     Changes,
     #[cfg(all(target_os = "linux", feature = "linux-capture"))]
     Images,
+    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    HitProbe,
 }
 
 #[cfg(all(target_os = "linux", feature = "linux-capture"))]
@@ -37,6 +39,8 @@ pub struct Gallery {
     review: Option<crate::review::gallery::Gallery>,
     #[cfg(all(target_os = "linux", feature = "linux-capture"))]
     lab_image: Option<Id>,
+    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    hit_probe: (bool, [u32; 2]),
 }
 
 impl Gallery {
@@ -51,7 +55,18 @@ impl Gallery {
             review: None,
             #[cfg(all(target_os = "linux", feature = "linux-capture"))]
             lab_image: None,
+            #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+            hit_probe: (false, [0; 2]),
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+    pub(crate) fn hit_probe(&mut self) -> bool {
+        if self.section != Section::HitProbe {
+            return false;
+        }
+        self.hit_probe.0 = !self.hit_probe.0;
+        true
     }
 
     pub(crate) fn logical_layout(&mut self, cx: &mut LogicalLayoutCx<'_>) -> bool {
@@ -130,6 +145,33 @@ impl Gallery {
                     }
                     Section::Composers => self.composers.show(ui, styles, keys, marks),
                     Section::Changes => {}
+                    #[cfg(all(target_os = "linux", feature = "linux-capture"))]
+                    Section::HitProbe => {
+                        let second = usize::from(self.hit_probe.0);
+                        ui.label(
+                            Id::new("hit-probe-title"),
+                            "Hit test fixture · F11 changes the button",
+                            &styles.label,
+                            true,
+                        );
+                        let label = ["Activate A", "Activate B"][second];
+                        if button(
+                            ui,
+                            styles,
+                            None,
+                            Id::new("hit-probe-button").with(second as u64),
+                            Button::new(Kind::Primary, label),
+                        ) {
+                            self.hit_probe.1[second] += 1;
+                            println!("hit-probe activated {}", ["A", "B"][second]);
+                        }
+                        ui.label(
+                            Id::new("hit-probe-counts"),
+                            &format!("A: {}  B: {}", self.hit_probe.1[0], self.hit_probe.1[1]),
+                            &styles.small,
+                            true,
+                        );
+                    }
                     #[cfg(all(target_os = "linux", feature = "linux-capture"))]
                     Section::Images => {
                         ui.label(

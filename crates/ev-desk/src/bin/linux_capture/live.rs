@@ -13,6 +13,22 @@ use super::presenter::{Backend, LiveStats};
 
 const DEMAND_INTERVAL: Duration = Duration::from_micros(8_333);
 
+/// If a press cannot start against the swap-acknowledged frame, don't
+/// reinterpret it on a later scene. Match its release even across a swap.
+struct StartFence([bool; 256]);
+
+impl StartFence {
+    fn allow(&mut self, button: u8, down: bool, current: bool) -> bool {
+        let blocked = &mut self.0[usize::from(button)];
+        if down {
+            *blocked = !current;
+            current
+        } else {
+            !std::mem::take(blocked)
+        }
+    }
+}
+
 pub fn run(
     script: &mut Script<Driver<Desk, Backend>>,
     window: WindowId,
@@ -47,6 +63,10 @@ pub fn run(
     let mut slot_gated_checks = 0u64;
     let mut waits = 0u64;
     let mut held = None;
+    let mut hit_probe = false;
+    let fence_hits = std::env::var_os("EV_LINUX_X11_FENCE_HITS").is_some()
+        && matches!(script.handler().presenter(), Backend::Worker(_));
+    let mut start_fence = StartFence([false; 256]);
     if let Some(settings) = replay_settings {
         replay_initial = feed_anchor(script);
         if replay_initial.is_none() {
@@ -86,7 +106,7 @@ pub fn run(
         let event = script
             .handler()
             .presenter()
-            .window_event(timeout, measure)?;
+            .window_event(timeout, measure || fence_hits)?;
         let now = Instant::now();
         script.advance(now - last);
         last = now;
@@ -101,6 +121,19 @@ pub fn run(
             }
             let translated = match native.event {
                 SdlEvent::Close => break,
+                SdlEvent::HitProbe => {
+                    if matches!(script.handler().presenter(), Backend::Worker(_))
+                        && script.handler_mut().app_mut().toggle_linux_hit_probe()
+                        && let Backend::Worker(worker) = script.handler_mut().presenter_mut()
+                    {
+                        hit_probe = true;
+                        worker.hold_probe();
+                        if let Some(w) = script.host_mut().window(window) {
+                            w.request_frame();
+                        }
+                    }
+                    None
+                }
                 SdlEvent::Capture => {
                     if let Some(m) = &mut timing {
                         m.captures += 1;
@@ -166,23 +199,47 @@ pub fn run(
                     clicks,
                     at,
                 } => {
+                    let raw_button = button;
                     let button = match button {
                         1 => Button::Left,
                         3 => Button::Right,
                         n => Button::Other(n),
                     };
-                    held = down.then_some(button);
+                    let mut allow = true;
+                    if (hit_probe || fence_hits)
+                        && let Backend::Worker(worker) = script.handler_mut().presenter_mut()
+                    {
+                        worker.reap()?;
+                        if fence_hits {
+                            allow = start_fence.allow(
+                                raw_button,
+                                down,
+                                worker.new_gesture_is_current(native.button_stamp_floor),
+                            );
+                        }
+                        if hit_probe {
+                            let (swapped, queued) = worker.hit_serials();
+                            println!(
+                                "hit-probe button {down} at {at:?}, last swap API serial={swapped}, latest admitted={queued}, dispatched={allow}"
+                            );
+                        }
+                    }
+                    if allow {
+                        held = down.then_some(button);
+                    }
                     let kind = if down {
                         PointerKind::Down
                     } else {
                         PointerKind::Up
                     };
-                    Some(Event::Pointer(
-                        Pointer::new(kind, point(at))
-                            .with_button(button)
-                            .with_clicks(clicks)
-                            .with_time(stamped),
-                    ))
+                    allow.then(|| {
+                        Event::Pointer(
+                            Pointer::new(kind, point(at))
+                                .with_button(button)
+                                .with_clicks(clicks)
+                                .with_time(stamped),
+                        )
+                    })
                 }
                 SdlEvent::Wheel { delta, at } => Some(Event::Scroll(
                     Scroll::new(delta, ScrollUnit::Lines)
@@ -341,4 +398,20 @@ fn configure(
 #[allow(clippy::cast_precision_loss)] // SDL pixel positions only span the window.
 fn point(at: (i32, i32)) -> (f32, f32) {
     (at.0 as f32, at.1 as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StartFence;
+
+    #[test]
+    fn refused_press_cannot_replay_after_swap() {
+        let mut fence = StartFence([false; 256]);
+        assert!(!fence.allow(1, true, false));
+        assert!(fence.allow(3, true, true));
+        assert!(!fence.allow(1, false, true));
+        assert!(fence.allow(3, false, false));
+        assert!(fence.allow(1, true, true));
+        assert!(fence.allow(1, false, true));
+    }
 }
