@@ -401,10 +401,16 @@ browser and removes its state; the next `open` starts a fresh one.
 On macOS 15.6 or later, a build of ev-view with the `native-browser`
 feature also offers **+ > Browser** beside a session. The label **On this
 Mac** identifies the viewer's WebKit tab. Open `ev-browser://review` for
-an offline notebook. **Share with session** names the session and asks
-you to confirm that it can read visible text and capture the page.
-Once shared, ask that session to use the `viewer` backend. Its browser
-tool receives the exact target for this grant.
+an offline notebook. **Share with session** shows which session and
+machine will receive access. Confirm to let that session read visible
+text, interact with controls, and take screenshots in this notebook.
+Ask the session to use the `viewer` backend. Its browser tool receives
+the target for the grant.
+
+The session can list its notebook tabs, open one in the background,
+switch tabs, and close a tab. After switching, take a fresh snapshot
+for element references. Other private Browser tabs stay outside the
+grant. Close the last notebook tab in Desk.
 
 Viewer snapshots describe visible DOM text and simple controls. The
 observer follows open shadow roots and same-origin frames when the page's
@@ -415,9 +421,9 @@ interact with those surfaces in the same tab.
 **Take control** stops local tool actions and asks the session server to
 revoke the grant. Text and screenshots already admitted by the server
 remain in the session. Sharing again exposes the current document,
-including edits you made while in control. Closing the tab retires its
-private WebKit data store. You can try the pane beside a synthetic feed
-with this command.
+including edits you made while in control. Closing the last notebook
+tab releases its private WebKit data store. Try the pane beside a
+synthetic feed with this command.
 
 ```sh
 cargo run -p ev-desk --features native-browser --bin ev-view -- showcase --browser
