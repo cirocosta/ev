@@ -193,3 +193,43 @@ draw-and-complete measurement was p50 3.325 ms, p95 7.461 ms, p99
 13.635 ms, max 18.334 ms. This measures the **last** frame repeatedly,
 not each scrolling frame. Next measure changing frames and resource
 adoption, then measure actual presentation on eligible hardware.
+
+### Timing the changing wheel frames
+
+```sh
+EV_LINUX_GL_SERIES=/tmp/desk1024-series \
+  cargo run --locked --release -p ev-desk --features linux-capture \
+  --bin linux_capture -- /tmp/feed-cpu.png feed dark 1200
+sh perf/linux-desk/series.sh /tmp/desk1024-series
+```
+
+The capture records one initial frame and 24 distinct real Desk frames after
+the 24 wheel inputs. A single EGL context replays the changing data with
+full uploads and with precomputed retained deltas into identical buffer
+capacities. It first compares the RGBA digest for **each** frame between
+modes, plus verifies successive frames actually change, with readbacks
+outside timing. It then performs eight paired trials, reversing mode order
+each pair (192 samples per mode). The score uses forced completion and no
+native compositor. It excludes source/layout work, disk I/O and replay
+delta planning. That diff scans synthetic packets; it is explicitly not
+the production update algorithm. The separately timed planner took
+0.57–0.62 ms p50, 0.87–1.02 ms p95 on this input.
+
+| Transfer over all 24 scrolling frames | Full | Retained |
+| --- | ---: | ---: |
+| Packed vertex records | 2,771,840 B | 2,678,720 B |
+| Mask page | 100,663,296 B | 5,717 B |
+
+| Independent run | CPU issue p95, full → retained | Complete p95, full → retained | Complete p99, full → retained |
+| --- | ---: | ---: | ---: |
+| 1 | 1.877 → 1.026 ms | 4.951 → 5.196 ms | 11.946 → 10.243 ms |
+| 2 | 2.499 → 1.278 ms | 7.633 → 8.711 ms | 14.299 → 12.627 ms |
+
+The atlas upload difference points to using the existing Atlas batch
+ranges, not scanning or uploading whole pages. There is **no reliable
+complete-frame tail win** in these two runs, so this is not a basis for a
+default or FPS claim. Packed records still mostly change because placement
+is mixed into every record; the next renderer needs independent retained
+arena instances, per-frame references and per-slot placement. The replay
+process peaks around 177 MiB RSS because it preloads 103 MiB of tape in
+userspace; this is not an estimate of production renderer residency.

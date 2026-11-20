@@ -152,3 +152,21 @@ int probe_replay(const void *instances, I count, I side, const void *mask,
     glClearColor(clear[0],clear[1],clear[2],clear[3]);
     return glGetError() == 0;
 }
+
+/* Replay diagnostic uploads after the initial GL setup. */
+extern void glBufferSubData(U,ptrdiff_t,ptrdiff_t,const void *),
+ glTexSubImage2D(U,I,I,I,I,I,U,U,const void *);
+
+void probe_reserve_rows(I count) {
+    glBufferData(0x8892,(ptrdiff_t)count*80,NULL,0x88e8);
+}
+
+void probe_update_rows(I start, I count, const void *rows) {
+    glBufferSubData(0x8892,(ptrdiff_t)start*80,(ptrdiff_t)count*80,rows);
+}
+
+void probe_update_mask(I x, I y, I w, I h, I stride, const void *bytes) {
+    glPixelStorei(0x0cf2,stride);
+    glTexSubImage2D(0x0de1,0,x,y,w,h,0x1903,0x1401,bytes);
+    glPixelStorei(0x0cf2,0);
+}
