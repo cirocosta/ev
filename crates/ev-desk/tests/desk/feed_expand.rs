@@ -236,6 +236,87 @@ fn cold_feed_fallback_uses_painted_pan_at_right_edge() {
     crate::common::preview_expand::cold_right_edge(&mut rig, point);
 }
 
+fn open_settled_modal() -> crate::common::timeline::TimelineRig {
+    use std::time::Duration;
+    let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", ANSWER)]));
+    rig.wait("ready inline canvas", ready);
+    let point = body(&mut rig).unwrap();
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.nudge();
+    assert_rests(&mut rig, "fitted modal");
+    assert!(!modal_images(&rig).is_empty());
+    rig
+}
+
+#[test]
+fn expanded_detail_completion_paints_without_input_then_rests() {
+    use ev_host::Magnify;
+    use std::time::Duration;
+
+    let mut rig = open_settled_modal();
+    let gate = rig.desk().refinement_gate();
+    let entered = gate.entered();
+    gate.hold(true);
+    rig.send(Event::Magnify(Magnify::new(1.0, (300.0, 300.0))));
+    let drawn = rig.pump();
+    gate.wait_entered(entered);
+    rig.pump();
+    let at_rest = rig.pump() == 0;
+    let overview = modal_images(&rig);
+    gate.hold(false);
+    assert!(drawn > 0 && !overview.is_empty() && at_rest);
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    assert!(
+        modal_images(&rig)
+            .iter()
+            .any(|image| !overview.iter().any(|old| old.key == image.key)),
+        "detail completed while the modal was open but did not paint"
+    );
+    assert_eq!(rig.pump(), 0, "completed modal should rest");
+}
+
+#[test]
+fn idle_expanded_modal_paints_home_reset() {
+    keyboard_fit(Key::Home);
+}
+
+#[test]
+fn idle_expanded_modal_paints_focused_fit_activation() {
+    keyboard_fit(Key::Enter);
+}
+
+fn keyboard_fit(key: Key) {
+    use ev_host::Magnify;
+    use std::time::Duration;
+
+    let mut rig = open_settled_modal();
+    let fitted = modal_images(&rig)[0].rect;
+    rig.send(Event::Magnify(Magnify::new(1.0, (300.0, 300.0))));
+    rig.pump();
+    assert!(rig.images.wait_idle(Duration::from_secs(20)));
+    rig.nudge();
+    assert_rests(&mut rig, "zoomed modal");
+    assert!(modal_images(&rig)[0].rect.w > fitted.w);
+    if key == Key::Enter {
+        rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Tab)));
+        rig.pump();
+    }
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, key)));
+    rig.pump();
+    assert_eq!(
+        modal_images(&rig)[0].rect,
+        fitted,
+        "{key:?} must repaint Fit"
+    );
+    assert_eq!(rig.pump(), 0);
+}
+
 #[test]
 fn feed_modal_pinch_pan_resize_and_fit_leave_the_reader_in_place() {
     use ev_host::{Magnify, Scroll, ScrollUnit};

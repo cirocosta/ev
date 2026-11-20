@@ -1074,6 +1074,56 @@ fn accepted_document_replacement_retains_the_primary_release_fence() {
 }
 
 #[test]
+fn accepted_document_replacement_fences_old_scroll_momentum() {
+    use ev_host::{Scroll, ScrollPhase, ScrollUnit};
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    let scroll = |phase| {
+        Event::Scroll(
+            Scroll::new((0.0, -500.0), ScrollUnit::Pixels)
+                .with_position((point.x, 300.0))
+                .with_phase(phase),
+        )
+    };
+    rig.send(scroll(ScrollPhase::Began));
+    rig.pump();
+    let gate = rig.desk().md_gate().clone();
+    gate.hold(true);
+    let replacement: String = (0..100).map(|n| format!("Paragraph {n}.\n\n")).collect();
+    replace(&mut rig, &replacement);
+    rig.send(Event::Visibility(true));
+    frame(&mut rig);
+    let posted = gate.posted();
+    gate.pass(1);
+    gate.wait_posted(posted);
+    rig.pump();
+    gate.hold(false);
+    assert!(rig.rect_of("Expanded diagram").is_none());
+    let anchor =
+        |rig: &mut crate::common::Rig| rig.desk().shown_preview().unwrap().view.surface().anchor();
+    let before = anchor(&mut rig);
+    for phase in [
+        ScrollPhase::MomentumBegan,
+        ScrollPhase::Momentum,
+        ScrollPhase::MomentumEnded,
+    ] {
+        rig.send(scroll(phase));
+        rig.pump();
+        assert_eq!(anchor(&mut rig), before, "old {phase:?} moved the reader");
+    }
+    rig.send(scroll(ScrollPhase::Began));
+    rig.pump();
+    assert_ne!(
+        anchor(&mut rig),
+        before,
+        "fresh scroll must move the long preview"
+    );
+}
+
+#[test]
 fn accepted_window_close_clears_capture_while_a_vetoed_close_preserves_it() {
     use ev_desk::keys::Action;
     for veto in [false, true] {

@@ -139,6 +139,17 @@ impl Expanded {
         self.inline = inline;
     }
 
+    pub(crate) fn refinement_wants_frame(&self) -> bool {
+        self.refinement.wants_frame(&self.scene.pictures)
+    }
+
+    pub(crate) fn routes_key(&self, target: Option<Id>, key: ev_host::Key) -> bool {
+        use ev_host::Key;
+        self.drawn.is_some()
+            && (key == Key::Tab
+                || (matches!(key, Key::Enter | Key::Space) && target == self.fit_button))
+    }
+
     pub(crate) fn input(&mut self, event: &ev_host::Event) {
         use ev_host::{Event, ScrollUnit};
         match event {
@@ -254,13 +265,16 @@ impl Expanded {
                             ui.focus(Id::new("expanded-canvas"));
                         }
                         self.fit_button = Some(ui.scoped(Id::new("fit")));
-                        ui.group(
+                        let fit = ui.clickable(
                             Id::new("fit"),
                             Role::Button,
                             "Fit",
                             &Style::row().size(Sizing::Fixed(48.0), Sizing::Fixed(32.0)),
-                            |ui| ui.label(Id::new("label"), "Fit", &self.styles.caption, false),
+                            |ui, _| ui.label(Id::new("label"), "Fit", &self.styles.caption, false),
                         );
+                        if fit.clicked() {
+                            self.viewport.fit();
+                        }
                         self.canvas = Some(ui.scoped(Id::new("expanded-canvas")));
                         ui.reserve_with(
                             Id::new("expanded-canvas"),
