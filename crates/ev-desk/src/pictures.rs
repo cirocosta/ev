@@ -27,7 +27,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use ev_draw::image::{ImageKey, ImageStore, Pixels};
+use ev_draw::image::{ImageKey, ImageRegistration, ImageStore, Pixels};
 use ev_live::{RequestError, SessionKey};
 use ev_raster::diagram::{self, Colors, Diagram, Themed};
 use ev_raster::{Raster, decode, svg};
@@ -442,19 +442,20 @@ impl Pictures {
         });
     }
 
-    /// Declares the raster of the SVG `source` at `size` pixels, loaded
-    /// now. The key holds the size, so a scale or a column that changes
-    /// it makes a new picture and the old one stays until the new is
-    /// ready.
-    pub fn request_svg(&self, source: &Arc<str>, size: (u32, u32)) -> ImageKey {
+    /// Registers the raster of the SVG `source` at `size` pixels. A
+    /// prepared row owns its registration for as long as it can draw it.
+    pub fn request_svg(
+        &self,
+        source: &Arc<str>,
+        size: (u32, u32),
+    ) -> Result<ImageRegistration, &'static str> {
         let key =
             ImageKey::of(source.as_bytes()).derive(&[4, u64::from(size.0), u64::from(size.1)]);
         let text = Arc::clone(source);
-        self.store.register(key, Some(size), move |_| {
+        self.store.register_scoped(key, Some(size), move |_| {
             let picture = svg::prepare(&text)?;
             pixels_of(picture.render(size.0, size.1)?)
-        });
-        key
+        })
     }
 
     /// Notes that `row` of `session` placed `key` and must paint again
@@ -487,7 +488,9 @@ impl Pictures {
                 // document rasters remain reloadable after a successful decode.
                 self.store.watch(key);
                 out.push((preview.clone(), key.0));
-            } else if let Some(watched) = rows.remove(&key) {
+            } else if let Some(watched) = rows.remove(&key)
+                && self.store.contains(key)
+            {
                 out.extend(watched);
             }
         }

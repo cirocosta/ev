@@ -37,7 +37,9 @@ use rustc_hash::FxHashMap;
 use super::{Image, ImageKey, ImageState, Live, Pixels};
 
 mod isolated;
+mod scoped;
 use isolated::Class;
+pub use scoped::ImageRegistration;
 
 /// Makes the GPU texture of an image; a renderer attaches one.
 pub trait TextureFactory: Send + Sync {
@@ -152,6 +154,10 @@ struct Entry {
     used: AtomicU64,
     watched: bool,
     pinned: bool,
+    /// Zero for persistent registrations.
+    owners: usize,
+    /// A scoped placement can be noted after its change has been drained.
+    scoped_watched: bool,
 }
 
 impl Entry {
@@ -168,6 +174,8 @@ impl Entry {
             used: AtomicU64::new(used),
             watched: false,
             pinned: false,
+            owners: 0,
+            scoped_watched: false,
         }
     }
 }
@@ -224,6 +232,13 @@ impl Table {
         {
             self.decoded_bytes -= pixels.bytes();
         }
+    }
+
+    fn remove(&mut self, key: ImageKey) -> Option<Entry> {
+        self.drop_image(key);
+        self.drop_decoded(key);
+        self.rearm();
+        self.map.remove(&key)
     }
 }
 
@@ -776,6 +791,9 @@ impl ImageStore {
         let used = s.now();
         let result;
         if let Some(entry) = table.map.get_mut(&key) {
+            if entry.owners != 0 {
+                return Err(scoped::OWNERSHIP_CONFLICT);
+            }
             if entry.class != class {
                 return Err(isolated::CONFLICT);
             }
@@ -923,11 +941,8 @@ impl ImageStore {
     /// Forgets `key`, freeing what it holds (frames in flight keep their
     /// handles). A key that failed can be requested again after this.
     pub fn remove(&self, key: ImageKey) {
-        let mut table = self.shared().table.write();
-        table.drop_image(key);
-        table.drop_decoded(key);
-        table.map.remove(&key);
-        table.rearm();
+        let removed = self.shared().table.write().remove(key);
+        drop(removed);
     }
 
     /// Rises each time any image becomes ready, fails, or learns its
@@ -946,6 +961,7 @@ impl ImageStore {
     pub fn watch(&self, key: ImageKey) {
         if let Some(entry) = self.shared().table.write().map.get_mut(&key) {
             entry.watched = true;
+            entry.scoped_watched |= entry.owners != 0;
         }
     }
 

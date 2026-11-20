@@ -336,7 +336,15 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
         (logical.1 * 2.0).ceil().min(1600.0) as u32,
     );
     let size = svg::raster_size(display, c.cx.scale.0, limit);
-    let key = c.pictures.request_svg(&b.text, size);
+    let registration = match c.pictures.request_svg(&b.text, size) {
+        Ok(registration) => registration,
+        Err(reason) => {
+            return TOP + source_panel(c, b, "svg", (x, top, w), Some(&format!("svg: {reason}")));
+        }
+    };
+    let key = registration.key();
+    // the failed source panel also keeps the result for the life of its row
+    c.cx.builder.keep_image(registration);
     let rect = Rect::new(x + PAD, top + HEADER, display.0, display.1);
     let style = ImageStyle {
         placeholder: Paint::Literal(Rgba::TRANSPARENT),

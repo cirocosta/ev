@@ -23,7 +23,7 @@ use std::sync::Arc;
 use crate::arena::{Arena, Lease, Range};
 use crate::atlas::{Atlas, GlyphKey};
 use crate::geom::{Point, Rect, Scale, Size};
-use crate::image::ImageDraw;
+use crate::image::{ImageDraw, ImageRegistration};
 use crate::instance::Instance;
 use crate::text::{Lines, Shaped, Shaper};
 
@@ -89,6 +89,7 @@ pub struct Chunk {
     hits: Box<[Hit]>,
     texts: Box<[PlacedText]>,
     images: Box<[ImageDraw]>,
+    _image_registrations: Box<[ImageRegistration]>,
     marks: Box<[Mark]>,
     epoch: Option<u64>,
     /// One more than the highest atlas slot id an instance names, or 0.
@@ -190,6 +191,7 @@ pub struct ChunkBuilder {
     hits: Vec<Hit>,
     texts: Vec<PlacedText>,
     images: Vec<ImageDraw>,
+    image_registrations: Vec<ImageRegistration>,
     marks: Vec<Mark>,
     /// Whether `marks` is kept: [`set_trace`] when the builder was made.
     trace: bool,
@@ -214,6 +216,7 @@ impl ChunkBuilder {
             hits: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            image_registrations: Vec::new(),
             marks: Vec::new(),
             trace: TRACE.load(std::sync::atomic::Ordering::Relaxed),
             conditional_copy: false,
@@ -291,6 +294,12 @@ impl ChunkBuilder {
             });
         }
         self.images.push(draw);
+    }
+
+    /// Keeps an image registration with the prepared chunk. Retained
+    /// chunks can still reload their images after pixel eviction.
+    pub fn keep_image(&mut self, registration: ImageRegistration) {
+        self.image_registrations.push(registration);
     }
 
     /// Records that the chunk uses slots of `atlas`, so that the chunk can
@@ -505,6 +514,7 @@ impl ChunkBuilder {
             hits,
             texts,
             images,
+            _image_registrations: self.image_registrations.drain(..).collect(),
             marks,
             epoch: self.epoch.take(),
             slot_limit,
