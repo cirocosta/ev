@@ -4,6 +4,7 @@ mod action;
 mod input;
 mod lease;
 mod navigation;
+mod notebook;
 mod snapshot;
 
 use std::cell::{Cell, RefCell};
@@ -18,13 +19,13 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView, NSWindow};
 use objc2_foundation::{
     NSArray, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSPoint, NSProcessInfo,
-    NSRect, NSSize, NSString, NSURL,
+    NSRect, NSSize, NSURL,
 };
 use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
-    WKOpenPanelParameters, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters,
+    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore, WKWindowFeatures,
 };
 
 use super::app::{Queued, post};
@@ -41,8 +42,7 @@ pub(super) use self::input::{focused_from_canvas, restore_canvas};
 use self::lease::{Lease, Ticket};
 pub(super) use self::navigation::Mode;
 use self::navigation::{Move, show_location};
-
-const REVIEW_HTML: &str = include_str!("../../fixtures/browser-review.html");
+use self::notebook::Page;
 
 pub(crate) fn available() -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
@@ -151,7 +151,7 @@ struct State {
     id: BrowserId,
     mode: Mode,
     phase: Cell<Phase>,
-    initial: Cell<bool>,
+    page: Cell<Page>,
     lease: RefCell<Lease>,
     navigation: RefCell<Option<Retained<WKNavigation>>>,
 }
@@ -192,10 +192,6 @@ impl State {
     }
 
     fn matches_navigation(&self, event: Option<&WKNavigation>) -> bool {
-        if self.mode == Mode::Review {
-            // the fixture permits only its one bundled document load.
-            return true;
-        }
         match (self.navigation.borrow().as_deref(), event) {
             (Some(current), Some(event)) => ptr::eq(current, event),
             (None, None) => true,
@@ -234,28 +230,11 @@ define_class!(
         ) {
             guard(|| {
                 let state = self.ivars();
-                if state.mode == Mode::Private {
-                    decide.call((if navigation::private_action(action) {
-                        WKNavigationActionPolicy::Allow
-                    } else {
-                        WKNavigationActionPolicy::Cancel
-                    },));
-                    return;
-                }
-                // SAFETY: WebKit owns the live action, request, and frame
-                // throughout this callback.
-                let initial = unsafe {
-                    state.initial.get()
-                        && state.phase.get() == Phase::Loading
-                        && action.navigationType() == WKNavigationType::Other
-                        && action.targetFrame().is_some_and(|frame| frame.isMainFrame())
-                        && action.request().URL().and_then(|url| url.absoluteString())
-                            .is_some_and(|url| url == NSString::from_str(BROWSER_BLANK_URL))
+                let allowed = match state.mode {
+                    Mode::Private => navigation::private_action(action),
+                    Mode::Review => navigation::review_action(state, action),
                 };
-                if initial {
-                    state.initial.set(false);
-                }
-                decide.call((if initial {
+                decide.call((if allowed {
                     WKNavigationActionPolicy::Allow
                 } else {
                     WKNavigationActionPolicy::Cancel
@@ -271,14 +250,9 @@ define_class!(
             decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
             guard(|| {
-                let allowed = if self.ivars().mode == Mode::Private {
-                    navigation::private_response(response)
-                } else {
-                    // SAFETY: WebKit lends a live navigation response.
-                    unsafe {
-                        response.response().URL().and_then(|url| url.absoluteString())
-                            .is_some_and(|url| url == NSString::from_str(BROWSER_BLANK_URL))
-                    }
+                let allowed = match self.ivars().mode {
+                    Mode::Private => navigation::private_response(response),
+                    Mode::Review => navigation::review_response(response),
                 };
                 decide.call((if allowed {
                     WKNavigationResponsePolicy::Allow
@@ -315,15 +289,22 @@ define_class!(
         fn finished(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
             guard(|| {
                 let state = self.ivars();
-                if state.phase.get() == Phase::Loading
-                    && state.matches_navigation(navigation)
-                    && (state.mode == Mode::Private || !state.initial.get())
-                {
-                    state.phase.set(Phase::Ready);
-                    state.navigation.borrow_mut().take();
-                    state.notify(BrowserEventKind::Ready);
-                    show_location(state, view, false);
+                if state.phase.get() != Phase::Loading || !state.matches_navigation(navigation) {
+                    return;
                 }
+                if state.mode == Mode::Review {
+                    // SAFETY: this callback borrows the live main-thread view.
+                    let page = unsafe { view.URL() }.as_deref().and_then(Page::from_url);
+                    let Some(page) = page else {
+                        state.load_failed(view, navigation);
+                        return;
+                    };
+                    state.page.set(page);
+                }
+                state.phase.set(Phase::Ready);
+                state.navigation.borrow_mut().take();
+                state.notify(BrowserEventKind::Ready);
+                show_location(state, view, false);
             });
         }
 
@@ -408,7 +389,7 @@ impl Tab {
             id,
             mode,
             phase: Cell::new(Phase::Loading),
-            initial: Cell::new(true),
+            page: Cell::new(Page::Home),
             lease: RefCell::new(Lease::default()),
             navigation: RefCell::new(None),
         });
@@ -423,6 +404,9 @@ impl Tab {
             config
                 .preferences()
                 .setJavaScriptCanOpenWindowsAutomatically(false);
+            if mode == Mode::Review {
+                notebook::install(&config, mtm);
+            }
             let this = BrowserView::alloc(mtm).set_ivars(Rc::clone(&state));
             let view: Retained<BrowserView> =
                 msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: &*config];
@@ -452,12 +436,7 @@ impl Tab {
         if self.state.mode == Mode::Private {
             return self.navigate(BROWSER_BLANK_URL);
         }
-        // SAFETY: the bundled, CSP-restricted document uses no base URL.
-        let nav = unsafe {
-            self.view
-                .loadHTMLString_baseURL(&NSString::from_str(REVIEW_HTML), None)
-        };
-        self.track_navigation(nav)
+        self.track_navigation(navigation::load_page(&self.view, Page::Home))
     }
 
     fn restore_canvas_focus(&self, window: &NSWindow, canvas: &EvView) -> bool {

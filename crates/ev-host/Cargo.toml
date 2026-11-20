@@ -16,8 +16,11 @@ native-browser = [
     "objc2-app-kit/NSImage",
     "objc2-app-kit/NSImageRep",
     "objc2-core-graphics/CGImage",
+    "objc2-foundation/NSURLResponse",
     "objc2-web-kit/objc2-core-foundation",
     "objc2-web-kit/WKSnapshotConfiguration",
+    "objc2-web-kit/WKURLSchemeHandler",
+    "objc2-web-kit/WKURLSchemeTask",
 ]
 perf = ["dep:ev-gauge"]
 

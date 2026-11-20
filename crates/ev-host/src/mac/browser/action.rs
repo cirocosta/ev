@@ -18,8 +18,8 @@ use super::super::guard::{guard, try_appkit};
 use super::lease::Ticket;
 use super::{BrowserView, State, Tab};
 use crate::{
-    BROWSER_REVIEW_URL, BrowserControl, BrowserControlKind, BrowserDirection, BrowserElementRef,
-    BrowserError, BrowserReply, BrowserSnapshot,
+    BrowserControl, BrowserControlKind, BrowserDirection, BrowserElementRef, BrowserError,
+    BrowserReply, BrowserSnapshot,
 };
 
 const DOM_SCRIPT: &str = include_str!("dom.js");
@@ -350,7 +350,7 @@ fn decode(
     state.lease.borrow_mut().observed();
     Ok(BrowserReply::Snapshot(BrowserSnapshot {
         document,
-        url: BROWSER_REVIEW_URL,
+        url: state.page.get().address(),
         title,
         text,
         controls,

@@ -47,11 +47,11 @@ pub enum BrowserCommand {
     FocusChrome,
     /// Navigate a private tab to an explicit HTTP or HTTPS address.
     Navigate { url: String },
-    /// Go to the previous page of a private tab.
+    /// Go to the previous page under human control.
     Back,
-    /// Go to the next page of a private tab.
+    /// Go to the next page under human control.
     Forward,
-    /// Reload a private tab.
+    /// Reload under human control.
     Reload,
     /// Revoke the local lease before restoring human input.
     TakeControl,
@@ -134,7 +134,7 @@ pub enum BrowserEventKind {
     Ready,
     Failed,
     ContentTerminated,
-    /// Browser toolbar state for a private tab, kept in the viewer.
+    /// Browser toolbar state kept in the viewer.
     Navigation(BrowserNavigation),
     /// The user clicked this browser's native page.
     Focused,
@@ -155,7 +155,7 @@ pub enum BrowserShortcut {
     Reload,
 }
 
-/// The location and history controls of a private tab.
+/// The location and history controls of a browser tab.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BrowserNavigation {
     pub url: String,
