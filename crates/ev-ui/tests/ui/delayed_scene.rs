@@ -389,19 +389,20 @@ mod selectable {
     }
 
     #[derive(Clone)]
-    struct Rows(TextRow, Option<TextRow>);
+    struct Rows(TextRow, Option<TextRow>, Option<TextRow>);
 
     impl RowList for Rows {
         type Row = TextRow;
 
         fn len(&self) -> usize {
-            1 + usize::from(self.1.is_some())
+            1 + usize::from(self.1.is_some()) + usize::from(self.2.is_some())
         }
 
         fn get(&self, index: usize) -> Option<TextRow> {
             match index {
                 0 => Some(self.0),
                 1 => self.1,
+                2 => self.2,
                 _ => None,
             }
         }
@@ -544,6 +545,7 @@ mod selectable {
                         revision: 0,
                         text: "delta beta",
                     }),
+                    None,
                 ),
                 &[Change {
                     old: 0..0,
@@ -603,6 +605,7 @@ mod selectable {
                             revision: 1,
                             text: "gamma beta",
                         },
+                        None,
                         None,
                     ),
                     &[Change {
@@ -810,6 +813,7 @@ mod selectable {
                     revision: 1,
                     text: "omega beta",
                 }),
+                None,
             ),
             &[Change {
                 old: 1..2,
@@ -833,5 +837,90 @@ mod selectable {
         surface.layout(rect, Scale(1.0), Duration::ZERO);
         assert_eq!(surface.shown_viewport(), rect);
         assert_eq!(rig.copy(), ("untouched", 0));
+    }
+
+    fn ready_tail_fixture() -> Test {
+        let mut rig = Test::with_rows(true);
+        for now in 10..12 {
+            rig.pool.run_pending(16);
+            rig.script.wake_pending();
+            rig.script.frame_now(rig.window);
+            rig.display(now);
+        }
+        let surface = rig.script.handler().app().view.surface();
+        let visible = surface
+            .shown_rows()
+            .map(|r| (r.id, r.chunk.is_some()))
+            .collect::<Vec<_>>();
+        assert_eq!(visible, [(1, true), (2, true)]);
+        rig
+    }
+
+    fn append_below_unchanged_view(rig: &mut Test) {
+        let surface = rig.script.handler_mut().app_mut().view.surface_mut();
+        let before = surface.shown_rows().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(before, [1, 2], "row 3 must be strictly offscreen");
+        surface.set_rows(
+            Rows(
+                TextRow {
+                    id: 1,
+                    revision: 0,
+                    text: "alpha beta",
+                },
+                Some(TextRow {
+                    id: 2,
+                    revision: 0,
+                    text: "delta beta",
+                }),
+                Some(TextRow {
+                    id: 3,
+                    revision: 0,
+                    text: "offscreen tail",
+                }),
+            ),
+            &[Change {
+                old: 2..2,
+                new: 2..3,
+            }],
+        );
+    }
+
+    #[test]
+    fn selectable_drag_survives_offscreen_tail_append_before_present() {
+        let mut rig = ready_tail_fixture();
+        let before = rig.presented_row();
+        let chunk = rig.presented_chunk();
+        rig.pointer(PointerKind::Down, 12, FROM);
+        append_below_unchanged_view(&mut rig);
+        rig.redraw(false);
+        assert_eq!(rig.presented_row(), before);
+        assert_eq!(rig.presented_chunk(), chunk);
+        let visible = rig
+            .script
+            .handler()
+            .app()
+            .view
+            .surface()
+            .shown_rows()
+            .map(|r| r.id)
+            .collect::<Vec<_>>();
+        assert_eq!(visible, [1, 2]);
+        rig.drag_end(21);
+        assert_eq!(rig.copy(), ("alpha", 1));
+    }
+
+    #[test]
+    fn selectable_drag_survives_offscreen_tail_append_after_dispatch() {
+        let mut rig = ready_tail_fixture();
+        rig.pointer(PointerKind::Down, 12, FROM);
+        rig.redraw(false);
+        rig.drag_end(21);
+        assert_eq!(
+            rig.script.handler().app().canceled,
+            0,
+            "guard admitted move/up"
+        );
+        append_below_unchanged_view(&mut rig);
+        assert_eq!(rig.copy(), ("alpha", 1));
     }
 }
