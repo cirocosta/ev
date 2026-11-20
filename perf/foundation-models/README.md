@@ -21,6 +21,7 @@ xcrun swiftc -parse-as-library perf/foundation-models/Probe.swift -o "$probe"
 "$probe"
 ~~~
 
+`--validate` checks case names, packet shape, and distinct evidence IDs.
 The last two commands exercise one case in its own process and all cases
 in one process. For repeated runs, keep the first request in each process
 separate from later requests. A new process can still find a warm system
@@ -47,8 +48,8 @@ facts, and wrong attribution separately. For each supported claim,
 check that the cited IDs actually support it. The swapped-process
 controls use valid IDs that support different facts. The probe checks
 response shape and ID membership. Score semantic support and attribution
-by hand. Record refusals, other errors, and timeouts separately from
-completed-response quality.
+by hand. Inspect `model_error` records for refusals. Tally refusals,
+other errors, and timeouts separately from completed-response quality.
 
 Use only the synthetic data in evaluation reports. An eligible Mac is
 required for inference, offline verification, and frame measurements
