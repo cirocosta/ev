@@ -871,7 +871,10 @@ impl Ui<'_> {
     /// [`UiEvent::consume`]; the application gets the rest in
     /// `App::event` after the build, except pointer moves.
     pub fn events(&self) -> impl Iterator<Item = &UiEvent> {
-        self.core.events.iter()
+        let events = self.core.events.iter();
+        #[cfg(feature = "async-pointer-scene")]
+        let events = events.filter(|event| event.selection_scene.is_none());
+        events
     }
 
     /// When the frame started, in the host's timebase.

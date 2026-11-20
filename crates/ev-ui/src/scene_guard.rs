@@ -2,16 +2,36 @@
 //! displayed scenes. Only a presenter with an event-time display signal
 //! can opt in; GPU completion and native swap return do not qualify.
 
+use std::num::NonZeroU64;
+
 use ev_draw::geom::{Point, Rect};
 use ev_host::{Pointer, PointerKind, Time};
 
 use crate::id::Id;
+use crate::interact::Interaction;
 use crate::node::{Table, flag};
 use crate::present::Presenter;
 use crate::style::Role;
 
 const HISTORY: usize = 4;
 const MAX_HITS: usize = 2048;
+const MAX_SELECTABLE: usize = 16;
+
+#[derive(Clone, Copy)]
+struct Selection {
+    id: Id,
+    token: NonZeroU64,
+    clip: Rect,
+    tracking: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    serial: u64,
+    hit: Option<Hit>,
+    selection: Option<NonZeroU64>,
+    modal: Option<Id>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Hit {
@@ -108,18 +128,62 @@ impl Scene {
     }
 }
 
+pub(crate) enum Route {
+    Ordinary,
+    Selection(NonZeroU64),
+    Reject,
+}
+
 #[derive(Default)]
 pub(crate) struct SceneGuard {
     scenes: [Scene; HISTORY],
     next: usize,
     current: Option<u64>,
-    press: Option<(u64, Option<Hit>)>,
+    press: Option<Press>,
+    selection: Vec<Selection>,
+    pending_selection: Vec<Selection>,
+    selection_candidates: usize,
 }
 
 impl SceneGuard {
+    pub fn begin_paint(&mut self) {
+        self.pending_selection.clear();
+        self.selection_candidates = 0;
+    }
+
+    pub fn reserve_selection(&mut self) -> bool {
+        if self.selection_candidates == MAX_SELECTABLE {
+            // Too many candidates: fail closed for this frame, without
+            // inspecting any more rows or allocating more proof storage.
+            self.pending_selection.clear();
+            return false;
+        }
+        self.selection_candidates += 1;
+        true
+    }
+
+    pub fn note_selection(&mut self, id: Id, token: NonZeroU64, clip: Rect, tracking: bool) {
+        self.pending_selection.push(Selection {
+            id,
+            token,
+            clip,
+            tracking,
+        });
+    }
+
+    fn selection_at(&self, hit: Hit, at: Point) -> Option<Selection> {
+        if hit.role != Role::List || hit.flags & (flag::FLOAT | flag::DRAG_HANDLE) != 0 {
+            return None;
+        }
+        let mut matches = self.selection.iter().filter(|s| s.id == hit.id);
+        let selection = *matches.next()?;
+        (matches.next().is_none() && selection.clip.contains(at)).then_some(selection)
+    }
+
     pub fn commit(&mut self, submitted: Option<u64>, table: &Table) {
         self.current = submitted;
         if let Some(serial) = submitted {
+            std::mem::swap(&mut self.selection, &mut self.pending_selection);
             self.scenes[self.next].save(serial, table);
             self.next = (self.next + 1) % HISTORY;
         }
@@ -132,14 +196,22 @@ impl SceneGuard {
     pub fn invalidate(&mut self) {
         self.current = None;
         self.press = None;
+        self.selection.clear();
         for scene in &mut self.scenes {
             scene.serial = 0;
         }
     }
 
-    /// Returns false before either input-routing path can reinterpret the
-    /// event. The caller cancels any toolkit press when rejecting it.
-    pub fn allow(&mut self, presenter: &impl Presenter, table: &Table, p: &Pointer) -> bool {
+    /// The caller cancels any toolkit press when rejecting the event.
+    /// A proved selection goes only to the ordinary toolkit route.
+    pub fn route(
+        &mut self,
+        presenter: &impl Presenter,
+        table: &Table,
+        p: &Pointer,
+        interaction: &Interaction,
+        threshold: f32,
+    ) -> Route {
         if !matches!(
             p.kind,
             PointerKind::Down | PointerKind::Moved | PointerKind::Up
@@ -147,14 +219,14 @@ impl SceneGuard {
             .button
             .is_some_and(|button| button != ev_host::Button::Left)
         {
-            return true;
+            return Route::Ordinary;
         }
         if p.kind == PointerKind::Moved && p.button.is_none() {
-            return true; // passive hover never activates a control
+            return Route::Ordinary; // passive hover never activates a control
         }
         if !p.position.0.is_finite() || !p.position.1.is_finite() {
             self.press = None;
-            return false;
+            return Route::Reject;
         }
         let Some(serial) = (p.time != Time::default())
             .then(|| presenter.pointer_scene_at(p.time))
@@ -162,7 +234,7 @@ impl SceneGuard {
             .filter(|&s| s != 0)
         else {
             self.press = None;
-            return false;
+            return Route::Reject;
         };
         let at = Point::new(p.position.0, p.position.1);
         let same_scene = Some(serial) == self.current;
@@ -177,28 +249,60 @@ impl SceneGuard {
         };
         if p.kind == PointerKind::Down {
             self.press = if same_scene {
-                Some((serial, live_hit()))
+                let hit = live_hit();
+                Some(Press {
+                    serial,
+                    hit,
+                    selection: hit
+                        .and_then(|hit| self.selection_at(hit, at))
+                        .map(|s| s.token),
+                    modal: modal(table),
+                })
             } else {
-                eligible().map(|hit| (serial, Some(hit)))
+                eligible().map(|hit| Press {
+                    serial,
+                    hit: Some(hit),
+                    selection: None,
+                    modal: modal(table),
+                })
             };
-            return self.press.is_some();
+            return if self.press.is_some() {
+                Route::Ordinary
+            } else {
+                Route::Reject
+            };
         }
-        let Some((pressed_scene, pressed)) = self.press else {
-            return false;
+        let Some(pressed) = self.press else {
+            return Route::Reject;
         };
-        let allowed = if same_scene && serial == pressed_scene {
-            true
+        let route = if same_scene && serial == pressed.serial {
+            Route::Ordinary
+        } else if let Some(hit) = pressed.hit {
+            // A plain control may stay actionable across history. Text
+            // selection is narrower: no stale down, click, or drop, and
+            // the moved/released event must match the latest built scene.
+            if hit.stable_control() && Some(hit) == if same_scene { live_hit() } else { eligible() }
+            {
+                Route::Ordinary
+            } else if same_scene
+                && pressed.modal == modal(table)
+                && Some(hit) == live_hit()
+                && interaction.pressed == Some(hit.id)
+                && interaction.selection_drag_only(at, threshold, p.kind)
+                && let Some(selection) = self.selection_at(hit, at)
+                && Some(selection.token) == pressed.selection
+                && selection.tracking
+            {
+                Route::Selection(selection.token)
+            } else {
+                Route::Reject
+            }
         } else {
-            // Never turn a release or held motion into an action on a
-            // different control, even if a newer frame is now visible.
-            pressed.is_some_and(|hit| {
-                hit.stable_control()
-                    && Some(hit) == if same_scene { live_hit() } else { eligible() }
-            })
+            Route::Reject
         };
-        if !allowed || p.kind == PointerKind::Up {
+        if matches!(route, Route::Reject) || p.kind == PointerKind::Up {
             self.press = None;
         }
-        allowed
+        route
     }
 }

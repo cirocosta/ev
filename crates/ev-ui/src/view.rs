@@ -146,6 +146,8 @@ pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
     presented_clip: Rect,
     flow_edge: Option<Point>,
     flow_placed: bool,
+    #[cfg(feature = "async-pointer-scene")]
+    selection_scene: Option<Box<crate::surface::scene::SelectionScene>>,
 }
 
 /// The inline budget for a frame: at most `max`, and at most what is left
@@ -175,6 +177,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             presented_clip: Rect::default(),
             flow_edge: None,
             flow_placed: false,
+            #[cfg(feature = "async-pointer-scene")]
+            selection_scene: None,
         }
     }
 
@@ -274,10 +278,26 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         #[cfg(feature = "native-measure")]
         let measure = crate::selection_measure::observing(ui.window(), Some(self.full))
             .then_some(ui.window());
-        for e in ui.events() {
+        // Unlike the public event stream, this includes proved asynchronous
+        // selection continuations. Only their owning surface may read them.
+        for e in &ui.core.events {
             if let Some(selection) = &mut self.selection {
                 match &e.event {
                     Event::Pointer(p) => {
+                        #[cfg(feature = "async-pointer-scene")]
+                        if let Some(token) = e.selection_scene {
+                            if e.press_owner() != Some(self.full) {
+                                continue;
+                            }
+                            if !self
+                                .selection_scene
+                                .as_ref()
+                                .is_some_and(|stamp| stamp.model_matches(token, &self.surface))
+                            {
+                                selection.stop_drag();
+                                continue;
+                            }
+                        }
                         let suppress = selection.pointer(
                             &mut self.surface,
                             e,
@@ -474,6 +494,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     #[track_caller]
     pub fn paint(&mut self, cx: &mut PaintCx) {
         self.paint_with(cx, |_, _, chunk, frame, slot| frame.draw(chunk, slot));
+        #[cfg(feature = "async-pointer-scene")]
+        self.note_selection_scene(cx);
     }
 
     /// Customizes retained chunk append after placement and row clipping.
@@ -579,6 +601,27 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             self.draw_rows(cx, clip, edge, false, |surface, frame| {
                 surface.paint_clipped(frame, clip)
             });
+        }
+    }
+
+    #[cfg(feature = "async-pointer-scene")]
+    fn note_selection_scene(&mut self, cx: &mut PaintCx) {
+        let scale = cx.scale();
+        if cx.scene.is_none() || cx.rect(self.full).is_none() {
+            return;
+        }
+        let Some(guard) = cx.scene.as_mut() else {
+            return;
+        };
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        if !guard.reserve_selection() {
+            return;
+        }
+        let scene = self.selection_scene.get_or_insert_with(Box::default);
+        if let Some(token) = scene.update(&self.surface, self.presented_clip, scale) {
+            guard.note_selection(self.full, token, self.presented_clip, selection.tracking);
         }
     }
 
