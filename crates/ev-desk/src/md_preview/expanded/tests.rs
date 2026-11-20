@@ -276,3 +276,35 @@ fn close_after_publication_allows_only_the_admitted_finite_grid_without_demands_
     );
     assert!(expanded.declared.is_none());
 }
+
+#[cfg(feature = "linux-sdl-capture")]
+#[test]
+fn canceled_primary_gesture_cannot_fit_the_modal_on_release() {
+    use ev_host::{Event, Pointer, PointerKind};
+
+    let cx = context();
+    let pictures = Arc::new(Pictures::none());
+    let diagram = Arc::new(ev_raster::diagram::layout("flowchart LR\nA-->B").unwrap());
+    let mut view = Expanded::new(
+        &cx,
+        &Styles::new(&*cx.shaper),
+        &pictures,
+        1,
+        ImageKey::of(b"cancel-primary"),
+        diagram,
+        None,
+    );
+    view.fit_rect = Some(Rect::new(20.0, 20.0, 50.0, 24.0));
+    view.viewport.magnify(1.0, Point::default());
+    let down = Event::Pointer(Pointer::new(PointerKind::Down, (30.0, 30.0)));
+    let up = Event::Pointer(Pointer::new(PointerKind::Up, (30.0, 30.0)));
+
+    assert!(!view.input(&down));
+    assert!(view.cancel_primary());
+    assert!(!view.input(&up));
+    assert_eq!(view.viewport.zoom, 2.0);
+
+    assert!(!view.input(&down));
+    assert!(view.input(&up));
+    assert_eq!(view.viewport.zoom, 1.0);
+}
