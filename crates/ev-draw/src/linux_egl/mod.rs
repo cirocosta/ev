@@ -14,3 +14,6 @@ pub use draw::{FenceReport, RetainedGl, TimedFrame};
 
 #[cfg(feature = "linux-sdl")]
 pub use sdl::{SdlEvent, SdlWake};
+
+mod worker;
+pub use worker::{GraphicsWorker, SubmissionReport};
