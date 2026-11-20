@@ -60,6 +60,13 @@ impl Input {
 }
 
 impl Desk {
+    #[cfg(feature = "linux-sdl-capture")]
+    pub(crate) fn cancel_expansion_primary(&mut self) -> bool {
+        let release = self.expansion.cancel_primary();
+        let fit = self.expanded_mut().is_some_and(Expanded::cancel_primary);
+        release || fit
+    }
+
     pub(crate) fn expansion_owns_event(&self, event: &Event) -> bool {
         self.expansion.owns_queued_events()
             && matches!(
@@ -639,7 +646,7 @@ fn primary(button: Option<Button>) -> bool {
 
 #[cfg(all(test, feature = "linux-sdl-capture"))]
 mod async_tests {
-    use super::Input;
+    use super::{Input, Resource};
 
     #[test]
     fn canceled_primary_gesture_retires_release_without_skipping_the_barrier() {
@@ -657,7 +664,7 @@ mod async_tests {
             "the reader gets input after the transition"
         );
         assert!(!input.cancel_primary(), "no second cancellation edge");
-        input.owner = Some(42);
+        input.owner = Some(Resource::Session(42));
         assert!(input.blocked(), "an open modal retains ownership");
     }
 }

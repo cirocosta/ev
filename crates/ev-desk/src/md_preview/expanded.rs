@@ -219,6 +219,11 @@ impl Expanded {
         (self.viewport.zoom, self.viewport.pan) != before
     }
 
+    #[cfg(feature = "linux-sdl-capture")]
+    pub(crate) fn cancel_primary(&mut self) -> bool {
+        std::mem::take(&mut self.fit_pressed)
+    }
+
     pub(crate) fn close(&mut self) {
         if self.closed {
             return;

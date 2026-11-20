@@ -781,7 +781,10 @@ mod tests {
         let p = Palette::default();
         f.begin(size, Scale(1.0), black);
         let slot = f.slot(Slot::new(Point::default(), Rect::default(), 1.0));
-        f.over(paint(old), slot);
+        let mut old_spans = ChunkBuilder::new();
+        old_spans.fore(paint(old));
+        let old_spans = old_spans.finish(size, &arena);
+        f.draw_spans(&old_spans, slot);
         let r = worker.try_submit(&f, &p, true);
         entered.recv_timeout(Duration::from_secs(2)).unwrap();
         let fresh = (2..128)
@@ -792,6 +795,9 @@ mod tests {
             .unwrap();
         // Ensure the retained glyph (fresh max) does not hide the
         // stale transient (old minimum) when checking the mixed packet.
+        f.begin(size, Scale(1.0), black);
+        let slot = f.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        f.over(paint(old), slot);
         let mut chunk = ChunkBuilder::new();
         chunk.fore(paint(fresh));
         let chunk = chunk.finish(size, &arena);
@@ -808,7 +814,7 @@ mod tests {
         }
         f.begin(size, Scale(1.0), black);
         let slot = f.slot(Slot::new(Point::default(), Rect::default(), 1.0));
-        f.draw(&chunk, slot);
+        f.draw_spans(&chunk, slot);
         assert_eq!(worker.try_submit(&f, &p, true).unwrap(), Some(3));
         let packet = worker.rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let report = worker.reclaim(packet).unwrap();
