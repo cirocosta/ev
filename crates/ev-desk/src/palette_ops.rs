@@ -39,7 +39,8 @@ impl Focused {
             Some(at) if Some(at) == self.composer => Return::Composer,
             Some(at) if Some(at) == self.feed => Return::Feed,
             Some(at) if Some(at) == self.sidebar => Return::Sidebar,
-            _ => Return::Nowhere,
+            Some(at) => Return::Control(at),
+            None => Return::Nowhere,
         }
     }
 }
@@ -124,16 +125,20 @@ impl Desk {
             return;
         };
         self.again = true;
-        self.return_keyboard(palette.back);
-    }
-
-    /// Puts the keyboard back where a popup found it.
-    pub(crate) fn return_keyboard(&mut self, back: Return) {
-        match back {
+        match palette.back {
             Return::Composer => self.focus_composer(),
             Return::Feed => self.focus_feed = true,
             Return::Sidebar => self.sidebar.focus(),
-            Return::Nowhere => {}
+            Return::Control(node)
+                if palette.origin == Some((self.panes.command(), self.command_resource()))
+                    && self.canvas.is_none()
+                    && !self.expansion.blocked()
+                    && !self.restore_focus =>
+            {
+                self.restore_to = Some(node);
+                self.restore_focus = true;
+            }
+            Return::Control(_) | Return::Nowhere => {}
         }
     }
 
@@ -233,11 +238,9 @@ impl Desk {
                 .and_then(|resource| self.resource_owner(resource));
             // another session shows: the palette's context is gone
             if palette.context.as_ref() != here
-                || palette.origin.is_some_and(|(pane, resource)| {
-                    self.panes
-                        .pane(pane)
-                        .is_none_or(|pane| pane.selected() != resource)
-                })
+                || palette
+                    .origin
+                    .is_some_and(|origin| !self.origin_live(origin))
             {
                 self.palette = None;
                 self.again = true;
@@ -247,6 +250,15 @@ impl Desk {
         let Some(palette) = &mut self.palette else {
             return;
         };
+        // a native browser stop is focusable without being a Desk control.
+        if let Return::Control(id) = palette.back
+            && ui
+                .geometry()
+                .get(id)
+                .is_none_or(|node| !node.focusable() || !node.interactive())
+        {
+            palette.back = Return::Nowhere;
+        }
         // a generation costs the sessions that changed in it, and the
         // worker's answers are taken before the rows are declared
         let snap = Arc::clone(self.sidebar.snapshot());
@@ -270,16 +282,12 @@ impl Desk {
     fn run_target(&mut self, target: Target) {
         let context = self.palette.as_ref().and_then(|p| p.context.clone());
         let origin = self.palette.as_ref().and_then(|p| p.origin);
-        if let Some((pane, resource)) = origin {
-            if self
-                .panes
-                .pane(pane)
-                .is_none_or(|pane| pane.selected() != resource)
-            {
+        if let Some(origin) = origin {
+            if !self.origin_live(origin) {
                 self.palette = None;
                 return;
             }
-            self.panes.focus(pane);
+            self.panes.focus(origin.0);
             self.derive_selection();
         }
         self.palette = None;

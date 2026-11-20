@@ -63,6 +63,44 @@ fn cmd_k_opens_in_all_and_the_same_key_or_escape_closes_it_with_the_keyboard_bac
 }
 
 #[test]
+fn escape_from_the_palette_returns_focus_to_its_chrome_invoker() {
+    struct FocusHome(Option<ev_ui::Id>);
+
+    impl ev_desk::meter::Script for FocusHome {
+        fn frame(
+            &mut self,
+            _: &mut ev_desk::app::Desk,
+            ui: &mut ev_ui::Ui,
+            _: Option<&ev_desk::meter::FrameSample>,
+        ) {
+            if let Some(home) = self.0.take() {
+                assert!(ui.focus_node(home));
+            }
+        }
+    }
+
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    let home = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|node| node.label() == "Home" && node.role() == ev_ui::Role::Button)
+        .expect("Home button")
+        .id();
+    rig.desk().set_script(Box::new(FocusHome(Some(home))));
+    rig.nudge();
+
+    open(&mut rig);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.desk().palette().is_none());
+    assert_eq!(rig.desk().start_page(), None);
+    rig.enter(false);
+    assert_eq!(rig.desk().start_page(), Some("home"));
+}
+
+#[test]
 fn the_palette_is_modal_and_a_click_outside_closes_it() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
