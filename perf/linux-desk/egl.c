@@ -126,3 +126,29 @@ long probe_peak_rss_kib(void) {
     struct rusage usage;
     return getrusage(RUSAGE_SELF, &usage) == 0 ? usage.ru_maxrss : -1;
 }
+
+/* The optional real-frame replay handles one mask page and scoped slots. */
+extern void glUniform1f(I,float), glGenTextures(I,U *), glBindTexture(U,U),
+ glTexImage2D(U,I,I,I,I,I,U,U,const void *), glTexParameteri(U,U,I), glPixelStorei(U,I);
+
+int probe_replay(const void *instances, I count, I side, const void *mask,
+                 float scale, const float *clear) {
+    const I stride = 80;
+    glBufferData(0x8892,(ptrdiff_t)count*stride,instances,0x88e4);
+    glVertexAttribPointer(0,4,0x1406,0,stride,NULL);
+    glVertexAttribIPointer(1,4,0x1405,stride,(const void *)(uintptr_t)16);
+    glVertexAttribPointer(2,4,0x1406,0,stride,(const void *)(uintptr_t)32);
+    glVertexAttribPointer(3,4,0x1406,0,stride,(const void *)(uintptr_t)48);
+    glVertexAttribIPointer(4,4,0x1405,stride,(const void *)(uintptr_t)64);
+    for (U i=2; i<5; ++i) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i,1); }
+    U texture;
+    glGenTextures(1,&texture);
+    glBindTexture(0x0de1,texture);
+    glTexParameteri(0x0de1,0x2801,0x2600);
+    glTexParameteri(0x0de1,0x2800,0x2600);
+    glPixelStorei(0x0cf5,1);
+    glTexImage2D(0x0de1,0,0x8229,side,side,0,0x1903,0x1401,mask);
+    glUniform1f(glGetUniformLocation(program,"pixel_scale"),scale);
+    glClearColor(clear[0],clear[1],clear[2],clear[3]);
+    return glGetError() == 0;
+}
