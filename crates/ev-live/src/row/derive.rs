@@ -218,6 +218,8 @@ pub(super) struct Deriver<'a> {
     pub(super) machine: &'a Arc<str>,
     pub(super) rows: &'a mut Tree<Row>,
     pub(super) index: &'a mut EntryIndex,
+    /// Exclusive end of the items retained from before this pass.
+    prior_items: (usize, usize),
     /// The calls that started processes this pass derived a report of:
     /// the report changed the surface on the call, which may be in a
     /// turn long past.
@@ -229,6 +231,9 @@ impl Deriver<'_> {
     /// that another call started. Looking is two lookups, and only a
     /// `shell` call can be a report.
     pub(super) fn note_report(&mut self, entry: usize, item: usize) {
+        if self.prior_items == (0, 0) {
+            return;
+        }
         let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
             return;
         };
@@ -237,6 +242,7 @@ impl Deriver<'_> {
         }
         if let Some(process) = self.transcript.shells.process((entry, item))
             && process.origin != (entry, item)
+            && process.origin < self.prior_items
         {
             self.origins.push(process.origin);
         }
@@ -251,7 +257,9 @@ impl Deriver<'_> {
         origins.sort_unstable();
         origins.dedup();
         for (entry, item) in origins {
-            self.rebuild_item(entry, item);
+            if (entry, item) < self.prior_items {
+                self.rebuild_item(entry, item);
+            }
         }
         // reports met while deriving the origins are of the same
         // processes: nothing more to do for them.
@@ -431,6 +439,7 @@ impl Deriver<'_> {
         self.rows.truncate(from);
         self.index.entries.truncate(entry);
         self.index.waits.truncate(entry);
+        self.prior_items = self.prior_items.min((entry, 0));
         for at in entry..self.transcript.entries.len() {
             self.derive_entry(at);
         }
@@ -546,11 +555,15 @@ pub(crate) fn derive(
         index.all = false;
         *rows = Tree::new();
     }
+    let prior_items = index.entries.last().map_or((0, 0), |entry| {
+        (index.entries.len() - 1, entry.turn.items.len())
+    });
     let mut deriver = Deriver {
         transcript,
         machine,
         rows,
         index,
+        prior_items,
         origins: Vec::new(),
     };
     deriver.truncate_entries();
