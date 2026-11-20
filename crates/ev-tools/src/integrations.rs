@@ -84,7 +84,9 @@ impl BrowserRequest {
                     wire::Command::Open { .. } => "open the review fixture",
                     wire::Command::Fill { .. } => "fill a control",
                     wire::Command::Click { .. } => "click a control",
-                    wire::Command::Snapshot | wire::Command::Screenshot { .. } => return None,
+                    wire::Command::Snapshot
+                    | wire::Command::Read { .. }
+                    | wire::Command::Screenshot { .. } => return None,
                 };
                 Some(format!("viewer browser {target}: {effect}"))
             }
@@ -146,7 +148,7 @@ impl ToolExtension for BrowserTools {
         if let Some(target) = self.viewer.as_ref().and_then(|viewer| (viewer.target)()) {
             let _ = write!(
                 tool.description,
-                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, fill(ref,text), click(ref), or screenshot(document). Refs and document IDs come from the current viewer snapshot. The grant belongs to the viewer's pane and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
+                " Viewer grant {target} is available for {}. Send backend=viewer and target={target} on every viewer action. Use open(url), snapshot, read(ref), fill(ref,text), click(ref), or screenshot(document). Read returns a control's visible label, never its editable value. Refs and document IDs come from the current viewer snapshot. The grant belongs to the viewer's pane and ends when the human takes control. Viewer actions never fall back to headless Chrome.",
                 wire::REVIEW_URL
             );
             tool.parameters["properties"]["backend"] =

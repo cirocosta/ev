@@ -24,6 +24,7 @@ pub struct ElementRef {
 pub enum Command {
     Open { url: String },
     Snapshot,
+    Read { r#ref: ElementRef },
     Fill { r#ref: ElementRef, text: String },
     Click { r#ref: ElementRef },
     Screenshot { document: u64 },
@@ -36,7 +37,9 @@ impl Command {
             Self::Fill { r#ref, text } => {
                 r#ref.document != 0 && r#ref.element != 0 && text.len() <= MAX_TEXT
             }
-            Self::Click { r#ref } => r#ref.document != 0 && r#ref.element != 0,
+            Self::Read { r#ref } | Self::Click { r#ref } => {
+                r#ref.document != 0 && r#ref.element != 0
+            }
             Self::Screenshot { document } => *document != 0,
             Self::Snapshot => true,
         }
@@ -91,6 +94,10 @@ pub enum Reply {
         text: String,
         elements: Vec<Element>,
     },
+    Read {
+        document: u64,
+        text: String,
+    },
     Changed {
         document: u64,
     },
@@ -107,6 +114,9 @@ impl Reply {
         match (command, self) {
             (_, Self::Failed { .. }) => true,
             (Command::Open { .. }, Self::Opened { document }) => *document != 0,
+            (Command::Read { r#ref }, Self::Read { document, text }) => {
+                *document == r#ref.document && r#ref.document != 0 && text.len() <= MAX_TEXT
+            }
             (
                 Command::Snapshot,
                 Self::Snapshot {
@@ -141,4 +151,30 @@ impl Reply {
 pub enum ViewerMessage {
     Reply { ticket: u64, reply: Reply },
     Revoke,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_admits_only_bounded_results_from_its_document() {
+        let command = serde_json::from_str::<Command>(
+            r#"{"action":"read","ref":{"document":7,"element":3}}"#,
+        )
+        .unwrap();
+        assert!(command.within_fixture_scope());
+        for (document, len, admitted) in
+            [(7, MAX_TEXT, true), (8, 1, false), (7, MAX_TEXT + 1, false)]
+        {
+            assert_eq!(
+                Reply::Read {
+                    document,
+                    text: "a".repeat(len)
+                }
+                .matches(&command),
+                admitted
+            );
+        }
+    }
 }
