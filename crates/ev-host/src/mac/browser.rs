@@ -43,7 +43,6 @@ pub(super) use self::navigation::Mode;
 use self::navigation::{Move, show_location};
 
 const REVIEW_HTML: &str = include_str!("../../fixtures/browser-review.html");
-const MAX_TABS: usize = 8;
 
 pub(crate) fn available() -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
@@ -569,7 +568,7 @@ impl Tabs {
                 Err(BrowserError::OriginDenied)
             };
         }
-        if self.views.len() == MAX_TABS {
+        if self.views.len() >= crate::MAX_BROWSER_TABS {
             return Err(BrowserError::Limit);
         }
         let tab = Tab::new(self.root.mtm(), window, id, mode);

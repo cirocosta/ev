@@ -513,6 +513,10 @@ impl Desk {
         let serial = if let Some(serial) = existing {
             serial
         } else {
+            if self.native_browsers.open.len() >= ev_host::MAX_BROWSER_TABS {
+                self.notify("Close a browser tab to open another.".to_owned());
+                return;
+            }
             let body = Body::Browser(Box::new(crate::browser::BrowserTab::at(url)));
             let in_browser = self
                 .panes
