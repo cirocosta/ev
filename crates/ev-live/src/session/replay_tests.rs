@@ -98,11 +98,11 @@ impl HeldFollow {
         }
     }
 
-    async fn at(&self, seq: u64) -> Arc<SessionSnap> {
+    async fn snapshot(&self, matches: impl Fn(&SessionSnap) -> bool) -> Arc<SessionSnap> {
         wait(async {
             loop {
                 let (snap, seen) = self.slot.load_with_generation();
-                if snap.seq == seq {
+                if matches(&snap) {
                     return snap;
                 }
                 self.slot.changed(seen).await;
@@ -155,18 +155,26 @@ async fn query_and_echo_at_the_first_boundary(single_chunks: bool) {
         .unwrap();
 
     assert_eq!(follow.slot.generation(), 0);
-    tokio::time::advance(REPLAY_INTERVAL).await;
     follow.gate.release();
-    let (at, our_input, echo, reply_age) = wait(answered).await.unwrap();
-    eprintln!(
-        "{id}: query seq {at}, query age {reply_age:?}, snapshot seq {}, publication lag {:?}",
-        echo.seq, echo.lag
-    );
+    let (at, our_input, before_echo, reply_age) = wait(answered).await.unwrap();
     assert_eq!(at, FIRST, "query ran after another source chunk in {id}");
     assert!(our_input, "the query must see the preceding local submit");
+    assert!(reply_age < REPLAY_INTERVAL);
+    assert!(
+        before_echo.pending.is_empty(),
+        "the submit published eagerly"
+    );
+    tokio::time::advance(REPLAY_INTERVAL - Duration::from_millis(1)).await;
+    assert!(follow.slot.load().pending.is_empty());
+    let echo = follow.snapshot(|snap| !snap.pending.is_empty()).await;
+    let echo_age = admitted.elapsed();
+    eprintln!(
+        "{id}: query seq {at}, query age {reply_age:?}, echo seq {}, echo age {echo_age:?}",
+        echo.seq
+    );
+    assert!(echo_age >= REPLAY_INTERVAL);
     assert_eq!(echo.status, Status::Replaying);
-    assert_eq!(echo.seq, FIRST);
-    assert_eq!(echo.lag, REPLAY_INTERVAL);
+    assert!((FIRST..LAST).contains(&echo.seq));
     assert_eq!(echo.pending.len(), 1);
     assert_eq!(&*echo.pending[0].id, INPUT);
     assert!(echo.pending[0].mine && !echo.pending[0].recorded);
@@ -176,7 +184,7 @@ async fn query_and_echo_at_the_first_boundary(single_chunks: bool) {
         .send(Batch::now(confirmation.to_vec()))
         .await
         .unwrap();
-    let recorded = follow.at(LAST).await;
+    let recorded = follow.snapshot(|snap| snap.seq == LAST).await;
     assert_eq!(recorded.status, Status::Live);
     assert_eq!(recorded.pending.len(), 1);
     assert_eq!(&*recorded.pending[0].id, INPUT);
@@ -188,7 +196,7 @@ async fn query_and_echo_at_the_first_boundary(single_chunks: bool) {
         .send(Batch::now(delivery.to_vec()))
         .await
         .unwrap();
-    let actual = follow.at(LAST + 2).await;
+    let actual = follow.snapshot(|snap| snap.seq == LAST + 2).await;
     assert!(actual.pending.is_empty());
     let delivered = actual.rows.iter().filter(
         |row| matches!(&*row.body, crate::row::RowBody::Text(block) if &*block.text == TEXT),
