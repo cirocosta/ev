@@ -1,0 +1,35 @@
+Synchronized X Present observer, native X11 VM, release Linux diagnostic
+Observer arms after NotifyMSC and a known PresentPixmap on its own window.
+Desk holds replay for readiness, drains graphics before replay-drained, and
+keeps window alive until observer tail drain finishes. Active trace serials
+are CPU-side swap API returns, not displayed-frame identities.
+
+## SDL binding: default
+Observer bracket covers replay and drained render reports: 239 swap API returns, frame serials 12–250; not scanout
+X Present subscribed: window=0x2000006 eid=0x2600000 opcode=147
+NotifyMSC control verified: ust_us=75556894446 msc=4533595
+Pixmap control verified: mode=copy serial=1163284568 ust_us=75556911160 msc=4533596
+ready monotonic_ns=75556911558547
+replay-start observed monotonic_ns=75557113673138
+replay-drained observed monotonic_ns=75562099717919
+drawable pixmap completions=0 modes={}
+SDL swap interval: requested=0 set_result=-1 reported=0; not display feedback
+X11 worker binding: egl=false; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7864) -> Some(6350)
+native trace spans=1675 dropped=0
+SDL live: events=250 inputs=241 wakes=449 waits=946 callbacks=239 slot-gated-checks=7 swaps=239 saturated=0 longest_swap_us=62930; not presentation timing
+
+## SDL binding: egl
+Observer bracket covers replay and drained render reports: 250 swap API returns, frame serials 10–259; not scanout
+X Present subscribed: window=0x2000002 eid=0x2600000 opcode=147
+NotifyMSC control verified: ust_us=75562559477 msc=4533935
+Pixmap control verified: mode=copy serial=1163284568 ust_us=75562577543 msc=4533936
+ready monotonic_ns=75562578329997
+replay-start observed monotonic_ns=75562660292670
+replay-drained observed monotonic_ns=75567663476055
+drawable pixmap completions=0 modes={}
+SDL swap interval: requested=0 set_result=0 reported=0; not display feedback
+X11 worker binding: egl=true; renderer=llvmpipe (LLVM 19.1.7, 256 bits)
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7864) -> Some(6351)
+native trace spans=1741 dropped=0
+SDL live: events=250 inputs=241 wakes=474 waits=1148 callbacks=250 slot-gated-checks=0 swaps=250 saturated=0 longest_swap_us=3200; not presentation timing
