@@ -513,7 +513,7 @@ impl Tab {
         let _: () = unsafe { msg_send![&*self.clip, setAccessibilityHidden: agent] };
     }
 
-    fn require_ready(&self) -> Result<(), BrowserError> {
+    fn require_visible(&self) -> Result<(), BrowserError> {
         if self.placement.is_none()
             || !self
                 .clip
@@ -522,6 +522,11 @@ impl Tab {
         {
             return Err(BrowserError::Hidden);
         }
+        Ok(())
+    }
+
+    fn require_ready(&self) -> Result<(), BrowserError> {
+        self.require_visible()?;
         if self.state.phase.get() != Phase::Ready {
             return Err(BrowserError::Loading);
         }
