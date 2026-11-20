@@ -188,6 +188,23 @@ async fn transport_of(inner: &Inner, machine: &str) -> Result<Transport, Request
 }
 
 impl Source for ClientSource {
+    fn attach_viewer_browser(
+        &self,
+        session: SessionKey,
+        allowed_url: String,
+    ) -> BoxFuture<'static, Result<ev_client::ViewerBrowserConnection, RequestError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let client = inner
+                .registry
+                .client(&session.machine)
+                .ok_or_else(|| RequestError::new("the session's machine is unavailable"))?;
+            client
+                .attach_viewer_browser(&session.id, &allowed_url)
+                .map_err(|error| RequestError::new(&error.to_string()))
+        })
+    }
+
     fn follow(
         &self,
         session: SessionKey,
