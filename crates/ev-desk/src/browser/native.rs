@@ -71,6 +71,8 @@ impl Desk {
             || self.tab_drag.is_some()
             || self.canvas.is_some()
             || self.expansion.blocked();
+        #[cfg(all(target_os = "macos", feature = "native-measure"))]
+        let covered = covered || crate::browser_run::hidden();
         let placements = &mut self.native_browsers.placements;
         placements.clear();
         self.native_browsers.open.retain(|&id| {
@@ -81,6 +83,11 @@ impl Desk {
             let Body::Browser(tab) = &mut view.body else {
                 return false;
             };
+            #[cfg(all(target_os = "macos", feature = "native-measure"))]
+            if crate::browser_run::placeholder() {
+                tab.command = None;
+                tab.status = "";
+            }
             if let Some(command) = tab.command.take() {
                 let opening = matches!(command, BrowserCommand::Open { .. });
                 tab.status = match cx.browser_command(id, command) {

@@ -75,6 +75,23 @@ define_class!(
                         Some((url, page))
                     }) {
                         let html = page.html();
+                        #[cfg(feature = "native-measure")]
+                        let animation;
+                        #[cfg(feature = "native-measure")]
+                        let html: &[u8] = if matches!(page, Page::Home)
+                            && matches!(
+                                std::env::var("EV_DESK_BROWSER_MEASURE").as_deref(),
+                                Ok("animated" | "hidden")
+                            ) {
+                            animation = [
+                                html,
+                                include_bytes!("../../../fixtures/browser-motion.html").as_slice(),
+                            ]
+                            .concat();
+                            &animation
+                        } else {
+                            html
+                        };
                         let response = NSURLResponse::initWithURL_MIMEType_expectedContentLength_textEncodingName(
                             NSURLResponse::alloc(), &url, Some(&NSString::from_str("text/html")),
                             isize::try_from(html.len()).expect("small bundled fixture"),

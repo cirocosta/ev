@@ -509,6 +509,8 @@ fn record_limits_preserve_coverage_counts() {
         render_timing: None,
         highlight: None,
         presented: None,
+        browser_placement_ns: None,
+        driver_ns: None,
     };
     for n in 1..=PENDING + 2 {
         draw(window, record(Some(n)));
