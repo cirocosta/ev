@@ -58,6 +58,8 @@ mod perf_text_field;
 pub mod perf_window;
 pub mod polyline;
 mod present;
+#[cfg(feature = "async-pointer-scene")]
+mod scene_guard;
 #[cfg(feature = "native-measure")]
 pub mod selection_measure;
 mod state;
