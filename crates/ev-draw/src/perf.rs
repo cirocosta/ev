@@ -52,6 +52,27 @@ pub const CASES: &[Case] = &[
         crate::perf_metal::atlas_contention,
     ),
     #[cfg(target_os = "macos")]
+    Case::new(
+        "draw.metal.atlas_staging.1",
+        0,
+        crate::perf_metal::atlas_staging::<1>,
+    )
+    .report_only(),
+    #[cfg(target_os = "macos")]
+    Case::new(
+        "draw.metal.atlas_staging.8",
+        0,
+        crate::perf_metal::atlas_staging::<8>,
+    )
+    .report_only(),
+    #[cfg(target_os = "macos")]
+    Case::new(
+        "draw.metal.atlas_staging.64",
+        0,
+        crate::perf_metal::atlas_staging::<64>,
+    )
+    .report_only(),
+    #[cfg(target_os = "macos")]
     Case::new("draw.metal.full", 400, crate::perf_metal::full).zero_alloc(),
     #[cfg(target_os = "macos")]
     Case::new("draw.image.steady", 150, crate::perf_metal::images).zero_alloc(),

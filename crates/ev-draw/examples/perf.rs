@@ -101,18 +101,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut cases: Vec<Case> = ev_draw::perf::CASES
         .iter()
-        .map(|c| {
-            let case = Case::new(
-                c.name,
-                u64::try_from(c.budget.as_micros()).unwrap_or(u64::MAX),
-                c.run,
-            );
-            if c.zero_alloc {
-                case.zero_alloc()
-            } else {
-                case
-            }
-        })
+        .map(|case| Case { ..*case })
         .collect();
     cases.push(Case::new("draw.image.decode", 100, decode_case));
     std::process::exit(i32::from(ev_gauge::main(
