@@ -39,7 +39,10 @@ pub fn run(
     capture: std::path::PathBuf,
 ) -> io::Result<()> {
     let replay_settings = super::replay::Settings::read(span)?;
-    let measure = replay_settings.is_some() || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
+    let trace = std::env::var_os("EV_LINUX_SDL_TRACE").map(std::path::PathBuf::from);
+    let trace_on = trace.is_some();
+    let measure =
+        trace_on || replay_settings.is_some() || std::env::var_os("EV_LINUX_SDL_MEASURE").is_some();
     let mut replay = None;
     let mut replay_observed = 0u32;
     let mut replay_requested = 0u32;
@@ -47,11 +50,14 @@ pub fn run(
     let mut timing = measure.then(super::metrics::Frontend::default);
     match script.handler_mut().presenter_mut() {
         Backend::Gl(direct) => {
+            if trace_on {
+                return Err(io::Error::other("SDL trace requires the graphics worker"));
+            }
             direct.measuring = false;
             direct.pipelined = true;
             direct.live = Some(LiveStats::new(measure));
         }
-        Backend::Worker(worker) => worker.start_live(measure),
+        Backend::Worker(worker) => worker.start_live(measure, trace),
         Backend::Cpu(_) => return Err(io::Error::other("native diagnostic needs GL")),
     }
     script.set_refresh_interval(DEMAND_INTERVAL);
@@ -278,7 +284,13 @@ pub fn run(
                     let counts = ev_gauge::alloc::thread_counts();
                     let start = Instant::now();
                     script.send(window, event);
-                    m.input_dispatch.record(start.elapsed());
+                    let spent = start.elapsed();
+                    m.input_dispatch.record(spent);
+                    if trace_on
+                        && let Backend::Worker(worker) = script.handler_mut().presenter_mut()
+                    {
+                        worker.trace_foreground("SDL input dispatch", 0, start, spent);
+                    }
                     super::metrics::Frontend::record_alloc(&mut m.input_alloc, counts);
                 } else {
                     script.send(window, event);
@@ -304,9 +316,29 @@ pub fn run(
             if let Some(m) = &mut timing {
                 let counts = ev_gauge::alloc::thread_counts();
                 let start = Instant::now();
+                let prior = if trace_on {
+                    match script.handler().presenter() {
+                        Backend::Worker(worker) => worker.hit_serials().1,
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
                 let built = script.frame_now(window);
                 if built {
-                    m.frame_callback.record(start.elapsed());
+                    let spent = start.elapsed();
+                    m.frame_callback.record(spent);
+                    if trace_on
+                        && let Backend::Worker(worker) = script.handler_mut().presenter_mut()
+                    {
+                        let serial = worker.hit_serials().1;
+                        worker.trace_foreground(
+                            "Desk frame callback",
+                            if serial == prior { 0 } else { serial },
+                            start,
+                            spent,
+                        );
+                    }
                     super::metrics::Frontend::record_alloc(&mut m.frame_alloc, counts);
                 }
                 built

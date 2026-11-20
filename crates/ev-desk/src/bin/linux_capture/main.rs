@@ -14,6 +14,8 @@ mod presenter;
 mod raster;
 #[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
 mod replay;
+#[cfg(all(target_os = "linux", feature = "linux-sdl-capture"))]
+mod timeline;
 #[cfg(all(target_os = "linux", feature = "linux-egl-capture"))]
 mod worker;
 

@@ -36,6 +36,8 @@ pub struct Worker {
     pub live: Option<super::presenter::LiveStats>,
     #[cfg(feature = "linux-sdl-capture")]
     png: Option<super::capture_writer::Writer>,
+    #[cfg(feature = "linux-sdl-capture")]
+    trace: Option<super::timeline::Timeline>,
 }
 
 impl Worker {
@@ -65,6 +67,8 @@ impl Worker {
             live: None,
             #[cfg(feature = "linux-sdl-capture")]
             png: None,
+            #[cfg(feature = "linux-sdl-capture")]
+            trace: None,
         }
     }
 
@@ -161,10 +165,10 @@ impl Worker {
         // The live loop is already stopped. If F12 had been admitted,
         // give the worker a bounded chance to return that diagnostic.
         let deadline = Instant::now() + Duration::from_secs(3);
-        while self.capture_serial.is_some() {
+        while self.capture_serial.is_some() || (self.trace.is_some() && self.queued > 0) {
             if Instant::now() >= deadline {
                 return Err(io::Error::other(
-                    "diagnostic capture did not complete before shutdown",
+                    "diagnostic capture/trace did not complete before shutdown",
                 ));
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -178,12 +182,19 @@ impl Worker {
         if let Some(png) = self.png.take() {
             png.finish()?;
         }
+        if let Some(trace) = self.trace.take() {
+            trace.write()?;
+        }
         Ok(self.live.take().unwrap_or_default())
     }
 
     pub fn reap(&mut self) -> io::Result<()> {
         while let Some(mut report) = self.renderer.try_reap().map_err(io::Error::other)? {
             self.queued -= 1;
+            #[cfg(feature = "linux-sdl-capture")]
+            if let Some(trace) = &mut self.trace {
+                trace.result(&report);
+            }
             if let Some(ack) = report.swap_ack {
                 self.swapped = report.serial;
                 self.swap_ack = Some(ack);
@@ -334,10 +345,24 @@ impl Worker {
     }
 
     #[cfg(feature = "linux-sdl-capture")]
-    pub fn start_live(&mut self, measure: bool) {
+    pub fn start_live(&mut self, measure: bool, trace: Option<std::path::PathBuf>) {
+        self.trace = trace.map(super::timeline::Timeline::new);
         self.measuring = false;
         self.pixels = None;
         self.live = Some(super::presenter::LiveStats::new(measure));
+    }
+
+    #[cfg(feature = "linux-sdl-capture")]
+    pub fn trace_foreground(
+        &mut self,
+        label: &'static str,
+        serial: u64,
+        at: Instant,
+        span: Duration,
+    ) {
+        if let Some(trace) = &mut self.trace {
+            trace.foreground(label, serial, at, span);
+        }
     }
 
     /// A frame callback builds layout and advances hit geometry; leave it
