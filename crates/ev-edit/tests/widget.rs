@@ -3,8 +3,12 @@
 
 #![allow(clippy::format_collect, clippy::assert_is_empty)]
 
+use ev_draw::color::Paint;
+use ev_draw::geom::Rect;
+use ev_draw::text::FixedShaper;
 use ev_edit::doc::Mode;
-use ev_edit::editor::EditorEvent;
+use ev_edit::editor::{EditorEvent, EditorStyle};
+use ev_edit::palette::slot;
 use ev_edit::testing::Rig;
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers};
 
@@ -505,6 +509,148 @@ fn find_highlights_matches_and_the_footer_counts() {
         "{:?}",
         rig.editor().footer_text()
     );
+}
+
+fn find_query(rig: &mut Rig, query: &str) {
+    let doc = rig.editor_mut().document_mut();
+    doc.set_find_query(query);
+    doc.find_wait();
+    rig.nudge();
+}
+
+fn find_highlights(rig: &Rig, active: bool) -> Vec<(Rect, Rect)> {
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .filter(|(instance, _)| {
+            if active {
+                instance.border_paint() == Paint::indexed(slot::FIND_ACTIVE)
+            } else {
+                instance.fill_paint() == Paint::indexed(slot::FIND_MATCH)
+            }
+        })
+        .map(|(instance, slot)| {
+            let [x, y, w, h] = slot.clip;
+            (instance.rect(), Rect::new(x, y, w, h))
+        })
+        .collect()
+}
+
+#[test]
+fn find_counts_zero_column_matches_without_highlight_geometry() {
+    let marks = "\u{301}".repeat(8_192);
+    let mut rig = Rig::new("marks.txt", &format!("e{marks}"), 480.0, 160.0);
+    find_query(&mut rig, "\u{301}");
+    assert!(rig.editor().footer_text().0.ends_with("1 of 8192"));
+    assert!(find_highlights(&rig, false).is_empty());
+    assert!(find_highlights(&rig, true).is_empty());
+}
+
+#[test]
+fn find_highlights_follow_late_rows_of_a_wrapped_line() {
+    let mut rig = Rig::new("a.txt", &"x ".repeat(8192), 480.0, 160.0);
+    find_query(&mut rig, "x");
+    assert!(rig.editor().footer_text().0.ends_with("1 of 8192"));
+    assert!(!find_highlights(&rig, false).is_empty());
+    let cursor = rig.editor().document().cursor();
+
+    rig.editor_mut().scroll_by(3207.0);
+    rig.nudge();
+    assert_eq!(rig.editor().document().cursor(), cursor);
+    assert!(rig.editor().footer_text().0.ends_with("1 of 8192"));
+    let fills = find_highlights(&rig, false);
+    // seven intersecting rows of 52 columns, with a match every other column
+    assert_eq!(fills.len(), 7 * 26, "all matches in the viewport paint");
+    assert!(fills.iter().all(|(r, clip)| !r.intersect(*clip).is_empty()));
+    assert!(fills.iter().any(|(r, clip)| r.y < clip.y));
+    assert!(fills.iter().any(|(r, clip)| r.y + r.h > clip.y + clip.h));
+
+    rig.click(FIRST_CELL_X + 1.0, 55.0);
+    rig.press('n');
+    let active = rig.editor().document().find().active().unwrap();
+    assert!(active > 2000);
+    assert_eq!(find_highlights(&rig, true).len(), 1);
+}
+
+#[test]
+fn find_highlights_a_match_starting_above_a_partial_wrapped_row() {
+    let query = "x".repeat(480);
+    let mut rig = Rig::new("a.txt", &query, 480.0, 160.0);
+    find_query(&mut rig, &query);
+    rig.editor_mut().scroll_by(27.0);
+    rig.nudge();
+    let fills = find_highlights(&rig, false);
+    assert!(
+        fills
+            .iter()
+            .any(|(r, clip)| r.y < clip.y && !r.intersect(*clip).is_empty())
+    );
+    assert_eq!(find_highlights(&rig, true), fills);
+}
+
+#[test]
+fn find_highlights_a_wide_character_on_the_row_that_draws_it() {
+    let text = format!("{}中{}", "x".repeat(51), "x".repeat(65));
+    let mut rig = Rig::new("a.txt", &text, 480.0, 160.0);
+    find_query(&mut rig, "中");
+    let fills = find_highlights(&rig, false);
+    assert_eq!(fills.len(), 1);
+    assert_eq!(find_highlights(&rig, true), fills);
+    let (r, _) = fills[0];
+    assert!((r.x - (FIRST_CELL_X + 51.0 * CELL_WIDTH)).abs() < 0.01);
+    assert!((r.y - TOP_INSET).abs() < 0.01);
+    assert!((r.w - 2.0 * CELL_WIDTH).abs() < 0.01);
+}
+
+#[test]
+fn find_highlights_clip_partial_tab_and_wide_glyphs_to_the_text_viewport() {
+    use ev_host::{Scroll, ScrollUnit};
+
+    for query in ["\t", "中"] {
+        let fill = "x".repeat(100);
+        let mut rig = Rig::new(
+            "a.txt",
+            &format!("a\tb中{fill}\n{fill}{query}"),
+            240.0,
+            180.0,
+        );
+        let mut style = EditorStyle::new(&FixedShaper);
+        style.wrap = false;
+        rig.editor_mut().set_style(style);
+        rig.script.handler_mut().app_mut().clip_widths = Some((74.0, 240.0));
+        find_query(&mut rig, query);
+        assert!(rig.editor().footer_text().0.ends_with("1 of 2"));
+        rig.send(Event::Scroll(
+            Scroll::new((-(10.0 + 3.0 * CELL_WIDTH), 0.0), ScrollUnit::Pixels)
+                .with_position((65.0, 80.0)),
+        ));
+        let fills = find_highlights(&rig, false);
+        assert_eq!(fills.len(), 1, "{query:?}: {fills:?}");
+        assert_eq!(find_highlights(&rig, true), fills);
+        let (r, clip) = fills[0];
+        let part = r.intersect(clip);
+        assert!((clip.x - (FIRST_CELL_X - 10.0)).abs() < 0.01);
+        assert!((clip.x + clip.w - 74.0).abs() < 0.01);
+        assert!(
+            part.w > 0.0 && part.w < r.w,
+            "{query:?}: {r:?} with {clip:?}"
+        );
+        if query == "\t" {
+            assert!(r.x < clip.x);
+        } else {
+            assert!(r.x + r.w > clip.x + clip.w);
+        }
+    }
+}
+
+#[test]
+fn find_highlights_keep_the_visible_match_cap() {
+    let mut rig = Rig::new("a.txt", &"x".repeat(8192), 1400.0, 500.0);
+    find_query(&mut rig, "x");
+    assert_eq!(find_highlights(&rig, false).len(), 2000);
+    assert!(rig.editor().footer_text().0.ends_with("1 of 8192"));
 }
 
 #[test]

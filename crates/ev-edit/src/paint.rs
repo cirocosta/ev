@@ -23,6 +23,7 @@ use ev_draw::geom::{Point, Rect, Scale, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Lines, StyleRun, shape};
 use ev_ui::PaintCx;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use crate::changes::Kind;
@@ -69,7 +70,7 @@ impl Editor {
             flat,
         );
         self.draw_current_line(frame, flat, clip);
-        self.draw_matches(frame, flat);
+        self.draw_matches(frame, clip);
         self.draw_selection(frame, flat);
         self.draw_cells(frame, clip);
         let gutter_clip = gutter.intersect(visible);
@@ -338,37 +339,45 @@ impl Editor {
         frame.mid(Instance::quad(r, Paint::indexed(pslot::CURRENT_LINE)), flat);
     }
 
-    fn draw_matches(&self, frame: &mut ev_draw::frame::Frame, flat: ev_draw::frame::SlotId) {
+    fn draw_matches(&self, frame: &mut ev_draw::frame::Frame, clip: Rect) {
+        const MAX_VISIBLE_MATCHES: usize = 2_000;
         let rev = self.doc.buf.revision();
-        let matches = self.doc.find().matches(rev);
-        if matches.is_empty() {
+        let find = self.doc.find();
+        let matches = find.matches(rev);
+        if matches.is_empty() || clip.is_empty() {
             return;
         }
-        let (Some(first), Some(last)) = (self.view.vis.first(), self.view.vis.last()) else {
+        // zero-column matches can share a visible column indefinitely but
+        // never produce a rectangle or spend the paint budget.
+        if find.query().chars().all(|ch| char_cols(ch, 0) == 0) {
             return;
-        };
-        let buf = &self.doc.buf;
-        let lo = buf.line_start(first.line);
-        let hi = buf.line_start(last.line + 1);
-        let from = matches.partition_point(|m| m.end <= lo);
-        let active = self.doc.find().active();
-        for (drawn, (i, m)) in matches.iter().enumerate().skip(from).enumerate() {
-            if m.start >= hi || drawn > 2000 {
-                break;
-            }
-            let paint = Paint::indexed(pslot::FIND_MATCH);
-            let is_active = Some(i) == active;
-            self.view.range_rects(buf, m, |r| {
+        }
+        let active = find.active();
+        let mut previous = None;
+        let mut drawn = 0;
+        let mut slot = None;
+        self.view
+            .visible_matches(&self.doc.buf, matches, clip, |index, r| {
+                if previous != Some(index) {
+                    if drawn == MAX_VISIBLE_MATCHES {
+                        return ControlFlow::Break(());
+                    }
+                    drawn += 1;
+                    previous = Some(index);
+                }
+                let flat =
+                    *slot.get_or_insert_with(|| frame.slot(Slot::new(Point::default(), clip, 1.0)));
+                let paint = Paint::indexed(pslot::FIND_MATCH);
                 frame.mid(Instance::quad(r, paint).radius(2.0), flat);
-                if is_active {
-                    // an outline, not a fill: the text keeps its contrast
+                if Some(index) == active {
+                    // the outline keeps the text's contrast
                     let ring = Instance::quad(r, Paint::Literal(ev_draw::color::Rgba::TRANSPARENT))
                         .radius(2.0)
                         .border(1.5, Paint::indexed(pslot::FIND_ACTIVE));
                     frame.mid(ring, flat);
                 }
+                ControlFlow::Continue(())
             });
-        }
     }
 
     fn draw_selection(&mut self, frame: &mut ev_draw::frame::Frame, flat: ev_draw::frame::SlotId) {
