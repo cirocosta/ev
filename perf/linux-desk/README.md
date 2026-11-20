@@ -355,3 +355,39 @@ exercises background prepare, but don't mix its numbers with the inline
 oracle. Most issue time in the paced pairs was in draw/fence/flush, not
 the frame-local buffer copy. This is not a reliable win for all tails,
 and no physical compositor/hardware performance is proven.
+
+### Bounded shaping experiment: less allocation, not a tail win
+
+`EV_LINUX_SHAPE_REUSE=1` reuses at most 24 Rustybuzz shape plans per worker
+thread for the immutable bundled fonts, keyed by face, guessed script and
+direction. It also recycles the shaping buffer for spans of up to 4 KiB,
+rather than keeping scratch capacity from a one-off long paragraph.
+There is no shared lock and the option is **off by default**.
+
+Use the same release binary and alternate the order between pairs. The
+two modes below do a first-pass scroll, not the warmed 8,333 µs run:
+
+```sh
+export EV_LINUX_DIRECT_EGL=1 EV_LINUX_NEUTRAL_SNAPSHOT=1
+target/release/linux_capture /tmp/cold-control.png feed dark 1200
+EV_LINUX_SHAPE_REUSE=1 target/release/linux_capture /tmp/cold-reuse.png feed dark 1200
+python3 perf/linux-desk/compare.py /tmp/cold-control.png /tmp/cold-reuse.png
+cargo test --locked -p ev-draw --features linux-fonts --lib text::linux::tests
+```
+
+| Same-binary cold pair | Rust allocator calls off → on | Requested bytes off → on | Gesture p95 off → on |
+| --- | ---: | ---: | ---: |
+| 1 | 4,834 → 2,894 | 1,491,095 → 712,431 | 8.788 → 13.550 ms |
+| 2 | 4,832 → 3,165 | 1,484,729 → 853,673 | 5.376 → 6.990 ms |
+| 3 | 5,143 → 3,161 | 1,668,561 → 853,441 | 10.174 → 7.675 ms |
+
+Each of the 24-step pairs moved from first visible row 8,088 to 7,870 and
+matched all 960,000 output pixels with no mask. The targeted unit test
+also verifies glyph IDs, clusters, offsets and advances with all six
+bundled faces and varied scripts; that does not establish font fallback,
+bidi or caret parity. The untouched EGL renderer incurred zero Rust
+allocator calls in all six runs. A separate unscored first-gesture trace
+saw 85 → 35 allocator stacks; most eliminated traces were in Rustybuzz.
+Requested bytes are allocation traffic, not retained memory or RSS.
+Fewer allocations did **not** reliably reduce latency, so these results
+do not justify making the experiment default.
