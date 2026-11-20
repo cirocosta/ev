@@ -1,4 +1,7 @@
 //! A browser tab belongs to the viewing Mac and its opening session.
+#[cfg(feature = "native-browser")]
+pub(crate) mod native;
+
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use crate::app::Desk;

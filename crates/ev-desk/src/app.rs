@@ -185,6 +185,8 @@ pub struct Desk {
     pub(crate) tabs: Tabs<FeedTab>,
     pub(crate) panes: crate::panes::Arrangement,
     pub(crate) restoring: bool,
+    #[cfg(feature = "native-browser")]
+    pub(crate) native_browsers: crate::browser::native::NativeBrowsers,
     pub(crate) tab_drag: Option<crate::pane_drag::TabDrag>,
     pub(crate) workbench: crate::workbench::Workbench,
     /// The terminal tabs, listed after the session tabs.
@@ -584,6 +586,8 @@ impl Desk {
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
             restoring: true,
+            #[cfg(feature = "native-browser")]
+            native_browsers: Default::default(),
             tab_drag: None,
             workbench: crate::workbench::Workbench::default(),
             terminal_source: terminals,
@@ -1676,6 +1680,11 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 }
 
 impl App for Desk {
+    #[cfg(feature = "native-browser")]
+    fn place_native_browsers(&mut self, cx: &mut EventCx) {
+        self.place_browser_views(cx);
+    }
+
     fn after_build(&mut self, cx: &mut EventCx) {
         self.reach_host(cx);
         #[cfg(all(target_os = "macos", feature = "native-measure"))]
@@ -1903,6 +1912,8 @@ impl App for Desk {
         }
         self.reach_host(cx);
         match event {
+            #[cfg(feature = "native-browser")]
+            Event::Browser(event) => self.browser_event(cx, event),
             Event::Appearance(appearance) => {
                 let dark = *appearance == ev_host::Appearance::Dark;
                 if self.forced.is_none() && dark != self.dark {

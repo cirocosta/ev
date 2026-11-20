@@ -117,6 +117,37 @@ impl<'a> Geometry<'a> {
         self.table.rect_of(id)
     }
 
+    /// Visible rectangle for a native sibling under the canvas's floating UI.
+    /// Vertical edge strips reserve space for pane resize handles. A menu
+    /// intersecting the page or a window modal takes precedence over it.
+    #[cfg(feature = "native-browser")]
+    pub fn native_browser_clip(&self, mut area: Rect) -> Option<Rect> {
+        for float in &self.table.floats {
+            if float.modal {
+                return None;
+            }
+            let index = float.node as usize;
+            let overlap = self
+                .table
+                .rect(index)
+                .intersect(self.table.clip[index])
+                .intersect(area);
+            if overlap.is_empty() {
+                continue;
+            }
+            if overlap.h != area.h || overlap.w >= area.w {
+                return None;
+            }
+            if overlap.x == area.x {
+                area.x += overlap.w;
+            } else if overlap.max().x != area.max().x {
+                return None;
+            }
+            area.w -= overlap.w;
+        }
+        (!area.is_empty()).then_some(area)
+    }
+
     /// Every node, in declaration order.
     pub fn iter(&self) -> impl Iterator<Item = GeoNode<'a>> + '_ {
         (0..self.len()).filter_map(|i| self.node(i))
