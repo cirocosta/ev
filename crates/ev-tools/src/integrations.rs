@@ -68,7 +68,14 @@ impl BrowserRequest {
                 let command: wire::Command = serde_json::from_value(arguments)
                     .map_err(|_| ToolError("invalid viewer browser action or arguments".into()))?;
                 if !command.within_fixture_scope() {
-                    return Err(ToolError("action is outside the bundled viewer browser fixture or its argument bounds".into()));
+                    let reason = match command {
+                        wire::Command::Open { .. } => format!(
+                            "viewer browser open supports only the shared notebook at {}",
+                            wire::REVIEW_URL
+                        ),
+                        _ => "viewer browser action arguments are outside supported bounds".into(),
+                    };
+                    return Err(ToolError(reason));
                 }
                 Ok(Self::Viewer { target, command })
             }
@@ -83,7 +90,7 @@ impl BrowserRequest {
             Self::Host(request) => request.effect(),
             Self::Viewer { target, command } => {
                 let effect = match command {
-                    wire::Command::Open { .. } => "open the review fixture",
+                    wire::Command::Open { .. } => "open the review notebook",
                     wire::Command::TabNew => "create a notebook tab",
                     wire::Command::TabSwitch { .. } => "switch notebook tabs",
                     wire::Command::TabClose { .. } => "close a notebook tab",
@@ -176,7 +183,7 @@ impl ToolExtension for BrowserTools {
                 wire::REVIEW_URL
             );
             if version == wire::Version::Current {
-                tool.description.push_str(" History actions back(document), forward(document), and reload(document) are limited to this offline fixture. Use tabs to list only the granted notebook, tab_new to create a background notebook tab, tab_switch(tab) to select a tab, and tab_close(tab) to close it. The last tab can only be closed in Desk. Take a fresh snapshot after switching tabs or moving through page history. The grant belongs to the notebook and ends when the human takes control.");
+                tool.description.push_str(" History actions back(document), forward(document), and reload(document) are limited to this offline notebook. Use tabs to list only the granted notebook, tab_new to create a background notebook tab, tab_switch(tab) to select a tab, and tab_close(tab) to close it. The last tab can only be closed in Desk. Take a fresh snapshot after switching tabs or moving through page history. The grant belongs to the notebook and ends when the human takes control.");
             } else {
                 tool.description.push_str(" When an older viewer cannot report movement, scroll returns moved=null. The grant ends when the human takes control.");
             }

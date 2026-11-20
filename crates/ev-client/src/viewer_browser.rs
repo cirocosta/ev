@@ -121,7 +121,7 @@ fn request(
 ) -> Result<Request<()>, Error> {
     if allowed_url != wire::REVIEW_URL {
         return Err(Error::Invalid(
-            "only the bundled viewer browser fixture is available".into(),
+            "only the bundled review notebook can be shared".into(),
         ));
     }
     let path = format!(
