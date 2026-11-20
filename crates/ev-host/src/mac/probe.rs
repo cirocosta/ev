@@ -8,16 +8,12 @@ use objc2::{DefinedClass, msg_send};
 use objc2_app_kit::{NSTextInputClient, NSWindow};
 use objc2_foundation::{NSNotFound, NSRange, NSString};
 
-use super::view::EvView;
-
-fn view_of(window: &NSWindow) -> Option<Retained<EvView>> {
-    window.contentView()?.downcast::<EvView>().ok()
-}
+use super::window::view_for_window;
 
 /// Removes the display link on a fixture window to exercise resize fallback.
 #[doc(hidden)]
 pub fn remove_frame_clock(window: &NSWindow) -> bool {
-    let Some(view) = view_of(window) else {
+    let Some(view) = view_for_window(window) else {
         return false;
     };
     view.ivars().clock.teardown();
@@ -27,7 +23,7 @@ pub fn remove_frame_clock(window: &NSWindow) -> bool {
 /// The window's content view as an input method client.
 #[doc(hidden)]
 pub fn input_client(window: &NSWindow) -> Option<Retained<ProtocolObject<dyn NSTextInputClient>>> {
-    let view = view_of(window)?;
+    let view = view_for_window(window)?;
     Some(ProtocolObject::from_retained(view))
 }
 
@@ -63,7 +59,7 @@ pub fn set_marked_text(
 /// is an element)`.
 #[doc(hidden)]
 pub fn accessibility(window: &NSWindow) -> Option<(Option<String>, Option<String>, bool)> {
-    let view = view_of(window)?;
+    let view = view_for_window(window)?;
     // SAFETY: these are NSAccessibility methods of NSView, which take no
     // arguments and return an optional NSString or a BOOL.
     unsafe {

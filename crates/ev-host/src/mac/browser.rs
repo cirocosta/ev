@@ -1,0 +1,455 @@
+//! AppKit hosts the WebKit viewport as a sibling of the layer-hosting EvView.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use block2::DynBlock;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView, NSWindow};
+use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_web_kit::{
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationType, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKWindowFeatures,
+};
+
+use super::app::{Queued, post};
+use super::guard::guard;
+use super::view::EvView;
+use crate::{
+    BrowserError, BrowserEvent, BrowserEventKind, BrowserId, BrowserPlacement, Event, Rect,
+    WindowId,
+};
+
+const REVIEW_HTML: &str = include_str!("../../fixtures/browser-review.html");
+const MAX_TABS: usize = 8;
+
+define_class!(
+    // SAFETY: this class uses the designated NSView initializer and does
+    // not override any of its layout or ownership rules.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EvBrowserRoot"]
+    #[ivars = Retained<EvView>]
+    pub(super) struct BrowserRoot;
+
+    impl BrowserRoot {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl BrowserRoot {
+    fn install(window: &NSWindow, canvas: &EvView) -> Retained<Self> {
+        let retained = canvas.retain();
+        let this = Self::alloc(canvas.mtm()).set_ivars(retained);
+        // SAFETY: the frame is the current content view's local bounds.
+        let root: Retained<Self> =
+            unsafe { msg_send![super(this), initWithFrame: canvas.bounds()] };
+        root.setClipsToBounds(true);
+        window.setContentView(Some(&root));
+        canvas.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        canvas.setFrame(root.bounds());
+        root.addSubview(canvas);
+        canvas.sync_layer();
+        window.makeFirstResponder(Some(canvas));
+        root
+    }
+
+    pub(super) fn canvas(&self) -> Retained<EvView> {
+        self.ivars().clone()
+    }
+}
+
+define_class!(
+    // SAFETY: uses the designated WKWebView initializer. Does not expose
+    // WebKit's download or external application menu.
+    #[unsafe(super(WKWebView, NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EvFixtureWebView"]
+    struct FixtureView;
+
+    impl FixtureView {
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for_event(&self, _event: &NSEvent) -> Option<Retained<NSMenu>> {
+            None
+        }
+    }
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Loading,
+    Ready,
+    Failed,
+    Closed,
+}
+
+struct State {
+    window: WindowId,
+    id: BrowserId,
+    phase: Cell<Phase>,
+    initial: Cell<bool>,
+}
+
+impl State {
+    fn notify(&self, kind: BrowserEventKind) {
+        post(Queued::Event(
+            self.window,
+            Event::Browser(BrowserEvent { id: self.id, kind }),
+        ));
+    }
+
+    fn failed(&self, kind: BrowserEventKind) {
+        if !matches!(self.phase.get(), Phase::Closed | Phase::Failed) {
+            self.phase.set(Phase::Failed);
+            self.notify(kind);
+        }
+    }
+
+    fn load_failed(&self) {
+        if self.phase.get() == Phase::Loading {
+            self.failed(BrowserEventKind::Failed);
+        }
+    }
+}
+
+define_class!(
+    // SAFETY: a retained delegate with main-thread state. Selector
+    // signatures below match the WebKit protocols.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EvFixtureWebDelegate"]
+    #[ivars = Rc<State>]
+    struct Delegate;
+
+    // SAFETY: NSObjectProtocol has no safety requirements.
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    // SAFETY: all selectors match the corresponding public WK methods.
+    unsafe impl WKNavigationDelegate for Delegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_navigation(
+            &self,
+            _view: &WKWebView,
+            action: &WKNavigationAction,
+            decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            guard(|| {
+                let state = self.ivars();
+                // SAFETY: WebKit owns the live action, request, and frame
+                // throughout this callback.
+                let initial = unsafe {
+                    state.initial.get()
+                        && state.phase.get() == Phase::Loading
+                        && action.navigationType() == WKNavigationType::Other
+                        && action.targetFrame().is_some_and(|frame| frame.isMainFrame())
+                        && action.request().URL().and_then(|url| url.absoluteString())
+                            .is_some_and(|url| url == NSString::from_str("about:blank"))
+                };
+                if initial {
+                    state.initial.set(false);
+                }
+                decide.call((if initial {
+                    WKNavigationActionPolicy::Allow
+                } else {
+                    WKNavigationActionPolicy::Cancel
+                },));
+            });
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn finished(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            guard(|| {
+                let state = self.ivars();
+                if state.phase.get() == Phase::Loading && !state.initial.get() {
+                    state.phase.set(Phase::Ready);
+                    state.notify(BrowserEventKind::Ready);
+                }
+            });
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn provisional_failed(
+            &self,
+            _view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+            _error: &NSError,
+        ) {
+            guard(|| self.ivars().load_failed());
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn navigation_failed(
+            &self,
+            _view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+            _error: &NSError,
+        ) {
+            guard(|| self.ivars().load_failed());
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn content_terminated(&self, _view: &WKWebView) {
+            guard(|| self.ivars().failed(BrowserEventKind::ContentTerminated));
+        }
+    }
+
+    // SAFETY: the popup selector has the WKUIDelegate signature.
+    unsafe impl WKUIDelegate for Delegate {
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_window(
+            &self,
+            _view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            _action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            None
+        }
+    }
+);
+
+struct Tab {
+    clip: Retained<NSView>,
+    view: Retained<FixtureView>,
+    state: Rc<State>,
+    // WebKit keeps both delegate references weak.
+    _delegate: Retained<Delegate>,
+    placement: Option<Frames>,
+}
+
+impl Tab {
+    fn new(mtm: MainThreadMarker, window: WindowId, id: BrowserId) -> Self {
+        let state = Rc::new(State {
+            window,
+            id,
+            phase: Cell::new(Phase::Loading),
+            initial: Cell::new(true),
+        });
+        let delegate = Delegate::alloc(mtm).set_ivars(Rc::clone(&state));
+        // SAFETY: NSObject's init initializes the allocated, main-thread delegate.
+        let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
+        let view = unsafe {
+            // SAFETY: the configuration is fresh and remains live across
+            // the designated initializer, which copies its data.
+            let config = WKWebViewConfiguration::new(mtm);
+            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+            config
+                .preferences()
+                .setJavaScriptCanOpenWindowsAutomatically(false);
+            let this = FixtureView::alloc(mtm).set_ivars(());
+            let view: Retained<FixtureView> =
+                msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: &*config];
+            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            view.setAllowsLinkPreview(false);
+            view
+        };
+        let clip = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        clip.setClipsToBounds(true);
+        clip.setHidden(true);
+        clip.addSubview(&view);
+        Self {
+            clip,
+            view,
+            state,
+            _delegate: delegate,
+            placement: None,
+        }
+    }
+
+    fn start(&self) -> bool {
+        // SAFETY: the bundled, CSP-restricted document uses no base URL.
+        unsafe {
+            self.view
+                .loadHTMLString_baseURL(&NSString::from_str(REVIEW_HTML), None)
+        }
+        .is_some()
+    }
+
+    fn restore_canvas_focus(&self, window: &NSWindow, canvas: &EvView) {
+        let focuses_browser = window
+            .firstResponder()
+            .and_then(|responder| responder.downcast::<NSView>().ok())
+            .is_some_and(|view| view.isDescendantOf(&self.view));
+        if focuses_browser {
+            window.makeFirstResponder(Some(canvas));
+        }
+    }
+
+    fn place(&mut self, placement: Option<Frames>, window: &NSWindow, canvas: &EvView) {
+        if self.placement == placement {
+            return;
+        }
+        self.placement = placement;
+        if let Some(frames) = placement {
+            self.clip.setFrame(frames.clip);
+            self.view.setFrame(frames.page);
+            self.clip.setHidden(false);
+        } else {
+            self.restore_canvas_focus(window, canvas);
+            self.clip.setHidden(true);
+        }
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.state.phase.set(Phase::Closed);
+        // SAFETY: this is the owning tab, on the main thread. Disable
+        // callbacks before stopping the load and detaching the view.
+        unsafe {
+            self.view.setNavigationDelegate(None);
+            self.view.setUIDelegate(None);
+            self.view.stopLoading();
+        }
+        self.clip.removeFromSuperview();
+    }
+}
+
+pub(super) struct Tabs {
+    root: Retained<BrowserRoot>,
+    tabs: HashMap<BrowserId, Tab>,
+}
+
+impl Tabs {
+    pub(super) fn new(window: &NSWindow, canvas: &EvView) -> Self {
+        Self {
+            root: BrowserRoot::install(window, canvas),
+            tabs: HashMap::new(),
+        }
+    }
+
+    pub(super) fn open(&mut self, window: WindowId, id: BrowserId) -> Result<(), BrowserError> {
+        if self.tabs.contains_key(&id) {
+            return Ok(());
+        }
+        if self.tabs.len() == MAX_TABS {
+            return Err(BrowserError::Limit);
+        }
+        let tab = Tab::new(self.root.mtm(), window, id);
+        self.root.addSubview(&tab.clip);
+        if !tab.start() {
+            return Err(BrowserError::OpenFailed);
+        }
+        self.tabs.insert(id, tab);
+        Ok(())
+    }
+
+    pub(super) fn close(&mut self, id: BrowserId, window: &NSWindow) -> Result<(), BrowserError> {
+        let tab = self.tabs.remove(&id).ok_or(BrowserError::Missing)?;
+        tab.restore_canvas_focus(window, self.root.ivars());
+        drop(tab);
+        Ok(())
+    }
+
+    pub(super) fn focus(&self, id: BrowserId, window: &NSWindow) -> Result<(), BrowserError> {
+        let tab = self.tabs.get(&id).ok_or(BrowserError::Missing)?;
+        if tab.placement.is_none() || !window.makeFirstResponder(Some(&tab.view)) {
+            return Err(BrowserError::Hidden);
+        }
+        Ok(())
+    }
+
+    pub(super) fn place(&mut self, placements: &[BrowserPlacement], window: &NSWindow) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let bounds = self.root.bounds().size;
+        for (&id, tab) in &mut self.tabs {
+            let frame = placements
+                .iter()
+                .find(|placement| placement.id == id)
+                .and_then(|placement| frames_in_bounds(placement.rect, placement.clip, bounds));
+            tab.place(frame, window, self.root.ivars());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frames {
+    clip: NSRect,
+    page: NSRect,
+}
+
+fn frames_in_bounds(rect: Rect, clip: Rect, bounds: NSSize) -> Option<Frames> {
+    let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
+    let [cx, cy, cw, ch] = [clip.x, clip.y, clip.width, clip.height].map(f64::from);
+    if ![x, y, width, height, cx, cy, cw, ch]
+        .into_iter()
+        .all(f64::is_finite)
+    {
+        return None;
+    }
+    let (left, top) = (x.max(cx).max(0.0), y.max(cy).max(0.0));
+    let (right, bottom) = (
+        (x + width).min(cx + cw).min(bounds.width),
+        (y + height).min(cy + ch).min(bounds.height),
+    );
+    (right > left && bottom > top).then(|| Frames {
+        clip: NSRect::new(
+            NSPoint::new(left, top),
+            NSSize::new(right - left, bottom - top),
+        ),
+        // the clip is an ordinary, bottom-left AppKit view.
+        page: NSRect::new(
+            NSPoint::new(x - left, bottom - (y + height)),
+            NSSize::new(width, height),
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_clips_the_page_without_reflowing_it() {
+        let bounds = NSSize::new(80.0, 60.0);
+        let rect = Rect {
+            x: 40.0,
+            y: -10.0,
+            width: 60.0,
+            height: 35.0,
+        };
+        let clip = Rect {
+            x: 50.0,
+            y: -5.0,
+            width: 45.0,
+            height: 20.0,
+        };
+        let frames = frames_in_bounds(rect, clip, bounds).unwrap();
+        assert_eq!(
+            frames.clip,
+            NSRect::new(NSPoint::new(50.0, 0.0), NSSize::new(30.0, 15.0))
+        );
+        assert_eq!(
+            frames.page,
+            NSRect::new(NSPoint::new(-10.0, -10.0), NSSize::new(60.0, 35.0))
+        );
+        assert_eq!(
+            frames_in_bounds(
+                rect,
+                Rect {
+                    x: f32::NAN,
+                    ..clip
+                },
+                bounds
+            ),
+            None
+        );
+        assert_eq!(
+            frames_in_bounds(Rect { y: 60.0, ..rect }, clip, bounds),
+            None
+        );
+    }
+}

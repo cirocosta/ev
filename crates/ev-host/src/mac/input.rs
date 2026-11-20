@@ -279,8 +279,8 @@ pub(super) fn install_key_up_monitor() -> Option<Retained<AnyObject>> {
             let ns_event = unsafe { event.as_ref() };
             let view = MainThreadMarker::new()
                 .and_then(|mtm| ns_event.window(mtm))
-                .and_then(|window| window.contentView())
-                .and_then(|content| content.downcast::<EvView>().ok());
+                .as_deref()
+                .and_then(super::window::view_for_window);
             if let Some(view) = view {
                 key_up(view.ivars(), ns_event);
             }

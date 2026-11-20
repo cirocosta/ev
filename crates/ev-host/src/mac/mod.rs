@@ -60,6 +60,8 @@
 #![allow(unsafe_code)]
 
 mod app;
+#[cfg(feature = "native-browser")]
+mod browser;
 mod clipboard;
 mod clock;
 mod cursor;
