@@ -622,6 +622,9 @@ impl Tabs {
             BrowserCommand::TakeControl => tab.take_control(),
             BrowserCommand::ReturnToAgent => tab.return_to_agent(window, self.root.ivars())?,
             BrowserCommand::Snapshot { request } => tab.run(request, &Action::Snapshot)?,
+            BrowserCommand::Read { request, target } => {
+                tab.run(request, &Action::Read(target))?;
+            }
             BrowserCommand::Fill {
                 request,
                 target,
@@ -631,6 +634,29 @@ impl Tabs {
             }
             BrowserCommand::Click { request, target } => {
                 tab.run(request, &Action::Click(target))?;
+            }
+            BrowserCommand::Wait {
+                request,
+                target,
+                text,
+                timeout_ms,
+            } => {
+                tab.run(request, &Action::Wait(target, text, timeout_ms))?;
+            }
+            BrowserCommand::Select {
+                request,
+                target,
+                text,
+            } => {
+                tab.run(request, &Action::Select(target, text))?;
+            }
+            BrowserCommand::Scroll {
+                request,
+                document,
+                direction,
+                amount,
+            } => {
+                tab.run(request, &Action::Scroll(document, direction, amount))?;
             }
             BrowserCommand::Screenshot { request, document } => {
                 tab.screenshot(request, document)?;

@@ -77,12 +77,16 @@ impl Lease {
     }
 
     pub(super) fn finish(&mut self, ticket: Ticket) -> bool {
-        if self.pending == Some(ticket) && self.document == Some(ticket.document) {
+        if self.pending_matches(ticket) {
             self.pending = None;
             true
         } else {
             false
         }
+    }
+
+    pub(super) fn pending_matches(&self, ticket: Ticket) -> bool {
+        self.pending == Some(ticket) && self.document == Some(ticket.document)
     }
 
     pub(super) fn observed(&mut self) {
@@ -115,6 +119,7 @@ mod tests {
         assert_eq!(lease.begin(2, None), Err(BrowserError::Busy));
 
         lease.revoke();
+        assert!(!lease.pending_matches(old));
         lease.grant().unwrap();
         assert_eq!(lease.begin(2, Some(old.document)), Err(BrowserError::Stale));
         let current = lease.begin(2, None).unwrap();
