@@ -33,6 +33,7 @@ use ev_ui::surface::Anchor;
 use ev_ui::{Guides, Ui};
 
 mod expanded_preview;
+mod explorer_find;
 mod mcp;
 mod missing;
 mod recovery;
@@ -809,6 +810,8 @@ enum Pose {
     ViewMenu,
     /// The Files view, two folders open.
     FilesView,
+    /// Filename find reveals a hit in a long expanded synthetic tree.
+    ExplorerFind,
     /// The Details view.
     DetailsView,
     /// The strip over Home.
@@ -1276,6 +1279,20 @@ static SHOTS: &[Shot] = &[
         WIDE,
     ),
     sized("176-files-view-dark", DETAILED, true, Pose::FilesView, WIDE),
+    sized(
+        "393-explorer-find-light",
+        DETAILED,
+        false,
+        Pose::ExplorerFind,
+        WIDE,
+    ),
+    sized(
+        "394-explorer-find-dark",
+        DETAILED,
+        true,
+        Pose::ExplorerFind,
+        WIDE,
+    ),
     sized(
         "177-details-view-light",
         DETAILED,
@@ -2528,6 +2545,7 @@ impl Auto {
                 desk.clear_views();
                 desk.stage_view_menu(1);
             }
+            Pose::ExplorerFind => explorer_find::pose(desk),
             Pose::FilesView => {
                 desk.clear_views();
                 desk.show_files(&["crates", "app"]);
