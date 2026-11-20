@@ -1,0 +1,70 @@
+normal.json linked=171, inputs=241, spans=1267, worker_setup_p50=0 us, admit_to_swap_return_p95=53144 us
+delayed.json linked=62, inputs=241, spans=613, worker_setup_p50=30096 us, admit_to_swap_return_p95=92557 us
+normal.json samples=171, draw-clock elapsed ms: p50=0.196 p95=3.675 max=13.033
+delayed.json samples=62, draw-clock elapsed ms: p50=0.035 p95=0.654 max=1.944
+
+Actual EGL tests:
+   Compiling ev-draw v0.1.0 (/workspace/shared/ev-linux-desk/ev-source/crates/ev-draw)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.21s
+     Running unittests src/lib.rs (target/debug/deps/ev_draw-3dd0f4c1f487817a)
+
+running 8 tests
+test linux_egl::draw::tests::clipped_round_segments_match_point_distance_oracle ... ok
+test linux_egl::draw::tests::draw_clock_uses_only_retired_slots ... ok
+test linux_egl::draw::tests::mixed_atlas_pages_grow_without_reuploading_or_losing_old_pixels ... ok
+test linux_egl::worker::tests::held_worker_does_not_block_admission_or_lose_the_last_frame ... ok
+test linux_egl::worker::tests::queued_surface_serials_do_not_revive_after_resize_a_b_a ... ok
+test linux_egl::draw::tests::saturated_pbuffer_submits_only_after_a_slot_retires ... ok
+test linux_egl::draw::tests::image_upload_is_bounded_preserves_layer_order_and_reuses_texture ... ok
+test linux_egl::worker::tests::reset_discards_queued_and_mixed_atlas_slots_but_fresh_frame_draws ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.48s
+
+
+Native summaries:
+separate graphics worker: native SDL/X11; diagnostic delay=0 us
+whole scripted gesture us n=24 p50=101 p95=280 max=322; thread allocations=979 requested bytes=332442
+worker foreground admission us n=25 p50=0 p95=2 p99=4 max=4
+worker queued us n=3 p50=6918 p95=25551 p99=25551 max=25551
+worker GL issue us n=3 p50=1193 p95=2937 p99=2937 max=2937
+worker accepted-to-completed us n=3 p50=12067 p95=30857 p99=30857 max=30857
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=8 bytes=4048; not presented frames
+real feed after 24 wheel steps: visible first row 8093 -> 7864
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7864) -> Some(6351)
+native trace spans=1267 dropped=0
+SDL live: events=250 inputs=241 wakes=318 waits=758 callbacks=171 slot-gated-checks=7 swaps=171 saturated=0 longest_swap_us=40903; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=16666 p99_upper=33333 max=39000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=500 max=1723
+native lab foreground frame callback us n=171 p50_upper=250 p95_upper=2500 p99_upper=6000 max=7000
+native lab graphics admission to worker dequeue us n=171 p50_upper=6000 p95_upper=33333 p99_upper=40000 max=46358
+native lab graphics GL issue us n=171 p50_upper=1500 p95_upper=6000 p99_upper=12000 max=19591
+native lab graphics admission to observed GL completion us n=171 p50_upper=12000 p95_upper=40000 p99_upper=57844 max=57844
+native lab graphics explicit GL finish wait us n=171 p50_upper=4000 p95_upper=12000 p99_upper=16666 max=24490
+native lab graphics consecutive swap-return gaps (includes idle) us n=170 p50_upper=10000 p95_upper=33333 p99_upper=500000 max=520409
+native lab graphics swap API us n=171 p50_upper=2500 p95_upper=25000 p99_upper=33333 max=40904
+native lab Rust foreground allocations input=1/1024 B frame=6/5056 B; no driver counts; no scanout timestamps
+separate graphics worker: native SDL/X11; diagnostic delay=30000 us
+whole scripted gesture us n=24 p50=35 p95=346 max=414; thread allocations=670 requested bytes=227830
+worker foreground admission us n=25 p50=0 p95=3 p99=13 max=13
+worker queued us n=3 p50=35730 p95=36223 p99=36223 max=36223
+worker GL issue us n=3 p50=1354 p95=2323 p99=2323 max=2323
+worker accepted-to-completed us n=3 p50=70504 p95=80566 p99=80566 max=80566
+worker completed=3 atlas-discarded=0 surface-discarded=0 busy attempts=22; foreground admission Rust allocations=9 bytes=7504; not presented frames
+real feed after 24 wheel steps: visible first row 8088 -> 7863
+actual Desk, 1200×800 render target; 0 non-atlas images omitted; no display timing
+SDL accepted final swap; not proof of scanout
+SDL replay synthetic: requested=240 enqueued=240 received=240; real layout first row Some(7863) -> Some(6349)
+native trace spans=613 dropped=0
+SDL live: events=250 inputs=241 wakes=118 waits=387 callbacks=62 slot-gated-checks=187 swaps=62 saturated=0 longest_swap_us=20646; not presentation timing
+native lab SDL stamp to dequeue (millisecond clock) us n=241 p50_upper=25 p95_upper=2000 p99_upper=6000 max=8000
+native lab foreground input dispatch us n=241 p50_upper=25 p95_upper=25 p99_upper=50 max=1135
+native lab foreground frame callback us n=62 p50_upper=250 p95_upper=1500 p99_upper=10797 max=10797
+native lab graphics admission to worker dequeue us n=62 p50_upper=40000 p95_upper=50000 p99_upper=60275 max=60275
+native lab graphics GL issue us n=62 p50_upper=1500 p95_upper=6000 p99_upper=25252 max=25252
+native lab graphics admission to observed GL completion us n=62 p50_upper=83333 p95_upper=83333 p99_upper=103050 max=103050
+native lab graphics explicit GL finish wait us n=62 p50_upper=2500 p95_upper=5000 p99_upper=8030 max=8030
+native lab graphics consecutive swap-return gaps (includes idle) us n=61 p50_upper=40000 p95_upper=83333 p99_upper=495706 max=495706
+native lab graphics swap API us n=62 p50_upper=3000 p95_upper=12000 p99_upper=20647 max=20647
+native lab Rust foreground allocations input=1/1024 B frame=5/4128 B; no driver counts; no scanout timestamps

@@ -12,6 +12,7 @@ struct Span {
     serial: u64,
     at: Duration,
     duration: Duration,
+    draw_clock_ns: Option<u64>,
 }
 
 pub struct Timeline {
@@ -59,6 +60,7 @@ impl Timeline {
             serial,
             at: start - self.origin,
             duration,
+            draw_clock_ns: None,
         });
     }
 
@@ -72,6 +74,12 @@ impl Timeline {
         if let Some(draw) = r.draw_at {
             self.mark("Worker setup / hold", 2, serial, dequeue, draw - dequeue);
             self.mark("GL commands issued", 2, serial, draw, r.issue);
+            if let Some(s) = self.spans.last_mut()
+                && s.serial == serial
+                && s.name == "GL commands issued"
+            {
+                s.draw_clock_ns = r.draw_clock_ns;
+            }
         }
         if let Some(at) = r.fence_at {
             self.mark("GL finish API", 2, serial, at, r.fence_wait);
@@ -120,6 +128,10 @@ impl Timeline {
         }
         for span in &self.spans {
             write!(out, ",")?;
+            let mut args = serde_json::json!({"serial": span.serial});
+            if let Some(ns) = span.draw_clock_ns {
+                args["gl_draw_clock_ns"] = ns.into();
+            }
             serde_json::to_writer(
                 &mut out,
                 &serde_json::json!({
@@ -130,7 +142,7 @@ impl Timeline {
                     "dur": span.duration.as_micros(),
                     "pid": 1,
                     "tid": span.track,
-                    "args": {"serial": span.serial},
+                    "args": args,
                 }),
             )?;
         }

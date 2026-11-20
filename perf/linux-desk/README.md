@@ -1011,3 +1011,27 @@ overflow. Injecting 30 ms shifted the median worker setup from 0 µs
 offered wheel events. These traces prove attribution and queue behavior
 under one controlled delay, not a general frame-rate estimate or a detached
 hardware benchmark.
+
+#### Optional OpenGL command-clock samples
+
+Add `EV_LINUX_SDL_TRACE_GPU=1` to a native worker trace. Each in-flight
+slot owns a pair of [OpenGL timestamp queries](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_timer_query.txt)
+around clear/draw; retirement reads them only if both are available.
+The difference appears as the `gl_draw_clock_ns` argument on the
+corresponding CPU issue span, **not** drawn as a slice on the CPU clock.
+It omits the worker queue, earlier uploads, fence wait and OS swap.
+A driver that does not have a result on retirement yields no value
+rather than forcing an extra wait. With the option off, no queries are
+allocated.
+
+On this llvmpipe VM, all 171 normal and all 62 deliberately delayed frame
+serials had available draw-clock values. The command interval p95 was
+3.675 ms and 0.654 ms respectively. The delayed case coalesced far more
+scene updates; those are different sets of frames, not evidence that a
+delay improves rendering. In contrast, the added 30 ms shows up at the
+worker setup stage and the admit-to-swap-return p95 rose from 53.144 to
+92.557 ms. This sample is software command timing, not hardware GPU
+utilization, frame rate, or scanout.
+[Normal trace](evidence/desk-timer-normal.json.gz) ·
+[30 ms delay trace](evidence/desk-timer-delayed.json.gz) ·
+[logged checks](evidence/native-gl-draw-clock.txt).

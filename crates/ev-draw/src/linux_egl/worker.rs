@@ -66,6 +66,7 @@ pub struct SubmissionReport {
     pub fence_wait: Duration,
     pub admitted_at: Instant,
     pub draw_at: Option<Instant>,
+    pub draw_clock_ns: Option<u64>,
     pub fence_at: Option<Instant>,
     /// Native swap API duration, not presentation.
     pub swap: Option<Duration>,
@@ -98,6 +99,7 @@ impl SubmissionReport {
             fence_wait: Duration::ZERO,
             admitted_at: packet.submitted,
             draw_at: None,
+            draw_clock_ns: None,
             fence_at: None,
             swap: None,
             swap_ack: None,
@@ -301,10 +303,17 @@ impl GraphicsWorker {
                         return;
                     }
                 };
+                let trace = native && std::env::var_os("EV_LINUX_SDL_TRACE").is_some();
+                if trace
+                    && std::env::var_os("EV_LINUX_SDL_TRACE_GPU").is_some()
+                    && let Err(error) = renderer.enable_draw_clock()
+                {
+                    let _ = boot.send(Err(error));
+                    return;
+                }
                 if boot.send(Ok(())).is_err() {
                     return;
                 }
-                let trace = native && std::env::var_os("EV_LINUX_SDL_TRACE").is_some();
                 while let Ok(work) = incoming.recv() {
                     let mut packet = match work {
                         Work::Draw(packet) => packet,
@@ -423,6 +432,7 @@ impl GraphicsWorker {
                             fence_wait,
                             admitted_at: packet.submitted,
                             draw_at,
+                            draw_clock_ns: done[0].and_then(|f| f.draw_clock_ns),
                             fence_at: trace.then_some(wait_at),
                             swap,
                             swap_ack,
