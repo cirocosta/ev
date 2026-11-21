@@ -26,3 +26,21 @@ For a single self-contained file after `npm run build`, run `node scripts/inline
 - A network adapter should provide the same reducer action path for watch, replay/caught-up, earlier-page and terminal events. Replace the fixture actions and timer, not Viewer reader state. No transport or invite exchange is implemented in this slice.
 - Transcript strings go through React text nodes. The demo render subset recognizes only fenced terminal/diff excerpts; it doesn't interpret HTML. This is not EV's production rich renderer. The small fixture has no virtualization; it memoizes projected rows and scans DOM once for the earlier-page anchor. No sustained throughput, viewport geometry, accessibility-audit, or native-browser rendering claim.
 - `npm test` executes the built bundle in an offline DOM harness. It covers fixture connection and reconnect, local scroll and keyboard scope, active-to-durable replacement, history, end and late retry. Browser layout and real scroll anchoring still need browser QA.
+
+## Real loopback fixture
+
+`npm run build && npm run loopback` prints a localhost-only URL. Open it and
+click **Watch live** to use real same-origin Fetch/SSE rather than the local
+controls above. The launcher serves only this build and three read-only
+synthetic routes, binds to `127.0.0.1` on random ports, and has no real EV session,
+auth, invitation, or tunnel. A second or third tab gets an independent applied
+cursor and reader position. **Drop connection** → **Retry now** resumes after
+the last transaction accepted by the reducer. For deterministic end/replay
+checks, tests control the fixture in process, not over HTTP. Do not expose the
+fixture beyond localhost.
+
+The same production bundle also runs against the real localhost fixtures inside
+the DOM harness: build and run `npm test`. This verifies bytes → HTTP and
+SSE parser → reducer → compiled React content, not native browser layout,
+accessibility tooling, or frame rate. The standalone HTML keeps the no-network
+mode. iOS Universal Links, React Native and real-host shares remain in #1237.

@@ -8,6 +8,8 @@ import { appendDemo, beginDemo, beginResume, finishResume, finishShare, loadEarl
 import type { EndReason } from './demo.ts'
 import type { Row, Sequence } from '../../contract/src/protocol.ts'
 import { empty } from '../../contract/src/reducer.ts'
+import { useLoopback } from './useLoopback.ts'
+import type { ConnectionStatus } from './network.ts'
 import type { State } from '../../contract/src/reducer.ts'
 
 type Model = { view: 'invite' | 'viewer'; wire: State; epoch: number; update: number; serial: number }
@@ -69,7 +71,7 @@ function Meta({location = false}: {location?: boolean}) {
     {location && <span className="path">{session.scope}</span>}</div>
 }
 
-function Invite({ended, onWatch}: {ended: boolean; onWatch: () => void}) {
+function Invite({ended, onWatch, loopback = false}: {ended: boolean; onWatch: () => void; loopback?: boolean}) {
   return <main className="gate bg-haze" aria-labelledby="invite-title">
     <Card className="invite-card">
       <CardHeader>
@@ -90,7 +92,7 @@ function Invite({ended, onWatch}: {ended: boolean; onWatch: () => void}) {
         <p className="quiet-note"><Clock3 aria-hidden="true"/>{ended ? 'Ask the host for a new invite.' : 'Access ends when the host ends sharing or the link expires.'}</p>
       </CardContent>
     </Card>
-    <p className="fixture-label">Local demonstration · Invented session, no network connection</p>
+    <p className="fixture-label">Local demonstration · Invented session{loopback ? ', streamed over loopback' : ', no network connection'}</p>
   </main>
 }
 const endTitle: Record<EndReason,string> = {
@@ -159,17 +161,22 @@ function CursorLabel({cursor}: {cursor: Sequence | null}) {
 }
 type ViewerProps = {
   wire: State
-  onEarlier: () => void
+  onEarlier: () => void | Promise<boolean>
   onRetry: (attempt: string) => void
   onLeave: () => void
+  connection?: ConnectionStatus
 }
-function Viewer({wire, onEarlier, onRetry, onLeave}: ViewerProps) {
+function Viewer({wire, onEarlier, onRetry, onLeave, connection}: ViewerProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
   const [following, setFollowing] = useState(true)
   const lastFollowed = useRef(wire.cursor)
   const target = useRef<{ before: string; row: string | null; relative: number; priorScroll: number; priorHeight: number } | null>(null)
-  const reconnecting = wire.status === 'connecting' || wire.status === 'resnapshot'
+  const reconnecting = connection === undefined
+    ? wire.status === 'connecting' || wire.status === 'resnapshot'
+    : connection !== 'live'
+  const bootstrapping = connection === 'connecting' && wire.rows.length === 0
+  const networkLabel = bootstrapping ? 'Connecting' : reconnecting ? 'Reconnecting' : 'Live'
   const unseen = !following && wire.cursor !== null && wire.cursor !== lastFollowed.current
   const transcript = useMemo(() => wire.rows.map(row => <SessionRow key={row.id} row={row}/>), [wire.rows])
 
@@ -211,6 +218,7 @@ function Viewer({wire, onEarlier, onRetry, onLeave}: ViewerProps) {
     return () => observer.disconnect()
   }, [following])
   function beforePage() {
+    if (wire.history?.requested) return
     const view = viewport.current
     const before = wire.history?.before
     if (!view || !before) return
@@ -219,13 +227,17 @@ function Viewer({wire, onEarlier, onRetry, onLeave}: ViewerProps) {
     target.current = {before, row: first?.dataset.row ?? null, relative: (first?.getBoundingClientRect().top ?? top) - top,
       priorScroll: view.scrollTop, priorHeight: view.scrollHeight}
     setFollowing(false)
-    onEarlier()
+    const pending = target.current
+    const outcome = onEarlier()
+    if (outcome) void outcome.then(applied => {
+      if (!applied && target.current === pending) target.current = null
+    })
   }
 
   return <main className="viewer" aria-labelledby="session-title">
     <header className="session-head">
       <div><p className="eyebrow"><Radio aria-hidden="true"/>Shared session</p><h1 ref={title} tabIndex={-1} id="session-title">{session.title}</h1><Meta location /></div>
-      <div className="session-actions"><Signal tone={reconnecting ? 'warm' : 'good'}>{reconnecting ? 'Reconnecting' : 'Live'}</Signal>
+      <div className="session-actions"><Signal tone={reconnecting ? 'warm' : 'good'}>{networkLabel}</Signal>
         <Button onClick={onLeave} variant="ghost" size="sm" className="leave">Leave viewer</Button></div>
     </header>
     <div className="viewer-grid">
@@ -238,12 +250,14 @@ function Viewer({wire, onEarlier, onRetry, onLeave}: ViewerProps) {
           </Button>
         </div>
         {reconnecting && <Alert className="network-alert"><WifiOff aria-hidden="true"/>
-          <AlertTitle>Connection interrupted</AlertTitle>
+          <AlertTitle>{bootstrapping ? 'Opening the stream' : 'Connection interrupted'}</AlertTitle>
           <AlertDescription>
-            Showing received activity. Your reading position is kept.
-            <span className="resume-cursor">Auto retry · resume after <CursorLabel cursor={wire.cursor} /></span>
+            {bootstrapping ? 'Waiting for the initial activity.' : 'Showing received activity. Your reading position is kept.'}
+            {(!bootstrapping || wire.cursor) &&
+              <span className="resume-cursor">{connection === undefined ? 'Auto retry · ' : ''}resume after <CursorLabel cursor={wire.cursor} /></span>}
           </AlertDescription>
-          {wire.attempt && <Button variant="outline" size="sm" className="retry" onClick={() => onRetry(wire.attempt!)}><RefreshCw aria-hidden="true"/>Retry now</Button>}
+          {(connection === 'offline' || (connection === undefined && wire.attempt)) &&
+            <Button variant="outline" size="sm" className="retry" onClick={() => onRetry(wire.attempt ?? '')}><RefreshCw aria-hidden="true"/>Retry now</Button>}
         </Alert>}
         <div className="feed-scroll" aria-label="Session activity" tabIndex={0} ref={viewport}
           onKeyDown={event => {
@@ -257,7 +271,7 @@ function Viewer({wire, onEarlier, onRetry, onLeave}: ViewerProps) {
             if (following && v && v.scrollHeight - v.clientHeight - v.scrollTop > 40) setFollowing(false)
           }}>
           <div className="transcript">
-            {wire.history?.before && <div className="history-slot"><Button variant="ghost" size="sm" disabled={reconnecting} onClick={beforePage}>Load earlier activity</Button></div>}
+            {wire.history?.before && <div className="history-slot"><Button variant="ghost" size="sm" disabled={reconnecting || !!wire.history?.requested} onClick={beforePage}>Load earlier activity</Button></div>}
             <ol className="timeline">{transcript}
               {wire.active && <li className="timeline-row"><span className="avatar agent" aria-hidden="true">ev</span>
                 <article><div className="row-head"><strong>EV agent</strong><span className="draft-flag">Streaming</span></div><RenderText text={wire.active.text}/></article></li>}
@@ -289,7 +303,7 @@ function Viewer({wire, onEarlier, onRetry, onLeave}: ViewerProps) {
     </div>
   </main>
 }
-export function App() {
+function InlineDemo() {
   const [state, dispatch] = useReducer(model, undefined, initial)
   const { wire, view } = state
   const live = view === 'viewer' && wire.status !== 'ended'
@@ -315,4 +329,28 @@ export function App() {
       </div>
     </footer>
   </div>
+}
+
+function LoopbackDemo() {
+  const [watching, setWatching] = useState(false)
+  const {wire, status, resume, pause, leave, earlier} = useLoopback()
+  function exit() { leave(); setWatching(false) }
+  return <div className="shell">
+    <div className="topbar"><Brand/><div><Badge variant="outline" className="fixture-pill">Loopback fixture</Badge><Badge variant="outline" className="viewer-pill"><Eye aria-hidden="true"/>Read-only viewer</Badge></div></div>
+    {!watching ? <Invite ended={wire.status === 'ended'} loopback onWatch={() => { setWatching(true); resume() }}/> :
+      wire.status === 'ended' ? <Ended reason={wire.reason === 'expired' || wire.reason === 'revoked' ? wire.reason : 'sharing_ended'} onLeave={exit}/> :
+      <Viewer wire={wire} connection={status} onEarlier={earlier} onRetry={resume} onLeave={exit}/>}
+    <footer className="fixture-toolbar" aria-label="Loopback controls">
+      <span><CircleAlert aria-hidden="true"/>Synthetic HTTP stream · no EV host or invite</span>
+      {watching && status === 'live' && <div><Button variant="ghost" size="sm" onClick={pause}>Drop connection</Button></div>}
+    </footer>
+  </div>
+}
+
+export function App() {
+  // A standalone export remains self-contained with no requests. Only the
+  // explicit loopback launcher URL activates a synthetic HTTP stream.
+  return window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1' &&
+    new URLSearchParams(window.location.search).get('transport') === 'loopback'
+    ? <LoopbackDemo/> : <InlineDemo/>
 }
