@@ -45,7 +45,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::{Batch, BoxFuture, DocumentImageRequest, Source};
+use super::{Batch, BoxFuture, DocumentImageRequest, FolderRead, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
 use crate::request::{
     Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError,
@@ -392,6 +392,15 @@ impl Source for ClientSource {
         session: SessionKey,
         path: String,
     ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
+        let result = requests::list_dir(Arc::clone(&self.inner), session, path);
+        Box::pin(async move { result.await?.answer })
+    }
+
+    fn list_dir_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<FolderRead<DirectoryListing>, RequestError>> {
         Box::pin(requests::list_dir(Arc::clone(&self.inner), session, path))
     }
 

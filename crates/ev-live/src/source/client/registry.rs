@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Server, Transport};
@@ -31,6 +32,7 @@ pub(super) struct Known {
     /// Since when discovery has not found it.
     pub(super) missing_since: Option<Instant>,
     registration: u64,
+    current: Arc<AtomicBool>,
     client: Client,
 }
 
@@ -53,6 +55,7 @@ pub(super) struct Routed {
     /// A hint only: look at [`Registry::moved_since`] after each wake.
     pub(super) moved: watch::Receiver<u64>,
     registration: u64,
+    pub(super) current: Arc<AtomicBool>,
 }
 
 impl Routed {
@@ -137,6 +140,7 @@ impl Registry {
             generation: beacon.generation,
             moved: beacon.moved.subscribe(),
             registration: known.registration,
+            current: known.current.clone(),
         })
     }
 
@@ -239,6 +243,8 @@ impl Registry {
                 Some(known) => {
                     // a transport that cannot be made leaves the old one.
                     if let Ok(transport) = server.client.transport() {
+                        known.current.store(false, Ordering::Release);
+                        known.current = Arc::new(AtomicBool::new(true));
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -261,6 +267,7 @@ impl Registry {
                                 local: server.local,
                                 missing_since: None,
                                 registration,
+                                current: Arc::new(AtomicBool::new(true)),
                                 client: server.client,
                             },
                         );
@@ -303,10 +310,14 @@ impl Registry {
     /// Drops a machine that stayed missing.
     pub(super) fn forget(&self, machine: &str) {
         let mut state = self.state.lock();
-        let gone = state
-            .machines
-            .get(machine)
-            .is_some_and(|known| known.missing_since.is_some());
+        let gone = state.machines.get(machine).is_some_and(|known| {
+            if known.missing_since.is_some() {
+                known.current.store(false, Ordering::Release);
+                true
+            } else {
+                false
+            }
+        });
         if gone {
             state.machines.remove(machine);
         }

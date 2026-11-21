@@ -517,6 +517,18 @@ impl Tree {
         Listed::Applied
     }
 
+    /// An obsolete route must not update the visible folder. Retire its
+    /// ticket and let the caller use one new read for any waiting refresh.
+    pub(crate) fn discard_request(&mut self, path: &str, ticket: u64) -> bool {
+        self.asked.get_mut(path).is_some_and(|request| {
+            request.ticket == ticket
+                && !matches!(
+                    std::mem::replace(&mut request.state, FolderState::Settled),
+                    FolderState::Settled
+                )
+        })
+    }
+
     /// The git status that followed the listing `ticket` of `path`: it is
     /// kept only while that listing is the one shown, since a newer
     /// listing asks for its own status.
@@ -1254,6 +1266,35 @@ mod tests {
         );
         tree.build();
         assert_eq!(names(&tree), ["new"]);
+    }
+
+    #[test]
+    fn a_superseded_route_retires_its_ticket_once_without_painting() {
+        let mut tree = Tree::default();
+        let shown = tree.ask("", false).unwrap();
+        assert_eq!(
+            tree.listed("", shown, Ok(listing(&[("shown", false, "")], false))),
+            Listed::Applied
+        );
+        let old = tree.ask("", false).unwrap();
+        assert_eq!(tree.ask("", false), None); // ordinary join
+        assert_eq!(tree.ask("", true), None); // latest refresh folds in
+        assert!(tree.discard_request("", old));
+        assert!(!tree.discard_request("", old));
+        tree.build();
+        assert_eq!(names(&tree), ["shown"]);
+        let replacement = tree.ask("", false).unwrap();
+        assert!(!tree.discard_request("", old));
+        assert_eq!(
+            tree.listed(
+                "",
+                replacement,
+                Ok(listing(&[("replacement", false, "")], false))
+            ),
+            Listed::Applied
+        );
+        tree.build();
+        assert_eq!(names(&tree), ["replacement"]);
     }
 
     #[test]

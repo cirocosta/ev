@@ -1681,6 +1681,26 @@ impl Hub {
         self.files(future, done);
     }
 
+    /// Like [`Hub::list_dir`], but keeps the endpoint identity until the
+    /// directory is adopted on the UI thread.
+    pub fn list_dir_routed(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        done: impl FnOnce(crate::FolderRead) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .list_dir_routed(session.clone(), path.to_owned());
+        run_file(&self.inner, FileClass::Background, future, move |answer| {
+            done(match answer {
+                Ok(folder) => folder.map(Arc::new),
+                Err(error) => crate::FolderRead::unstamped(Err(error)),
+            });
+        });
+    }
+
     /// Git status of the names of one directory that [`Hub::list_dir`]
     /// listed with `git_deferred`: clean names are absent. It follows the
     /// rules of [`Hub::list_dir`].
@@ -1983,6 +2003,17 @@ fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
     future: BoxFuture<'static, Result<T, E>>,
     done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
 ) {
+    run_file(inner, class, future, move |answer| {
+        done(answer.map(Arc::new))
+    });
+}
+
+fn run_file<T: Send + 'static, E: From<RequestError> + Send + 'static>(
+    inner: &Arc<Inner>,
+    class: FileClass,
+    future: BoxFuture<'static, Result<T, E>>,
+    done: impl FnOnce(Result<T, E>) + Send + 'static,
+) {
     let background = matches!(class, FileClass::Background);
     let admission = (|| {
         let background_credit = background
@@ -2008,7 +2039,7 @@ fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
             None
         };
         let slot = inner.files.acquire().await;
-        let answer = future.await.map(Arc::new);
+        let answer = future.await;
         drop((slot, background_slot, admission));
         done(answer);
     });

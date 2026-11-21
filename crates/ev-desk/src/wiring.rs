@@ -127,11 +127,7 @@ pub enum Mail {
     Refreshed(u64, SessionKey, Result<(), String>),
     /// The listing of a folder of a session's workspace, or why there
     /// is none.
-    Listing(
-        Asked,
-        String,
-        Result<Arc<ev_live::DirectoryListing>, String>,
-    ),
+    Listing(Asked, String, ev_live::FolderRead),
     /// The server's answer to a request to start a session: the request's
     /// id, the session or why not.
     Created(String, Result<SessionKey, String>),

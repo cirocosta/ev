@@ -37,6 +37,104 @@ fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
 const WAIT: Duration = Duration::from_secs(10);
 
 #[test]
+fn an_outstanding_folder_read_follows_a_same_name_endpoint_replacement() {
+    let (local, addr) = FakeServer::start_loopback("alpha");
+    let (old, old_addr) = FakeServer::start_loopback("beta");
+    let (new, new_addr) = FakeServer::start_loopback("beta");
+    let peers = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        vec![machine("alpha", true, None), remote]
+    };
+    let session = id(1);
+    let listing = |name| {
+        serde_json::json!({
+            "path": "", "entries": [{"name": name, "directory": false}], "truncated": false
+        })
+    };
+    old.set_dir(&session, "", listing("old.txt"));
+    new.set_dir(&session, "", listing("new.txt"));
+    local.set_machines(peers(old_addr));
+    let mut config = config(&local);
+    config.local = ev_client::Endpoint::Tcp(addr.to_string());
+    let rig = rig(config);
+    let key = key("beta", &session);
+    let mut held = old.hold_next_dir(&session, "");
+    let (send, receive) = std::sync::mpsc::channel();
+    // One callback models the read joined by any ordinary path request.
+    rig.hub.list_dir(&key, "", move |answer| {
+        let _ = send.send(answer);
+    });
+    wait_for("old folder request is held", WAIT, || {
+        held.entered.try_recv().is_ok()
+    });
+    local.set_machines(peers(new_addr));
+    let reply = receive
+        .recv_timeout(Duration::from_secs(3))
+        .expect("replacement must answer before releasing the old request")
+        .expect("new endpoint folder");
+    assert_eq!(reply.entries[0].name, "new.txt");
+    assert!(held.release.send(()).is_ok(), "old response was still held");
+    let path = format!("/v1/sessions/{session}/files");
+    assert_eq!(old.seen_where("GET", &path).len(), 1);
+    assert_eq!(new.seen_where("GET", &path).len(), 1);
+    assert!(matches!(
+        receive.recv_timeout(Duration::from_millis(100)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+    ));
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_queued_folder_completion_cannot_be_adopted_after_retarget() {
+    let (local, addr) = FakeServer::start_loopback("alpha");
+    let (old, old_addr) = FakeServer::start_loopback("beta");
+    let (new, new_addr) = FakeServer::start_loopback("beta");
+    let peers = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        vec![machine("alpha", true, None), remote]
+    };
+    let session = id(1);
+    let listing = |name| {
+        serde_json::json!({
+            "path": "", "entries": [{"name": name, "directory": false}], "truncated": false
+        })
+    };
+    old.set_dir(&session, "", listing("old.txt"));
+    new.set_dir(&session, "", listing("new.txt"));
+    local.set_machines(peers(old_addr));
+    let mut config = config(&local);
+    config.local = ev_client::Endpoint::Tcp(addr.to_string());
+    let rig = rig(config);
+    let key = key("beta", &session);
+    let read = || {
+        let (send, receive) = std::sync::mpsc::channel();
+        rig.hub.list_dir_routed(&key, "", move |answer| {
+            let _ = send.send(answer);
+        });
+        receive.recv_timeout(WAIT).unwrap()
+    };
+    // A completed response sits in the consumer's mailbox until explicit
+    // discovery has installed the replacement. No timers in this ordering.
+    let old_mail = read();
+    let url = format!("/v1/sessions/{session}/files");
+    assert_eq!(old.seen_where("GET", &url).len(), 1);
+    local.set_machines(peers(new_addr));
+    local
+        .block_on(rig.source.refresh_machine("beta".into()))
+        .unwrap();
+    assert!(
+        old_mail.take_current().is_none(),
+        "late A must not be painted"
+    );
+    let replacement = read().take_current().unwrap().unwrap();
+    assert_eq!(replacement.entries[0].name, "new.txt");
+    assert_eq!(new.seen_where("GET", &url).len(), 1);
+    rig.hub.shutdown();
+}
+
+#[test]
 fn document_images_refuse_unverified_or_obsolete_routes() {
     let alpha = FakeServer::start("alpha");
     let old = FakeServer::start("ssh:beta");

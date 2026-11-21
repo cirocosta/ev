@@ -27,7 +27,7 @@ use crate::request::{
     Command, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer, MemoryRequest,
     Refreshed, RequestError, UploadError, client_error_text,
 };
-use crate::source::DocumentImageRequest;
+use crate::source::{DocumentImageRequest, FolderRead};
 
 pub(super) async fn run(
     inner: Arc<Inner>,
@@ -625,12 +625,45 @@ pub(super) async fn list_dir(
     inner: Arc<Inner>,
     session: SessionKey,
     path: String,
-) -> Result<ev_protocol::DirectoryListing, RequestError> {
-    transport_of(&inner, &session.machine)
-        .await?
-        .files(&session.id, &path)
-        .await
-        .map_err(|error| RequestError::new(&client_error_text(&error)))
+) -> Result<FolderRead<ev_protocol::DirectoryListing>, RequestError> {
+    let registry = &inner.registry;
+    let mut changed = registry.subscribe();
+    let moved = || RequestError::new("The machine connection changed. Refresh the folder.");
+    let mut route = match registry.routed(&session.machine) {
+        Some(route) => route,
+        None => {
+            transport_of(&inner, &session.machine).await?;
+            registry.routed(&session.machine).ok_or_else(moved)?
+        }
+    };
+    // A coalesced caller must not wait on an obsolete endpoint. Carry
+    // the same read to one replacement under its existing admission.
+    for attempt in 0..2 {
+        let route_lost = async {
+            while registry.holds_route(&session.machine, &route) {
+                if changed.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        let answer = tokio::select! {
+            biased;
+            () = route_lost => None,
+            answer = route.transport.files(&session.id, &path) => Some(answer),
+        };
+        if let Some(answer) = answer
+            && registry.holds_route(&session.machine, &route)
+        {
+            return Ok(FolderRead {
+                answer: answer.map_err(|error| RequestError::new(&client_error_text(&error))),
+                current: Some(route.current),
+            });
+        }
+        if attempt == 0 {
+            route = registry.routed(&session.machine).ok_or_else(moved)?;
+        }
+    }
+    Err(moved())
 }
 
 /// The git status of the names of one directory.

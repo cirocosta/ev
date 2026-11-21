@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use ev_live::{DirectoryListing, DirectoryStatus, SessionKey};
+use ev_live::{DirectoryStatus, FolderRead, SessionKey};
 
 use crate::app::Desk;
 use crate::chrome::files::{Listed, Out};
@@ -77,24 +77,28 @@ impl Desk {
             },
             path.to_owned(),
         );
-        self.wiring.hub().list_dir(key, path, move |answer| {
-            let answer = answer.map_err(|e| e.to_string());
+        self.wiring.hub().list_dir_routed(key, path, move |answer| {
             inbox.push(Mail::Listing(reply, at, answer), &waker);
         });
     }
 
     /// A folder's listing came back.
-    pub(crate) fn listing(
-        &mut self,
-        asked: &Asked,
-        path: &str,
-        answer: Result<Arc<DirectoryListing>, String>,
-    ) {
+    pub(crate) fn listing(&mut self, asked: &Asked, path: &str, answer: FolderRead) {
         let key = &asked.key;
         let Some(tree) = self.files.get_mut(key) else {
             return;
         };
-        match tree.listed(path, asked.ticket, answer) {
+        let Some(answer) = answer.take_current() else {
+            if tree.discard_request(path, asked.ticket) {
+                self.list_folder(key, path);
+            }
+            return;
+        };
+        match tree.listed(
+            path,
+            asked.ticket,
+            answer.map_err(|error| error.to_string()),
+        ) {
             Listed::Stale => return,
             Listed::Refresh => return self.list_folder(key, path),
             Listed::Applied => {}

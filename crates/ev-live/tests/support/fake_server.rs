@@ -148,6 +148,7 @@ struct State {
     blobs: HashMap<(String, String), Vec<u8>>,
     images: HashMap<(String, String), WorkspaceImage>,
     image_gates: HashMap<(String, String), ResponseGate>,
+    dir_gates: HashMap<(String, String), ResponseGate>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
     kill: u64,
@@ -179,6 +180,17 @@ fn time() -> &'static str {
 impl FakeServer {
     /// Starts a server named `name` in a new temporary directory.
     pub fn start(name: &str) -> Self {
+        Self::new(name, true)
+    }
+
+    /// A read-only loopback server with no Unix listener.
+    pub fn start_loopback(name: &str) -> (Self, std::net::SocketAddr) {
+        let server = Self::new(name, false);
+        let address = server.listen_loopback_read_only();
+        (server, address)
+    }
+
+    fn new(name: &str, unix: bool) -> Self {
         // a short path: unix socket paths are limited to about 100 bytes.
         let dir = tempfile::Builder::new()
             .prefix("evl")
@@ -223,6 +235,7 @@ impl FakeServer {
                 blobs: HashMap::new(),
                 images: HashMap::new(),
                 image_gates: HashMap::new(),
+                dir_gates: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
             }),
@@ -233,24 +246,26 @@ impl FakeServer {
             most_streams: AtomicUsize::new(0),
             hung: AtomicUsize::new(0),
         });
-        let listener = {
-            let _guard = runtime.enter();
-            UnixListener::bind(&path).expect("bind")
-        };
-        let accepting = Arc::clone(&shared);
-        runtime.spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                accepting.connections.fetch_add(1, Ordering::SeqCst);
-                if accepting.state.lock().down {
-                    drop(stream);
-                    continue;
+        if unix {
+            let listener = {
+                let _guard = runtime.enter();
+                UnixListener::bind(&path).expect("bind")
+            };
+            let accepting = Arc::clone(&shared);
+            runtime.spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    accepting.connections.fetch_add(1, Ordering::SeqCst);
+                    if accepting.state.lock().down {
+                        drop(stream);
+                        continue;
+                    }
+                    tokio::spawn(connection(Arc::clone(&accepting), stream, false));
                 }
-                tokio::spawn(connection(Arc::clone(&accepting), stream, false));
-            }
-        });
+            });
+        }
         let server = Self {
             shared,
             path,
@@ -378,6 +393,24 @@ impl FakeServer {
         self.with(|s| {
             s.dirs.insert((id.into(), path.into()), listing);
         });
+    }
+
+    /// Holds the next workspace folder listing before sending its reply.
+    pub fn hold_next_dir(&self, id: &str, path: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let old = self.shared.state.lock().dir_gates.insert(
+            (id.into(), path.into()),
+            ResponseGate {
+                entered,
+                release: held,
+            },
+        );
+        assert!(old.is_none(), "the folder is already held");
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     /// What the git status of the directory `path` of `id` answers.
@@ -1075,16 +1108,22 @@ async fn files_route(
         .find_map(|p| p.strip_prefix("path="))
         .map(percent_decoded)
         .unwrap_or_default();
-    let held = {
-        let state = shared.state.lock();
-        let table = if route == "files" {
-            &state.dirs
+    let (listing, gate) = {
+        let mut state = shared.state.lock();
+        let key = (id.to_owned(), wanted);
+        if route == "files" {
+            (state.dirs.get(&key).cloned(), state.dir_gates.remove(&key))
         } else {
-            &state.statuses
-        };
-        table.get(&(id.to_owned(), wanted)).cloned()
+            (state.statuses.get(&key).cloned(), None)
+        }
     };
-    match held {
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        if gate.release.await.is_err() {
+            return Ok(());
+        }
+    }
+    match listing {
         Some(body) => {
             let json_type = [("Content-Type", "application/json".to_owned())];
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await

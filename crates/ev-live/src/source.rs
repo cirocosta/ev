@@ -11,6 +11,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ev_client::{Act, Create, Models, NotifySignal};
 use ev_protocol::command::TitleEdit;
@@ -28,6 +29,38 @@ use crate::request::{
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A folder completion from a particular machine registration and endpoint.
+/// It may wait in a UI mailbox after the source's network read has finished.
+pub struct FolderRead<T = Arc<DirectoryListing>> {
+    pub(crate) answer: Result<T, RequestError>,
+    pub(crate) current: Option<Arc<AtomicBool>>,
+}
+
+impl<T> FolderRead<T> {
+    pub(crate) fn unstamped(answer: Result<T, RequestError>) -> Self {
+        Self {
+            answer,
+            current: None,
+        }
+    }
+
+    pub(crate) fn map<U>(self, wrap: impl FnOnce(T) -> U) -> FolderRead<U> {
+        FolderRead {
+            answer: self.answer.map(wrap),
+            current: self.current,
+        }
+    }
+
+    /// None means the source's route has changed, not a listing failure.
+    /// Check on adoption, not just before the background callback.
+    pub fn take_current(self) -> Option<Result<T, RequestError>> {
+        self.current
+            .as_ref()
+            .is_none_or(|route| route.load(Ordering::Acquire))
+            .then_some(self.answer)
+    }
+}
 
 /// One resolved raster asset and the document that owns its request.
 /// The workspace route uses the original session and the resolved path.
@@ -407,6 +440,16 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
         let _ = (session, path);
         Box::pin(async { Err(RequestError::new("this source lists no files")) })
+    }
+
+    /// List a new folder, with an optional local route stamp for deferred adoption.
+    fn list_dir_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<FolderRead<DirectoryListing>, RequestError>> {
+        let listing = self.list_dir(session, path);
+        Box::pin(async move { Ok(FolderRead::unstamped(listing.await)) })
     }
 
     /// Git status of the names in a directory that [`Source::list_dir`]
