@@ -47,26 +47,32 @@ fn snap(folder: &mut Folder) -> SessionSnap {
 fn fork_sequence_uses_recorded_main_chat_and_resets_for_replay() {
     let mut folder = Folder::new("s".into());
     assert_eq!(snap(&mut folder).fork_seq(), None);
-    folder.apply(vec![
-        at(1, "message", &json!({"role":"user","text":"prompt"})),
-        at(2, "message", &json!({"role":"assistant","text":"reply"})),
-        at(3, "message", &json!({"role":"tool","text":"result"})),
-        at(
-            0,
-            "message",
-            &json!({"role":"assistant","text":"transient"}),
-        ),
-        at(4, "status", &json!({"activity":"idle"})),
-    ]);
-    assert_eq!(snap(&mut folder).fork_seq(), Some(2));
+    let events = load("idle");
+    folder.apply(signals(&events[..8]));
+    assert_eq!(snap(&mut folder).fork_seq(), Some(4), "tool-only turn tail");
+    folder.apply(signals(&events[8..9]));
+    assert_eq!(snap(&mut folder).fork_seq(), Some(9));
+    for (seq, message) in [
+        json!({"role":"user","text":"generated instructions","planning":true}),
+        json!({"role":"user","text":"memory context","memory":{}}),
+        json!({"role":"assistant","text":" \n"}),
+    ]
+    .iter()
+    .enumerate()
+    {
+        folder.apply(vec![at(10 + seq as u64, "message", message)]);
+        assert_eq!(snap(&mut folder).fork_seq(), Some(9), "{message}");
+    }
+    folder.apply(vec![at(
+        0,
+        "message",
+        &json!({"role":"assistant","text":"transient"}),
+    )]);
+    assert_eq!(snap(&mut folder).fork_seq(), Some(9));
     folder.apply(vec![Signal::Reset]);
     assert_eq!(snap(&mut folder).fork_seq(), None);
-    folder.apply(vec![at(
-        1,
-        "message",
-        &json!({"role":"user","text":"replay"}),
-    )]);
-    assert_eq!(snap(&mut folder).fork_seq(), Some(1));
+    folder.apply(signals(&events[..4]));
+    assert_eq!(snap(&mut folder).fork_seq(), Some(4));
 }
 
 #[test]

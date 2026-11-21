@@ -685,20 +685,25 @@ impl Folder {
             _ => {}
         }
         if event.persisted() {
-            if event.kind == ev_protocol::TYPE_MESSAGE
-                && event
-                    .message
-                    .as_ref()
-                    .is_some_and(|message| matches!(message.role.as_str(), "user" | "assistant"))
-            {
-                self.fork_seq = self.fork_seq.max(Some(event.seq));
-            }
-            self.seq = self.seq.max(event.seq);
+            let seq = event.seq;
+            self.seq = self.seq.max(seq);
             self.events += 1;
             self.last_time = Some(event.time);
             self.pending.news = true;
             self.pending.rows = true;
-            drop(self.transcript.fold_owned(event));
+            let event = self.transcript.fold_owned(event);
+            // cut at chat items, not at activity or generated context.
+            if event.kind == ev_protocol::TYPE_MESSAGE
+                && self
+                    .transcript
+                    .source(seq)
+                    .and_then(|(entry, item)| self.transcript.item(entry, item))
+                    .is_some_and(|item| {
+                        matches!(item, Item::User { seq: at, .. } | Item::Assistant { seq: at, .. } if *at == seq)
+                    })
+            {
+                self.fork_seq = self.fork_seq.max(Some(seq));
+            }
         }
     }
 
