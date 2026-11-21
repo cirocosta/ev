@@ -962,3 +962,66 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// The recall matrix's compaction-crossing arm (#1198): a fact the model
+/// saw is corrected while it is still in the retained prefix, then a real
+/// compaction runs. Each row records whether the old text and its
+/// correction reach the next request on the wire.
+#[test]
+fn a_correction_before_compaction_keeps_the_old_text_out() {
+    use ev_store::memory::Store;
+    const MARKER: &str = "synthetic ferret marker";
+    const UPDATED: &str = "synthetic accurate pangolin marker";
+    let mut rows = Vec::new();
+    for (update, switch) in [(false, false), (true, false), (false, true), (true, true)] {
+        let root = std::env::temp_dir().join(format!("ev-memory-crossing-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let (mut config, capture) = checkpoint_config(&root);
+        config.memory = Some(Arc::new(
+            Store::open(root.join("memory"), "fixture").unwrap(),
+        ));
+        let manager = Manager::open(config).unwrap();
+        let session = inherited_volume(&manager, &new_id());
+        use_model(&session, "checkpoint-model-a");
+        let old = session
+            .memory_add("client", json!({"level":"session","text":MARKER}))
+            .unwrap();
+        let old_id = text(&old, "id");
+        let last = || lock(&capture.requests).last().unwrap().clone();
+        converse(&session, 3);
+        assert!(last()["input"].to_string().contains(MARKER));
+        correct_memory(&session, old_id, update.then_some(UPDATED));
+        session.submit("client", compact_request()).unwrap();
+        ended(&session, 4);
+        assert_eq!(count(&session, "compact"), 1);
+        if switch {
+            use_model(&session, "checkpoint-model-b");
+        }
+        converse_from(&session, 5, 5);
+        let wire = last()["input"].to_string();
+        rows.push(format!(
+            "crossing {:<6} {:<6} old={} updated={} forgotten={}",
+            if update { "edit" } else { "forget" },
+            if switch { "switch" } else { "same" },
+            u8::from(wire.contains(MARKER)),
+            u8::from(wire.contains(UPDATED)),
+            u8::from(wire.contains(&format!("Forgotten since you saw them: {old_id}"))),
+        ));
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        fs::remove_dir_all(root).unwrap();
+    }
+    println!("{}", rows.join("\n"));
+    // the same model keeps only the checkpoint and suffix; a switched model
+    // replays the old text, so its correction must ride along.
+    assert_eq!(
+        rows,
+        [
+            "crossing forget same   old=0 updated=0 forgotten=0",
+            "crossing edit   same   old=0 updated=1 forgotten=0",
+            "crossing forget switch old=1 updated=0 forgotten=1",
+            "crossing edit   switch old=1 updated=1 forgotten=0",
+        ]
+    );
+}
