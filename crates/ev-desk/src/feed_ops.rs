@@ -342,6 +342,11 @@ impl Desk {
         if let Some(act) = out.plan {
             self.plan_act_at(tab_index, act);
         }
+        // apply a same-frame paste before setting the shell refusal notice
+        let pasted_with_shell = out.shell.is_some() && out.pasted.is_some();
+        if pasted_with_shell {
+            self.chips_outcome_at(tab_index, out);
+        }
         let command = self.tabs.get(tab_index).is_some_and(|tab| {
             self.command_resource() == Some(crate::panes::Resource::Session(tab.serial))
         });
@@ -381,7 +386,8 @@ impl Desk {
             } else {
                 None
             };
-            revision == composer.field.revision() && composer.submit_shell(hub, &key, blocked)
+            revision == composer.field.revision()
+                && composer.submit_shell(hub, &key, blocked, out.pasted.is_some())
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
@@ -456,7 +462,9 @@ impl Desk {
         if out.edit {
             self.open_draft_at(tab_index);
         }
-        self.chips_outcome_at(tab_index, out);
+        if !pasted_with_shell {
+            self.chips_outcome_at(tab_index, out);
+        }
         if let Some((command, value)) = &out.command {
             self.run_slash_at(tab_index, *command, value.as_deref());
         }
