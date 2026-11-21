@@ -164,13 +164,17 @@ struct ToolLine: View {
                         .font(.caption)
                         .frame(width: 16)
                         .foregroundStyle(.secondary)
-                    (Text(p.verb).foregroundStyle(.primary)
-                        + Text(p.subject.isEmpty ? "" : "  " + p.subject)
-                        .font(.footnote.monospaced())
-                        .foregroundStyle(.secondary))
+                    Text(p.verb)
                         .font(.footnote)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .foregroundStyle(.primary)
+                        .layoutPriority(1)
+                    if !p.subject.isEmpty {
+                        Text(p.subject)
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     Spacer(minLength: 4)
                     ToolState(tool: tool)
                 }
