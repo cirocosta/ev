@@ -105,12 +105,7 @@ impl Hidden {
 
     pub(super) fn add(&mut self, summary: &Summary) {
         self.strongest = self.strongest.min(Attention::of(summary));
-        if summary.status == SessionStatus::Idle
-            && summary
-                .last_turn
-                .as_ref()
-                .is_some_and(|turn| turn.end == TurnEnd::Failed)
-        {
+        if failed(summary) {
             self.failed += 1;
         }
         self.newest_ms = if self.count == 0 {
@@ -147,6 +142,14 @@ pub enum SidebarBody {
     },
 }
 
+fn failed(summary: &Summary) -> bool {
+    summary.status == SessionStatus::Idle
+        && summary
+            .last_turn
+            .as_ref()
+            .is_some_and(|turn| turn.end == TurnEnd::Failed)
+}
+
 /// One row of the sidebar.
 #[derive(Clone, Debug)]
 pub struct SidebarRow {
@@ -168,6 +171,8 @@ pub struct SidebarRow {
     pub folded: bool,
     /// What the branch below this row leaves out.
     pub hidden: Hidden,
+    /// Membership is frozen while Desk holds the projection in place.
+    hidden_keys: Option<Arc<[SessionKey]>>,
     /// Every session below this one that the view holds, shown or not:
     /// the number the old viewer's fold toggle carries.
     pub descendants: u32,
@@ -184,8 +189,21 @@ impl SidebarRow {
             project,
             folded: false,
             hidden: Hidden::NONE,
+            hidden_keys: None,
             descendants: 0,
         }
+    }
+
+    /// Failure count for this projection's hidden members using newer facts.
+    /// A fresh projection could preview a different set of children.
+    pub fn hidden_failures_in(&self, next: &super::DirectorySnap) -> u32 {
+        self.hidden_keys
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .fold(0, |count, key| {
+                count + u32::from(next.session(key).is_some_and(|s| failed(s)))
+            })
     }
 
     /// How this row's tree sorts against the session `target` at the top
@@ -409,9 +427,17 @@ struct Frame {
     folded: bool,
     /// What its branch leaves out so far.
     hidden: Hidden,
+    hidden_keys: Vec<SessionKey>,
     /// The sessions of its shown children's branches, those children
     /// included.
     below: u32,
+}
+
+impl Frame {
+    fn hide(&mut self, summary: &Summary) {
+        self.hidden.add(summary);
+        self.hidden_keys.push(summary.key.clone());
+    }
 }
 
 /// Builds the rows of `items`, sessions in path order with the depth each
@@ -455,6 +481,7 @@ impl<'a> Builder<'a> {
             if let Some(SidebarRow {
                 body: SidebarBody::Session { children, .. },
                 hidden,
+                hidden_keys,
                 folded,
                 descendants,
                 ..
@@ -463,6 +490,9 @@ impl<'a> Builder<'a> {
                 *descendants = frame.hidden.count + frame.below;
                 *children = frame.children;
                 *hidden = frame.hidden;
+                if !frame.hidden_keys.is_empty() {
+                    *hidden_keys = Some(frame.hidden_keys.into());
+                }
                 // a session with no children has nothing to fold
                 *folded = frame.folded && frame.children > 0;
             }
@@ -492,7 +522,7 @@ impl<'a> Builder<'a> {
                 // the open parent nearest to it leaves it out; a child
                 // of a folded parent still counts as its child.
                 if let Some(top) = self.stack.last_mut() {
-                    top.hidden.add(summary);
+                    top.hide(summary);
                     if depth == top.depth.saturating_add(1) {
                         top.children += 1;
                     }
@@ -515,7 +545,7 @@ impl<'a> Builder<'a> {
                 && !self.expanded.contains(&parent.summary.key)
             {
                 // the hidden child's own rows are all deeper than it.
-                parent.hidden.add(summary);
+                parent.hide(summary);
                 self.skip_below = Some(depth);
                 return;
             }
@@ -537,6 +567,7 @@ impl<'a> Builder<'a> {
             children: 0,
             folded,
             hidden: Hidden::NONE,
+            hidden_keys: Vec::new(),
             below: 0,
         });
         if folded {

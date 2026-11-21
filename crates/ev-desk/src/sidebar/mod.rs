@@ -15,11 +15,12 @@ mod model;
 mod paint;
 pub mod seen;
 
+use std::fmt::Write;
 use std::sync::Arc;
 
 use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, SidebarBody};
 use ev_ui::surface::{Change, RowList, Surface};
-use ev_ui::{Context, Id, SurfaceView};
+use ev_ui::{Context, Id, SurfaceView, Ui, ViewResponse};
 
 pub use model::{Fold, Mark, More, SidebarList, SidebarRow, age, diff, row_id};
 pub use paint::{FOLD, MORE_HEIGHT, PAD, PROJECT, ROW, STEP, SidebarPrepare, card_left, mark_word};
@@ -44,11 +45,60 @@ pub struct Sidebar {
     /// The row the keyboard is on, by index, while the list has the
     /// keyboard.
     cursor: Option<usize>,
+    cursor_label: CursorLabel,
     /// Focus the list in the next frame.
     focus: bool,
     /// The machines that cannot be listed, with the error, for the rows
     /// that say so.
     lost: Vec<(Arc<str>, Arc<str>)>,
+}
+
+#[derive(Default)]
+struct CursorLabel {
+    title: Option<Arc<str>>,
+    failed: u32,
+    text: String,
+}
+
+impl CursorLabel {
+    fn get(&mut self, title: &Arc<str>, failed: u32) -> &str {
+        if failed == 0 {
+            return "";
+        }
+        if self.failed != failed || self.title.as_ref() != Some(title) {
+            self.title = Some(Arc::clone(title));
+            self.failed = failed;
+            self.text.clear();
+            let title = model::display_title(title);
+            let child = if failed == 1 { "child" } else { "children" };
+            let _ = write!(self.text, "{title}: {failed} {child} failed");
+        }
+        &self.text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CursorLabel;
+    use ev_gauge::alloc::{installed, thread_counts};
+    use std::hint::black_box;
+
+    #[test]
+    fn a_warm_plural_cursor_label_does_not_allocate() {
+        assert!(installed());
+        let mut label = CursorLabel::default();
+        let title = "".into();
+        assert_eq!(label.get(&title, 2), "No input yet: 2 children failed");
+        let before = thread_counts().0;
+        for _ in 0..64 {
+            black_box(label.get(black_box(&title), black_box(2)));
+        }
+        assert_eq!(thread_counts().0 - before, 0);
+        let title = "New title".into();
+        assert_eq!(label.get(&title, 2), "New title: 2 children failed");
+        assert_eq!(label.get(&title, 1), "New title: 1 child failed");
+        assert_eq!(label.get(&title, 0), "");
+    }
 }
 
 /// What the sidebar says when no row shows: `Looking for ev servers`
@@ -91,6 +141,7 @@ impl Sidebar {
             seen: 0,
             changes: Vec::with_capacity(16),
             cursor: None,
+            cursor_label: CursorLabel::default(),
             focus: false,
             lost: Vec::new(),
         }
@@ -109,6 +160,22 @@ impl Sidebar {
     /// The surface's view, to declare and paint.
     pub fn view(&mut self) -> &mut SurfaceView<SidebarList, SidebarPrepare> {
         &mut self.view
+    }
+
+    /// Declares the list with the focused cursor's toolkit semantic label.
+    pub(crate) fn declare(&mut self, ui: &mut Ui, focused: bool) -> ViewResponse {
+        let label = if focused {
+            self.cursor()
+                .and_then(|at| self.list.rows().get(at))
+                .and_then(|row| {
+                    row.session()
+                        .map(|summary| (&summary.title, row.hidden.failed))
+                })
+                .map_or("", |(title, failed)| self.cursor_label.get(title, failed))
+        } else {
+            ""
+        };
+        self.view.declare_labeled(ui, label)
     }
 
     /// The generation of the directory snapshot shown.
@@ -245,6 +312,10 @@ impl Sidebar {
         self.list.seen()
     }
 
+    pub(crate) fn id_at(&self, index: usize) -> Option<u64> {
+        self.list.id_at(index)
+    }
+
     /// The row at `index`, as the painter sees it.
     pub fn row(&self, index: usize) -> Option<SidebarRow> {
         self.list.get(index)
@@ -322,7 +393,8 @@ impl Sidebar {
 
     /// The row at `index` with the session's facts from `next`, when
     /// `next` has newer ones. Only the facts of the row change: its
-    /// place, its depth and what its branch hides are as shown.
+    /// place, depth and hidden membership are as shown. Failure facts
+    /// of those same hidden sessions can also change.
     fn fresher(&self, index: usize, next: &DirectorySnap) -> Option<ev_live::SidebarRow> {
         let row = self.list.rows().get(index)?;
         let SidebarBody::Session { summary, .. } = &row.body else {
@@ -337,10 +409,15 @@ impl Sidebar {
             };
             root = parent;
         }
-        if (Arc::ptr_eq(newer, summary) || **newer == **summary) && root.project == row.project {
+        let failed = row.hidden_failures_in(next);
+        if (Arc::ptr_eq(newer, summary) || **newer == **summary)
+            && root.project == row.project
+            && failed == row.hidden.failed
+        {
             return None;
         }
         let mut row = row.clone();
+        row.hidden.failed = failed;
         row.project.clone_from(&root.project);
         if let SidebarBody::Session { summary, .. } = &mut row.body {
             *summary = Arc::clone(newer);

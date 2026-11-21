@@ -189,11 +189,7 @@ impl Desk {
     fn sidebar_column(&mut self, ui: &mut Ui) {
         // the rows on a card set their second line in the ink that reads
         // there
-        let cursor = self.sidebar.cursor().and_then(|at| self.sidebar.row(at));
-        let carded = [
-            self.active_row_id(),
-            cursor.as_ref().map(ev_ui::surface::Row::id),
-        ];
+        let carded = [self.active_row_id(), self.cursor_row_id()];
         self.sidebar.set_lit(carded);
         let surface = ui.theme().surface;
         let facts = facts!(self);
@@ -247,18 +243,7 @@ impl Desk {
                 }
                 keys = sidebar_keys(ui, list);
                 side_notices(ui, &self.styles, &self.sidebar);
-                let label = if ui.focused() == Some(list) {
-                    cursor.as_ref().and_then(|row| {
-                        let cue = row.failure_cue()?;
-                        Some(format!("{}: {cue}", row.summary.title))
-                    })
-                } else {
-                    None
-                };
-                let response = self
-                    .sidebar
-                    .view()
-                    .declare_labeled(ui, label.as_deref().unwrap_or(""));
+                let response = self.sidebar.declare(ui, ui.focused() == Some(list));
                 // Enter on the focused list is a click the toolkit made, with no
                 // pointer: it opens the row the cursor is on
                 if response.response.clicked() && response.click.is_none() {
@@ -960,7 +945,7 @@ impl Desk {
     /// The id of the row the keyboard is on.
     fn cursor_row_id(&mut self) -> Option<u64> {
         let at = self.sidebar.cursor()?;
-        self.sidebar.row(at).map(|r| ev_ui::surface::Row::id(&r))
+        self.sidebar.id_at(at)
     }
 
     /// The card of the row the keyboard is on: `fill_2`, and `fill_3` when
@@ -992,7 +977,7 @@ impl Desk {
             return;
         }
         let depth = self.visible_depth(id);
-        let left = crate::sidebar::card_left(depth);
+        let left = crate::sidebar::card_left(depth, row.w);
         let card = ev_draw::geom::Rect::new(
             row.x + left,
             row.y,
