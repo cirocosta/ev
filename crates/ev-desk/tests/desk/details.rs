@@ -679,7 +679,7 @@ fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() 
 }
 
 #[test]
-fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
+fn reopening_files_coalesces_a_held_listing_and_hides_its_failure() {
     let (mut rig, bus) = Rig::with_bus(&session_with_title());
     rig.desk().show_files(&[]);
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
@@ -690,24 +690,16 @@ fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
     rig.pump();
     rig.desk().open_files_view();
     rig.nudge();
-    rig.settle("the root is asked for again", |_| {
+    rig.pump();
+    assert_eq!(bus.dir_calls().len(), 1, "reopening joins the held read");
+    bus.answer_dir(0, Err("timed out"));
+    rig.settle("the pending refresh starts after the held read", |_| {
         bus.dir_calls().len() == 2
     });
-    // the second request is answered first, the first one late
+    assert!(!says(&rig, "timed out"), "the superseded failure painted");
     bus.answer_dir(1, Ok(&["new.txt"]));
     wait_for_text(&mut rig, "new.txt");
-    let before = rig.desk().listings_consumed();
-    bus.answer_dir(0, Err("timed out"));
-    // the window consumed the late answer: refused, not applied
-    rig.settle("the late answer was consumed", |desk| {
-        desk.listings_consumed() == before + 1
-    });
-    rig.pump();
-    assert!(
-        !says(&rig, "timed out"),
-        "the old failure replaced the list"
-    );
-    assert!(says(&rig, "new.txt"));
+    assert!(!says(&rig, "timed out"));
 }
 
 /// A session with an explicit goal that works.
