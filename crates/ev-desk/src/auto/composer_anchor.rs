@@ -1,4 +1,4 @@
-//! Matched native captures of a message before, during, and after a notice.
+//! Native captures of composer notices and fork placement.
 
 use super::offscreen::Window;
 use crate::app::Setup;
@@ -106,6 +106,137 @@ fn capture(width: u16, dark: bool, directory: &Path) {
     assert!(!shows(&window, failure));
     assert_eq!(field(&window), before);
     window.save(directory, &format!("{home}-after"));
+}
+
+#[test]
+#[ignore = "explicit Metal capture; EV_COMPOSER_CAPTURE names the output directory"]
+fn native_fork_captures() {
+    use crate::persist::Persist;
+    use crate::record::Records;
+    use std::sync::Arc;
+
+    let output = std::env::var_os("EV_COMPOSER_CAPTURE").expect("capture directory");
+    let directory = Path::new(&output);
+    std::fs::create_dir_all(directory).expect("capture directory");
+    for width in [640, 1200] {
+        for move_focus in [false, true] {
+            let state = tempfile::tempdir_in(directory).expect("private viewer state");
+            let (release, gate) = tokio::sync::watch::channel(false);
+            let (staged, source, right) = crate::staged::fork_capture(gate);
+            let staged = Arc::new(staged);
+            let mut setup = Setup::new(staged.clone());
+            let (persist, restored) = Persist::open(Records::new(state.path())).unwrap();
+            setup.persist = Some(persist);
+            setup.restored = restored;
+            setup.open = vec![source.clone()];
+            setup.clock = crate::showcase::clock();
+            let mut window = Window::new(setup, width, 800, false);
+            wait_for(&mut window, "recorded source", |w| {
+                w.desk().feed().unwrap().facts().fork_seq().is_some()
+            });
+            let draft = "Keep this right-pane draft.";
+            let pending = "Creating or finishing fork…";
+            if move_focus {
+                let origin = window.desk().panes().command();
+                window.desk().open_session_beside(origin, &right);
+                window.desk().open_session(&right);
+                wait_for(&mut window, "recorded right pane", |w| {
+                    w.desk().feed().unwrap().facts().fork_seq().is_some()
+                });
+                window.desk().feed().unwrap().composer.field.set_text(draft);
+                window.desk().open_session(&source);
+            }
+
+            window.desk().focus_composer();
+            window
+                .desk()
+                .feed()
+                .unwrap()
+                .composer
+                .field
+                .set_text("/fork");
+            let desk = window.desk();
+            let index = desk.tabs.find(&source).unwrap();
+            let revision = desk.feed().unwrap().composer.field.revision();
+            desk.start_fork(index, "/fork", revision);
+            wait_for(&mut window, pending, |w| {
+                shows(w, pending) && staged.capture_fork_target().is_some()
+            });
+            let target = staged.capture_fork_target().unwrap();
+            let source_field = focused_composer(&window);
+            let right_field = if move_focus {
+                window.save(directory, &format!("fork-{width}-pending-source-focus"));
+                window.desk().open_session(&right);
+                window.desk().focus_composer();
+                window.draw();
+                assert!(shows(&window, pending));
+                let right_field = focused_composer(&window);
+                assert_ne!(right_field, source_field);
+                assert_eq!(window.desk().active_key(), Some(&right));
+                assert_eq!(window.desk().feed().unwrap().composer.field.text(), draft);
+                window.save(directory, &format!("fork-{width}-pending-right-focus"));
+                Some(right_field)
+            } else {
+                None
+            };
+
+            release.send_replace(true);
+            let fork_selected = !move_focus;
+            wait_for(&mut window, "fork placed and source draft cleared", |w| {
+                let desk = w.desk();
+                let Some(fork) = desk.tabs.find(&target).and_then(|i| desk.tabs.get(i)) else {
+                    return false;
+                };
+                let pane = &desk.panes().panes()[1];
+                let resource = crate::panes::Resource::Session(fork.serial);
+                assert_eq!(desk.panes().placement(resource), Some(pane.id()));
+                assert_eq!(pane.selected() == Some(resource), fork_selected);
+                desk.tabs
+                    .get(index)
+                    .unwrap()
+                    .data
+                    .composer
+                    .field
+                    .text()
+                    .is_empty()
+                    && (!fork_selected || fork.data.snapshot().events > 0)
+            });
+            if let Some(right_field) = right_field {
+                assert_eq!(window.desk().active_key(), Some(&right));
+                assert_eq!(window.desk().feed().unwrap().composer.field.text(), draft);
+                assert_eq!(focused_composer(&window), right_field);
+                window.save(directory, &format!("fork-{width}-settled-right-draft"));
+            } else {
+                assert_eq!(window.desk().active_key(), Some(&source));
+                assert_eq!(focused_composer(&window), source_field);
+                window.save(directory, &format!("fork-{width}-completed-source-focus"));
+            }
+        }
+    }
+}
+
+fn focused_composer(window: &Window) -> ev_ui::Id {
+    let driver = window.script.handler();
+    let id = driver.focused_node_id().expect("focused node");
+    assert!(driver.geometry().iter().any(|n| {
+        n.id() == id
+            && n.role() == Role::TextField
+            && (n.label().starts_with("Send a message")
+                || n.label() == "Optional first prompt for the fork")
+    }));
+    id
+}
+
+fn wait_for(window: &mut Window, description: &str, mut ready: impl FnMut(&mut Window) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        window.draw();
+        if ready(window) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{description}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

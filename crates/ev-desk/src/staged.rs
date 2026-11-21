@@ -45,6 +45,14 @@ pub struct Staged {
     approval_requests: bool,
     /// a dedicated missing-session world returns this on every attempt.
     missing_reason: Option<Arc<str>>,
+    #[cfg(all(test, target_os = "macos"))]
+    fork: Option<CaptureFork>,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+struct CaptureFork {
+    release: tokio::sync::watch::Receiver<bool>,
+    target: std::sync::Mutex<Option<SessionKey>>,
 }
 
 impl Staged {
@@ -65,7 +73,14 @@ impl Staged {
             machine_refresh: None,
             approval_requests: false,
             missing_reason: None,
+            #[cfg(all(test, target_os = "macos"))]
+            fork: None,
         }
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn capture_fork_target(&self) -> Option<SessionKey> {
+        self.fork.as_ref()?.target.lock().unwrap().clone()
     }
 
     /// accept only control/decision requests, leaving their journal unsettled.
@@ -133,6 +148,34 @@ impl Staged {
 }
 
 impl Source for Staged {
+    #[cfg(all(test, target_os = "macos"))]
+    fn fork(
+        &self,
+        source: SessionKey,
+        request: ev_live::ForkRequest,
+    ) -> BoxFuture<'static, Result<ev_live::Forked, ev_live::RequestError>> {
+        let Some(fork) = &self.fork else {
+            return Box::pin(async { Err(ev_live::RequestError::new("no staged fork")) });
+        };
+        assert!(
+            request.input.is_none(),
+            "capture stages a fork without input"
+        );
+        let target = SessionKey::new(&source.machine, &request.target);
+        *fork.target.lock().unwrap() = Some(target.clone());
+        let mut release = fork.release.clone();
+        Box::pin(async move {
+            release
+                .wait_for(|ready| *ready)
+                .await
+                .map_err(|_| ev_live::RequestError::new("staged fork gate closed"))?;
+            Ok(ev_live::Forked {
+                target,
+                first_input: Ok(()),
+            })
+        })
+    }
+
     fn request(
         &self,
         _: SessionKey,
@@ -221,6 +264,12 @@ impl Source for Staged {
             });
         }
         let events = self.journals.get(&*session.id).cloned();
+        #[cfg(all(test, target_os = "macos"))]
+        let events = events.or_else(|| {
+            let fork = self.fork.as_ref()?;
+            (fork.target.lock().unwrap().as_ref() == Some(&session))
+                .then(|| capture_journal(&session.id, "Rollback fork", CAPTURE_DEPLOY))
+        });
         let controller = self.controller.clone();
         let streaming = self.streaming.clone();
         Box::pin(async move {
@@ -631,6 +680,49 @@ pub fn messages() -> (Staged, SessionKey) {
     let mut journals = HashMap::new();
     journals.insert(MESSAGES_ID.to_owned(), journal(&turns));
     (Staged::new(vec![listing], journals), key)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+const CAPTURE_DEPLOY: (&str, &str) = (
+    "How should we handle a failed deploy?",
+    "Save the previous image tag before pushing. Restore it if the health check fails.",
+);
+
+#[cfg(all(test, target_os = "macos"))]
+fn capture_journal(id: &str, title: &str, turn: (&str, &str)) -> Vec<ev_protocol::Event> {
+    lines_to_events(journal_lines(id, title, &[(turn.0.into(), turn.1.into())]))
+}
+
+/// Two idle sessions and a gated, synthetic fork reply for the Metal capture.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn fork_capture(
+    release: tokio::sync::watch::Receiver<bool>,
+) -> (Staged, SessionKey, SessionKey) {
+    let source = SessionKey::new("alpha", MESSAGES_ID);
+    let right = SessionKey::new("alpha", "abcdef0123456789abcdef0123456789");
+    let journals = HashMap::from([
+        (
+            source.id.to_string(),
+            capture_journal(&source.id, "Deploy review", CAPTURE_DEPLOY),
+        ),
+        (
+            right.id.to_string(),
+            capture_journal(
+                &right.id,
+                "Retry policy",
+                (
+                    "When should we retry a failed health check?",
+                    "Retry transient failures. Roll back if the service stays unhealthy.",
+                ),
+            ),
+        ),
+    ]);
+    let mut staged = Staged::new(Vec::new(), journals);
+    staged.fork = Some(CaptureFork {
+        release,
+        target: std::sync::Mutex::new(None),
+    });
+    (staged, source, right)
 }
 
 /// The roster world: sessions in every mark of the sidebar, on a machine
