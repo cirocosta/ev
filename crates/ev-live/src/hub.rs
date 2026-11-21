@@ -1682,17 +1682,19 @@ impl Hub {
     }
 
     /// Like [`Hub::list_dir`], but keeps the endpoint identity until the
-    /// directory is adopted on the UI thread.
+    /// directory is adopted on the UI thread. The caller advances `refresh`
+    /// when a refresh joins this read; a reroute samples it before dispatch.
     pub fn list_dir_routed(
         &self,
         session: &SessionKey,
         path: &str,
+        refresh: Arc<AtomicU64>,
         done: impl FnOnce(crate::FolderRead) + Send + 'static,
     ) {
         let future = self
             .inner
             .source
-            .list_dir_routed(session.clone(), path.to_owned());
+            .list_dir_routed(session.clone(), path.to_owned(), refresh);
         run_file(&self.inner, FileClass::Background, future, move |answer| {
             done(match answer {
                 Ok(folder) => folder.map(Arc::new),

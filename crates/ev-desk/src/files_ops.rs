@@ -61,7 +61,7 @@ impl Desk {
     }
 
     fn ask_folder(&mut self, key: &SessionKey, path: &str, refresh: bool) {
-        let Some(ticket) = self
+        let Some((ticket, generation)) = self
             .files
             .entry(key.clone())
             .or_default()
@@ -77,9 +77,11 @@ impl Desk {
             },
             path.to_owned(),
         );
-        self.wiring.hub().list_dir_routed(key, path, move |answer| {
-            inbox.push(Mail::Listing(reply, at, answer), &waker);
-        });
+        self.wiring
+            .hub()
+            .list_dir_routed(key, path, generation, move |answer| {
+                inbox.push(Mail::Listing(reply, at, answer), &waker);
+            });
     }
 
     /// A folder's listing came back.
@@ -88,6 +90,7 @@ impl Desk {
         let Some(tree) = self.files.get_mut(key) else {
             return;
         };
+        let replacement_refresh = answer.replacement_refresh();
         let Some(answer) = answer.take_current() else {
             if tree.discard_request(path, asked.ticket) {
                 self.list_folder(key, path);
@@ -97,6 +100,7 @@ impl Desk {
         match tree.listed(
             path,
             asked.ticket,
+            replacement_refresh,
             answer.map_err(|error| error.to_string()),
         ) {
             Listed::Stale => return,

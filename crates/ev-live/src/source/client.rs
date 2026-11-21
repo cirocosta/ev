@@ -36,6 +36,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Models, Transport};
@@ -392,7 +393,7 @@ impl Source for ClientSource {
         session: SessionKey,
         path: String,
     ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
-        let result = requests::list_dir(Arc::clone(&self.inner), session, path);
+        let result = requests::list_dir(Arc::clone(&self.inner), session, path, None);
         Box::pin(async move { result.await?.answer })
     }
 
@@ -400,8 +401,14 @@ impl Source for ClientSource {
         &self,
         session: SessionKey,
         path: String,
+        refresh: Arc<AtomicU64>,
     ) -> BoxFuture<'static, Result<FolderRead<DirectoryListing>, RequestError>> {
-        Box::pin(requests::list_dir(Arc::clone(&self.inner), session, path))
+        Box::pin(requests::list_dir(
+            Arc::clone(&self.inner),
+            session,
+            path,
+            Some(refresh),
+        ))
     }
 
     fn file_status(

@@ -11,7 +11,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ev_client::{Act, Create, Models, NotifySignal};
 use ev_protocol::command::TitleEdit;
@@ -32,9 +32,24 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A folder completion from a particular machine registration and endpoint.
 /// It may wait in a UI mailbox after the source's network read has finished.
+#[derive(Clone, Debug)]
 pub struct FolderRead<T = Arc<DirectoryListing>> {
     pub(crate) answer: Result<T, RequestError>,
     pub(crate) current: Option<Arc<AtomicBool>>,
+    pub(crate) replacement_refresh: Option<u64>,
+}
+
+impl<T: PartialEq> PartialEq for FolderRead<T> {
+    fn eq(&self, other: &Self) -> bool {
+        let same_route = match (&self.current, &other.current) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        same_route
+            && self.replacement_refresh == other.replacement_refresh
+            && self.answer == other.answer
+    }
 }
 
 impl<T> FolderRead<T> {
@@ -42,6 +57,7 @@ impl<T> FolderRead<T> {
         Self {
             answer,
             current: None,
+            replacement_refresh: None,
         }
     }
 
@@ -49,7 +65,14 @@ impl<T> FolderRead<T> {
         FolderRead {
             answer: self.answer.map(wrap),
             current: self.current,
+            replacement_refresh: self.replacement_refresh,
         }
+    }
+
+    /// The caller's refresh generation when a replacement endpoint read started.
+    /// Initial attempts and sources without rerouting leave this unset.
+    pub fn replacement_refresh(&self) -> Option<u64> {
+        self.replacement_refresh
     }
 
     /// None means the source's route has changed, not a listing failure.
@@ -447,6 +470,7 @@ pub trait Source: Send + Sync + 'static {
         &self,
         session: SessionKey,
         path: String,
+        _refresh: Arc<AtomicU64>,
     ) -> BoxFuture<'static, Result<FolderRead<DirectoryListing>, RequestError>> {
         let listing = self.list_dir(session, path);
         Box::pin(async move { Ok(FolderRead::unstamped(listing.await)) })

@@ -201,9 +201,10 @@ fn a_queued_folder_completion_cannot_be_adopted_after_retarget() {
     let key = key("beta", &session);
     let read = || {
         let (send, receive) = std::sync::mpsc::channel();
-        rig.hub.list_dir_routed(&key, "", move |answer| {
-            let _ = send.send(answer);
-        });
+        rig.hub
+            .list_dir_routed(&key, "", Arc::default(), move |answer| {
+                let _ = send.send(answer);
+            });
         receive.recv_timeout(WAIT).unwrap()
     };
     // A completed response sits in the consumer's mailbox until explicit

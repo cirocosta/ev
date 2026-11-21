@@ -14,6 +14,7 @@
 //! interrupt that is lost in transit is reported, not repeated.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ev_client::{Error, Transport};
@@ -637,6 +638,7 @@ pub(super) async fn list_dir(
     inner: Arc<Inner>,
     session: SessionKey,
     path: String,
+    refresh: Option<Arc<AtomicU64>>,
 ) -> Result<FolderRead<ev_protocol::DirectoryListing>, RequestError> {
     let registry = &inner.registry;
     let mut changed = registry.subscribe();
@@ -658,17 +660,28 @@ pub(super) async fn list_dir(
                 }
             }
         };
+        let read = async {
+            // Only a replacement can cover a refresh joined to this ticket.
+            // Sample before dispatch, not when the reply arrives.
+            let replacement_refresh = refresh
+                .as_ref()
+                .filter(|_| attempt != 0)
+                .map(|refresh| refresh.load(Ordering::Relaxed));
+            let answer = route.transport.files(&session.id, &path).await;
+            (answer, replacement_refresh)
+        };
         let answer = tokio::select! {
             biased;
             () = route_lost => None,
-            answer = route.transport.files(&session.id, &path) => Some(answer),
+            answer = read => Some(answer),
         };
-        if let Some(answer) = answer
+        if let Some((answer, replacement_refresh)) = answer
             && registry.holds_route(&session.machine, &route)
         {
             return Ok(FolderRead {
                 answer: answer.map_err(|error| RequestError::new(&client_error_text(&error))),
                 current: Some(route.current),
+                replacement_refresh,
             });
         }
         if attempt == 0 {
