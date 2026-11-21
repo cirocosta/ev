@@ -162,3 +162,43 @@ async fn acting_posts_to_the_notifications_route_and_reports_a_refusal() {
     );
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn the_stream_decodes_whole_lines_however_the_reads_split_them() {
+    let snapshot = serde_json::json!({"type": "snapshot", "notifications": [notification("a")]});
+    let snapshot = format!("{snapshot}\n");
+    let (head, tail) = snapshot.split_at(snapshot.len() / 2);
+    let upsert = |id| {
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "upsert", "notification": notification(id)})
+        )
+    };
+    let several = format!("{}\r\n{}", upsert("b"), upsert("c"));
+    let partial = upsert("d");
+    let parts = [
+        // the snapshot over two reads
+        head,
+        tail,
+        // several lines, one blank, in one read
+        &several,
+        // a partial line the stream ends on
+        &partial[..partial.len() - 1],
+    ];
+    let (transport, _seen, server) = serve(vec![crate::scripted::chunked(&parts)]).await;
+    let mut got = Vec::new();
+    let ended = transport
+        .follow_notifications(|signal| {
+            got.push(match signal {
+                NotifySignal::Snapshot(all) => format!("snapshot {}", all[0].id),
+                NotifySignal::Upsert(n) => format!("upsert {}", n.id),
+                other => format!("{other:?}"),
+            });
+            ControlFlow::Continue(())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(got, ["snapshot a", "upsert b", "upsert c"]);
+    assert!(ended.to_string().contains("ended"), "{ended}");
+    server.await.unwrap();
+}

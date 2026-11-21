@@ -7,7 +7,7 @@ use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
 use crate::raw_follow::{network_error, timeout_error};
-use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, Transport, ended, refusal};
+use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, Transport, ended, refusal, split_lines};
 
 /// The most one line of the stream may hold: a snapshot of every
 /// notification is one line.
@@ -228,18 +228,19 @@ impl Transport {
             let Some(chunk) = chunk else {
                 return Err(ended("notification stream"));
             };
-            pending.extend_from_slice(&chunk);
-            while let Some(end) = pending.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = pending.drain(..=end).collect();
-                let line = String::from_utf8_lossy(&line);
+            let flow = split_lines(&mut pending, &chunk, |line| {
+                let line = String::from_utf8_lossy(line);
                 if line.trim().is_empty() {
-                    continue;
+                    return ControlFlow::Continue(());
                 }
-                if let Some(signal) = signal(&line)?
-                    && handle(signal).is_break()
-                {
-                    return Ok(());
+                match signal(&line) {
+                    Ok(Some(signal)) => handle(signal).map_break(Ok),
+                    Ok(None) => ControlFlow::Continue(()),
+                    Err(err) => ControlFlow::Break(Err(err)),
                 }
+            });
+            if let ControlFlow::Break(done) = flow {
+                return done;
             }
             if pending.len() > MAX_LINE {
                 return Err(Error::Decode("notification line too large".into()));
