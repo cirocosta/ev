@@ -2418,6 +2418,188 @@ async fn input_refuses_malformed_attachments_without_dropping_them() {
     assert_eq!(value(response).await["code"], "invalid");
     assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
 }
+const INFO_KEY: &str = "audit-key-do-not-echo";
+const INFO_TOKEN: &str = "codex-token-do-not-echo";
+/// An app whose providers are one Codex and one non-Codex connection, with
+/// `environment` as the whole environment; returns the settings revision.
+fn info_fixture(environment: &[(&str, &str)]) -> (tempfile::TempDir, App, String) {
+    use ev_provider::config::{Assignment, Connection, Defaults, Store};
+    let (root, mut app) = fixture(true);
+    let environment = environment
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    app.shared_mut().providers = std::sync::Arc::new(Store::new(
+        app.config.config_dir.clone(),
+        root.path().join("codex"),
+        environment,
+    ));
+    let (mut config, revision) = app.providers.config().unwrap();
+    config.connections = [("codex", "codex"), ("audit", "typesafe")]
+        .map(|(id, adapter)| Connection {
+            id: id.into(),
+            name: id.into(),
+            adapter: adapter.into(),
+            ..Connection::default()
+        })
+        .into();
+    config.defaults = Defaults {
+        // a blank work model falls back to the connection's default.
+        work: Assignment {
+            connection: "codex".into(),
+            effort: "low".into(),
+            enabled: true,
+            ..Assignment::default()
+        },
+        decisions: Assignment {
+            connection: "audit".into(),
+            model: "jev-1.14.0".into(),
+            enabled: true,
+            budget: 20,
+            ..Assignment::default()
+        },
+        ..Defaults::default()
+    };
+    let saved = app.providers.save(&revision, config).unwrap();
+    let revision = saved["revision"].as_str().unwrap().to_owned();
+    (root, app, revision)
+}
+/// `GET /v1/info`, checked to carry no fixture secret.
+async fn info_now(app: &App) -> Value {
+    let response = request(app.clone(), "GET", "/v1/info", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(
+        !text.contains(INFO_KEY) && !text.contains(INFO_TOKEN),
+        "{text}"
+    );
+    serde_json::from_str(text).unwrap()
+}
+fn provider_row(info: &Value, id: &str) -> Value {
+    info["service_providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone()
+}
+fn private_file(path: &std::path::Path, value: &Value) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, value.to_string()).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+/// Each provider row keeps its raw schema: `model_efforts` is sent even
+/// when empty, which the typed client struct would hide on decode.
+#[tokio::test]
+async fn info_keeps_the_provider_row_schema() {
+    let (_root, app, _) = info_fixture(&[]);
+    let info = info_now(&app).await;
+    let settings = value(request(app.clone(), "GET", "/v1/providers/settings", "").await).await;
+    assert_eq!(info["service_providers"], settings["providers"]);
+    assert_eq!(info["service_defaults"], settings["effective"]);
+    assert_eq!(
+        info["defaults"],
+        json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
+    );
+    assert_eq!(info["capabilities"], json!([]));
+    let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let common = [
+        "adapter",
+        "auth_configured",
+        "auth_source",
+        "capabilities",
+        "id",
+        "model_efforts",
+        "models",
+        "name",
+        "problem",
+    ];
+    let codex = provider_row(&info, "codex");
+    let mut codex_keys = common.to_vec();
+    codex_keys.insert(4, "default_model");
+    assert_eq!(keys(&codex), codex_keys);
+    assert!(!codex["model_efforts"].as_object().unwrap().is_empty());
+    assert_eq!(codex["default_model"], "gpt-6.1-terra");
+    let audit = provider_row(&info, "audit");
+    assert_eq!(keys(&audit), common);
+    assert_eq!(audit["model_efforts"], json!({}));
+    assert_eq!(
+        (&audit["auth_configured"], &audit["auth_source"]),
+        (&json!(false), &json!("unavailable"))
+    );
+    app.sessions.shutdown().unwrap();
+}
+/// Credentials that change between requests to the same router reach the
+/// next answer's rows and goals together.
+#[tokio::test]
+async fn info_reads_credentials_on_every_request() {
+    let (root, app, revision) = info_fixture(&[]);
+    let audit_key = |source: &str, key: &str| {
+        app.providers
+            .set_auth(&revision, "audit", source, key)
+            .unwrap();
+    };
+    audit_key("key", INFO_KEY);
+    private_file(
+        &root.path().join("codex").join("auth.json"),
+        &json!({"tokens":{"access_token":INFO_TOKEN}}),
+    );
+    let signed_in = info_now(&app).await;
+    assert_eq!(signed_in["capabilities"], json!(["goals"]));
+    let audit = provider_row(&signed_in, "audit");
+    assert_eq!(
+        (
+            &audit["auth_configured"],
+            &audit["auth_source"],
+            &audit["problem"]
+        ),
+        (&json!(true), &json!("key"), &json!(""))
+    );
+    assert_eq!(
+        provider_row(&signed_in, "codex")["auth_source"],
+        "subscription"
+    );
+
+    audit_key("logged-out", "");
+    let logged_out = info_now(&app).await;
+    assert_eq!(logged_out["capabilities"], json!([]));
+    assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
+
+    // a record saved for another connection stays refused.
+    private_file(
+        &app.config.config_dir.join("provider-audit-auth.json"),
+        &json!({"source":"key","adapter":"chat","destination":"","key":INFO_KEY}),
+    );
+    let mismatched = info_now(&app).await;
+    assert_eq!(mismatched["capabilities"], json!([]));
+    let problem = provider_row(&mismatched, "audit")["problem"].clone();
+    assert!(
+        problem.as_str().unwrap().contains("another connection"),
+        "{problem}"
+    );
+
+    audit_key("key", INFO_KEY);
+    assert_eq!(info_now(&app).await["capabilities"], json!(["goals"]));
+    app.sessions.shutdown().unwrap();
+}
+/// Environment overrides reach the work defaults and turn goals off.
+#[tokio::test]
+async fn info_applies_overrides_to_defaults_and_goals() {
+    let (_root, app, revision) = info_fixture(&[("EV_ROUTINES", "off"), ("EV_EFFORT", "high")]);
+    app.providers
+        .set_auth(&revision, "audit", "key", INFO_KEY)
+        .unwrap();
+    let info = info_now(&app).await;
+    assert_eq!(info["capabilities"], json!([]));
+    assert_eq!(info["defaults"]["effort"], "high");
+    assert_eq!(info["service_defaults"]["work"]["effort"], "high");
+    assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);
+    assert_eq!(provider_row(&info, "audit")["auth_configured"], true);
+    app.sessions.shutdown().unwrap();
+}
 #[tokio::test]
 async fn machine_and_info_expose_native_health_through_client_types() {
     let (_root, app) = fixture(true);

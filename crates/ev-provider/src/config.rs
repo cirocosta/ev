@@ -31,6 +31,34 @@ pub struct Store {
     codex_home: PathBuf,
     environment: BTreeMap<String, String>,
 }
+/// One connection as provider listings report it. Unlike
+/// [`ev_protocol::providers::ProviderInfo`], it always sends
+/// `model_efforts`, empty or not, as the wire always has.
+#[derive(Debug, Serialize)]
+pub struct Row {
+    id: String,
+    name: String,
+    adapter: String,
+    models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_model: Option<String>,
+    model_efforts: BTreeMap<&'static str, &'static [&'static str]>,
+    capabilities: Vec<&'static str>,
+    auth_configured: bool,
+    auth_source: String,
+    problem: String,
+}
+/// The provider parts of `GET /v1/info`.
+#[derive(Debug)]
+pub struct Info {
+    /// The work role's settings, with a blank model resolved.
+    pub defaults: ev_protocol::Settings,
+    /// The role assignments after environment overrides.
+    pub effective: Defaults,
+    pub providers: Vec<Row>,
+    /// Whether the decisions role is on and its credentials resolve.
+    pub goals: bool,
+}
 /// Settings parsed from a providers.json, with the stamp of the file they
 /// came from; a changed file misses and is read again.
 struct Parsed {
@@ -162,39 +190,28 @@ impl Store {
     }
     pub fn resolve(&self, role: &str) -> Result<(Connection, Assignment), Error> {
         let config = self.effective()?;
-        let assignment = config
-            .defaults
-            .role(role)
-            .ok_or_else(|| Error::Protocol("unknown provider role".into()))?;
-        if !assignment.enabled {
-            return Err(Error::Protocol(format!("{role} provider role is disabled")));
-        }
-        let connection = config
-            .connections
-            .iter()
-            .find(|c| c.id == assignment.connection)
-            .ok_or_else(|| Error::Protocol("provider connection is unavailable".into()))?;
+        let (connection, assignment) = resolve_in(&config, role)?;
         Ok((connection.clone(), assignment.clone()))
     }
     pub fn defaults(&self) -> Result<ev_protocol::Settings, Error> {
-        let (connection, mut a) = self.resolve("work")?;
-        if a.model.is_empty() {
-            a.model = if connection.adapter == "codex" {
-                codex_model(&connection, "").into()
-            } else {
-                connection
-                    .models
-                    .first()
-                    .cloned()
-                    .or_else(|| default_models(&connection.adapter).into_iter().next())
-                    .unwrap_or_default()
-            };
-        }
-        Ok(ev_protocol::Settings {
-            provider: a.connection,
-            model: a.model,
-            effort: a.effort,
-            permissions: "full-access".into(),
+        work_settings(&self.effective()?)
+    }
+    /// What `GET /v1/info` reports about providers, all from one reading
+    /// of the settings; credentials are still checked on every call.
+    pub fn info(&self) -> Result<Info, Error> {
+        let config = self.effective()?;
+        let defaults = work_settings(&config)?;
+        let providers: Vec<_> = config.connections.iter().map(|c| self.row(c)).collect();
+        let goals = resolve_in(&config, "decisions").is_ok_and(|(connection, _)| {
+            providers
+                .iter()
+                .any(|row| row.id == connection.id && row.auth_configured)
+        });
+        Ok(Info {
+            defaults,
+            effective: config.defaults,
+            providers,
+            goals,
         })
     }
     pub fn catalog(&self) -> Result<Value, Error> {
@@ -250,38 +267,37 @@ impl Store {
         let mut effective = config.clone();
         let overrides = self.overrides(&mut effective);
         validate(&effective)?;
-        let providers: Vec<_> = config
-            .connections
-            .iter()
-            .map(|c| {
-                let (source, problem, configured) = match self.credentials(c) {
-                    Ok((source, _)) => (source, String::new(), true),
-                    Err(error) => (
-                        if c.adapter == "claude" {
-                            "cli"
-                        } else {
-                            "unavailable"
-                        }
-                        .into(),
-                        error.to_string(),
-                        false,
-                    ),
-                };
-                let mut entry = json!({
-                    "id": c.id, "name": c.name, "adapter": c.adapter, "models": c.models,
-                    "model_efforts": crate::catalog::model_efforts(&c.adapter),
-                    "capabilities": capabilities(&c.adapter), "auth_configured": configured,
-                    "auth_source": source, "problem": problem
-                });
-                if c.adapter == "codex" {
-                    entry["default_model"] = json!(codex_model(c, ""));
-                }
-                entry
-            })
-            .collect();
+        let providers: Vec<_> = config.connections.iter().map(|c| self.row(c)).collect();
         Ok(
             json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides,"codex_realtime_model":CODEX_REALTIME_MODEL}),
         )
+    }
+    fn row(&self, c: &Connection) -> Row {
+        let (auth_source, problem, auth_configured) = match self.credentials(c) {
+            Ok((source, _)) => (source, String::new(), true),
+            Err(error) => (
+                if c.adapter == "claude" {
+                    "cli"
+                } else {
+                    "unavailable"
+                }
+                .into(),
+                error.to_string(),
+                false,
+            ),
+        };
+        Row {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            adapter: c.adapter.clone(),
+            models: c.models.clone(),
+            default_model: (c.adapter == "codex").then(|| codex_model(c, "").to_owned()),
+            model_efforts: crate::catalog::model_efforts(&c.adapter),
+            capabilities: capabilities(&c.adapter),
+            auth_configured,
+            auth_source,
+            problem,
+        }
     }
     pub fn save(&self, revision: &str, config: Config) -> Result<Value, Error> {
         self.update(revision, |_| config)
@@ -660,6 +676,45 @@ fn claude_alias() -> Error {
     Error::Protocol("select an exact Claude model ID, such as claude-sonnet-5-5".into())
 }
 
+fn resolve_in<'a>(
+    config: &'a Config,
+    role: &str,
+) -> Result<(&'a Connection, &'a Assignment), Error> {
+    let assignment = config
+        .defaults
+        .role(role)
+        .ok_or_else(|| Error::Protocol("unknown provider role".into()))?;
+    if !assignment.enabled {
+        return Err(Error::Protocol(format!("{role} provider role is disabled")));
+    }
+    let connection = config
+        .connections
+        .iter()
+        .find(|c| c.id == assignment.connection)
+        .ok_or_else(|| Error::Protocol("provider connection is unavailable".into()))?;
+    Ok((connection, assignment))
+}
+fn work_settings(config: &Config) -> Result<ev_protocol::Settings, Error> {
+    let (connection, a) = resolve_in(config, "work")?;
+    let model = if !a.model.is_empty() {
+        a.model.clone()
+    } else if connection.adapter == "codex" {
+        codex_model(connection, "").into()
+    } else {
+        connection
+            .models
+            .first()
+            .cloned()
+            .or_else(|| default_models(&connection.adapter).into_iter().next())
+            .unwrap_or_default()
+    };
+    Ok(ev_protocol::Settings {
+        provider: a.connection.clone(),
+        model,
+        effort: a.effort.clone(),
+        permissions: "full-access".into(),
+    })
+}
 pub(crate) fn codex_model<'a>(connection: &'a Connection, model: &'a str) -> &'a str {
     if model.is_empty() {
         connection

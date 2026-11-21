@@ -136,27 +136,39 @@ fn client(headers: &axum::http::HeaderMap) -> Result<String, ServerError> {
 }
 
 pub(crate) fn info(call: &Call) -> Reply {
-    let app = &call.app;
-    let defaults = app.providers.defaults()?;
-    let snapshot = app.providers.read()?;
-    // every server serves every route; only goals depend on a
-    // configured decisions provider.
-    let mut capabilities = Vec::new();
-    if app
-        .providers
-        .resolve("decisions")
-        .is_ok_and(|(connection, _)| app.providers.key_for(&connection).is_ok())
-    {
-        capabilities.push("goals");
+    #[derive(serde::Serialize)]
+    struct Info<'a> {
+        api: u32,
+        build: &'a str,
+        name: &'a str,
+        defaults: ev_protocol::Settings,
+        capabilities: &'a [&'a str],
+        sessions_directory: std::path::PathBuf,
+        owner_domain: &'a ev_protocol::OwnerDomain,
+        service_providers: Vec<ev_provider::config::Row>,
+        service_defaults: ev_provider::config::Defaults,
+        host: serde_json::Value,
     }
-    Ok(json_response(json!({
-        "api":ev_protocol::API,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
-        "capabilities":capabilities,
-        "sessions_directory":app.config.state_dir.join("sessions"),
-        "owner_domain":app.owner_domain,
-        "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
-        "host":app.host.report(&app.config.cwd,&app.config.state_dir,app.sessions.loaded_counts()),
-    })))
+    let app = &call.app;
+    let providers = app.providers.info()?;
+    Ok(json_response(Info {
+        api: ev_protocol::API,
+        build: &app.config.build,
+        name: app.targets.local_name(),
+        defaults: providers.defaults,
+        // every server serves every route; only goals depend on a
+        // configured decisions provider.
+        capabilities: if providers.goals { &["goals"] } else { &[] },
+        sessions_directory: app.config.state_dir.join("sessions"),
+        owner_domain: &app.owner_domain,
+        service_providers: providers.providers,
+        service_defaults: providers.effective,
+        host: app.host.report(
+            &app.config.cwd,
+            &app.config.state_dir,
+            app.sessions.loaded_counts(),
+        ),
+    }))
 }
 /// Stops the server. It runs on the runtime, so a server whose blocking
 /// workers are all busy can still be told to stop.
