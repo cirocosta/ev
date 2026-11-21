@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::{Rig, journal_titled};
+use common::{Bus, Rig, journal_titled};
 
 fn rig() -> Rig {
     Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]))
@@ -139,20 +139,15 @@ fn a_right_click_on_a_tab_names_it_in_full_and_offers_close() {
 
 const COPY_PATH: &str = "Copy Absolute Path";
 
-#[test]
-fn copying_an_inactive_remote_file_uses_its_captured_identity() {
-    use ev_desk::panes::Resource;
+fn dirty_remote_and_local_files(relative: &str) -> (Rig, Bus, [u64; 2]) {
     use ev_live::SessionKey;
-    use ev_ui::Role;
-
-    let relative = "link/../Résumé notes.md";
     let local = journal_titled("Local", &[("hi", "hello")]);
     let remote = journal_titled("Remote", &[("hi", "hello")]).replace("\"/w\"", "\"/remote root\"");
     let (mut rig, bus) = Rig::with_children(&local, "", &[("remote", &remote)]);
     rig.resize(1400.0, 800.0);
     let local = SessionKey::new("alpha", "fixture");
     let remote = SessionKey::new("remote-machine", "remote");
-    let mut serials = Vec::new();
+    let mut serials = [0; 2];
     for (n, (key, root)) in [(&remote, "/remote root"), (&local, "/w")]
         .into_iter()
         .enumerate()
@@ -174,11 +169,29 @@ fn copying_an_inactive_remote_file_uses_its_captured_identity() {
         rig.type_text("Unsaved ");
         let tab = rig.desk().file_tabs().shown_tab().unwrap();
         assert!(tab.dirty());
-        serials.push(tab.serial);
+        serials[n] = tab.serial;
     }
-    let [remote_file, local_file] = serials[..] else {
-        unreachable!()
-    };
+    (rig, bus, serials)
+}
+
+fn shown_file_selection(rig: &mut Rig) -> Vec<std::ops::Range<usize>> {
+    rig.desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .document()
+        .selection_ranges()
+}
+
+#[test]
+fn copying_an_inactive_remote_file_uses_its_captured_identity() {
+    use ev_desk::panes::Resource;
+    use ev_ui::Role;
+
+    let (mut rig, bus, [remote_file, local_file]) =
+        dirty_remote_and_local_files("link/../Résumé notes.md");
     let remote_index = {
         let panes = rig.desk().panes();
         let pane = panes.pane(panes.command()).unwrap();
@@ -205,7 +218,7 @@ fn copying_an_inactive_remote_file_uses_its_captured_identity() {
                     tab.serial,
                     tab.mode,
                     tab.dirty(),
-                    tab.host.editor().document().text().to_string(),
+                    tab.host.editor().document().text().clone(),
                 )
             })
             .collect::<Vec<_>>()
@@ -213,18 +226,8 @@ fn copying_an_inactive_remote_file_uses_its_captured_identity() {
     press(&mut rig, ev_host::Key::Escape, ev_host::code::ESCAPE);
     press(&mut rig, ev_host::Key::char('v'), ev_host::code::V);
     press(&mut rig, ev_host::Key::char('l'), ev_host::code::L);
-    let selection = |rig: &mut Rig| {
-        rig.desk()
-            .file_tabs()
-            .shown_tab()
-            .unwrap()
-            .host
-            .editor()
-            .document()
-            .selection_ranges()
-    };
-    let selected = selection(&mut rig);
-    assert!(!selected.is_empty());
+    let selected = shown_file_selection(&mut rig);
+    assert_ne!(selected, Vec::<std::ops::Range<usize>>::new());
     assert!(rig.desk().keyboard_in_file());
     let before = files(&mut rig);
     let requests = bus.file_calls();
@@ -251,7 +254,11 @@ fn copying_an_inactive_remote_file_uses_its_captured_identity() {
         local_file
     );
     assert_eq!(files(&mut rig), before);
-    assert_eq!(selection(&mut rig), selected, "the editor selection stays");
+    assert_eq!(
+        shown_file_selection(&mut rig),
+        selected,
+        "the editor selection stays"
+    );
     assert!(
         rig.desk().keyboard_in_file(),
         "copy keeps real editor focus"
