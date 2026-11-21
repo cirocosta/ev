@@ -142,8 +142,16 @@ struct LiveTail: View {
         } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !t.toolRuns {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text(t.activity.isEmpty ? "Working" : t.activity.sentenceCased)
-                    .contentTransition(.opacity)
+                let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
+                if let started = t.startedAt {
+                    // only this line redraws each second.
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text("\(activity) · \(TurnEndRow.duration(context.date.timeIntervalSince(started)))")
+                            .monospacedDigit()
+                    }
+                } else {
+                    Text(activity)
+                }
             }
             .font(.footnote)
             .foregroundStyle(.secondary)

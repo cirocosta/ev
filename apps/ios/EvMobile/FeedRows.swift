@@ -17,8 +17,8 @@ struct FeedRow: View {
             ApprovalCard(tool: t, model: model)
         case let .question(q):
             QuestionRow(item: q)
-        case let .turnEnd(e):
-            TurnEndRow(end: e)
+        case let .turnEnd(summary):
+            TurnEndRow(summary: summary)
         case let .notice(text):
             Text(text).font(.caption).foregroundStyle(.secondary)
         }
@@ -373,36 +373,55 @@ struct QuestionRow: View {
 }
 
 struct TurnEndRow: View {
-    let end: TurnEnd
+    let summary: TurnSummary
 
     var body: some View {
         HStack(spacing: 6) {
             Rectangle().fill(.quaternary).frame(height: 1)
             Group {
-                switch end.status {
+                switch summary.end.status {
                 case "error":
-                    Label(end.error.isEmpty ? "Turn failed" : end.error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                    Label(
+                        summary.end.error.isEmpty ? "Turn failed" : summary.end.error,
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(.red)
                 case "interrupted":
-                    Label("Interrupted", systemImage: "stop.circle")
+                    Label("Stopped", systemImage: "stop.circle")
+                        .fixedSize()
                 default:
-                    Text(tokens)
+                    // short enough to keep whole; the rules give way.
+                    Text(done)
+                        .fixedSize()
                 }
             }
             .font(.caption2)
             .foregroundStyle(.secondary)
-            .lineLimit(3)
+            .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
             Rectangle().fill(.quaternary).frame(height: 1)
         }
         .padding(.vertical, 4)
     }
 
-    private var tokens: String {
-        let total = end.usage.inputTokens + end.usage.outputTokens
-        guard total > 0 else { return "Done" }
-        let n = total.formatted(.number.notation(.compactName).precision(.significantDigits(1 ... 3)))
-        let cost = end.usage.costUSD > 0 ? String(format: " · $%.3f", end.usage.costUSD) : ""
-        return "Done · \(n) tokens\(cost)"
+    /// What a person asks of a finished turn: how long, and what changed.
+    private var done: String {
+        var parts = [summary.seconds.map { "Worked for \(Self.duration($0))" } ?? "Done"]
+        switch summary.editedFiles {
+        case 0: break
+        case 1: parts.append("edited 1 file")
+        default: parts.append("edited \(summary.editedFiles) files")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "45s", "2m 13s", or "1h 4m": short enough for one line.
+    static func duration(_ seconds: Double) -> String {
+        let total = Int(seconds.rounded())
+        let (h, m, s) = (total / 3600, total / 60 % 60, total % 60)
+        if h > 0 {
+            return "\(h)h \(m)m"
+        }
+        return m > 0 ? "\(m)m \(s)s" : "\(s)s"
     }
 }

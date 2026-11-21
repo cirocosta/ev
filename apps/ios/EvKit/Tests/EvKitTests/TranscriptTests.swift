@@ -78,8 +78,8 @@ func fold(_ name: String) throws -> Transcript {
     }
     #expect(!tools.contains { $0.call.name == "ask" })
     let ends = t.items.compactMap {
-        if case let .turnEnd(e) = $0.kind {
-            e.status
+        if case let .turnEnd(summary) = $0.kind {
+            summary.end.status
         } else {
             nil
         }
@@ -236,4 +236,18 @@ func fold(_ name: String) throws -> Transcript {
     #expect(t.queued.map(\.id) == ["in1", "in2"])
     t.apply(all[4])
     #expect(t.queued.map(\.id) == ["in2"])
+}
+
+@Test func turnSummaryTimesTheTurnAndCountsEdits() throws {
+    let t = try fold("multiturn.jsonl")
+    let summaries = t.items.compactMap {
+        if case let .turnEnd(s) = $0.kind {
+            s
+        } else {
+            nil
+        }
+    }
+    let first = try #require(summaries.first)
+    #expect((first.seconds ?? 0) > 0)
+    #expect(first.editedFiles == 0)
 }
