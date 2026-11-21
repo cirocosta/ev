@@ -128,6 +128,13 @@ struct ToolGroupRow: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            // one element that says what ran and how it went, not its parts.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(([ToolSummary.describe(tools)] as [String?] + [
+                failed > 0 ? "\(failed) failed" : nil,
+                running != nil ? "still running" : nil,
+            ]).compactMap(\.self).joined(separator: ", "))
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityHint(expanded ? "Hides the calls" : "Shows each call")
 
             if expanded {
@@ -184,6 +191,10 @@ struct ToolLine: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(p.verb) \(p.subject)")
+            .accessibilityValue(tool.failed || tool.interrupted ? "Failed" : tool.isRunning ? "Running" : "")
+            .accessibilityHint(expanded ? "Hides the input and output" : "Shows the input and output")
             if expanded {
                 ToolDetails(tool: tool)
                     .transition(.opacity)
