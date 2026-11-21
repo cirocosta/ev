@@ -190,7 +190,7 @@ fn has_overlay(rig: &Rig, rect: Rect) -> bool {
 
 #[test]
 fn preview_zoom_anchors_and_pan_clamps_until_fit() {
-    use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
+    use ev_host::{Scroll, ScrollPhase, ScrollUnit};
     let (mut rig, bus) = Rig::with_bus(&journal());
     for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
         bus.set_blob(reference, png(640, 480));
@@ -207,8 +207,7 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
     let at = (fit.x + fit.w / 4.0, fit.y + fit.h / 3.0);
     let loads = rig.images.stats().loads;
     for (amount, scale) in [(1.0, 2.0), (-0.5, 1.0), (1.0, 2.0)] {
-        rig.send(Event::Magnify(Magnify::new(amount, at)));
-        rig.pump();
+        pinch(&mut rig, ScrollPhase::Began, at, amount);
         let (still, draw) = rig.desk().preview_drawn().expect("zoom picture");
         assert_eq!(still, panel);
         assert_eq!((draw.w, draw.h), (fit.w * scale, fit.h * scale));
@@ -242,9 +241,15 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
     assert_eq!(rig.images.stats().loads, loads);
 }
 
-#[test]
-fn preview_magnify_packets_do_not_cancel_a_button_press() {
-    use ev_host::{Magnify, ScrollPhase};
+fn pinch(rig: &mut Rig, phase: ev_host::ScrollPhase, position: (f32, f32), amount: f32) {
+    rig.send(Event::Magnify(ev_host::Magnify {
+        phase,
+        ..ev_host::Magnify::new(amount, position)
+    }));
+    rig.pump();
+}
+
+fn pinch_preview() -> (Rig, Rect, Rect) {
     let (mut rig, bus) = Rig::with_bus(&journal());
     for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
         bus.set_blob(reference, png(640, 480));
@@ -253,22 +258,73 @@ fn preview_magnify_packets_do_not_cancel_a_button_press() {
     click_hit(&mut rig, first, Hit::Preview(0));
     settle_ready(&mut rig, SHOT1, Variant::Full);
     let (panel, fit) = rig.desk().preview_drawn().unwrap();
+    (rig, panel, fit)
+}
+
+#[test]
+fn preview_pinch_cannot_acquire_the_picture_from_the_caption() {
+    use ev_host::ScrollPhase as Phase;
+    let (mut rig, panel, fit) = pinch_preview();
+    let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
+    let caption = (inside.0, f32::midpoint(panel.y, fit.y));
+    pinch(&mut rig, Phase::Began, caption, 0.0);
+    pinch(&mut rig, Phase::Changed, inside, 1.0);
+    assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
+    pinch(&mut rig, Phase::Cancelled, inside, 1.0);
+    pinch(&mut rig, Phase::Began, inside, 1.0);
+    assert_eq!(rig.desk().preview_drawn().unwrap().1.w, 2.0 * fit.w);
+}
+
+#[test]
+fn preview_pinch_keeps_the_picture_after_crossing_into_the_caption() {
+    use ev_host::ScrollPhase as Phase;
+    let (mut rig, panel, fit) = pinch_preview();
+    let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
+    let caption = (fit.x + fit.w / 4.0, f32::midpoint(panel.y, fit.y));
+    pinch(&mut rig, Phase::Began, inside, 0.0);
+    pinch(&mut rig, Phase::Changed, caption, 1.0);
+    let zoom = rig.desk().preview_drawn().unwrap().1;
+    assert_eq!(zoom.w, 2.0 * fit.w);
+    assert!((zoom.x + zoom.w / 4.0 - caption.0).abs() < 0.01);
+    pinch(&mut rig, Phase::Ended, inside, 1.0);
+    assert_eq!(rig.desk().preview_drawn(), Some((panel, zoom)));
+}
+
+#[test]
+fn preview_pinch_tail_does_not_reach_a_reopened_preview() {
+    use ev_host::ScrollPhase as Phase;
+    let (mut rig, panel, fit) = pinch_preview();
+    let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
+    pinch(&mut rig, Phase::Began, inside, 1.0);
+    assert_eq!(rig.desk().preview_drawn().unwrap().1.w, 2.0 * fit.w);
+    rig.click_label("Close");
+    assert!(rig.desk().preview().is_none());
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
+    pinch(&mut rig, Phase::Changed, inside, 1.0);
+    pinch(&mut rig, Phase::Ended, inside, 1.0);
+    assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
+    pinch(&mut rig, Phase::Began, inside, 1.0);
+    assert_eq!(rig.desk().preview_drawn().unwrap().1.w, 2.0 * fit.w);
+}
+
+#[test]
+fn preview_magnify_packets_do_not_cancel_a_button_press() {
+    use ev_host::ScrollPhase;
+    let (mut rig, panel, fit) = pinch_preview();
     let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
     for (phase, position) in [
         (ScrollPhase::Ended, inside),
-        (ScrollPhase::Changed, (4.0, 4.0)),
+        (ScrollPhase::Began, (4.0, 4.0)),
         (ScrollPhase::Changed, inside),
     ] {
-        rig.send(Event::Magnify(Magnify::new(1.0, inside)));
-        rig.pump();
+        pinch(&mut rig, ScrollPhase::Began, inside, 1.0);
         let zoom = rig.desk().preview_drawn().unwrap().1;
         assert_eq!(zoom.w, 2.0 * fit.w);
         let button = rig.center_of("Fit").unwrap();
         pointer(&mut rig, PointerKind::Down, (button.x, button.y));
-        let mut packet = Magnify::new(0.25, position);
-        packet.phase = phase;
-        rig.send(Event::Magnify(packet));
-        rig.pump();
+        pinch(&mut rig, phase, position, 0.25);
         if phase == ScrollPhase::Ended || position != inside {
             assert_eq!(rig.desk().preview_drawn(), Some((panel, zoom)));
         } else {

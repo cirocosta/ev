@@ -133,6 +133,7 @@ pub(crate) struct Placed {
     caption_size: Option<(u32, u32)>,
     percent: String,
     viewport: Viewport,
+    pinch_picture: bool,
     scroll_picture: Option<bool>,
     /// The rectangles the panel and the picture were drawn in.
     pub drawn: Option<(Rect, Rect)>,
@@ -347,6 +348,7 @@ impl Desk {
     pub(crate) fn preview_gesture(&mut self, event: &Event) -> bool {
         let frame = &mut self.preview_frame;
         if matches!(event, Event::Focus(false)) {
+            frame.pinch_picture = false;
             frame.scroll_picture = None;
         }
         let (Some(clip), Some(picture)) = (frame.clip, frame.picture) else {
@@ -354,9 +356,14 @@ impl Desk {
         };
         let before = frame.viewport;
         match event {
-            Event::Magnify(m) if !matches!(m.phase, Phase::Cancelled | Phase::Ended) => {
+            Event::Magnify(m) => {
                 let point = Point::new(m.position.0, m.position.1);
-                if clip.contains(point) {
+                match m.phase {
+                    Phase::Began => frame.pinch_picture = clip.contains(point),
+                    Phase::Changed => {}
+                    _ => frame.pinch_picture = false,
+                }
+                if frame.pinch_picture {
                     frame.viewport.magnify_bounded(
                         m.amount,
                         Point::new(point.x - picture.x, point.y - picture.y),

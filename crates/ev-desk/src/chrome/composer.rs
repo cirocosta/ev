@@ -295,6 +295,7 @@ pub struct Composer {
     saved_chips: u64,
     /// The thumbnails of the chips in the last frame, for the paint pass.
     pub thumbs: Vec<crate::chrome::chips::Thumb>,
+    pub(crate) preview_buttons: Vec<crate::chrome::chips::PreviewButton>,
     error: Option<String>,
     /// What the reader chose for the question that waits.
     pub form: answer::Form,
@@ -1842,6 +1843,7 @@ pub fn show(
                     ui,
                     &composer.attach,
                     |id| !locked.contains(&id),
+                    Some(&mut composer.preview_buttons),
                     &mut composer.thumbs,
                     marks,
                 );

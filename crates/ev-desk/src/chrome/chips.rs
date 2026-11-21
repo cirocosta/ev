@@ -4,8 +4,8 @@
 //! its corner is concentric with the pill's), the name (at most 180
 //! points), what the chip says (`Preparing`, `37%`, the size, or
 //! `Failed`), a Retry on a failed chip, and a remove cross. On editable
-//! images the body opens the canvas. Edit and Remove share the pill as
-//! sibling controls. The first chip starts on the box's edge, 4 above it.
+//! images the body opens the canvas. Ready session images also have a Preview
+//! button. Edit, Preview and Remove share the pill as sibling controls. The first chip starts on the box's edge, 4 above it.
 //!
 //! The tree has no image node: the thumbnail's node is reserved here and
 //! the picture is drawn from `App::paint` (`Desk::paint_chips`), dimmed
@@ -43,25 +43,38 @@ pub struct Thumb {
     pub dim: bool,
 }
 
+/// A preview button bound to the chip version it presented.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PreviewButton {
+    pub node: Id,
+    pub chip: u64,
+    pub ticket: u64,
+}
+
 /// What the reader did to the chips.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Out {
     pub retry: Option<u64>,
     pub remove: Option<u64>,
     pub annotate: Option<u64>,
+    pub preview: Option<(u64, u64)>,
 }
 
 /// Declares the chips; `thumbs` is rebuilt for the paint pass.
 // one chip's nodes, top to bottom
 #[allow(clippy::too_many_lines)]
-pub fn show(
+pub(crate) fn show(
     ui: &mut Ui,
     chips: &Attachments,
     editable: impl Fn(u64) -> bool,
+    mut previews: Option<&mut Vec<PreviewButton>>,
     thumbs: &mut Vec<Thumb>,
     marks: &mut Vec<Mark>,
 ) -> Out {
     thumbs.clear();
+    if let Some(buttons) = previews.as_mut() {
+        buttons.clear();
+    }
     let mut out = Out::default();
     if chips.is_empty() {
         return out;
@@ -179,6 +192,31 @@ pub fn show(
                     }
                 } else {
                     ui.container(Id::new("body"), &body, contents);
+                }
+                if free
+                    && chip.annotatable().is_some()
+                    && let Some(buttons) = previews.as_mut()
+                {
+                    let ticket = chip.ticket();
+                    let id = Id::new("preview").with(ticket);
+                    buttons.push(PreviewButton {
+                        node: ui.scoped(id),
+                        chip: chip.id,
+                        ticket,
+                    });
+                    if icon_button(
+                        ui,
+                        marks,
+                        id,
+                        "Preview image",
+                        Icon::Search,
+                        IconButton {
+                            radius: THUMB_RADIUS,
+                            ..IconButton::INLINE
+                        },
+                    ) {
+                        out.preview = Some((chip.id, ticket));
+                    }
                 }
                 if bad && chip.can_retry() && free {
                     let look = IconButton {
