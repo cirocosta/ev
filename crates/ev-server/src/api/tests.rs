@@ -3324,3 +3324,26 @@ async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits()
     }
     assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
 }
+
+#[tokio::test]
+async fn host_directories_lists_folders_without_a_session() {
+    let (root, app) = fixture(true);
+    let folder = root.path().join("browse");
+    std::fs::create_dir(&folder).unwrap();
+    for name in ["beta", "alpha", ".hidden", ".git"] {
+        std::fs::create_dir(folder.join(name)).unwrap();
+    }
+    std::fs::write(folder.join("file"), "file").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder.join("alpha"), folder.join("link")).unwrap();
+    let path = format!("/v1/directories?path={}", folder.display());
+    let response = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        value(response).await,
+        json!({"names":[".hidden","alpha","beta"],"truncated":false}),
+    );
+    let response = request(app.clone(), "GET", "/v1/directories?path=relative", "").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    app.sessions.shutdown().unwrap();
+}

@@ -387,6 +387,18 @@ impl Source for ClientSource {
         ))
     }
 
+    fn host_directories(
+        &self,
+        machine: Arc<str>,
+        path: String,
+    ) -> BoxFuture<'static, Result<ev_protocol::HostDirectories, RequestError>> {
+        Box::pin(requests::host_directories(
+            Arc::clone(&self.inner),
+            machine,
+            path,
+        ))
+    }
+
     fn list_dir(
         &self,
         session: SessionKey,

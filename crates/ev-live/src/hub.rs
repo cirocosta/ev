@@ -415,6 +415,7 @@ struct Inner {
     background_files: tokio::sync::Semaphore,
     file_admission: Arc<tokio::sync::Semaphore>,
     background_file_admission: Arc<tokio::sync::Semaphore>,
+    host_directories: Arc<tokio::sync::Semaphore>,
     document_images: tokio::sync::Semaphore,
     /// Bounds the uploads that run.
     uploads: tokio::sync::Semaphore,
@@ -490,6 +491,7 @@ impl Hub {
             background_file_admission: Arc::new(tokio::sync::Semaphore::new(
                 BACKGROUND_FILE_REQUESTS + FILE_WAITING,
             )),
+            host_directories: Arc::new(tokio::sync::Semaphore::new(2)),
             document_images: tokio::sync::Semaphore::new(DOCUMENT_IMAGE_LIMIT),
             uploads: tokio::sync::Semaphore::new(UPLOADS),
             forks: Arc::new(tokio::sync::Semaphore::new(FORKS)),
@@ -1656,6 +1658,31 @@ impl Hub {
     ) {
         let future = self.inner.source.git_review(machine, query);
         self.files(future, done);
+    }
+
+    /// Names-only work has its own admission bound and never queues behind Files.
+    pub fn host_directories(
+        &self,
+        machine: Arc<str>,
+        path: String,
+        done: impl FnOnce(Result<Arc<ev_protocol::HostDirectories>, RequestError>) + Send + 'static,
+    ) {
+        let Ok(permit) = Arc::clone(&self.inner.host_directories).try_acquire_owned() else {
+            done(Err(RequestError::new("directory browsing is busy")));
+            return;
+        };
+        let source = Arc::clone(&self.inner.source);
+        let cancel = self.inner.cancel.clone();
+        self.inner.tasks.spawn_on(async move {
+            let answer = tokio::select! {
+                () = cancel.cancelled() => return,
+                answer = tokio::time::timeout(Duration::from_secs(3), source.host_directories(machine, path)) => {
+                    answer.unwrap_or_else(|_| Err(RequestError::new("directory listing timed out")))
+                }
+            };
+            drop(permit);
+            done(answer.map(Arc::new));
+        }, &self.inner.handle);
     }
 
     /// One directory of `session`'s workspace for the Files tab: `path`

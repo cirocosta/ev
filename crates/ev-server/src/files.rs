@@ -98,6 +98,63 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+pub(crate) fn host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
+    let path = crate::sessions::expand_home(call.query("path"))?;
+    if !Path::new(&path).is_absolute() || path.len() > 4096 || path.contains('\0') {
+        return Err(ServerError::invalid("use an absolute directory path or ~/"));
+    }
+    let file = rustix::fs::open(
+        path.as_str(),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(ServerError::path)?;
+    let entries = Dir::read_from(&file).map_err(std::io::Error::from)?;
+    let mut names = Vec::new();
+    let mut truncated = false;
+    for (at, entry) in entries.enumerate() {
+        if at == MAX_PATHS {
+            truncated = true;
+            break;
+        }
+        let entry = entry.map_err(std::io::Error::from)?;
+        let kind = entry.file_type();
+        if kind != FileType::Directory && kind != FileType::Unknown {
+            continue;
+        }
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name == "."
+            || name == ".."
+            || name.eq_ignore_ascii_case(".git")
+            || name.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if kind == FileType::Unknown
+            && !rustix::fs::statat(
+                &file,
+                entry.file_name(),
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            )
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory)
+        {
+            continue;
+        }
+        if names.len() == MAX_ENTRIES {
+            truncated = true;
+            break;
+        }
+        names.push(name.to_owned());
+    }
+    names.sort_unstable();
+    Ok(crate::routes::json_response(ev_protocol::HostDirectories {
+        names,
+        truncated,
+    }))
+}
+
 pub(crate) fn list(root: &str, path: &str) -> Result<Value, ServerError> {
     let file = open(root, path, true)?;
     let mut entries = directory(&file)?;

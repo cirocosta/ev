@@ -517,6 +517,15 @@ impl Transport {
             .await
     }
 
+    /// Immediate folders on this host, on a trusted local transport.
+    pub async fn host_directories(
+        &self,
+        path: &str,
+    ) -> Result<ev_protocol::HostDirectories, Error> {
+        self.get_json(&format!("/v1/directories?path={}", crate::escape(path)))
+            .await
+    }
+
     /// One directory of the session's workspace, as [`Client::files`]
     /// lists it: without git status when the server sends it separately
     /// (`git_deferred`: see [`Transport::file_status`]).

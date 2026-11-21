@@ -620,6 +620,18 @@ pub(super) async fn journal_path(
     ))
 }
 
+pub(super) async fn host_directories(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    path: String,
+) -> Result<ev_protocol::HostDirectories, RequestError> {
+    transport_of(&inner, &machine)
+        .await?
+        .host_directories(&path)
+        .await
+        .map_err(|error| RequestError::new(&client_error_text(&error)))
+}
+
 /// One directory of the session's workspace.
 pub(super) async fn list_dir(
     inner: Arc<Inner>,

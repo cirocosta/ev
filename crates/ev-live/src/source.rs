@@ -396,6 +396,20 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no Git review")) })
     }
 
+    /// Immediate folders on the selected machine, before a session exists.
+    fn host_directories(
+        &self,
+        machine: Arc<str>,
+        path: String,
+    ) -> BoxFuture<'static, Result<ev_protocol::HostDirectories, RequestError>> {
+        let _ = (machine, path);
+        Box::pin(async {
+            Err(RequestError::new(
+                "this source cannot browse host directories",
+            ))
+        })
+    }
+
     /// One directory of `session`'s workspace (`path` is relative to it;
     /// empty is its root), without git status when the server sends it
     /// separately (`git_deferred`). A source that has no files keeps this
