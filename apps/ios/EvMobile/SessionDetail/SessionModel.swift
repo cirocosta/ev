@@ -155,7 +155,15 @@ final class SessionModel {
             endedTurns: transcript.endedTurns,
             itemCount: transcript.items.count
         )
-        if case let .tool(tool)? = transcript.items.last?.kind {
+        // the newest tool call, even when a queued message came after it.
+        let newestTool = transcript.items.last {
+            if case .tool = $0.kind {
+                true
+            } else {
+                false
+            }
+        }
+        if case let .tool(tool)? = newestTool?.kind, transcript.runningTurn != nil {
             next.toolRuns = tool.isRunning && !tool.isBackground
         }
         if next != state {
