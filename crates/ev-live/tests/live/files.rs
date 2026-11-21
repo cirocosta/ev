@@ -142,6 +142,8 @@ struct Gated {
     most: Arc<AtomicUsize>,
     open: Arc<tokio::sync::Semaphore>,
     asked: Arc<Mutex<Vec<String>>>,
+    foreground: Arc<tokio::sync::Semaphore>,
+    entered: Arc<AtomicUsize>,
 }
 
 impl Gated {
@@ -151,6 +153,8 @@ impl Gated {
             most: Arc::default(),
             open: Arc::new(tokio::sync::Semaphore::new(0)),
             asked: Arc::default(),
+            foreground: Arc::new(tokio::sync::Semaphore::new(0)),
+            entered: Arc::default(),
         }
     }
 }
@@ -205,7 +209,13 @@ impl Source for Gated {
         _: SessionKey,
         path: String,
     ) -> BoxFuture<'static, Result<FileContent, FileReadError>> {
-        Box::pin(async move { Ok(file(&path, "working text")) })
+        let gate = Arc::clone(&self.foreground);
+        let entered = Arc::clone(&self.entered);
+        Box::pin(async move {
+            entered.fetch_or(1, Ordering::SeqCst);
+            let _permit = gate.acquire().await.unwrap();
+            Ok(file(&path, "working text"))
+        })
     }
 
     fn save_file(
@@ -213,8 +223,14 @@ impl Source for Gated {
         _: SessionKey,
         mut file: FileContent,
     ) -> BoxFuture<'static, Result<FileContent, SaveError>> {
-        file.version = "saved".into();
-        Box::pin(async move { Ok(file) })
+        let gate = Arc::clone(&self.foreground);
+        let entered = Arc::clone(&self.entered);
+        Box::pin(async move {
+            entered.fetch_or(2, Ordering::SeqCst);
+            let _permit = gate.acquire().await.unwrap();
+            file.version = "saved".into();
+            Ok(file)
+        })
     }
 }
 
@@ -231,10 +247,13 @@ fn file(path: &str, content: &str) -> FileContent {
 fn interactive_requests_progress_while_background_is_full() {
     let source = Gated::new();
     let open = Arc::clone(&source.open);
+    let running = Arc::clone(&source.running);
+    let foreground = Arc::clone(&source.foreground);
+    let entered = Arc::clone(&source.entered);
     let hub = Hub::new(Arc::new(source), Wakes::new(|| {}), Config::default());
     let key = SessionKey::new("m", "s");
     let (rejected, full) = mpsc::channel();
-    for n in 0..=FILE_REQUESTS + FILE_WAITING {
+    for n in 0..=FILE_REQUESTS - 2 + FILE_WAITING {
         let rejected = rejected.clone();
         hub.list_dir(&key, &format!("d{n}"), move |answer| {
             if let Err(error) = answer {
@@ -248,6 +267,9 @@ fn interactive_requests_progress_while_background_is_full() {
             .to_string(),
         "too many file requests"
     );
+    wait_for("all six background jobs enter", || {
+        running.load(Ordering::SeqCst) == FILE_REQUESTS - 2
+    });
     let (read, opened) = mpsc::channel();
     let (save, saved) = mpsc::channel();
     hub.read_file(&key, "read", move |answer| read.send(answer).unwrap());
@@ -255,6 +277,23 @@ fn interactive_requests_progress_while_background_is_full() {
         .save_file(&key, file("save", "draft"), move |answer| {
             save.send(answer).unwrap();
         });
+    wait_for(
+        "the read and save both enter before either completes",
+        || entered.load(Ordering::SeqCst) == 3,
+    );
+    assert!(matches!(opened.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(matches!(saved.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let (extra, refused) = mpsc::channel();
+    hub.read_file(&key, "overflow", move |answer| extra.send(answer).unwrap());
+    assert_eq!(
+        refused
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap_err()
+            .to_string(),
+        "too many file requests"
+    );
+    foreground.add_permits(2);
     let read = opened.recv_timeout(Duration::from_secs(10));
     let save = saved.recv_timeout(Duration::from_secs(10));
     open.add_permits(FILE_REQUESTS + FILE_WAITING);
