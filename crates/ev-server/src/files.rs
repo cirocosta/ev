@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ev_protocol::{DirectoryListing, FileEntry};
 use rustix::fs::{Dir, FileType, Mode, OFlags};
 use serde_json::{Value, json};
 
@@ -98,16 +99,25 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub(crate) fn list(root: &str, path: &str) -> Result<Value, ServerError> {
+pub(crate) fn list(root: &str, path: &str) -> Result<DirectoryListing, ServerError> {
     let file = open(root, path, true)?;
     let mut entries = directory(&file)?;
     let truncated = entries.len() > MAX_ENTRIES;
     entries.truncate(MAX_ENTRIES);
-    let entries: Vec<Value> = entries
+    let entries = entries
         .into_iter()
-        .map(|(name, directory)| json!({"name":name,"directory":directory}))
+        .map(|(name, directory)| FileEntry {
+            name,
+            directory,
+            git_status: String::new(),
+        })
         .collect();
-    Ok(json!({"path":path,"entries":entries,"truncated":truncated,"git_deferred":true}))
+    Ok(DirectoryListing {
+        path: path.to_owned(),
+        entries,
+        truncated,
+        git_deferred: true,
+    })
 }
 pub(crate) fn status(root: &str, path: &str) -> Result<Value, ServerError> {
     let entries = directory(&open(root, path, true)?)?;
