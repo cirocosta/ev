@@ -1,0 +1,149 @@
+@testable import EvKit
+import Foundation
+import Testing
+
+/// The recorded session logs that the Rust protocol tests replay.
+let fixtures = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent() // EvKitTests
+    .deletingLastPathComponent() // Tests
+    .deletingLastPathComponent() // EvKit
+    .deletingLastPathComponent() // ios
+    .deletingLastPathComponent() // apps
+    .deletingLastPathComponent() // repo root
+    .appendingPathComponent("crates/ev-protocol/tests/fixtures")
+
+func events(_ name: String) throws -> [Event] {
+    let text = try String(contentsOf: fixtures.appendingPathComponent(name), encoding: .utf8)
+    return try text.split(separator: "\n").map { try JSONDecoder().decode(Event.self, from: Data($0.utf8)) }
+}
+
+func fold(_ name: String) throws -> Transcript {
+    var t = Transcript()
+    for e in try events(name) {
+        t.apply(e)
+    }
+    return t
+}
+
+@Test func everyFixtureDecodes() throws {
+    let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasSuffix(".jsonl") }
+    #expect(names.count > 10)
+    for name in names {
+        let all = try events(name)
+        #expect(!all.isEmpty, "\(name)")
+        #expect(all.allSatisfy { !$0.type.isEmpty }, "\(name)")
+        _ = try fold(name)
+    }
+}
+
+@Test func approvalIsDecidedAndToolGetsResult() throws {
+    let t = try fold("approval.jsonl")
+    #expect(t.pendingApproval == nil)
+    #expect(!t.isRunning)
+    let tools = t.items.compactMap {
+        if case let .tool(x) = $0.kind {
+            x
+        } else {
+            nil
+        }
+    }
+    let approved = try #require(tools.first { $0.approval != nil })
+    #expect(approved.approval?.tool == "subagent")
+    #expect(approved.approved == true)
+    #expect(approved.result != nil)
+    #expect(approved.call.arguments["machine"]?.string == "xps")
+}
+
+@Test func questionsAreAnsweredOrWithdrawn() throws {
+    let t = try fold("question.jsonl")
+    let questions = t.items.compactMap {
+        if case let .question(q) = $0.kind {
+            q
+        } else {
+            nil
+        }
+    }
+    #expect(questions.count == 2)
+    #expect(questions[0].question.questions.first?.question == "Which framework?")
+    #expect(questions[0].answer?.answers.map(\.options) == [[0], [0, 2]])
+    #expect(questions[1].answer?.answers.isEmpty == true)
+    #expect(questions[1].answer?.reason == "withdrawn")
+    // the `ask` calls show as questions, not as tool rows.
+    let tools = t.items.compactMap {
+        if case let .tool(x) = $0.kind {
+            x
+        } else {
+            nil
+        }
+    }
+    #expect(!tools.contains { $0.call.name == "ask" })
+    let ends = t.items.compactMap {
+        if case let .turnEnd(e) = $0.kind {
+            e.status
+        } else {
+            nil
+        }
+    }
+    #expect(ends == ["done", "interrupted"])
+}
+
+@Test func replayedRecordsAreFoldedOnce() throws {
+    var t = Transcript()
+    let all = try events("multiturn.jsonl")
+    for e in all {
+        t.apply(e)
+    }
+    let count = t.items.count
+    for e in all {
+        t.apply(e)
+    }
+    #expect(t.items.count == count)
+    #expect(t.cursor == all.last?.seq)
+}
+
+@Test func inputDuringTurnIsQueuedUntilDelivered() throws {
+    func line(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    var t = Transcript()
+    try t.apply(line(#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
+    try t.apply(line(#"{"seq":2,"time":"2026-10-18T18:00:01Z","type":"input","input":{"id":"i1","text":"next","mode":"queue"}}"#))
+    #expect(t.queued.map(\.id) == ["i1"])
+    try t.apply(line(#"{"seq":3,"time":"2026-10-18T18:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#))
+    try t.apply(line(#"{"seq":4,"time":"2026-10-18T18:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#))
+    try t.apply(line(#"{"seq":5,"time":"2026-10-18T18:00:04Z","type":"message","message":{"role":"user","text":"next","input":"i1"}}"#))
+    #expect(t.queued.isEmpty)
+    #expect(t.isRunning)
+}
+
+@Test func streamedTextFollowsByteOffsets() {
+    var s = Streamed()
+    func extend(_ offset: Int, _ delta: String) -> Bool {
+        s.extend(TextDelta(turn: "t", offset: offset, delta: delta))
+    }
+    #expect(extend(0, "héllo"))
+    // "é" is two bytes, so "llo" starts at byte 3. an overlap that ends
+    // where we already are adds nothing.
+    #expect(!extend(3, "llo"))
+    #expect(extend(3, "llo wörld"))
+    #expect(s.text == "héllo wörld")
+    // a frame past the end marks a gap and holds the text.
+    #expect(!extend(100, "x"))
+    #expect(s.gap)
+    #expect(s.text == "héllo wörld")
+}
+
+@Test func liveFrameSetsTextAndController() throws {
+    let e = try JSONDecoder().decode(Event.self, from: Data(#"{"time":"2026-10-18T18:00:00Z","type":"live","live":{"controller":"ev-1","status":{"activity":"responding"},"text":"partial"}}"#.utf8))
+    var t = Transcript()
+    t.apply(e)
+    #expect(t.controller == "ev-1")
+    #expect(t.activity == "responding")
+    #expect(t.streamed.text == "partial")
+}
+
+@Test func serverTimesParse() {
+    #expect(EvTime.parse("2026-10-18T17:54:45.17252+02:00") != nil)
+    #expect(EvTime.parse("2026-10-18T18:00:00.000000+02:00") != nil)
+    #expect(EvTime.parse("2026-10-18T18:00:00Z") != nil)
+}
