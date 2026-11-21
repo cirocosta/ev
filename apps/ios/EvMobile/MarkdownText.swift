@@ -103,7 +103,7 @@ struct CodeBlock: View {
                     .padding(12)
             }
         }
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+        .background(Theme.fill, in: .rect(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
     }
 }

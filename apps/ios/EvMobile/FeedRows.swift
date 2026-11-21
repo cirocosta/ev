@@ -41,8 +41,7 @@ struct UserBubble: View {
                 Text(item.input.text)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .foregroundStyle(.white)
-                    .background(Color.accentColor.gradient, in: .rect(cornerRadius: 20))
+                    .background(Theme.fillStrong, in: .rect(cornerRadius: 20))
                     .opacity(isDiscarded ? 0.4 : 1)
                     .strikethrough(isDiscarded)
                     .textSelection(.enabled)
@@ -114,7 +113,7 @@ struct ToolGroupRow: View {
                     Text(ToolSummary.describe(tools))
                         .lineLimit(1)
                     if failed > 0 {
-                        Text("\(failed) failed").foregroundStyle(.red)
+                        Text("\(failed) failed").foregroundStyle(Theme.failed)
                     }
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
@@ -204,7 +203,7 @@ struct ApprovalCard: View {
         ToolLine(tool: tool)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(Color.orange.opacity(0.1), in: .rect(cornerRadius: 12))
+            .background(Theme.waiting.opacity(0.12), in: .rect(cornerRadius: 12))
     }
 }
 
@@ -214,16 +213,16 @@ struct ToolState: View {
     var body: some View {
         Group {
             if tool.awaitsDecision {
-                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                Image(systemName: "hand.raised.fill").foregroundStyle(Theme.waiting)
             } else if tool.isRunning {
                 ProgressView().controlSize(.mini)
             } else if tool.approved == false || tool.failed || tool.interrupted {
-                Image(systemName: "xmark").foregroundStyle(.red)
+                Image(systemName: "xmark").foregroundStyle(Theme.failed)
             } else if tool.isBackground {
                 Image(systemName: "play").foregroundStyle(.secondary)
                     .accessibilityLabel("Started in the background")
             } else if let code = tool.exitCode, code != 0 {
-                Text("exit \(code)").font(.caption2.monospaced()).foregroundStyle(.orange)
+                Text("exit \(code)").font(.caption2.monospaced()).foregroundStyle(Theme.waiting)
             }
         }
         .font(.caption2.weight(.semibold))
@@ -276,7 +275,7 @@ struct MonoBox: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.tertiarySystemGroupedBackground), in: .rect(cornerRadius: 10))
+        .background(Theme.fill, in: .rect(cornerRadius: 10))
     }
 }
 
@@ -294,7 +293,7 @@ struct ApprovalPrompt: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Wants to use \(approval.tool)", systemImage: "hand.raised.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(Theme.waiting)
             if !approval.effect.isEmpty {
                 Text(approval.effect)
                     .font(.callout.monospaced())
@@ -316,7 +315,6 @@ struct ApprovalPrompt: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                .tint(.green)
             }
             .controlSize(.large)
             // an approval replayed from history may already be decided
@@ -355,7 +353,7 @@ struct QuestionRow: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Question", systemImage: "questionmark.bubble")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(Theme.waiting)
             ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(inlineMarkdown(q.question)).font(.subheadline.weight(.medium))
@@ -373,12 +371,12 @@ struct QuestionRow: View {
             } else if item.answer == nil {
                 Text("Waiting for your answer")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Theme.waiting)
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 14))
+        .background(Theme.waiting.opacity(0.1), in: .rect(cornerRadius: 14))
     }
 
     private func describe(_ q: Query, _ r: Reply) -> String {
@@ -400,7 +398,7 @@ struct TurnEndRow: View {
                         summary.end.error.isEmpty ? "Turn failed" : summary.end.error,
                         systemImage: "exclamationmark.triangle.fill"
                     )
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.failed)
                 case "interrupted":
                     Label("Stopped", systemImage: "stop.circle")
                         .fixedSize()
