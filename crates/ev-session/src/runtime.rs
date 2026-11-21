@@ -943,9 +943,22 @@ impl Session {
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let mut usage = Usage::default();
-        // no request follows, so skill, plan, and memory context is added
-        // only after the compaction, which would otherwise fold it away.
         let model = provider.model();
+        // first preserve corrections for records an incompatible checkpoint
+        // exposes again. the compaction keeps this new record in its suffix.
+        let replays_history = self.config.memory.is_some()
+            && lock(&self.inner)
+                .state
+                .has_incompatible_checkpoint(connection, model);
+        if replays_history {
+            if cancel.load(Ordering::Acquire) {
+                return (usage, None);
+            }
+            if let Err(error) = self.recall(connection, model, &self.recall_query(), false) {
+                return (usage, Some(error.to_string()));
+            }
+        }
+        // re-deliver context for the next turn after compaction.
         let (mut request, record_end) =
             self.request_snapshot(connection, model, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
