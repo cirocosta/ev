@@ -295,16 +295,25 @@ impl Protocol<'_> {
                 if self.seen.contains(&format!("result:{call_id}")) {
                     return Ok(());
                 }
+                let failed = block["is_error"] == true;
                 let authorized = self.proposed.get(call_id).is_some_and(|call| {
                     self.approved.get(call_id) == Some(call)
-                        || self.denied.get(call_id) == Some(call) && block["is_error"] == true
+                        || self.denied.get(call_id) == Some(call) && failed
                 });
-                if !authorized {
+                // claude code rejects some input before PreToolUse, such as an
+                // edit whose old_string is missing. ending the turn would hide
+                // that error and the model repeats the call; an undecided
+                // success still fails closed.
+                let rejected = failed
+                    && self.proposed.contains_key(call_id)
+                    && !self.approved.contains_key(call_id)
+                    && !self.denied.contains_key(call_id);
+                if !authorized && !rejected {
                     return Err(Error::Protocol(
                         "Claude returned an unapproved tool result".into(),
                     ));
                 }
-                let text = block["content"].as_str().map_or_else(
+                let mut text = block["content"].as_str().map_or_else(
                     || {
                         block["content"]
                             .as_array()
@@ -313,6 +322,10 @@ impl Protocol<'_> {
                     },
                     str::to_owned,
                 );
+                if rejected {
+                    // an error does not prove the tool never ran, so say who decided.
+                    text = format!("ev never authorized this call; Claude Code reported: {text}");
+                }
                 self.seen.insert(format!("result:{call_id}"));
                 self.host.record(
                     Message {
@@ -564,12 +577,29 @@ mod tests {
     fn proposals_and_error_results_do_not_grant_authority() {
         for frames in [
             vec![tool_result(true)],
-            vec![proposal(), tool_result(true)],
             vec![proposal(), tool_result(false)],
         ] {
             let (_, _, result) = try_run(frames, false);
             assert!(result.is_err());
         }
+    }
+    #[test]
+    fn invalid_edit_input_error_reaches_the_model_and_the_turn_continues() {
+        // claude code validates edit input before PreToolUse, so no hook arrives.
+        let edit = json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"Edit","input":{"file_path":"/w/a.rs","old_string":"        .child(","new_string":"x"}}]}});
+        let error = "<tool_use_error>String to replace not found in file.\nString:         .child(</tool_use_error>";
+        let (host, _) = run(vec![
+            edit,
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":error,"is_error":true}]}}),
+            json!({"type":"assistant","message":{"id":"next","content":[{"type":"text","text":"retrying"}]}}),
+        ]);
+        assert_eq!(host.approvals, 0);
+        assert_eq!(host.failures, vec![false, true, false]);
+        assert_eq!(
+            host.messages[1].text,
+            format!("ev never authorized this call; Claude Code reported: {error}")
+        );
+        assert_eq!(host.text, "retrying");
     }
     #[test]
     fn conflicting_proposals_and_decisions_fail_closed() {
