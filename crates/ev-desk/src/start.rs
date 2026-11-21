@@ -22,7 +22,7 @@ use ev_client::Create;
 use ev_live::{Models, SessionKey};
 use ev_ui::{TextFieldState, Ui};
 
-use crate::app::Desk;
+use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::empty;
 use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::picker::{self, Staged, Which};
@@ -1066,12 +1066,7 @@ impl Desk {
         } else {
             &no_images
         };
-        let timed_notice = self
-            .notice
-            .as_ref()
-            .filter(|n| n.host == crate::app::NoticeHost::Home)
-            .map(|n| n.text.as_str());
-        self.notice_presented |= timed_notice.is_some();
+        let timed_notice = Notice::present(&mut self.notice, NoticeHost::Home);
         let facts = empty::HomeFacts {
             images,
             timed_notice,
