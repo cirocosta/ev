@@ -483,7 +483,7 @@ mod selectable {
         clicks: usize,
         canceled: usize,
         awaiting_release: bool,
-        after_reader: Option<crate::common::Build>,
+        build_field: Option<crate::common::Build>,
     }
 
     impl App for Reader {
@@ -506,7 +506,7 @@ mod selectable {
                 }
             });
             ui.spacer(Sizing::Fixed(5.0), Sizing::Fixed(self.other_height));
-            if let Some(build) = &mut self.after_reader {
+            if let Some(build) = &mut self.build_field {
                 build(ui);
             }
             if !self.extra_views.is_empty() {
@@ -608,7 +608,7 @@ mod selectable {
                     clicks: 0,
                     canceled: 0,
                     awaiting_release: false,
-                    after_reader: None,
+                    build_field: None,
                 },
                 Delayed::default(),
                 shaper.clone(),
@@ -823,7 +823,7 @@ mod selectable {
         for bounded in [true, false] {
             let mut rig = Test::new();
             let state = Rc::new(RefCell::new(ev_ui::TextFieldState::new()));
-            rig.script.handler_mut().app_mut().after_reader = Some(Box::new({
+            rig.script.handler_mut().app_mut().build_field = Some(Box::new({
                 let state = state.clone();
                 move |ui| {
                     let key_at = |wanted| {
