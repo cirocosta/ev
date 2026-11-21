@@ -617,6 +617,8 @@ fn validate_session_fact(owner: &Inner, fact: &Fact) -> Result<()> {
 }
 
 #[cfg(test)]
+mod recall_eval;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Config, Manager, new_id};
