@@ -26,7 +26,7 @@ struct SessionsView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .animation(.snappy, value: model.sessions.map(\.id))
+        .animation(.snappy, value: model.sessions.map(\.ref))
         .onScrollPhaseChange { _, phase in
             if phase != .idle {
                 model.holdingOrder = true
@@ -50,7 +50,7 @@ struct SessionsView: View {
             }
         }
         .sheet(isPresented: $creating) {
-            NewSessionSheet(machines: model.machines, directories: model.recentDirectories) { ref in
+            NewSessionSheet(machines: model.machines, scope: scope, directories: model.recentDirectories) { ref in
                 creating = false
                 Task {
                     await model.refresh()
@@ -79,8 +79,9 @@ struct SessionsView: View {
     private func section(_ title: String, _ list: [SessionInfo]) -> some View {
         if !list.isEmpty {
             Section(title) {
-                ForEach(list) { s in
-                    NavigationLink(value: SessionRef(server: s.server ?? model.machines[0].id, id: s.id)) {
+                // ids repeat across machines; the server makes a row unique.
+                ForEach(list, id: \.ref) { s in
+                    NavigationLink(value: s.ref) {
                         // a machine's own list need not repeat its name.
                         SessionRow(session: s, showsMachine: scope == nil && model.machines.count > 1)
                     }
@@ -124,7 +125,7 @@ struct SessionsView: View {
                 }
             }
         } else if s.question != nil {
-            NavigationLink(value: SessionRef(server: s.server ?? model.machines[0].id, id: s.id)) {
+            NavigationLink(value: s.ref) {
                 Label("Open to answer", systemImage: "questionmark.bubble")
             }
         }

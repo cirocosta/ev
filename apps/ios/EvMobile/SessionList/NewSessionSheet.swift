@@ -12,6 +12,14 @@ struct NewSessionSheet: View {
     @State private var working = false
     @State private var error: String?
 
+    init(machines: [Machine], scope: URL?, directories: [Directory], created: @escaping (SessionRef) -> Void) {
+        self.machines = machines
+        self.directories = directories
+        self.created = created
+        // creating from one machine's list starts on that machine.
+        _server = State(initialValue: scope ?? machines.first?.id)
+    }
+
     private var machine: Machine? {
         machines.first { $0.id == server } ?? machines.first
     }
@@ -91,7 +99,6 @@ struct NewSessionSheet: View {
                 }
             }
             .onAppear {
-                server = server ?? machines.first?.id
                 if cwd.isEmpty {
                     cwd = shortcuts.first?.path ?? home
                 }

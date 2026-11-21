@@ -30,6 +30,14 @@ struct SessionRef: Hashable {
     let id: String
 }
 
+extension SessionInfo {
+    /// Who the session is across machines; nil until a list labels it
+    /// with its server.
+    var ref: SessionRef? {
+        server.map { SessionRef(server: $0, id: id) }
+    }
+}
+
 @MainActor @Observable
 final class SessionsModel {
     private(set) var machines: [Machine]
@@ -43,8 +51,13 @@ final class SessionsModel {
         machines = clients.map { Machine(client: $0) }
     }
 
+    /// The client of exactly this server: an id means nothing on another.
     func client(for server: URL?) -> EvClient? {
-        machines.first { $0.id == server }?.client ?? machines.first?.client
+        machines.first { $0.id == server }?.client
+    }
+
+    func session(_ ref: SessionRef) -> SessionInfo? {
+        sessions.first { $0.ref == ref }
     }
 
     /// Polls every server at once and merges their sessions; a server
@@ -161,9 +174,9 @@ final class SessionsModel {
     private func arrange(_ list: [SessionInfo]) -> [SessionInfo] {
         let newest = list.sorted { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
         guard holdingOrder else { return newest }
-        let place = Dictionary(sessions.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let known = newest.filter { place[$0.id] != nil }.sorted { place[$0.id]! < place[$1.id]! }
-        return newest.filter { place[$0.id] == nil } + known
+        let place = Dictionary(sessions.enumerated().map { ($1.ref, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = newest.filter { place[$0.ref] != nil }.sorted { place[$0.ref]! < place[$1.ref]! }
+        return newest.filter { place[$0.ref] == nil } + known
     }
 
     /// "1 needs you · 4 running", or "All quiet", over one machine or all.
@@ -238,7 +251,7 @@ final class SessionsModel {
 
     func archive(_ s: SessionInfo) async {
         guard let client = client(for: s.server) else { return }
-        sessions.removeAll { $0.id == s.id }
+        sessions.removeAll { $0.ref == s.ref }
         do { try await client.archive(s.id) } catch { self.error = error.localizedDescription }
         await refresh()
     }
