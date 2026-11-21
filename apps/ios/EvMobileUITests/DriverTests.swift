@@ -15,6 +15,7 @@ import XCTest
 ///     option TITLE   tap a question option whose label contains TITLE
 ///     field TEXT     replace the text of the focused sheet's text field
 ///     swipe up|down  scroll the feed
+///     pinch SCALE    pinch the first scroll view, as to zoom
 ///     wait STATES    wait until session-state starts with one of the
 ///                    `|`-separated STATES (up to 10 minutes)
 ///     texts          the visible static texts, one per line
@@ -76,6 +77,7 @@ final class DriverTests: XCTestCase {
         case "back": tap(app.navigationBars.buttons.firstMatch, "back")
         case "field": type(app, arg)
         case "swipe": swipe(app, arg)
+        case "pinch": pinch(app, Double(arg) ?? 2)
         case "wait": wait(app, for: arg)
         case "texts": texts(app)
         case "state": state(app) + "\n"
@@ -137,6 +139,12 @@ final class DriverTests: XCTestCase {
         field.tap()
         field.typeText(text)
         return "typed\n"
+    }
+
+    /// A scale above 1 spreads two fingers, below 1 brings them together.
+    private func pinch(_ app: XCUIApplication, _ scale: Double) -> String {
+        app.scrollViews.firstMatch.pinch(withScale: scale, velocity: scale > 1 ? 1 : -1)
+        return "pinched\n"
     }
 
     private func swipe(_ app: XCUIApplication, _ direction: String) -> String {
