@@ -40,3 +40,16 @@ that acceptance.
 
 [Iroh 1.5.0]: https://github.com/n0-computer/iroh/releases/tag/v1.5.0
 [WASM endpoints via a relay]: https://github.com/n0-computer/iroh/blob/v1.5.0/iroh/src/endpoint.rs#L1303-L1322
+
+## Forced relay path
+
+```sh
+cargo test --locked --manifest-path prototypes/session-share/iroh/Cargo.toml -p ev-iroh-spike --features relay-witness three_guests_receive_one_reusable_invite_over_verified_local_tls_relay_only
+```
+
+This independent test binds the real Iroh relay to local loopback, uses a
+fresh TLS certificate trusted explicitly by these test endpoints, removes
+direct UDP transports, and asserts the configured relay is the selected
+path on both sides. All three distinct Iroh identities reuse the same invite.
+This proves the local forced relay path, not NAT traversal across the
+Internet or a browser WASM build. The public direct-only spike API is unchanged.

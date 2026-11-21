@@ -428,3 +428,6 @@ mod tests {
         host.close().await;
     }
 }
+
+#[cfg(all(test, feature = "relay-witness"))]
+mod relay_witness;
