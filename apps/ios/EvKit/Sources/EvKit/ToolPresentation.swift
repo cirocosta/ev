@@ -6,12 +6,15 @@ public struct ToolPresentation: Sendable, Equatable {
     public var verb: String
     public var subject: String
     public var symbol: String
+    /// The result, decoded once for the row that shows it.
+    public var outcome: ToolOutcome
 
     public init(_ tool: ToolItem) {
         let kind = Kind(tool.call)
         symbol = kind.symbol
         subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-        verb = Self.verb(tool, kind.words)
+        outcome = ToolOutcome(tool.result)
+        verb = Self.verb(tool, kind.words, outcome)
     }
 
     /// The infinitive, active, and completed wording of a call.
@@ -100,7 +103,7 @@ public struct ToolPresentation: Sendable, Equatable {
     }
 
     /// The verb for the call's state, claiming no more than it shows.
-    private static func verb(_ tool: ToolItem, _ words: Words) -> String {
+    private static func verb(_ tool: ToolItem, _ words: Words, _ outcome: ToolOutcome) -> String {
         if tool.awaitsDecision {
             return "Wants to \(words.attempt)"
         }
@@ -118,10 +121,10 @@ public struct ToolPresentation: Sendable, Equatable {
         // running when the tool returned went to the background.
         let action = tool.call.arguments["action"]?.string ?? ""
         if tool.call.name == "shell", ["", "run"].contains(action) {
-            if tool.isBackground {
+            if outcome.isBackground {
                 return "Started"
             }
-            if tool.exitCode == nil {
+            if outcome.exitCode == nil {
                 return "Requested command"
             }
         }
@@ -129,34 +132,50 @@ public struct ToolPresentation: Sendable, Equatable {
     }
 }
 
-public extension ToolItem {
+/// What a tool's result says, from one decode: a shell result is a JSON
+/// observation that can run to hundreds of kilobytes, and a row asks it
+/// several questions per body.
+public struct ToolOutcome: Sendable, Equatable {
     /// The output a person reads: a shell result's `output` when the
     /// result is the shell tool's JSON observation, else the text.
-    var output: String? {
-        guard let result else { return nil }
-        guard result.hasPrefix("{"),
-              let value = try? JSONDecoder().decode(JSONValue.self, from: Data(result.utf8)),
-              let id = value["id"]?.string, !id.isEmpty
-        else { return result }
-        return value["output"]?.string ?? ""
-    }
-
+    public var output: String?
     /// The exit code of a finished shell command, when the result says.
-    var exitCode: Int? {
-        guard let result, result.hasPrefix("{"),
-              let value = try? JSONDecoder().decode(JSONValue.self, from: Data(result.utf8)),
-              case let .number(n)? = value["exit_code"]
-        else { return nil }
-        return Int(n)
-    }
-
+    public var exitCode: Int?
     /// A shell command that still ran when the tool returned, so the
     /// turn went on without its exit code.
-    var isBackground: Bool {
+    public var isBackground = false
+
+    public init(_ result: String?) {
+        output = result
         guard let result, result.hasPrefix("{"),
               let value = try? JSONDecoder().decode(JSONValue.self, from: Data(result.utf8))
-        else { return false }
-        return value["running"] == .bool(true)
+        else { return }
+        if let id = value["id"]?.string, !id.isEmpty {
+            output = value["output"]?.string ?? ""
+        }
+        if case let .number(n)? = value["exit_code"] {
+            exitCode = Int(n)
+        }
+        isBackground = value["running"] == .bool(true)
+    }
+}
+
+public extension ToolItem {
+    /// The result decoded; take it once to ask it several things.
+    var outcome: ToolOutcome {
+        ToolOutcome(result)
+    }
+
+    var output: String? {
+        outcome.output
+    }
+
+    var exitCode: Int? {
+        outcome.exitCode
+    }
+
+    var isBackground: Bool {
+        outcome.isBackground
     }
 
     /// Waits for a person's decision.
