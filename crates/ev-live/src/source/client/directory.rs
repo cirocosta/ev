@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use ev_client::{Listed, SessionInfo};
 use rustc_hash::FxHashSet;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::{mpsc::Sender, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 use super::Inner;
-use super::registry::{LOCAL, discovery_wait};
+use super::registry::{LOCAL, Registry, Target, discovery_wait};
 use crate::directory::{DirectoryUpdate, Interner, MachineStatus, Summary};
 
 /// The least time between discoveries that a machine's failure asks for.
@@ -198,6 +198,22 @@ enum Reach {
     Down(Arc<str>),
 }
 
+/// Waits for this target to move or disappear, not for an unrelated
+/// registry update. Check before waiting to cover a change just before
+/// this future's first poll.
+async fn target_changed(
+    registry: &Registry,
+    name: &str,
+    target: &Target,
+    changes: &mut watch::Receiver<u64>,
+) {
+    while registry.for_target(name, target, || {}) {
+        if changes.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 /// Lists one machine until cancelled, or until it has stayed missing for
 /// good; answers its name.
 async fn machine(
@@ -210,16 +226,14 @@ async fn machine(
     let mut changes = inner.registry.subscribe();
     let mut listed = Listed::default();
     let mut previous: Option<Arc<Vec<SessionInfo>>> = None;
-    let mut generation = None;
+    let mut route = None;
     let mut strings = Interner::default();
     let mut reach = Reach::Unknown;
     loop {
         let Some(target) = inner.registry.target(&name) else {
             return name;
         };
-        let mut waiting_for_discovery = false;
         if let Some(since) = target.missing_since {
-            waiting_for_discovery = true;
             if since.elapsed() >= inner.config.forget_after {
                 if drop_for_good(&name, &cancel, &out).await {
                     inner.registry.forget(&name);
@@ -227,77 +241,117 @@ async fn machine(
                 return name;
             }
             if reach != Reach::Down(GONE.into()) {
+                let permit = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return name,
+                    () = target_changed(&inner.registry, &name, &target, &mut changes) => continue,
+                    permit = out.reserve() => permit,
+                };
+                let Ok(permit) = permit else { return name };
                 let lost = DirectoryUpdate::Machine {
                     machine: Arc::clone(&name),
                     status: MachineStatus::Lost(GONE.into()),
                 };
-                if !send(&out, &cancel, lost).await {
-                    return name;
+                if !inner.registry.for_target(&name, &target, || {
+                    permit.send(lost);
+                }) {
+                    continue;
                 }
                 reach = Reach::Down(GONE.into());
             }
         } else {
-            if generation != Some(target.generation) {
-                // another endpoint: its tag and its sessions are not ours.
+            if route != Some(target.route) {
+                // another registration or endpoint: its tag and sessions are not ours.
                 listed = Listed::default();
                 previous = None;
-                generation = Some(target.generation);
+                route = Some(target.route);
             }
-            let result = if let Some(why) = &target.error {
-                Err(why.to_string())
-            } else {
-                tokio::select! {
-                    () = cancel.cancelled() => return name,
-                    result = target.transport.list_again(&mut listed) => {
-                        result.map_err(|error| error.to_string())
+            // list_again commits its conditional state after a successful
+            // decode. If that happened before losing the route, do not reuse
+            // an unpublished response's tag (even if a missing peer returns).
+            let mut read = false;
+            let poll = async {
+                let result = if let Some(why) = &target.error {
+                    Err(why.to_string())
+                } else {
+                    target
+                        .transport
+                        .list_again(&mut listed)
+                        .await
+                        .map_err(|error| error.to_string())
+                };
+                read = result.is_ok();
+                let (next, update, infos) = match result {
+                    Ok(infos) => {
+                        let update = if previous
+                            .as_ref()
+                            .is_some_and(|old| Arc::ptr_eq(old, &infos))
+                        {
+                            (reach != Reach::Up).then(|| DirectoryUpdate::Machine {
+                                machine: Arc::clone(&name),
+                                status: MachineStatus::Connected,
+                            })
+                        } else {
+                            let sessions = convert(&name, &infos, &mut strings).await;
+                            Some(DirectoryUpdate::Listing {
+                                machine: Arc::clone(&name),
+                                sessions,
+                            })
+                        };
+                        (Reach::Up, update, Some(infos))
                     }
-                }
-            };
-            let update = match result {
-                Ok(infos) => {
-                    let was_up = reach == Reach::Up;
-                    reach = Reach::Up;
-                    if previous
-                        .as_ref()
-                        .is_some_and(|old| Arc::ptr_eq(old, &infos))
-                    {
-                        // nothing changed: a `304` costs nothing, and says
-                        // nothing unless the machine was lost.
-                        (!was_up).then(|| DirectoryUpdate::Machine {
+                    Err(why) => {
+                        let why: Arc<str> = why.into();
+                        let next = Reach::Down(Arc::clone(&why));
+                        let update = (reach != next).then(|| DirectoryUpdate::Machine {
                             machine: Arc::clone(&name),
-                            status: MachineStatus::Connected,
-                        })
-                    } else {
-                        let sessions = convert(&name, &infos, &mut strings).await;
+                            status: MachineStatus::Lost(why),
+                        });
+                        (next, update, None)
+                    }
+                };
+                let publication = if let Some(update) = update {
+                    Some((out.reserve().await.map_err(|_| ())?, update))
+                } else {
+                    None
+                };
+                let current = inner.registry.for_target(&name, &target, || {
+                    if let Some((permit, update)) = publication {
+                        permit.send(update);
+                    }
+                });
+                if current {
+                    if let Some(infos) = infos {
                         previous = Some(infos);
-                        Some(DirectoryUpdate::Listing {
-                            machine: Arc::clone(&name),
-                            sessions,
-                        })
+                    } else {
+                        inner.registry.rediscover.notify_one();
                     }
+                    reach = next;
                 }
-                Err(why) => {
-                    let why: Arc<str> = why.into();
-                    let news = reach != Reach::Down(Arc::clone(&why));
-                    reach = Reach::Down(Arc::clone(&why));
-                    inner.registry.rediscover.notify_one();
-                    news.then(|| DirectoryUpdate::Machine {
-                        machine: Arc::clone(&name),
-                        status: MachineStatus::Lost(why),
-                    })
-                }
+                Ok(current)
             };
-            if let Some(update) = update
-                && !send(&out, &cancel, update).await
-            {
-                return name;
+            let current = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return name,
+                () = target_changed(&inner.registry, &name, &target, &mut changes) => false,
+                current = poll => match current {
+                    Ok(current) => current,
+                    Err(()) => return name,
+                },
+            };
+            if !current {
+                if read {
+                    listed = Listed::default();
+                }
+                continue;
             }
         }
         tokio::select! {
+            biased;
             () = cancel.cancelled() => return name,
-            () = sleep(inner.config.list_interval) => {}
+            () = target_changed(&inner.registry, &name, &target, &mut changes) => {}
             _ = wake.changed() => {}
-            Ok(()) = changes.changed(), if waiting_for_discovery => {}
+            () = sleep(inner.config.list_interval) => {}
         }
     }
 }
