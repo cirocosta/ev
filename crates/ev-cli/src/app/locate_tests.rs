@@ -21,9 +21,15 @@ fn row(id: &str) -> serde_json::Value {
 type Reply = (String, &'static str, String);
 
 fn script(replies: Vec<Reply>) -> (Client, JoinHandle<()>) {
+    let (client, worker, _) = script_with_listener(replies);
+    (client, worker)
+}
+
+fn script_with_listener(replies: Vec<Reply>) -> (Client, JoinHandle<()>, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
+    let keep_open = listener.try_clone().unwrap();
     let worker = thread::spawn(move || {
         for (path, status, body) in replies {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -58,6 +64,7 @@ fn script(replies: Vec<Reply>) -> (Client, JoinHandle<()>) {
     (
         Client::new(Endpoint::Tcp(address.to_string()), "test"),
         worker,
+        keep_open,
     )
 }
 
@@ -147,8 +154,33 @@ fn exact_does_not_retry_real_errors_or_accept_mismatched_rows() {
         mismatch.to_string(),
         format!("the server returned a different session for {ID:?}")
     );
+}
+
+#[test]
+fn exact_disconnect_does_not_request_the_catalogue() {
+    let (client, worker, listener) = script_with_listener(vec![exact("", "")]);
+    let lookup = thread::spawn(move || App::locate_from(client, "fixture", ID, None));
+    worker.join().unwrap();
+
+    // The scripted worker closed the exact response, but the port is
+    // still listening. A fallback cannot pass as an identical I/O error
+    // by dialing a stopped fixture.
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let finished = lookup.is_finished();
+        match listener.accept() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Ok(_) => panic!("the exact-row disconnect triggered another request"),
+            Err(error) => panic!("accept failed: {error}"),
+        }
+        if finished {
+            break;
+        }
+        assert!(Instant::now() < until, "the exact lookup did not return");
+        thread::sleep(Duration::from_millis(2));
+    }
     assert!(matches!(
-        locate(vec![exact("", "")], "fixture", ID),
+        lookup.join().unwrap(),
         Err(Error::Client(ev_client::Error::Io(_)))
     ));
 }
@@ -218,6 +250,17 @@ fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
     let non_journal = exact(
         "400 Bad Request",
         json!({"code":"invalid","error":"session journal must be a regular file"}),
+    );
+    assert_eq!(
+        locate(
+            vec![non_journal.clone(), list(json!([row(ID)]))],
+            "fixture",
+            ID
+        )
+        .unwrap()
+        .1
+        .id,
+        ID
     );
     assert_eq!(
         locate(vec![non_journal.clone(), list(json!([]))], "fixture", ID)
