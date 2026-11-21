@@ -44,9 +44,18 @@ final class SessionModel {
     /// The stream has replayed what it missed since it last connected;
     /// before that, a waiting approval may already be decided.
     private(set) var caughtUp = false
-    /// The last submission the server may not have recorded, kept so a
-    /// retry of the same message reuses its id and cannot run twice.
-    private var unconfirmed: (id: String, text: String, mode: Command.InputMode, refs: [String])?
+    /// Messages sent but not yet acknowledged, and those that failed.
+    private(set) var outgoing: [Outgoing] = []
+
+    struct Outgoing: Identifiable, Equatable {
+        let id: String
+        let text: String
+        let mode: Command.InputMode
+        let attachments: [Attachment]
+        let turn: String?
+        var failure: String?
+    }
+
     private var infoRefresh: Task<Void, Never>?
     var error: String?
 
@@ -157,29 +166,45 @@ final class SessionModel {
 
     // MARK: commands
 
-    func send(_ text: String, mode: Command.InputMode, attachments: [Attachment] = []) async -> Bool {
+    /// Sends a message as an outgoing item with its own input id, apart
+    /// from the editable draft. A failure keeps it here to retry with the
+    /// same id, so a lost receipt can never run it twice.
+    func send(_ text: String, mode: Command.InputMode, attachments: [Attachment] = []) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return false }
-        let refs = attachments.map(\.ref)
-        // the same message after a failure keeps its id: if the server did
-        // record it, the repeat answers 200 without a second input.
-        let id = unconfirmed.flatMap { $0.text == trimmed && $0.mode == mode && $0.refs == refs ? $0.id : nil } ?? EvID.make()
-        unconfirmed = (id, trimmed, mode, refs)
-        let turn = mode == .steer ? transcript.runningTurn : nil
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        let item = Outgoing(id: EvID.make(), text: trimmed, mode: mode, attachments: attachments,
+                            turn: mode == .steer ? transcript.runningTurn : nil)
+        outgoing.append(item)
+        Task { await deliver(item) }
+    }
+
+    func retry(_ item: Outgoing) {
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
+        outgoing[i].failure = nil
+        Task { await deliver(outgoing[i]) }
+    }
+
+    /// Drops a failed message, handing its text back for editing.
+    func takeBack(_ item: Outgoing) -> Outgoing? {
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return nil }
+        return outgoing.remove(at: i)
+    }
+
+    private func deliver(_ item: Outgoing) async {
         do {
-            try await client.commandClaiming(self.id, .submit(id: id, text: trimmed, mode: mode, attachments: attachments, turn: turn))
-        } catch let e as EvError where e.code == "conflict" && turn != nil {
-            // the turn we steered ended first; the message still belongs to
-            // the session, so it waits for the next turn instead.
-            unconfirmed = nil
-            return await send(text, mode: .queue, attachments: attachments)
+            try await client.commandClaiming(id, .submit(id: item.id, text: item.text, mode: item.mode,
+                                                         attachments: item.attachments, turn: item.turn))
+            outgoing.removeAll { $0.id == item.id }
+        } catch let e as EvError where e.code == "conflict" && item.turn != nil {
+            // the turn it steered ended first, so the server recorded
+            // nothing; queue it for the next turn under a new id.
+            outgoing.removeAll { $0.id == item.id }
+            send(item.text, mode: .queue, attachments: item.attachments)
         } catch {
-            self.error = error.localizedDescription
-            return false
+            if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                outgoing[i].failure = error.localizedDescription
+            }
         }
-        unconfirmed = nil
-        error = nil
-        return true
     }
 
     func interrupt() async {
