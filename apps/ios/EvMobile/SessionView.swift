@@ -1,4 +1,5 @@
 import EvKit
+import ImageIO
 import PhotosUI
 import SwiftUI
 
@@ -262,6 +263,7 @@ struct Composer: View {
                             .frame(width: 44, height: 44)
                     }
                     .glassEffect(.regular.interactive(), in: .circle)
+                    .disabled(uploading || attachments.count >= 8)
                     .accessibilityLabel("Attach images")
 
                     TextField(running ? "Steer or queue a message" : "Message", text: $draft, axis: .vertical)
@@ -340,12 +342,14 @@ struct Composer: View {
     }
 
     private func upload(_ items: [PhotosPickerItem]) async {
+        guard !uploading else { return }
         uploading = true
         defer {
             uploading = false
             photos = []
         }
-        for (i, item) in items.enumerated() {
+        // the server takes eight images per message, across the draft.
+        for (i, item) in items.prefix(max(0, 8 - attachments.count)).enumerated() {
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
             let (bytes, mime) = Self.normalize(data)
             if let a = await model.upload(bytes, mime: mime, name: "photo-\(i + 1)") {
@@ -365,11 +369,18 @@ struct Composer: View {
         if data.starts(with: [0x47, 0x49, 0x46]) {
             return (data, "image/gif")
         }
-        guard let image = UIImage(data: data) else { return (data, "application/octet-stream") }
-        // keep within the server's 8192-pixel limit.
-        let scale = min(1, 4096 / max(image.size.width, image.size.height))
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let resized = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        // decode straight to at most 4096 pixels a side, well inside the
+        // server's 8192 limit; drawing through UIKit would size in points
+        // and triple a photo's pixels on a 3x screen.
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 4096,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return (data, "application/octet-stream") }
+        let resized = UIImage(cgImage: cgImage)
         return (resized.jpegData(compressionQuality: 0.85) ?? data, "image/jpeg")
     }
 }
