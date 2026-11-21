@@ -248,7 +248,7 @@ struct Composer: View {
             }
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
-                    PhotosPicker(selection: $photos, maxSelectionCount: 8, matching: .images) {
+                    PhotosPicker(selection: $photos, maxSelectionCount: max(1, 8 - attachments.count), matching: .images) {
                         Image(systemName: "plus")
                             .font(.body.weight(.semibold))
                             .frame(width: 44, height: 44)
@@ -310,12 +310,14 @@ struct Composer: View {
                 submit(.steer)
             }
             .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
+            // images still uploading would miss this message.
+            .disabled(uploading)
             .accessibilityLabel("Send")
         } else {
             let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
             Button { submit(.queue) } label: { label }
                 .glassEffect(.regular.tint(empty ? .gray.opacity(0.5) : .accentColor).interactive(), in: .circle)
-                .disabled(empty)
+                .disabled(empty || uploading)
                 .accessibilityLabel("Send")
         }
     }
@@ -328,11 +330,11 @@ struct Composer: View {
         sent += 1
         Task {
             if await !model.send(text, mode: mode, attachments: images) {
-                // keep what the person wrote when the server refused it.
-                if draft.isEmpty {
-                    draft = text
-                }
-                attachments = images
+                // put the unsent message back ahead of anything typed
+                // since, so neither is lost.
+                draft = draft.isEmpty ? text : text + "\n\n" + draft
+                let refs = Set(images.map(\.ref))
+                attachments = Array((images + attachments.filter { !refs.contains($0.ref) }).prefix(8))
             }
         }
     }
