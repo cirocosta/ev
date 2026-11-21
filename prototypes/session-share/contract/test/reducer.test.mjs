@@ -13,6 +13,7 @@ const from = (state, wire, attempt = "a") => {
 const open = (cursor = "0", rows = [], before = null) =>
   from(reduce(empty(), connect()), snapshot(cursor, rows, before));
 const caughtUp = (state, cursor, attempt = "a") => from(state, frame("caught_up", { cursor }), attempt);
+const ready = (state, cursor, attempt = "a") => caughtUp(from(state, active(cursor, "0", null), attempt), cursor, attempt);
 
 test("snapshot cut and transactional cursor survive duplicate delivery and portable high IDs", () => {
   const first = "9007199254740992", second = "9007199254740993";
@@ -24,7 +25,8 @@ test("snapshot cut and transactional cursor survive duplicate delivery and porta
   assert.equal(next.cursor, second);
   assert.deepEqual(next.rows.map(r => r.id), ["m", "n"]);
   assert.strictEqual(from(next, change), next);
-  assert.equal(caughtUp(next, first).status, "following");
+  assert.equal(caughtUp(next, first).reason, "gap");
+  assert.equal(ready(next, second).status, "following");
 });
 
 test("reconnect keeps durable rows and applied cursor, not live serial or old connection frames", () => {
@@ -61,6 +63,29 @@ test("a short gap waits without advancing; fills in sequence; timed gap or far f
   assert.equal(from(start, delta("9", "10", upsert(message("far", "9", "far")))).status, "resnapshot");
 });
 
+
+test("caught-up requires an applied baseline at the exact durable replay cut on each attach", () => {
+  const start = open("2");
+  const missing = caughtUp(start, "2");
+  assert.equal(missing.status, "resnapshot");
+  assert.equal(missing.reason, "missing_active_baseline");
+  assert.equal(missing.cursor, null);
+  assert.equal(caughtUp(from(start, active("3", "0", null)), "2").reason, "missing_active_baseline");
+  const early = from(start, active("2", "0", null));
+  const delta3 = delta("2", "3", upsert(message("answer", "1", "durable")));
+  assert.equal(caughtUp(from(early, delta3), "3").reason, "missing_active_baseline");
+  const withFutureBaseline = from(start, active("3", "0", null));
+  assert.equal(caughtUp(withFutureBaseline, "3").reason, "gap");
+  const followed = caughtUp(from(withFutureBaseline, delta3), "3");
+  assert.equal(followed.status, "following");
+  assert.equal(followed.cursor, "3");
+  assert.equal(followed.liveAt, "3");
+  assert.equal(followed.active, null);
+  const resumed = reduce(followed, connect("b"));
+  assert.equal(caughtUp(resumed, "3", "b").reason, "missing_active_baseline");
+  assert.equal(ready(resumed, "3", "b").status, "following");
+});
+
 test("active snapshots do not advance durability and final or closed turn clears the active row", () => {
   let s = open("3", [turn("running")]);
   const rows = s.rows;
@@ -84,7 +109,7 @@ test("active snapshots do not advance durability and final or closed turn clears
 });
 
 test("pages anchor to requested before and old cut without rolling back newer rows", () => {
-  let s = caughtUp(open("4", [message("recent", "6", "current tail")], "older"), "4");
+  let s = ready(open("4", [message("recent", "6", "current tail")], "older"), "4");
   s = reduce(s, { type: "page_begin", attempt: "a", before: "older" });
   const miss = frame("page", { at: "3", for_before: "older", before: null, rows: [] });
   assert.strictEqual(from(s, miss), s);
@@ -101,7 +126,7 @@ test("pages anchor to requested before and old cut without rolling back newer ro
 });
 
 test("a page from an older fetch attempt and a previous generation cannot replace current view", () => {
-  let s = caughtUp(open("4", [message("recent", "6", "kept")], "older"), "4");
+  let s = ready(open("4", [message("recent", "6", "kept")], "older"), "4");
   s = reduce(s, { type: "page_begin", attempt: "a", before: "older" });
   s = reduce(s, connect("b"));
   const page = frame("page", { at: "4", for_before: "older", before: null, rows: [message("before", "2", "stale")] });
@@ -122,6 +147,11 @@ test("terminal revoke clears in-memory data and unsupported versions fail closed
   assert.equal(s.cursor, null);
   assert.deepEqual(s.rows, []);
   assert.strictEqual(from(s, snapshot("5", [message("recent", "6", "not shown")])), s);
+  assert.strictEqual(reduce(s, connect("retry")), s);
+  assert.strictEqual(reduce(s, { ...connect("fresh"), fresh: true }), s);
+  const other = reduce(s, connect("b", "share_b"));
+  assert.equal(other.status, "connecting");
+  assert.strictEqual(reduce(other, connect("stale_retry")), other);
   const connecting = reduce(empty(), connect());
   const denied = reduce(connecting, { type: "invalid_frame", attempt: "a", unsupportedVersion: true });
   assert.equal(denied.status, "incompatible");
@@ -145,7 +175,7 @@ test("all permutations of four transactions converge on the same cursor and rows
 });
 
 test("history token cycles and duplicate snapshots do not alter applied data", () => {
-  let s = caughtUp(open("4", [message("tail", "4", "original")], "p1"), "4");
+  let s = ready(open("4", [message("tail", "4", "original")], "p1"), "4");
   s = reduce(s, { type: "page_begin", attempt: "a", before: "p1" });
   s = from(s, frame("page", { at: "4", for_before: "p1", before: "p2", rows: [message("old", "2", "old")] }));
   s = reduce(s, { type: "page_begin", attempt: "a", before: "p2" });

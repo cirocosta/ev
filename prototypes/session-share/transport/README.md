@@ -31,7 +31,7 @@ All paths below are relative to the same origin and begin at
 | GET suffix | Result |
 | --- | --- |
 | `/snapshot` | Version 1 bounded tail, decimal-string cursor, generation and optional history token. |
-| `/events?generation=…&after=…` | SSE: replay strictly after the supplied applied cursor, `caught_up` at the captured cut, then later frames. Comment heartbeat while idle. |
+| `/events?generation=…&after=…` | SSE: replay strictly after the supplied applied cursor, fresh empty `active` baseline and `caught_up` at the captured cut, then later frames. Comment heartbeat while idle. |
 | `/history?generation=…&at=…&before=…` | Older immutable rows from the same snapshot cut, plus optional next token. |
 
 SSE uses default `message` records with JSON `data:`. Only durable deltas get an

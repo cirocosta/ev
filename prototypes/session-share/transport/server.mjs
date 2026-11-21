@@ -137,8 +137,15 @@ export function createFixture(options = {}) {
           return;
         }
         if (viewer.cut !== null && viewer.after === viewer.cut) {
-          write(viewer, sse(frame('caught_up', { cursor: String(viewer.cut) })));
-          viewer.cut = null;
+          if (!viewer.baselineSent) {
+            // This fixture has no active producer; still send a fresh explicit
+            // empty baseline at the cut, even when replay contained no deltas.
+            viewer.baselineSent = true;
+            write(viewer, sse(frame('active', { at: String(viewer.cut), serial: '0', value: null })));
+          } else {
+            write(viewer, sse(frame('caught_up', { cursor: String(viewer.cut) })));
+            viewer.cut = null;
+          }
         } else if (viewer.after < cursor) {
           // There is no await between journal lookup, write and cursor advance.
           const next = viewer.after + 1n;
@@ -211,7 +218,7 @@ export function createFixture(options = {}) {
 
     // Capture the replay boundary and register in one synchronous turn. A
     // newly appended record cannot fall between the replay and follow.
-    const viewer = { res, after: at, cut: cursor, blocked: false, task: undefined };
+    const viewer = { res, after: at, cut: cursor, baselineSent: false, blocked: false, task: undefined };
     viewer.drain = () => { viewer.blocked = false; schedule(viewer); };
     viewers.add(viewer);
     res.on('drain', viewer.drain);

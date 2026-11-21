@@ -63,6 +63,13 @@ async function expectFrame(stream, type, cursor) {
   assert.equal(record.id, type === 'delta' ? cursor : undefined);
   return record.frame;
 }
+async function expectCaughtUp(stream, cursor) {
+  const baseline = await expectFrame(stream, 'active');
+  assert.equal(baseline.at, cursor);
+  assert.equal(baseline.serial, '0');
+  assert.equal(baseline.value, null);
+  await expectFrame(stream, 'caught_up', cursor);
+}
 
 test('snapshot is bounded; replay joins live exactly once at the captured cut', async t => {
   const { fixture, get, snapshot, open } = await boot(t);
@@ -78,14 +85,17 @@ test('snapshot is bounded; replay joins live exactly once at the captured cut', 
   assert.equal(disconnected, '9007199254740992');
   assert.equal((await expectFrame(stream, 'delta', disconnected)).after, initial.cursor);
   assert.equal((await expectFrame(stream, 'delta', replayed)).after, disconnected);
-  await expectFrame(stream, 'caught_up', replayed);
+  await expectCaughtUp(stream, replayed);
   assert.equal((await expectFrame(stream, 'delta', whileJoining)).after, replayed);
   stream.abort();
 
   const next = fixture.append('after disconnect');
   const resumed = await open(initial.generation, whileJoining, { 'Last-Event-ID': initial.cursor });
   assert.equal((await expectFrame(resumed, 'delta', next)).after, whileJoining);
-  await expectFrame(resumed, 'caught_up', next);
+  await expectCaughtUp(resumed, next);
+  resumed.abort();
+  const noReplay = await open(initial.generation, next);
+  await expectCaughtUp(noReplay, next);
 
   const page = await (await get(historyPath(initial))).json();
   assert.equal(page.at, initial.cursor);
@@ -148,13 +158,13 @@ test('three independent slow viewers never block two fast readers; behind-retent
   const sleepers = [];
   for (let i = 0; i < 3; i++) {
     const stream = await open(initial.generation, initial.cursor);
-    await expectFrame(stream, 'caught_up', initial.cursor);
+    await expectCaughtUp(stream, initial.cursor);
     sleepers.push(stream);
   }
 
   const fast = await Promise.all(Array.from({ length: 2 },
     () => open(initial.generation, initial.cursor)));
-  await Promise.all(fast.map(stream => expectFrame(stream, 'caught_up', initial.cursor)));
+  await Promise.all(fast.map(stream => expectCaughtUp(stream, initial.cursor)));
   const one = fixture.append('fast readers do not wait for sleepers');
   await Promise.all(fast.map(stream => expectFrame(stream, 'delta', one)));
   gates[0].emit('drain');
@@ -201,8 +211,33 @@ test('a native HTTP writable high-water mark drains and preserves all replay IDs
     const data = await expectFrame(stream, 'delta', cursor);
     assert.equal(data.changes[0].row.text, body);
   }
-  await expectFrame(stream, 'caught_up', cursors.at(-1));
+  await expectCaughtUp(stream, cursors.at(-1));
   assert.ok(backpressure > 0, 'exercise real ServerResponse.write() false');
+});
+
+test('caught-up and live delivery wait for drain on the preceding active baseline', async t => {
+  let gate;
+  const writes = [];
+  const { fixture, snapshot, open } = await boot(t, {
+    write(res, chunk) {
+      const accepted = res.write(chunk);
+      writes.push(chunk);
+      if (chunk.includes('"type":"active"')) {
+        gate = res;
+        return false;
+      }
+      return accepted;
+    },
+  });
+  const initial = await snapshot();
+  const stream = await open(initial.generation, initial.cursor);
+  assert.equal((await expectFrame(stream, 'active')).at, initial.cursor);
+  const next = fixture.append('live during a blocked baseline');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  gate.emit('drain');
+  await expectFrame(stream, 'caught_up', initial.cursor);
+  await expectFrame(stream, 'delta', next);
 });
 
 test('heartbeats do not advance the durable ID; terminal state disconnects a blocked viewer', async t => {
@@ -215,7 +250,7 @@ test('heartbeats do not advance the durable ID; terminal state disconnects a blo
   });
   const initial = await snapshot();
   const stream = await open(initial.generation, initial.cursor);
-  await expectFrame(stream, 'caught_up', initial.cursor);
+  await expectCaughtUp(stream, initial.cursor);
   assert.deepEqual(await stream.event(), { comment: ': heartbeat' });
   const next = fixture.append('last accepted write');
   await expectFrame(stream, 'delta', next);

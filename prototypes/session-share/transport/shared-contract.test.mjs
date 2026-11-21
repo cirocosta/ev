@@ -57,6 +57,7 @@ test('HTTP fixture frames feed the shared codec/reducer across reconnect and end
   });
   assert.equal(state.status, 'following');
   assert.equal(state.cursor, first);
+  assert.equal(state.liveAt, first);
 
   state = reduce(state, { type: 'page_begin', attempt, before: snapshot.before });
   apply(decode(await (await fetchRoute('/history', {
@@ -74,8 +75,21 @@ test('HTTP fixture frames feed the shared codec/reducer across reconnect and end
   });
   assert.equal(state.status, 'following');
   assert.equal(state.cursor, second);
+  assert.equal(state.liveAt, second);
   assert.equal(state.rows.length, 18);
   assert.equal(state.rows.at(-1).text, 'Synthetic interrupted update 🧪');
+
+  attempt = 'third-no-replay';
+  state = reduce(state, { type: 'connect', attempt, generation: snapshot.generation });
+  const noReplay = [];
+  await follow(snapshot.generation, state.cursor, frame => {
+    noReplay.push(frame.type);
+    apply(frame);
+    return frame.type !== 'caught_up';
+  });
+  assert.deepEqual(noReplay, ['active', 'caught_up']);
+  assert.equal(state.status, 'following');
+  assert.equal(state.cursor, second);
 
   fixture.end('revoked');
   await follow(snapshot.generation, state.cursor, frame => { apply(frame); });

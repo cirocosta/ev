@@ -10,11 +10,12 @@ const MAX_TOMBSTONES = 2048;
 const MAX_HISTORY_PAGES = 64;
 
 type Status = "idle" | "connecting" | "following" | "resnapshot" | "ended" | "incompatible";
-type ResetReason = "missing_snapshot" | "gap" | "conflict" | "retention" | "invalid_frame";
+type ResetReason = "missing_snapshot" | "missing_active_baseline" | "gap" | "conflict" | "retention" | "invalid_frame";
 export type State = {
   readonly status: Status;
   readonly attempt: string | null;
   readonly generation: Id | null;
+  readonly lastEndedGeneration: Id | null;
   readonly cursor: Sequence | null; // the last durable transaction actually applied
   readonly rows: readonly Row[];
   readonly active: ActiveText | null;
@@ -22,6 +23,7 @@ export type State = {
   readonly reason: ResetReason | "revoked" | "expired" | "sharing_ended" | null;
   readonly pending: ReadonlyMap<Sequence, Delta>;
   readonly liveSerial: Sequence | null;
+  readonly liveAt: Sequence | null; // the most recent active sample actually applied
   readonly snapshotted: boolean;
   readonly pendingActive: Active | null;
   readonly byId: ReadonlyMap<Id, Row>;
@@ -39,8 +41,8 @@ export type Action =
 
 export function empty(): State {
   return {
-    status: "idle", attempt: null, generation: null, cursor: null, rows: [], active: null, history: null,
-    reason: null, pending: new Map(), liveSerial: null, pendingActive: null, snapshotted: false, byId: new Map(),
+    status: "idle", attempt: null, generation: null, lastEndedGeneration: null, cursor: null, rows: [], active: null, history: null,
+    reason: null, pending: new Map(), liveSerial: null, liveAt: null, pendingActive: null, snapshotted: false, byId: new Map(),
     endedTurns: new Set(), deleted: new Map(),
   };
 }
@@ -49,7 +51,7 @@ function reset(state: State, reason: ResetReason): State {
   // Leave the last good view available with a reconnect banner, but do
   // not advertise its cursor after a reset. A fresh connect clears it.
   return { ...state, status: "resnapshot", cursor: null, reason, pending: new Map(), active: null,
-    pendingActive: null, liveSerial: null, history: null };
+    pendingActive: null, liveSerial: null, liveAt: null, history: null };
 }
 function sameRow(a: Row, b: Row): boolean {
   // The decoder constructs fixed key ordering without unknown fields.
@@ -127,7 +129,7 @@ function withCursor(state: State, delta: Delta): State {
   if (active === null || compareSequence(active.at, delta.cursor) > 0) {
     return { ...next, active: renderable(next, next.active) };
   }
-  return { ...next, pendingActive: null,
+  return { ...next, pendingActive: null, liveAt: active.at === delta.cursor ? active.at : next.liveAt,
     active: renderable(next, active.at === delta.cursor ? active.value : next.active) };
 }
 
@@ -158,7 +160,9 @@ function durable(state: State, delta: Delta): State {
 function apply(state: State, frame: Frame): State {
   if (state.generation !== frame.generation) return state;
   if (frame.type === "ended") {
-    return { ...empty(), attempt: state.attempt, generation: frame.generation, status: "ended", reason: frame.reason };
+    if (state.status === "ended") return state;
+    return { ...empty(), attempt: state.attempt, generation: frame.generation,
+      lastEndedGeneration: frame.generation, status: "ended", reason: frame.reason };
   }
   if (state.status !== "connecting" && state.status !== "following") return state;
   switch (frame.type) {
@@ -168,20 +172,22 @@ function apply(state: State, frame: Frame): State {
       const data = index(new Map(frame.rows.map(row => [row.id, row])));
       if (!data) return reset(state, "conflict");
       return { ...state, ...data, cursor: frame.cursor, deleted: new Map(), pending: new Map(),
-        active: null, pendingActive: null, liveSerial: null, snapshotted: true,
+        active: null, pendingActive: null, liveSerial: null, liveAt: null, snapshotted: true,
         history: { at: frame.cursor, before: frame.before, requested: null, fetched: new Set() } };
     }
     case "delta":
       return durable(state, frame);
     case "caught_up":
       if (state.cursor === null) return reset(state, "missing_snapshot");
-      if (compareSequence(frame.cursor, state.cursor) > 0) return reset(state, "gap");
-      return state.status === "following" ? state : { ...state, status: "following" };
+      if (state.status === "following") return state;
+      if (frame.cursor !== state.cursor) return reset(state, "gap");
+      if (state.liveAt !== frame.cursor) return reset(state, "missing_active_baseline");
+      return { ...state, status: "following" };
     case "active": {
       if (state.cursor === null) return state;
       const relation = compareSequence(frame.at, state.cursor);
       if (relation < 0 || (state.liveSerial !== null && compareSequence(frame.serial, state.liveSerial) <= 0)) return state;
-      if (relation === 0) return { ...state, liveSerial: frame.serial, pendingActive: null,
+      if (relation === 0) return { ...state, liveSerial: frame.serial, liveAt: frame.at, pendingActive: null,
         active: renderable(state, frame.value) };
       if (!distanceOK(state.cursor, frame.at)) return reset(state, "gap");
       return { ...state, liveSerial: frame.serial, pendingActive: frame };
@@ -205,10 +211,13 @@ function apply(state: State, frame: Frame): State {
 
 export function reduce(state: State, action: Action): State {
   if (action.type === "connect") {
-    if (state.attempt === action.attempt) return state;
+    // Fence immediate stale retries across the next distinct selection without
+    // retaining an unbounded registry. The transport still owns grant validation
+    // and must retire retries when their selection or mount is superseded.
+    if (state.attempt === action.attempt || state.lastEndedGeneration === action.generation) return state;
     const previous = !action.fresh && state.generation === action.generation && state.cursor !== null ? state : empty();
     return { ...previous, status: "connecting", attempt: action.attempt, generation: action.generation,
-      reason: null, pending: new Map(), active: null, liveSerial: null, pendingActive: null, snapshotted: false,
+      lastEndedGeneration: state.lastEndedGeneration, reason: null, pending: new Map(), active: null, liveSerial: null, liveAt: null, pendingActive: null, snapshotted: false,
       history: previous.history ? { ...previous.history, requested: null } : null };
   }
   if (state.attempt !== action.attempt) return state;
@@ -218,7 +227,7 @@ export function reduce(state: State, action: Action): State {
     case "invalid_frame":
       if (state.status !== "connecting" && state.status !== "following") return state;
       return action.unsupportedVersion ? { ...empty(), attempt: state.attempt, generation: state.generation,
-        status: "incompatible" } : reset(state, "invalid_frame");
+        lastEndedGeneration: state.lastEndedGeneration, status: "incompatible" } : reset(state, "invalid_frame");
     case "gap_timeout":
       return state.pending.size || state.pendingActive ? reset(state, "gap") : state;
     case "page_begin": {
