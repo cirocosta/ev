@@ -201,3 +201,15 @@ func fold(_ name: String) throws -> Transcript {
         }
     })
 }
+
+@Test func inputsStayQueuedUntilDelivered() throws {
+    // two inputs arrive while idle; the first turn delivers only in1.
+    let all = try events("edge.jsonl")
+    var t = Transcript()
+    for e in all.prefix(4) {
+        t.apply(e)
+    }
+    #expect(t.queued.map(\.id) == ["in1", "in2"])
+    t.apply(all[4])
+    #expect(t.queued.map(\.id) == ["in2"])
+}

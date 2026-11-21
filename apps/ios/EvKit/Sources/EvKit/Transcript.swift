@@ -99,7 +99,9 @@ public struct Transcript: Sendable {
         case let .session(s):
             cwd = s.cwd
         case let .input(input):
-            let state: UserItem.State = runningTurn == nil ? .delivered : .queued
+            // queued until a user message delivers it or a discard drops it,
+            // even when no turn runs: two inputs can arrive before one does.
+            let state = UserItem.State.queued
             inputIndex[input.id] = items.count
             append(e, id: "input-\(input.id)", .user(UserItem(input: input, state: state)))
         case let .discard(d):
