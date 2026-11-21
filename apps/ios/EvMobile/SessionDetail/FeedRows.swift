@@ -320,39 +320,51 @@ struct FullText: View {
 
     private static let standardSize = 13.0
 
-    /// The text in pieces small enough to draw: lines longer than 200
-    /// characters, such as one-line json, wrap; then 80 lines a piece.
-    private var chunks: [String] {
-        let lines: [Substring] = text.split(separator: "\n", omittingEmptySubsequences: false)
-            .flatMap { line -> [Substring] in
-                line.count <= 200 ? [line] : stride(from: 0, to: line.count, by: 200).map { start in
-                    let from = line.index(line.startIndex, offsetBy: start)
-                    return line[from ..< (line.index(from, offsetBy: 200, limitedBy: line.endIndex) ?? line.endIndex)]
-                }
-            }
+    /// The text in pieces small enough to draw, wrapped once per text
+    /// rather than on every body: a pinch redraws each frame.
+    @State private var chunks: [String] = []
+
+    private static let sizes = 9.0 ... 28.0
+
+    /// Lines longer than 200 characters, such as one-line json, wrap;
+    /// then 80 lines a piece. off the main actor, since a large log
+    /// takes a while to split.
+    @concurrent nonisolated static func chunks(of text: String) async -> [String] {
+        var lines: [Substring] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            // walk each line once; offsetting from its start for every
+            // piece would be quadratic on a long line.
+            var start = line.startIndex
+            repeat {
+                let end = line.index(start, offsetBy: 200, limitedBy: line.endIndex) ?? line.endIndex
+                lines.append(line[start ..< end])
+                start = end
+            } while start < line.endIndex
+        }
         return stride(from: 0, to: lines.count, by: 80)
             .map { lines[$0 ..< min($0 + 80, lines.count)].joined(separator: "\n") }
     }
 
-    private static let sizes = 9.0 ... 28.0
-
     var body: some View {
+        // the pinch scales what is drawn, which costs nothing per frame;
+        // the font size changes once, when it ends, so text stays sharp.
         let shown = min(max(size * pinch, Self.sizes.lowerBound), Self.sizes.upperBound)
         NavigationStack {
             ScrollView([.vertical, .horizontal]) {
                 // chunks of lines, lazily: one text of a long log outgrows
-                // what a single view can draw and comes out blank. a pinch
-                // sets the font size rather than scaling, so it stays sharp.
+                // what a single view can draw and comes out blank.
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(chunks.indices, id: \.self) { i in
                         Text(chunks[i])
-                            .font(.system(size: shown, design: .monospaced))
+                            .font(.system(size: size, design: .monospaced))
                             .fixedSize()
                     }
                 }
                 .textSelection(.enabled)
                 .padding()
+                .scaleEffect(shown / size, anchor: .topLeading)
             }
+            .task(id: text) { chunks = await Self.chunks(of: text) }
             .simultaneousGesture(
                 MagnifyGesture()
                     .updating($pinch) { value, state, _ in state = value.magnification }
