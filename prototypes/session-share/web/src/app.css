@@ -146,3 +146,19 @@
   .command-time { display:none; }
   .copy-unavailable { max-inline-size:70px; }
 }
+
+.tool-batch { margin:0 8px 13px; }
+.tool-batch summary { display:flex; align-items:center; gap:8px; min-height:25px; list-style:none; font:400 13px/19px var(--text); }
+.tool-batch summary::-webkit-details-marker { display:none; }
+.tool-batch summary svg { width:14px; height:14px; color:var(--second); }
+.tool-batch[open] summary svg { transform:rotate(90deg); }
+.tool-failed { color:var(--red); }
+.tool-running { color:var(--second); }
+.tool-outcomes { margin:3px 0 5px 22px; padding:4px 0; list-style:none; border-top:1px solid var(--line); }
+.tool-outcomes li { display:flex; gap:14px; align-items:center; min-height:23px; color:var(--second); font-size:12px; }
+.tool-outcomes li span:first-child { min-width:64px; }
+.gallery-controls { flex:none; display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; align-items:center;
+  padding:4px 16px; border-top:1px solid var(--line); font:400 11px/16px var(--text); color:var(--second); }
+.gallery-controls nav { display:flex; flex-wrap:wrap; gap:2px; }
+.gallery-controls button { height:26px; padding:0 7px; font:400 11px/16px var(--text); }
+.gallery-controls button[aria-current] { background:var(--select); color:var(--foreground); }

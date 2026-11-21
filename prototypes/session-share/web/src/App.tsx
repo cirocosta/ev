@@ -3,6 +3,8 @@ import { memo, useMemo, useEffect, useLayoutEffect, useReducer, useRef, useState
 import { Button } from './ui/button.tsx'
 import { CopyExcerpt } from './CopyExcerpt.tsx'
 import { appendDemo, beginDemo, beginResume, finishResume, finishShare, loadEarlier, maxFixtureUpdates, session, streamText } from './demo.ts'
+import { finishGalleryDraft, galleryEarlier, galleryWire, parseScene, sceneLabels, sceneNames } from './gallery.ts'
+import type { Scene } from './gallery.ts'
 import { readBookmark, restoreBookmark } from './bookmark.ts'
 import type { Bookmark } from './bookmark.ts'
 import type { EndReason } from './demo.ts'
@@ -104,7 +106,7 @@ function Ended({reason, onLeave}: {reason: EndReason; onLeave: () => void}) {
     </main></>
 }
 
-function RenderText({text}: {text: string}) {
+function RenderText({text, expanded}: {text: string; expanded?: boolean}) {
   // Only the demo's two fenced excerpt types; raw text never becomes HTML.
   const blocks = text.split(/\n\n(?=```(?:terminal|diff)\n)/)
   return <div className="message-copy">{blocks.map((block, index) => {
@@ -118,7 +120,7 @@ function RenderText({text}: {text: string}) {
         <span key={i} className={diff ? line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : undefined : undefined}>{line}{i + 1 < lines.length ? '\n' : ''}</span>
       )}</pre>
     </div>
-    return diff ? <div key={index}>{body}</div> : <details className="command" key={index}>
+    return diff ? <div key={index}>{body}</div> : <details className="command" key={index} open={expanded || undefined}>
       <summary><ChevronRight aria-hidden="true"/><span>Ran command</span><code>{lines[0]?.replace(/^\$ /, '')}</code>
         {/^elapsed: (\d+(?:\.\d+)?s)$/.exec(lines.at(-1) ?? '')?.[1] &&
           <span className="command-time">{lines.at(-1)?.slice(9)}</span>}</summary>
@@ -145,15 +147,35 @@ function TurnDivider({row}: {row: Row}) {
   </header>
 }
 
-const SessionRow = memo(function SessionRow({row, startsTurn}: {row: Row; startsTurn: boolean}) {
+type ToolRow = Extract<Row,{kind:'tool'}>
+function toolLabel(row: ToolRow): string {
+  return row.phase === 'running' && row.id === 'validation' ? 'Running tests' :
+    row.phase === 'running' || row.phase === 'done' ? toolLabels[row.tool][Number(row.phase === 'done')] : phase[row.phase]
+}
+
+const SessionRow = memo(function SessionRow({row, startsTurn, batch, expanded}: {
+  row: Row; startsTurn: boolean; batch?: readonly ToolRow[]; expanded?: boolean;
+}) {
   const divider = startsTurn && <TurnDivider row={row}/>
-  if (row.kind === 'tool') {
-    const label = row.phase === 'running' && row.id === 'validation' ? 'Running tests' :
-      row.phase === 'running' || row.phase === 'done' ? toolLabels[row.tool][Number(row.phase === 'done')] : phase[row.phase]
+  if (row.kind === 'tool' && batch) {
+    const failures = batch.filter(tool => tool.phase === 'failed').length
+    const running = batch.filter(tool => tool.phase === 'running').length
     return <li data-row={row.id} className="timeline-row">{divider}
-      <div className="tool-line"><ChevronRight aria-hidden="true"/><span>{label}</span></div>
+      <details className="tool-batch" open={expanded || undefined}>
+        <summary><ChevronRight aria-hidden="true"/><span>{batch.length} tool actions</span>
+          {failures > 0 && <span className="tool-failed">{failures} failed</span>}
+          {running > 0 && <span className="tool-running">{running} running</span>}
+        </summary>
+        <ul className="tool-outcomes">{batch.map(tool => <li key={tool.id} data-tool-id={tool.id}>
+          <span>{({shell:'Command',file:'File',search:'Search',other:'Other'})[tool.tool]}</span>
+          <span className={tool.phase === 'failed' ? 'tool-failed' : undefined}>{phase[tool.phase]}</span>
+        </li>)}</ul>
+      </details>
     </li>
   }
+  if (row.kind === 'tool') return <li data-row={row.id} className="timeline-row">{divider}
+    <div className="tool-line"><span>{toolLabel(row)}</span></div>
+  </li>
   if (row.kind === 'turn') return <li data-row={row.id} className="timeline-row">{divider}
     <p className="turn-progress">{row.id === 'turn14-done' ? 'Worked for 8.5s' : phase[row.phase]}</p>
   </li>
@@ -161,7 +183,7 @@ const SessionRow = memo(function SessionRow({row, startsTurn}: {row: Row; starts
   return <li data-row={row.id} className="timeline-row">{divider}
     <article className={host ? 'prompt' : row.role === 'system' ? 'system-copy' : 'response'}
       aria-label={host ? session.host : row.role === 'assistant' ? 'EV agent' : 'Session'}>
-      <RenderText text={row.text}/>
+      <RenderText text={row.text} expanded={expanded}/>
     </article>
   </li>
 })
@@ -175,11 +197,13 @@ type ViewerProps = {
   onRetry: (attempt: string) => void
   connection?: ConnectionStatus
   snapshotRevision?: number
+  initiallyPaused?: boolean
+  expandExcerpts?: boolean
 }
-function Viewer({wire, onEarlier, onRetry, connection, snapshotRevision = 0}: ViewerProps) {
+function Viewer({wire, onEarlier, onRetry, connection, snapshotRevision = 0, initiallyPaused = false, expandExcerpts = false}: ViewerProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
-  const [following, setFollowing] = useState(true)
+  const [following, setFollowing] = useState(!initiallyPaused)
   const seenSnapshot = useRef(snapshotRevision)
   const seenBefore = useRef(wire.history?.before)
   const reading = useRef<Bookmark | null>(null)
@@ -193,8 +217,27 @@ function Viewer({wire, onEarlier, onRetry, connection, snapshotRevision = 0}: Vi
   const bootstrapping = wire.rows.length === 0 && reconnecting
   const networkLabel = connection === 'offline' ? 'Offline' : bootstrapping ? 'Connecting' :
     reconnecting ? 'Reconnecting' : 'Live'
-  const transcript = useMemo(() => wire.rows.map((row, index) =>
-    <SessionRow key={row.id} row={row} startsTurn={index === 0 || wire.rows[index - 1].turn !== row.turn}/>), [wire.rows])
+  const transcript = useMemo(() => {
+    const rendered = []
+    for (let index = 0; index < wire.rows.length;) {
+      const row = wire.rows[index]
+      const startsTurn = index === 0 || wire.rows[index - 1].turn !== row.turn
+      const batch: ToolRow[] = []
+      let end = index + 1
+      if (row.kind === 'tool') {
+        batch.push(row)
+        for (; end < wire.rows.length; end++) {
+          const next = wire.rows[end]
+          if (next.kind !== 'tool' || next.turn !== row.turn) break
+          batch.push(next)
+        }
+      }
+      rendered.push(<SessionRow key={row.id} row={row} startsTurn={startsTurn}
+        batch={batch.length > 1 ? batch : undefined} expanded={expandExcerpts}/>)
+      index = end
+    }
+    return rendered
+  }, [wire.rows, expandExcerpts])
 
   function tail() {
     const view = viewport.current
@@ -412,7 +455,38 @@ function LoopbackDemo() {
   </div>
 }
 
+function ScenarioGallery({start}: {start: Scene}) {
+  const [selection, setSelection] = useState(() => ({scene:start, wire:galleryWire(start), instance:0}))
+  const {scene, wire} = selection
+  function choose(next: Scene, finalize = false) {
+    const url = new URL(window.location.href)
+    url.searchParams.set('scenario', next)
+    // Same document. The serialized/offline route never fetches session data.
+    try { window.history.replaceState(null,'',url) } catch { /* file URL restrictions */ }
+    setSelection(current => ({
+      scene:next, wire:finalize ? finishGalleryDraft(current.wire) : galleryWire(next),
+      instance:finalize ? current.instance : current.instance + 1,
+    }))
+  }
+  return <div className="shell" data-gallery-scene={scene}>
+    {wire.status === 'ended' ? <Ended reason="sharing_ended" onLeave={() => choose('batch')}/> :
+      <Viewer key={selection.instance} wire={wire} initiallyPaused={scene === 'history'}
+        expandExcerpts={scene === 'expanded'} onRetry={() => {}}
+        onEarlier={() => setSelection(current => ({...current,wire:galleryEarlier(current.wire)}))}/>}
+    <footer className="gallery-controls" aria-label="Synthetic scenario controls">
+      <span>Preview fixture. Tool events carry kind and status; command and diff text here are message excerpts.</span>
+      <nav aria-label="Feed scenarios">{sceneNames.map(name =>
+        <Button key={name} variant="ghost" size="sm" aria-current={scene === name ? 'page' : undefined}
+          onClick={() => choose(name)}>{sceneLabels[name]}</Button>)}
+        {scene === 'draft' && <Button variant="secondary" size="sm" onClick={() => choose('final',true)}>Finalize draft</Button>}
+      </nav>
+    </footer>
+  </div>
+}
+
 export function App() {
+  const scenario = parseScene(new URLSearchParams(window.location.search).get('scenario'))
+  if (scenario) return <ScenarioGallery start={scenario}/>
   // A standalone export remains self-contained with no requests. Only the
   // explicit loopback launcher URL activates a synthetic HTTP stream.
   return window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1' &&
