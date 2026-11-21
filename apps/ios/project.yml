@@ -1,0 +1,48 @@
+# generate the Xcode project with `xcodegen` in this directory; the
+# generated EvMobile.xcodeproj is not checked in.
+name: EvMobile
+options:
+  bundleIdPrefix: dev.cirocosta
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  EvKit:
+    path: EvKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  EvMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: EvMobile
+    dependencies:
+      - package: EvKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile
+        PRODUCT_NAME: ev
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ev
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: ev connects to your ev server on the local network.
+    info:
+      path: EvMobile/Info.plist
+      properties:
+        # the ev server speaks plain HTTP; reach it over a trusted network
+        # or Tailscale, which encrypts the traffic.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
