@@ -1917,6 +1917,11 @@ impl Session {
                 "this input resumes a turn that is not the paused one",
             ));
         }
+        if input.mode == "steer" && owner.state.turn.is_some() && owner.state.human_shell_turn {
+            return Err(SessionError::conflict(
+                "a shell command cannot be steered; stop it or queue your message",
+            ));
+        }
         // checked under the lock that ends a turn, so input bound to a turn
         // is either queued before it ends, and withdrawn by its end, or
         // refused here: it never waits to start a turn of its own.
@@ -2743,6 +2748,11 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
     if input.review.is_some() && recorded.review == input.review {
         // older servers recorded only the summary; review metadata is canonical.
         recorded.text.clone_from(&input.text);
+    }
+    if recorded.from == ev_protocol::INPUT_FROM_HUMAN_SHELL {
+        return Err(SessionError::conflict(
+            "this input id already names a shell command",
+        ));
     }
     // the server sets `from`, and older servers recorded none.
     recorded.from.clone_from(&input.from);

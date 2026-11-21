@@ -209,6 +209,8 @@ pub struct SessionSnap {
     pub seq: u64,
     pub(crate) fork_seq: Option<u64>,
     pub running: bool,
+    /// The running turn executes a shell command, not a model.
+    pub human_shell_running: bool,
     pub title: Arc<str>,
     /// Persisted events folded.
     pub events: u64,
@@ -339,6 +341,7 @@ impl SessionSnap {
             seq: 0,
             fork_seq: None,
             running: false,
+            human_shell_running: false,
             title: Arc::clone(&empty),
             events: 0,
             lag: Duration::ZERO,
@@ -1150,6 +1153,12 @@ impl Folder {
             seq: self.seq,
             fork_seq: self.fork_seq,
             running,
+            human_shell_running: running
+                && self
+                    .transcript
+                    .turns()
+                    .next_back()
+                    .is_some_and(|turn| turn.end.is_none() && turn.is_human_shell()),
             title: self.title.clone().unwrap_or_else(|| "".into()),
             events: self.events,
             lag,

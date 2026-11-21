@@ -240,6 +240,12 @@ impl ToolSet {
             None => self.shells.list(),
         }
     }
+    /// Emergency cleanup for an owned local command after publication fails.
+    pub fn abort_local_shell(&self, id: &str) {
+        if self.runner.is_none() {
+            self.shells.abort(id);
+        }
+    }
     /// The shells as they are now, not as the last call left them; `None`
     /// when a remote worker has no open connection to ask.
     pub fn current_shells(&self) -> Option<Vec<shell::Info>> {

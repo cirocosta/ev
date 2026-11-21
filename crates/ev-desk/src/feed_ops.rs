@@ -362,9 +362,37 @@ impl Desk {
                 Send::Queue
             }
         };
-        let sent = out
-            .submitted
-            .is_some_and(|queue| composer.submit(hub, &key, (mode(queue), snap.closed)));
+        let sent = if let Some((revision, queue)) = out.shell {
+            let blocked = if queue {
+                Some("Shell commands are not queued. Press Enter to run.")
+            } else if snap.closed {
+                Some(composer::CLOSED)
+            } else if snap
+                .facts
+                .planning
+                .as_ref()
+                .is_some_and(|plan| plan.enabled)
+            {
+                Some("Turn off Plan mode before running a shell command.")
+            } else if snap.facts.permissions.as_ref() == "read-only" {
+                Some("This session has read-only permissions.")
+            } else if snap.running || !snap.pending.is_empty() {
+                Some("Wait for this session to be idle before running a shell command.")
+            } else {
+                None
+            };
+            revision == composer.field.revision() && composer.submit_shell(hub, &key, blocked)
+        } else {
+            !composer.shell_draft()
+                && out.submitted.is_some_and(|queue| {
+                    if snap.human_shell_running && !queue {
+                        composer
+                            .say("Wait for the shell command to finish, or queue this message.");
+                        return false;
+                    }
+                    composer.submit(hub, &key, (mode(queue), snap.closed))
+                })
+        };
         if let Some(question) = question {
             let at = composer.form.step();
             if let (Some(index), Some(query)) = (out.answer.option, question.questions.get(at)) {

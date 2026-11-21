@@ -125,6 +125,7 @@ pub enum TurnState {
 #[derive(Debug, PartialEq, Eq)]
 pub struct TurnHead {
     pub number: u32,
+    pub human_shell: bool,
     pub start: Time,
     pub state: TurnState,
     /// The first line of the turn's prompt, which a folded turn shows.

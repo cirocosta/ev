@@ -176,6 +176,8 @@ pub mod role {
     pub const MODE_GOAL: u8 = slots::GOAL;
     /// A local fork draft, not a session mode.
     pub const MODE_FORK: u8 = slots::FORK;
+    /// A human command on the session's machine.
+    pub const MODE_SHELL: u8 = slots::LINK;
 }
 
 /// `(slot, dark rgba, light rgba)` for the window and its controls.
