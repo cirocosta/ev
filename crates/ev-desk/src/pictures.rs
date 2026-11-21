@@ -79,16 +79,17 @@ thread_local! {
     static LAYOUT_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// One open attachment. The store owns uploaded/decoded images; this
+/// One open raster preview. The store owns uploaded/decoded images; this
 /// mailbox holds at most one unuploaded native buffer (16 MiB).
-pub(crate) struct AttachmentRaster {
+pub(crate) struct PreviewRaster {
     pub(crate) overview: ImageKey,
+    pub(crate) fallback: ImageKey,
     detail: ImageKey,
     staged: Arc<Mutex<Option<Pixels>>>,
     requested_detail: bool,
 }
 
-impl AttachmentRaster {
+impl PreviewRaster {
     pub(crate) fn detail(&mut self, store: &ImageStore) -> Option<ImageKey> {
         if !self.requested_detail {
             if !self.staged.try_lock()?.is_some() {
@@ -138,7 +139,7 @@ pub struct Pictures {
     svg_ready_seen: AtomicU64,
     dark: AtomicBool,
     document_bytes: Arc<AtomicUsize>,
-    document_rows: Mutex<FxHashMap<ImageKey, SessionKey>>,
+    document_rows: Mutex<FxHashMap<ImageKey, (SessionKey, Arc<DocumentBytes>)>>,
     /// The diagrams laid out so far, by the key of their source.
     layouts: Arc<Mutex<Layouts>>,
     /// A laid-out diagram in the colors of one theme (`true`: dark).
@@ -282,26 +283,40 @@ impl Pictures {
     /// Produces the preview overview and optional original from a single
     /// decode. The isolated lane serializes this work even across a close
     /// and reopen while an earlier decode/fetch is still running.
-    pub(crate) fn open_attachment(
+    pub(crate) fn open_attachment(&self, session: &SessionKey, reference: &str) -> PreviewRaster {
+        let fetch = Arc::clone(&self.fetch.lock());
+        let session = session.clone();
+        let fallback = Self::key(reference, Variant::Thumb);
+        let reference = reference.to_owned();
+        self.open_raster(fallback, move || fetch_bytes(&fetch, &session, &reference))
+    }
+
+    pub(crate) fn open_document_image(&self, key: ImageKey) -> Option<(PreviewRaster, u64)> {
+        let encoded = Arc::clone(&self.document_rows.lock().get(&key)?.1);
+        let size = encoded.bytes.len() as u64;
+        // share the already admitted bytes, including their budget charge
+        Some((
+            self.open_raster(key, move || Ok(Arc::clone(&encoded.bytes))),
+            size,
+        ))
+    }
+
+    fn open_raster(
         &self,
-        session: &SessionKey,
-        reference: &str,
-    ) -> AttachmentRaster {
+        fallback: ImageKey,
+        bytes: impl Fn() -> Result<Arc<[u8]>, String> + Send + Sync + 'static,
+    ) -> PreviewRaster {
         static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(0);
-        let overview = Self::key(reference, Variant::Full)
-            .derive(&[NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed)]);
+        let overview = fallback.derive(&[NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed), 5]);
         let detail = overview.derive(&[5]);
         let staged = Arc::new(Mutex::new(None));
         let target = Arc::downgrade(&staged);
-        let fetch = Arc::clone(&self.fetch.lock());
-        let session = session.clone();
-        let reference = reference.to_owned();
         let started = AtomicBool::new(false);
         let _ = self.store.request_isolated(overview, move |ctx| {
             if started.swap(true, Ordering::Relaxed) || target.strong_count() == 0 {
                 return Err("Preview pixels are no longer resident".into());
             }
-            let bytes = fetch_bytes(&fetch, &session, &reference)?;
+            let bytes = bytes()?;
             if target.strong_count() == 0 {
                 return Err("Preview was dismissed".into());
             }
@@ -319,8 +334,9 @@ impl Pictures {
             }
             Ok(overview)
         });
-        AttachmentRaster {
+        PreviewRaster {
             overview,
+            fallback,
             detail,
             staged,
             requested_detail: false,
@@ -399,10 +415,13 @@ impl Pictures {
                 (len <= MAX_ENCODED - used).then_some(used + len)
             })
             .map_err(|_| "The preview image cache is full")?;
-        let encoded = DocumentBytes {
+        let encoded = Arc::new(DocumentBytes {
             bytes,
             used: Arc::clone(&self.document_bytes),
-        };
+        });
+        self.document_rows
+            .lock()
+            .insert(key, (preview.clone(), Arc::clone(&encoded)));
         self.store.register(key, None, move |_| {
             let raster = decode::decode(
                 encoded.bytes(),
@@ -412,7 +431,6 @@ impl Pictures {
             )?;
             pixels_of(raster)
         });
-        self.document_rows.lock().insert(key, preview.clone());
         self.store.watch(key);
         self.store.demand(key);
         Ok(())
@@ -650,7 +668,7 @@ impl Pictures {
         let document_rows = self.document_rows.lock();
         let mut out = Vec::new();
         for key in keys {
-            if let Some(preview) = document_rows.get(&key) {
+            if let Some((preview, _)) = document_rows.get(&key) {
                 // document rasters remain reloadable after a successful decode.
                 self.store.watch(key);
                 out.push((preview.clone(), key.0));

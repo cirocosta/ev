@@ -26,6 +26,7 @@ const MAX_PATH: usize = 4096;
 const IMAGE_HEIGHT: f32 = 400.0;
 
 pub(crate) const RETRY: u64 = ev_ui::LINK | (15 << 32);
+pub(crate) const OPEN_IMAGE: u64 = ev_ui::LINK | (17 << 32);
 
 #[derive(Clone)]
 pub(super) struct Source {
@@ -342,6 +343,31 @@ impl MdPreview {
         self.bump(&rows)
     }
 
+    pub(crate) fn ready_image(&self, index: usize, row: u64) -> Option<(ImageKey, Arc<str>)> {
+        if self.document().ids.get(index) != Some(&row) {
+            return None;
+        }
+        let asset = &self.list.images.assets[*self.list.images.by_row.get(&row)?];
+        let State::Stored(key) = asset.state else {
+            return None;
+        };
+        if !matches!(
+            self.prepare.feed.pictures.store().peek(key),
+            ImageState::Ready(_)
+        ) {
+            return None;
+        }
+        let RowBody::Text(block) = &*self.document().rows.get(index)?.body else {
+            return None;
+        };
+        let name = if block.text.is_empty() {
+            Arc::clone(&asset.path)
+        } else {
+            Arc::clone(&block.text)
+        };
+        Some((key, name))
+    }
+
     pub(crate) fn retry_image(&mut self, row: u64) -> bool {
         let Some(&at) = self.list.images.by_row.get(&row) else {
             return false;
@@ -403,22 +429,28 @@ impl PreviewPrepare {
                     state => {
                         if let Some(size) = state.size() {
                             let (w, h) = fitted(room, size);
-                            if w > 0.0
-                                && let Placed::Failed(why) = place_image_with(
-                                    cx.builder,
-                                    Rect::new(left, space::S8, w, h),
-                                    *key,
-                                    store,
-                                    &ImageStyle {
-                                        radius: 4.0,
-                                        lazy: true,
-                                        ..ImageStyle::default()
-                                    },
-                                )
-                            {
-                                Some(why)
-                            } else {
+                            if w <= 0.0 {
                                 return Self::finish(cx, h + 2.0 * space::S8);
+                            }
+                            let rect = Rect::new(left, space::S8, w, h);
+                            match place_image_with(
+                                cx.builder,
+                                rect,
+                                *key,
+                                store,
+                                &ImageStyle {
+                                    radius: 4.0,
+                                    lazy: true,
+                                    ..ImageStyle::default()
+                                },
+                            ) {
+                                Placed::Failed(why) => Some(why),
+                                placed => {
+                                    if placed == Placed::Ready {
+                                        cx.builder.hit(rect, OPEN_IMAGE);
+                                    }
+                                    return Self::finish(cx, h + 2.0 * space::S8);
+                                }
                             }
                         } else {
                             None
