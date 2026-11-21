@@ -21,6 +21,16 @@ use super::seen::SeenIndex;
 /// when the minute changes.
 const MINUTE_MS: i64 = 60_000;
 
+const MORE_ID: u64 = 0x9e37_79b9_7f4a_7c15;
+
+pub(super) fn display_title(title: &str) -> &str {
+    if title.is_empty() {
+        "No input yet"
+    } else {
+        title
+    }
+}
+
 /// The id a session's row has in the sidebar surface, from its key.
 pub fn row_id(key: &SessionKey) -> u64 {
     let mut hasher = FxHasher::default();
@@ -206,7 +216,7 @@ impl SidebarRow {
         let (offline, unread, lit) = marks;
         let id = match &more {
             // a "View more" row is not its parent's row
-            Some(more) => row_id(&more.parent) ^ 0x9e37_79b9_7f4a_7c15,
+            Some(more) => row_id(&more.parent) ^ MORE_ID,
             None => row_id(&summary.key),
         };
         let lit = lit.contains(&Some(id));
@@ -371,6 +381,13 @@ impl SidebarList {
     /// What the reader has seen.
     pub fn seen(&self) -> &Arc<SeenIndex> {
         &self.seen
+    }
+
+    pub(super) fn id_at(&self, index: usize) -> Option<u64> {
+        Some(match &self.rows.get(index)?.body {
+            SidebarBody::Session { summary, .. } => row_id(&summary.key),
+            SidebarBody::More { parent, .. } => row_id(parent) ^ MORE_ID,
+        })
     }
 
     /// The session at `index`; none for a "View more" row.
