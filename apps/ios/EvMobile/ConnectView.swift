@@ -40,7 +40,7 @@ struct ConnectView: View {
                     if let error {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(.callout)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.failed)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
@@ -153,10 +153,11 @@ struct ConnectView: View {
 /// A soft tinted backdrop that glass reads well against.
 struct Backdrop: View {
     var body: some View {
+        // paper with a breath of amber, as the logo's strata.
         LinearGradient(
-            colors: [Color.accentColor.opacity(0.18), Color(.systemBackground), Color.indigo.opacity(0.10)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
+            colors: [Color.accentColor.opacity(0.14), Theme.background, Theme.background],
+            startPoint: .top,
+            endPoint: .bottom
         )
         .ignoresSafeArea()
     }

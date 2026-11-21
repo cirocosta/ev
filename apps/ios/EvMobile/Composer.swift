@@ -69,7 +69,7 @@ struct Composer: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                         }
-                        .glassEffect(.regular.tint(.red).interactive(), in: .circle)
+                        .glassEffect(.regular.tint(Theme.failed).interactive(), in: .circle)
                         .accessibilityLabel("Stop")
                         .transition(.scale.combined(with: .opacity))
                     } else {
@@ -182,7 +182,7 @@ struct UnsentRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(Theme.failed)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Not sent")
                     .font(.footnote.weight(.semibold))

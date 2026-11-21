@@ -150,7 +150,7 @@ struct SessionsView: View {
                 if let error = model.error {
                     Label(error, systemImage: "wifi.exclamationmark")
                         .font(.callout)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.waiting)
                         .listRowBackground(Color.clear)
                 }
                 section("Needs you", filtered(model.attention))
@@ -158,6 +158,8 @@ struct SessionsView: View {
                 section("Recent", filtered(model.rest))
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             .animation(.snappy, value: model.sessions.map(\.id))
             .onScrollPhaseChange { _, phase in
                 if phase != .idle {
@@ -234,6 +236,7 @@ struct SessionsView: View {
             Section(title) {
                 ForEach(list) { s in
                     NavigationLink(value: s.id) { SessionRow(session: s) }
+                        .listRowBackground(Theme.raised)
                         .contextMenu {
                             decisions(for: s)
                             if s.status == "running", !s.turn.isEmpty {
@@ -366,12 +369,12 @@ struct StatusGlyph: View {
             case "running", "provisioning":
                 Image(systemName: "circle.fill")
                     .font(.system(size: width * 0.55))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(Theme.running)
                     .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
             case "approval":
-                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                Image(systemName: "hand.raised.fill").foregroundStyle(Theme.waiting)
             case "question":
-                Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange)
+                Image(systemName: "questionmark.circle.fill").foregroundStyle(Theme.waiting)
             default:
                 Color.clear.frame(height: 1)
             }
@@ -441,7 +444,7 @@ struct NewSessionSheet: View {
                     .pickerStyle(.menu)
                 }
                 if let error {
-                    Text(error).foregroundStyle(.red)
+                    Text(error).foregroundStyle(Theme.failed)
                 }
             }
             .navigationTitle("New session")

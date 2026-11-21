@@ -22,7 +22,7 @@ struct QuestionSheet: View {
             Form {
                 if let failure {
                     Label(failure, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Theme.failed)
                 }
                 ForEach(Array(question.questions.enumerated()), id: \.offset) { i, q in
                     Section {
