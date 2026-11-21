@@ -182,6 +182,7 @@ public final class EvClient: Sendable {
                 var cursor = after
                 var wait = 0.2 ... 0.4
                 var attempt = 0
+                var undecodable = 0
                 while !Task.isCancelled {
                     if attempt > 0 {
                         continuation.yield(.disconnected)
@@ -205,12 +206,25 @@ public final class EvClient: Sendable {
                         continuation.yield(.connected)
                         wait = 0.2 ... 0.4
                         for try await line in bytes.lines {
-                            guard !line.isEmpty, let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { continue }
+                            guard !line.isEmpty else { continue }
+                            // an unreadable line may be a record: stop here
+                            // rather than let the next record's seq skip it.
+                            // unknown types still decode, as .other.
+                            guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else {
+                                undecodable += 1
+                                throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
+                            }
+                            undecodable = 0
                             if event.seq > 0 {
                                 cursor = max(cursor, event.seq)
                             }
                             continuation.yield(.event(event))
                         }
+                    } catch let e as EvError where e.code == "undecodable" && undecodable >= 3 {
+                        // the same line again after reconnecting: report it
+                        // instead of following a feed with a hole in it.
+                        continuation.yield(.failed(e))
+                        break
                     } catch let e as EvError where e.code == "cursor" {
                         cursor = 0
                         continuation.yield(.reset)
