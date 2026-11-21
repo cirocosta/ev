@@ -164,11 +164,9 @@ impl Sidebar {
             names.cloned().collect()
         };
         // ages move on their own clock (`retime`), not with snapshots
-        let searching = !next.filter.query.trim().is_empty()
-            || next.filter.project != ev_live::ProjectFilter::Any;
         let mut list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
             .with_marks(offline, Arc::clone(self.list.seen()))
-            .with_searching(searching)
+            .with_searching(next.filter.opens_branches())
             .with_lit(self.list.lit());
         list.project_names = Arc::clone(&self.list.project_names);
         diff(&self.list, &list, &mut self.changes);

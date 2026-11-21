@@ -284,13 +284,13 @@ impl Filter {
     /// filter: it keeps every session but may hide the closed ones, which
     /// leaves nesting as the full list has it.
     pub(super) fn incremental(&self) -> bool {
-        self.machine.is_none() && !self.opens_branches()
+        self.machine.is_none() && self.project == ProjectFilter::Any && !self.opens_branches()
     }
 
-    /// A text or a project filter shows every matching branch whole, as
-    /// the sidebar does; a machine filter alone keeps the preview limit.
-    pub(super) fn opens_branches(&self) -> bool {
-        !self.query.trim().is_empty() || self.project != ProjectFilter::Any
+    /// Only nonblank text search opens matching branches, bypassing folds
+    /// and the child preview. Machine and project filters keep both.
+    pub fn opens_branches(&self) -> bool {
+        !self.query.trim().is_empty()
     }
 
     fn project_name(&self, id: &str) -> &str {
@@ -618,7 +618,7 @@ impl super::Directory {
 
     /// Folds the children of `parent` (`folded`) or shows them again:
     /// a folded parent's row has none below it and no "View more". A
-    /// search or a project filter opens every branch and ignores folds.
+    /// nonblank text search opens matching branches and ignores folds.
     /// The change shows in the next snapshot.
     pub fn fold_children(&mut self, parent: &SessionKey, folded: bool) {
         let changed = if folded {

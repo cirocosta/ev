@@ -12,7 +12,9 @@ use ev_desk::app::Setup;
 use ev_desk::record::Seen;
 use ev_desk::sidebar::{FOLD, Fold, Mark};
 use ev_host::{Event, Pointer, PointerKind};
-use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary};
+use ev_live::{
+    DirectoryUpdate, Firehose, Params, ProjectFilter, SessionKey, SessionStatus, Source, Summary,
+};
 
 /// Before the record of what was seen began: nothing is new.
 const OLD: i64 = 1_700_000_000_000;
@@ -87,15 +89,22 @@ type Later = Arc<Mutex<Vec<DirectoryUpdate>>>;
 /// A window over a parent `p` with two children, the first asking for an
 /// approval; the reader has seen everything.
 fn rig() -> (Rig, Later) {
+    rig_with(
+        vec![
+            summary("p", None, SessionStatus::Idle),
+            summary("c1", Some("p"), SessionStatus::Approval),
+            summary("c2", Some("p"), SessionStatus::Idle),
+        ],
+        3,
+    )
+}
+
+fn rig_with(sessions: Vec<Summary>, shown: usize) -> (Rig, Later) {
     let later = Arc::new(Mutex::new(Vec::new()));
     let source = Roster {
         first: vec![DirectoryUpdate::Listing {
             machine: "alpha".into(),
-            sessions: vec![
-                summary("p", None, SessionStatus::Idle),
-                summary("c1", Some("p"), SessionStatus::Approval),
-                summary("c2", Some("p"), SessionStatus::Idle),
-            ],
+            sessions,
         }],
         later: Arc::clone(&later),
     };
@@ -109,7 +118,7 @@ fn rig() -> (Rig, Later) {
         ..calm()
     }));
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.settle("the listing", |desk| desk.sidebar().len() == 3);
+    rig.settle("the listing", |desk| desk.sidebar().len() == shown);
     (rig, later)
 }
 
@@ -213,6 +222,72 @@ fn the_mark_follows_the_hidden_children_as_they_change() {
             .row(0)
             .is_some_and(|r| r.mark() == Mark::Quiet)
     });
+}
+
+#[test]
+fn project_filter_keeps_fold_controls_and_search_only_temporarily_opens_the_branch() {
+    let mut parent = summary("p", None, SessionStatus::Idle);
+    parent.project = Some("p1".into());
+    let mut sessions = vec![parent];
+    sessions.extend((1..=5).map(|n| changed(&format!("c{n}"), Some("p"), SessionStatus::Idle, -n)));
+    let (mut rig, _later) = rig_with(sessions, 5);
+    rig.desk().set_projects(vec![("p1".into(), "Atlas".into())]);
+    rig.nudge();
+
+    let (x, y) = fold_point(&mut rig);
+    rig.click(x, y);
+    rig.settle("folded before filtering", |desk| desk.sidebar().len() == 1);
+    let atlas = ProjectFilter::Id("p1".into());
+    rig.click_label("All projects");
+    rig.click_label("Atlas");
+    rig.settle("Atlas applied", |desk| {
+        desk.sidebar().snapshot().filter.project == atlas
+    });
+    assert_eq!(first(&mut rig).fold, Fold::Folded);
+
+    let (x, y) = fold_point(&mut rig);
+    rig.click(x, y);
+    rig.settle("the three-child preview", |desk| desk.sidebar().len() == 5);
+    let more = rig.desk().sidebar().row(4).unwrap().more.unwrap();
+    assert_eq!(more.label(), "View more (2)");
+    let y = common::side_rows::row_line_y(&rig, 4, 0);
+    rig.click(80.0, y);
+    rig.settle("all children after View more", |desk| {
+        desk.sidebar().len() == 7
+    });
+
+    let (x, y) = fold_point(&mut rig);
+    rig.click(x, y);
+    rig.settle("folded within Atlas", |desk| desk.sidebar().len() == 1);
+    rig.click_label("Atlas");
+    rig.click_label("All projects");
+    rig.settle("project cleared", |desk| {
+        desk.sidebar().snapshot().filter.project == ProjectFilter::Any
+    });
+    assert_eq!(first(&mut rig).fold, Fold::Folded);
+    rig.click_label("All projects");
+    rig.click_label("Atlas");
+    rig.settle("Atlas reapplied", |desk| {
+        desk.sidebar().snapshot().filter.project == atlas
+    });
+    assert_eq!(first(&mut rig).fold, Fold::Folded);
+
+    rig.click_label("Search sessions");
+    rig.type_text("c5");
+    rig.settle("search reveals the hidden match", |desk| {
+        desk.sidebar()
+            .row(0)
+            .is_some_and(|row| &*row.summary.key.id == "c5")
+    });
+    assert_eq!(rig.desk().sidebar().len(), 1);
+    assert_eq!(first(&mut rig).fold, Fold::None);
+    rig.click_label("Clear search");
+    rig.settle("search cleared", |desk| {
+        desk.sidebar().snapshot().filter.query.is_empty()
+    });
+    assert_eq!(first(&mut rig).fold, Fold::Folded);
+    assert_eq!(rig.desk().sidebar().len(), 1);
+    assert!(rig.desk().active_key().is_none());
 }
 
 #[test]
