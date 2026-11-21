@@ -738,20 +738,31 @@ mod tests {
 
     #[test]
     fn an_earlier_chunk_can_retire_matching_in_a_later_chunk() {
-        use std::sync::{Barrier, Mutex};
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
 
         let files: Vec<_> = (0..8)
             .map(|index| (index.to_string(), PathBuf::new()))
             .collect();
-        let gate = Barrier::new(2);
+        let (retired, next_chunk) = mpsc::sync_channel(1);
+        let next_chunk = Mutex::new(next_chunk);
         let seen = Mutex::new([None; 8]);
         let result = match_all(&files, 2, 5, 3, &|relative, _, cap| {
             let index: usize = relative.parse().unwrap();
             seen.lock().unwrap()[index] = Some(cap);
-            if matches!(index, 1 | 4) {
-                // File 1 can only be reached after the first file's proof.
-                // Let one other file be in flight when that proof arrives.
-                gate.wait();
+            match index {
+                1 => {
+                    // The first file has proved the limit. Release the other
+                    // chunk only after this callback observes the cutoff.
+                    assert_eq!(cap, None);
+                    retired.try_send(()).expect("release the later chunk once");
+                }
+                4 => next_chunk
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("file 1 must still be visited after the cutoff"),
+                _ => {}
             }
             Ok(if index == 0 {
                 (0..3)
@@ -775,6 +786,7 @@ mod tests {
                 .all(|&cap| cap == Some(None))
         );
         assert!(seen[4].is_some());
+        assert_eq!(result.len(), files.len());
         assert_eq!(result[0].len(), 3);
         assert!(result[1..].iter().all(Vec::is_empty));
     }
@@ -801,6 +813,63 @@ mod tests {
             .collect::<Result<Vec<_>>>()
             .unwrap();
         assert_eq!(cutoff.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_later_worker_proof_keeps_earlier_worker_hits_in_order() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
+        let files: Vec<_> = (0..8)
+            .map(|index| (index.to_string(), PathBuf::new()))
+            .collect();
+        let (proved, earlier_chunk) = mpsc::sync_channel(1);
+        let earlier_chunk = Mutex::new(earlier_chunk);
+        let result = match_all(&files, 2, 5, 3, &|relative, _, cap| {
+            let index: usize = relative.parse().unwrap();
+            let hits = match index {
+                0 => {
+                    earlier_chunk
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("file 5 must see the later chunk's proof");
+                    0
+                }
+                1..=3 => {
+                    assert_eq!(cap, Some(5), "earlier file {index} can still match");
+                    1
+                }
+                4 => {
+                    assert_eq!(cap, Some(5));
+                    3
+                }
+                5 => {
+                    assert_eq!(cap, None);
+                    proved.try_send(()).expect("release the earlier chunk once");
+                    0
+                }
+                _ => {
+                    assert_eq!(cap, None);
+                    0
+                }
+            };
+            Ok((0..hits)
+                .map(|_| Hit {
+                    path: relative.into(),
+                    line: None,
+                })
+                .collect())
+        })
+        .unwrap();
+
+        assert_eq!(result.len(), files.len());
+        let order: Vec<_> = result
+            .iter()
+            .flatten()
+            .map(|hit| hit.path.as_str())
+            .collect();
+        assert_eq!(order, ["1", "2", "3", "4", "4", "4"]);
     }
 
     #[test]
