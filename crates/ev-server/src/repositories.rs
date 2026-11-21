@@ -1,7 +1,7 @@
 //! Bounded display-only origin refresh. Managed session identities stay durable.
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long an origin stays cached before a listing reads it again.
@@ -12,7 +12,22 @@ const KEEP: usize = 1024;
 const LIMIT: usize = 1 << 16;
 
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<HashMap<String, (Instant, String)>>);
+pub(crate) struct Cache(
+    Mutex<HashMap<String, (Instant, String)>>,
+    // directories never read whose first read is running: their readers
+    // wait for it rather than each starting a git of their own.
+    Mutex<HashSet<String>>,
+    Condvar,
+);
+/// The first read of a directory. Dropping it, once the origin is in or
+/// the read unwound, lets that directory's readers go.
+struct Claim<'a>(&'a Cache, String);
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.cold().remove(&self.1);
+        self.0.2.notify_all();
+    }
+}
 impl Cache {
     #[cfg(test)]
     /// Set each info's `repo` from its cwd's origin. Returns when the
@@ -34,11 +49,11 @@ impl Cache {
 
     /// The origins as cached now, for one listing to read under one lock.
     pub fn origins(&self) -> Origins<'_> {
-        Origins(
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        Origins(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn cold(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads the origins of the infos' cwds that are due, at most 16 at
@@ -46,10 +61,31 @@ impl Cache {
     /// differ: once an origin is due, or now when some were left for a
     /// later one.
     pub fn refresh<'a>(&self, infos: impl Iterator<Item = &'a Value> + Clone) -> Option<Instant> {
+        let handle = tokio::runtime::Handle::current();
+        self.refresh_with(infos, |cwd| {
+            let _entered = handle.enter();
+            crate::files::git_with_timeout(
+                cwd,
+                &["config", "--get", "remote.origin.url"],
+                Duration::from_secs(2),
+            )
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|value| crate::host::normalize_origin(value.trim()))
+            .unwrap_or_default()
+        })
+    }
+
+    /// [`Self::refresh`], reading an origin with `read`.
+    fn refresh_with<'a>(
+        &self,
+        infos: impl Iterator<Item = &'a Value> + Clone,
+        read: impl Fn(&str) -> String + Sync,
+    ) -> Option<Instant> {
         let mut cache = self.origins().0;
         // borrowed: tens of thousands of sessions share a few cwds.
         let mut unique = HashSet::new();
-        let mut due = infos
+        let due = infos
             .clone()
             .filter(|info| !info["workspace"].is_object())
             .filter_map(|info| info["cwd"].as_str())
@@ -61,48 +97,60 @@ impl Cache {
                     .is_none_or(|(at, _)| at.elapsed() >= REFRESH)
             })
             .take(17)
-            .map(str::to_owned)
             .collect::<Vec<_>>();
         let deferred = due.len() > 16;
-        due.truncate(16);
         // git runs unlocked: a slow one must not hold up the readers of
         // other sessions' origins. a due origin counts as read from here,
         // so the readers that arrive meanwhile show it as it was rather
-        // than each starting a git of their own.
+        // than each starting a git of their own; a directory never read
+        // is claimed, and its readers wait for that one read.
         let claimed = Instant::now();
-        for cwd in &due {
-            if let Some((at, _)) = cache.get_mut(cwd) {
-                *at = claimed;
-            }
-        }
+        let mut cold = self.cold();
+        let mut awaited = Vec::new();
+        let due = due
+            .into_iter()
+            .take(16)
+            .filter_map(|cwd| {
+                if let Some((at, _)) = cache.get_mut(cwd) {
+                    *at = claimed;
+                    Some((cwd, None))
+                } else if cold.insert(cwd.to_owned()) {
+                    Some((cwd, Some(Claim(self, cwd.to_owned()))))
+                } else {
+                    awaited.push(cwd);
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        drop(cold);
         drop(cache);
-        let handle = tokio::runtime::Handle::current();
-        let refreshed = std::thread::scope(|scope| {
+        // each read publishes its own origin: a reader waiting on a fast
+        // directory must not wait out a slow one's timeout as well.
+        std::thread::scope(|scope| {
             let workers = due
-                .iter()
-                .map(|cwd| {
-                    let handle = &handle;
+                .into_iter()
+                .map(|(cwd, claim)| {
+                    let read = &read;
                     scope.spawn(move || {
-                        let _entered = handle.enter();
-                        let bytes = crate::files::git_with_timeout(
-                            cwd,
-                            &["config", "--get", "remote.origin.url"],
-                            Duration::from_secs(2),
-                        );
-                        let repo = bytes
-                            .ok()
-                            .and_then(|bytes| String::from_utf8(bytes).ok())
-                            .map(|value| crate::host::normalize_origin(value.trim()))
-                            .unwrap_or_default();
-                        (cwd.clone(), repo)
+                        let repo = read(cwd);
+                        self.publish(cwd, repo);
+                        drop(claim);
                     })
                 })
                 .collect::<Vec<_>>();
-            workers
-                .into_iter()
-                .filter_map(|worker| worker.join().ok())
-                .collect::<Vec<_>>()
+            for worker in workers {
+                // a read that panicked publishes nothing; its claim is gone.
+                let _ = worker.join();
+            }
         });
+        // only after every claim of ours is released, so that two
+        // refreshes claiming each other's directories cannot deadlock.
+        let cold = self.cold();
+        drop(
+            self.2
+                .wait_while(cold, |cold| awaited.iter().any(|cwd| cold.contains(*cwd)))
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         let mut cache = self.origins().0;
         // evicting by count alone dropped origins the same listing still
         // showed once it spanned more directories than the count, and read
@@ -116,18 +164,6 @@ impl Cache {
             cache
                 .retain(|cwd, (at, _)| listed.contains(cwd.as_str()) || at.elapsed() < REFRESH * 2);
         }
-        for (cwd, repo) in refreshed {
-            if cache.len() >= LIMIT && !cache.contains_key(&cwd) {
-                let oldest = cache
-                    .iter()
-                    .min_by_key(|(_, (at, _))| *at)
-                    .map(|(cwd, _)| cwd.clone());
-                if let Some(oldest) = oldest {
-                    cache.remove(&oldest);
-                }
-            }
-            cache.insert(cwd, (Instant::now(), repo));
-        }
         let mut next = deferred.then(Instant::now);
         for info in infos.filter(|info| !info["workspace"].is_object()) {
             if let Some((at, _)) = info["cwd"].as_str().and_then(|cwd| cache.get(cwd)) {
@@ -137,9 +173,23 @@ impl Cache {
         }
         next
     }
+
+    fn publish(&self, cwd: &str, repo: String) {
+        let mut cache = self.origins().0;
+        if cache.len() >= LIMIT && !cache.contains_key(cwd) {
+            let oldest = cache
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(cwd, _)| cwd.clone());
+            if let Some(oldest) = oldest {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(cwd.to_owned(), (Instant::now(), repo));
+    }
 }
 /// The cached origins, held for a listing.
-pub(crate) struct Origins<'a>(std::sync::MutexGuard<'a, HashMap<String, (Instant, String)>>);
+pub(crate) struct Origins<'a>(MutexGuard<'a, HashMap<String, (Instant, String)>>);
 
 impl Origins<'_> {
     /// The origin `decorate` gives `info`.
@@ -232,5 +282,60 @@ mod tests {
         });
         assert_eq!(infos[0]["repo"], "example.com/b");
         assert_eq!(infos[1]["repo"], "durable");
+    }
+}
+
+#[cfg(test)]
+mod claims {
+    use super::*;
+    use serde_json::json;
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_held_first_read_holds_up_only_its_own_directory() {
+        let cache = Cache::default();
+        let (held, fast) = ("/held", "/fast");
+        let infos = [json!({"cwd": held}), json!({"cwd": fast})];
+        let reads = Mutex::new(Vec::new());
+        let (release, released) = mpsc::channel();
+        let released = Mutex::new(released);
+        let (read_fast, fast_read) = mpsc::channel();
+        let read = |cwd: &str| {
+            reads.lock().unwrap().push(cwd.to_owned());
+            if cwd == held {
+                released.lock().unwrap().recv().unwrap();
+            } else {
+                read_fast.send(()).unwrap();
+            }
+            format!("example.com{cwd}")
+        };
+        let (shown, row) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let batch = scope.spawn(|| cache.refresh_with(infos.iter(), read));
+            fast_read.recv_timeout(Duration::from_secs(5)).unwrap();
+            scope.spawn(|| {
+                cache.refresh_with(std::iter::once(&infos[1]), read);
+                let repo = cache.origins().of(&infos[1]).map(str::to_owned);
+                shown.send(repo).unwrap();
+            });
+            let row = row.recv_timeout(Duration::from_secs(5));
+            release.send(()).unwrap();
+            batch.join().unwrap();
+            assert_eq!(row.unwrap().as_deref(), Some("example.com/fast"));
+        });
+        let mut reads = reads.into_inner().unwrap();
+        reads.sort();
+        assert_eq!(reads, [fast, held]);
+        assert_eq!(cache.origins().of(&infos[0]), Some("example.com/held"));
+    }
+
+    #[test]
+    fn a_first_read_that_unwinds_leaves_its_directory_to_the_next() {
+        let cache = Cache::default();
+        let infos = [json!({"cwd": "/a"})];
+        cache.refresh_with(infos.iter(), |_| panic!("synthetic read failure"));
+        assert!(cache.cold().is_empty(), "no read holds the directory");
+        cache.refresh_with(infos.iter(), str::to_owned);
+        assert_eq!(cache.origins().of(&infos[0]), Some("/a"));
     }
 }
