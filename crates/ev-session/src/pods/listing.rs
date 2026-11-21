@@ -8,6 +8,7 @@ use super::pools::{self, Pool};
 use crate::{Result, Value, lock, text};
 use ev_protocol::ComputePool;
 use ev_remote::compute::Pod;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -111,15 +112,17 @@ impl Listing {
         }
     }
 
-    /// Every pool `read` finds in the settings, sorted by name, with the
-    /// sessions it lists counted; `prepare` gives the pod a new session
-    /// would check there. The last listing serves while it is fresh, or
-    /// when it was made after this call began, even for `refresh`.
+    /// Every pool in the settings, sorted by name, with its open sessions
+    /// counted. Only read sessions when a pool is named. `prepare` gives
+    /// the pod a new session would check there. The last listing serves
+    /// while it is fresh or when made after this call began, even for
+    /// `refresh`.
     pub(crate) fn pools(
         &self,
         refresh: bool,
         pods: &Arc<dyn Pods>,
-        read: impl FnOnce() -> Result<(Value, Vec<Value>)>,
+        read_settings: impl FnOnce() -> Result<Value>,
+        read_sessions: impl FnOnce() -> Result<Vec<Value>>,
         prepare: impl Fn(&Pool) -> Result<Pod>,
     ) -> Result<Vec<ComputePool>> {
         let asked = Instant::now();
@@ -129,8 +132,14 @@ impl Listing {
         {
             return Ok(listed.clone());
         }
-        let (settings, sessions) = read()?;
-        let mut entries = describe(&settings, &prepare)?;
+        let settings = read_settings()?;
+        let names = pools::names(&settings)?;
+        if names.is_empty() {
+            *cache = Some((Instant::now(), Vec::new()));
+            return Ok(Vec::new());
+        }
+        let sessions = read_sessions()?;
+        let mut entries = describe(&settings, names, &prepare);
         for summary in sessions
             .iter()
             .filter(|summary| summary["pod"].is_object() && text(summary, "status") != "closed")
@@ -213,14 +222,18 @@ struct Entry {
 
 /// Every pool in `settings`, sorted by name; an entry whose settings are
 /// invalid says why in its status.
-fn describe(settings: &Value, prepare: &dyn Fn(&Pool) -> Result<Pod>) -> Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for name in pools::names(settings)? {
+fn describe(
+    settings: &Value,
+    names: BTreeSet<String>,
+    prepare: &dyn Fn(&Pool) -> Result<Pod>,
+) -> Vec<Entry> {
+    let mut entries = Vec::with_capacity(names.len());
+    for name in names {
         let mut listed = ComputePool {
-            name: name.clone(),
+            name,
             ..ComputePool::default()
         };
-        let pool = match pools::find(settings, &name) {
+        let pool = match pools::find(settings, &listed.name) {
             Ok(Some(pool)) => pool,
             Ok(None) => continue,
             Err(error) => {
@@ -252,7 +265,7 @@ fn describe(settings: &Value, prepare: &dyn Fn(&Pool) -> Result<Pod>) -> Result<
         };
         entries.push(Entry { listed, target });
     }
-    Ok(entries)
+    entries
 }
 
 #[cfg(test)]
