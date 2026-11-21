@@ -22,6 +22,7 @@ struct FeedExpansion {
 pub(crate) struct Input {
     owner: Option<Resource>,
     preview: bool,
+    preview_opened: bool,
     feed: Option<FeedExpansion>,
     release: bool,
     barrier: bool,
@@ -55,6 +56,10 @@ impl Input {
         self.events_owned
     }
 
+    pub(crate) fn take_preview_opened(&mut self) -> bool {
+        std::mem::take(&mut self.preview_opened)
+    }
+
     pub(crate) fn blocked(&self) -> bool {
         self.gesture_owner() || self.release || self.barrier
     }
@@ -69,12 +74,19 @@ impl Input {
     }
 }
 
+// pinch and wheel are independent of a preview button's primary press,
+// including no-op, outside, and terminal packets.
+fn preview_gesture_packet(event: &Event) -> bool {
+    matches!(event, Event::Scroll(_) | Event::Magnify(_))
+}
+
 impl Desk {
     pub(crate) fn begin_preview_modal(&mut self) -> bool {
         if self.expansion.blocked() {
             return false;
         }
         self.expansion.preview = true;
+        self.expansion.preview_opened = true;
         self.expansion.events_owned = true;
         true
     }
@@ -180,7 +192,7 @@ impl Desk {
         self.reconcile_expansion();
         if self.gesture_tail(event) {
             self.expansion.events_owned = true;
-            if self.expansion.preview && matches!(event, Event::Scroll(_)) {
+            if self.expansion.preview && preview_gesture_packet(event) {
                 cx.handled_preserving_press();
             } else {
                 cx.handled();
@@ -212,7 +224,7 @@ impl Desk {
                     cx.request_frame();
                 }
             }
-            if matches!(event, Event::Scroll(_)) {
+            if preview_gesture_packet(event) {
                 cx.handled_preserving_press();
             } else {
                 cx.handled();

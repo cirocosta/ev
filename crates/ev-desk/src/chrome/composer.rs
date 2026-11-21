@@ -2021,9 +2021,7 @@ pub fn show(
                 out.submitted = Some(!send);
             }
             // a copied image pasted while the box has the keyboard
-            if ui.focused() == Some(field_id) {
-                out.pasted = ui.take_pasted_image();
-            }
+            out.pasted = ui.take_pasted_image_for(field_id);
             if composer.field.revision() != revision {
                 composer.confirm = None;
                 composer.dismiss();
