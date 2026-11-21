@@ -14,14 +14,12 @@
 //! rows of the others stay as they were.
 //!
 //! What a row leaves out is not lost: each session row carries a
-//! [`Hidden`] with the count, the most pressing [`Attention`] and the
-//! newest update time of the descendants its branch does not show, from
-//! a fold or from the preview limit. The old viewer's mark of a hidden
-//! branch (`attention::mark` minimized over the hidden descendants) reads
-//! only the status and the last turn's end of each, never the reader's
-//! record of what was seen: a seen-dependent "unread" needs a session
-//! with no parent, and a descendant has one. So the aggregate is final,
-//! and the application combines it with its own mark of the row in O(1).
+//! [`Hidden`] with the session and failure counts, the most pressing
+//! [`Attention`] and the newest update time of the descendants its branch
+//! does not show, from a fold or from the preview limit. The aggregate
+//! is independent of what the reader has seen: a descendant has a parent,
+//! so its result is never unread. Desk combines the aggregate with the
+//! row's own mark in O(1), and shows failures as a separate branch cue.
 //!
 //! Each row carries the session at the top of its tree (`root`), which is
 //! how the directory finds a tree in the rows without reading them: a
@@ -57,10 +55,8 @@ pub const PREVIEW: u32 = 3;
 /// the directory's changes.
 pub const FILTERED_EVERY: Duration = Duration::from_millis(100);
 
-/// How much a session asks of the reader by its state alone, most
-/// pressing first: the old viewer's marks that do not depend on what the
-/// reader has seen (`attention::mark` of a subagent, which is never
-/// unread).
+/// What a branch asks of the reader, most pressing first. Failed turns
+/// are counted separately; they are not actions for the reader to take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Attention {
     /// An approval waits.
@@ -69,8 +65,6 @@ pub enum Attention {
     Question,
     /// A turn runs.
     Running,
-    /// The last turn failed.
-    Failed,
     /// Idle, or closed.
     Quiet,
 }
@@ -82,14 +76,6 @@ impl Attention {
             SessionStatus::Approval => Self::Approval,
             SessionStatus::Question => Self::Question,
             SessionStatus::Running => Self::Running,
-            SessionStatus::Idle
-                if summary
-                    .last_turn
-                    .as_ref()
-                    .is_some_and(|turn| turn.end == TurnEnd::Failed) =>
-            {
-                Self::Failed
-            }
             SessionStatus::Idle | SessionStatus::Closed => Self::Quiet,
         }
     }
@@ -100,6 +86,8 @@ impl Attention {
 pub struct Hidden {
     /// How many sessions the branch leaves out, at any depth.
     pub count: u32,
+    /// How many hidden sessions are idle with a failed last turn.
+    pub failed: u32,
     /// The most pressing of their [`Attention`]; `Quiet` for none.
     pub strongest: Attention,
     /// The newest `updated_ms` among them; 0 for none.
@@ -110,12 +98,21 @@ impl Hidden {
     /// A branch that hides nothing.
     pub const NONE: Self = Self {
         count: 0,
+        failed: 0,
         strongest: Attention::Quiet,
         newest_ms: 0,
     };
 
     pub(super) fn add(&mut self, summary: &Summary) {
         self.strongest = self.strongest.min(Attention::of(summary));
+        if summary.status == SessionStatus::Idle
+            && summary
+                .last_turn
+                .as_ref()
+                .is_some_and(|turn| turn.end == TurnEnd::Failed)
+        {
+            self.failed += 1;
+        }
         self.newest_ms = if self.count == 0 {
             summary.updated_ms
         } else {

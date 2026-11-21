@@ -81,7 +81,6 @@ fn hidden_mark(hidden: &Hidden) -> Mark {
         Attention::Approval => Mark::Approval,
         Attention::Question => Mark::Question,
         Attention::Running => Mark::Working,
-        Attention::Failed => Mark::Failed,
         Attention::Quiet => Mark::Quiet,
     }
 }
@@ -186,6 +185,15 @@ impl SidebarRow {
         }
     }
 
+    /// What the muted branch cue says, if any descendants currently failed.
+    pub(crate) fn failure_cue(&self) -> Option<std::borrow::Cow<'static, str>> {
+        match self.hidden.failed {
+            0 => None,
+            1 => Some("1 child failed".into()),
+            n => Some(format!("{n} children failed").into()),
+        }
+    }
+
     fn new(
         (summary, depth, more): (Arc<Summary>, u8, Option<More>),
         now_ms: i64,
@@ -213,7 +221,14 @@ impl SidebarRow {
         (project_assigned, &project_name).hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
         multi.hash(&mut hasher);
-        (hidden.count, hidden.strongest, descendants, fold).hash(&mut hasher);
+        (
+            hidden.count,
+            hidden.failed,
+            hidden.strongest,
+            descendants,
+            fold,
+        )
+            .hash(&mut hasher);
         // the revision only has to differ when the content does: any
         // 32 bits of the hash do
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);

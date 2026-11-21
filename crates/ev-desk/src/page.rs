@@ -182,7 +182,11 @@ impl Desk {
     fn sidebar_column(&mut self, ui: &mut Ui) {
         // the rows on a card set their second line in the ink that reads
         // there
-        let carded = [self.active_row_id(), self.cursor_row_id()];
+        let cursor = self.sidebar.cursor().and_then(|at| self.sidebar.row(at));
+        let carded = [
+            self.active_row_id(),
+            cursor.as_ref().map(ev_ui::surface::Row::id),
+        ];
         self.sidebar.set_lit(carded);
         let surface = ui.theme().surface;
         let facts = facts!(self);
@@ -236,7 +240,18 @@ impl Desk {
                 }
                 keys = sidebar_keys(ui, list);
                 side_notices(ui, &self.styles, &self.sidebar);
-                let response = self.sidebar.view().declare(ui);
+                let label = if ui.focused() == Some(list) {
+                    cursor.as_ref().and_then(|row| {
+                        let cue = row.failure_cue()?;
+                        Some(format!("{}: {cue}", row.summary.title))
+                    })
+                } else {
+                    None
+                };
+                let response = self
+                    .sidebar
+                    .view()
+                    .declare_labeled(ui, label.as_deref().unwrap_or(""));
                 // Enter on the focused list is a click the toolkit made, with no
                 // pointer: it opens the row the cursor is on
                 if response.response.clicked() && response.click.is_none() {
