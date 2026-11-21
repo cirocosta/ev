@@ -145,16 +145,45 @@ struct Composer: View {
         // the server takes eight images per message, across the draft.
         for (i, item) in items.prefix(max(0, 8 - attachments.count)).enumerated() {
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            let (bytes, mime) = Self.normalize(data)
-            if let a = await model.upload(bytes, mime: mime, name: "photo-\(i + 1)") {
-                previews[a.ref] = UIImage(data: bytes)?.preparingThumbnail(of: CGSize(width: 156, height: 156))
+            let photo = await Self.prepare(data)
+            if let a = await model.upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") {
+                previews[a.ref] = photo.preview
                 attachments.append(a)
             }
         }
     }
 
+    /// A photo ready to upload: its bytes, their type, and a preview.
+    struct Photo {
+        var bytes: Data
+        var mime: String
+        var preview: UIImage?
+    }
+
+    /// Decoding and encoding a photo takes hundreds of milliseconds, so
+    /// it runs off the main actor, where it would freeze the keyboard and
+    /// the stream.
+    @concurrent nonisolated static func prepare(_ data: Data) async -> Photo {
+        let (bytes, mime) = normalize(data)
+        return Photo(bytes: bytes, mime: mime, preview: thumbnail(bytes))
+    }
+
+    /// A preview at most 156 pixels a side, decoded at that size rather
+    /// than decoding the whole image and shrinking it.
+    nonisolated static func thumbnail(_ data: Data) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 156,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
     /// The server takes PNG, JPEG, or GIF; photos are often HEIC.
-    static func normalize(_ data: Data) -> (Data, String) {
+    nonisolated static func normalize(_ data: Data) -> (Data, String) {
         if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
             return (data, "image/png")
         }
