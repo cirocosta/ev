@@ -108,6 +108,51 @@ fn annotate_ready_chip(rig: &mut Rig, bus: &Bus) -> u64 {
 }
 
 #[test]
+fn staged_image_previews_and_zooms_without_editing_the_draft() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Preview", &[("hi", "hello")]));
+    assert!(rig.rect_of("Preview image").is_none());
+    let chip = stage_ready_chip(&mut rig, &bus, png(320, 160));
+    let button = rig.center_of("Preview image").unwrap();
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, (button.x, button.y)).with_button(Button::Left),
+        ));
+    }
+    assert!(
+        rig.desk().preview().is_some(),
+        "release owns the next event"
+    );
+    let sidebar = rig.desk().sidebar_open();
+    rig.script.command(ev_host::Command::Menu(
+        ev_desk::keys::Action::ToggleSidebar.menu_id(),
+    ));
+    assert_eq!(rig.desk().sidebar_open(), sidebar);
+    rig.pump();
+    let preview = rig.desk().preview().expect("staged image preview");
+    assert_eq!(preview.blob.as_ref(), ORIGINAL);
+    assert_eq!(preview.name.as_ref(), CHIP_NAME);
+    let key = rig.desk().preview_overview_key().unwrap();
+    let images = rig.images.clone();
+    rig.settle("staged image decoded", |desk| {
+        desk.preview_drawn().is_some()
+            && matches!(images.peek(key), ev_draw::image::ImageState::Ready(_))
+    });
+    assert_eq!(images.source_size(key), Some((320, 160)));
+    assert!(rig.rect_of("Annotate").is_none());
+    let (_, fit) = rig.desk().preview_drawn().unwrap();
+    rig.click_label("+");
+    assert_eq!(rig.desk().preview_drawn().unwrap().1.w, fit.w * 1.25);
+    rig.click_label("Fit");
+    assert_eq!(rig.desk().preview_drawn().unwrap().1, fit);
+    rig.click_label("Close");
+    assert!(rig.desk().preview().is_none());
+    assert!(rig.rect_of("Edit image Screenshot 1").is_some());
+    let staged = &rig.desk().feed().unwrap().composer.attach.chips()[0];
+    assert_eq!(staged.id, chip);
+    assert!(matches!(&staged.state, State::Ready(attachment) if attachment.reference == ORIGINAL));
+}
+
+#[test]
 fn portrait_uses_the_room_left_by_the_compact_controls() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     rig.resize(640.0, 420.0);

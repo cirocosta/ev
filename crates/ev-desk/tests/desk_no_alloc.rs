@@ -243,7 +243,10 @@ fn warm_attachment_preview_gestures_allocate_nothing() {
     let (_, fit) = rig.desk().preview_drawn().expect("preview on screen");
     let center = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
     let gesture = |step| match step {
-        0 => Event::Magnify(Magnify::new(1.0, center)),
+        0 => Event::Magnify(Magnify {
+            phase: ev_host::ScrollPhase::Began,
+            ..Magnify::new(1.0, center)
+        }),
         1 => Event::Scroll(Scroll::new((12.0, -8.0), ScrollUnit::Pixels).with_position(center)),
         _ => Event::Magnify(Magnify::new(-0.5, center)),
     };

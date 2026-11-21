@@ -242,7 +242,8 @@ pub(crate) fn home(
                         });
                     }
                 }
-                out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
+                out.images =
+                    super::chips::show(ui, facts.images, |_| !facts.locked, None, thumbs, marks);
             });
             message_box(ui, facts, message, focus, &mut out);
             let painted = if out.changed

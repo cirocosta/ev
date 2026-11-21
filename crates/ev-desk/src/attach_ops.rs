@@ -309,6 +309,81 @@ impl Desk {
         if let Some(chip) = out.chips.annotate {
             self.begin_attachment_canvas(tab_index, chip);
         }
+        if let Some((chip, ticket)) = out.chips.preview {
+            self.preview_staged_image(tab_index, chip, ticket);
+        }
+    }
+
+    pub(crate) fn staged_preview_input(
+        &mut self,
+        cx: &mut EventCx,
+        target: Option<Id>,
+        event: &ev_host::Event,
+    ) -> bool {
+        let activation = cx.primary_click().or_else(|| match event {
+            ev_host::Event::Key(key)
+                if key.state == ev_host::KeyState::Down
+                    && !key.repeat
+                    && !key.modifiers.ctrl()
+                    && !key.modifiers.alt()
+                    && !key.modifiers.meta()
+                    && matches!(key.key, ev_host::Key::Enter | ev_host::Key::Space) =>
+            {
+                target
+            }
+            _ => None,
+        });
+        let Some(activation) = activation else {
+            return false;
+        };
+        let Some((index, button)) = self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            tab.data
+                .composer
+                .preview_buttons
+                .iter()
+                .find(|button| button.node == activation)
+                .map(|button| (index, *button))
+        }) else {
+            return false;
+        };
+        self.preview_staged_image(index, button.chip, button.ticket);
+        if self.preview().is_none() {
+            return false;
+        }
+        cx.handled();
+        cx.request_frame();
+        true
+    }
+
+    fn preview_staged_image(&mut self, tab_index: usize, chip: u64, ticket: u64) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let composer = &tab.data.composer;
+        if !self.resource_visible(crate::panes::Resource::Session(tab.serial))
+            || composer.locked_chips().contains(&chip)
+        {
+            return;
+        }
+        let Some(image) = composer
+            .attach
+            .chips()
+            .iter()
+            .find(|staged| staged.id == chip && staged.ticket() == ticket)
+            .and_then(crate::chrome::attach::Chip::annotatable)
+        else {
+            return;
+        };
+        // The ready chip already owns a blob on this session. Preview only;
+        // the separate Edit control retains the replacement semantics.
+        self.open_preview(crate::preview::Preview {
+            session: tab.key.clone(),
+            blob: image.reference.as_str().into(),
+            name: image.name.as_str().into(),
+            size: image.size,
+            width: image.width,
+            height: image.height,
+        });
     }
 
     /// Tries a failed image of the active session again.
