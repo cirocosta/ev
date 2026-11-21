@@ -46,9 +46,22 @@ final class SessionsModel {
     var error: String?
     private var projectNames: [URL: [String: String]] = [:]
     private var polls = 0
+    /// Each machine's last accepted sessions: a server that does not
+    /// answer keeps its own, whatever the others say.
+    private var snapshots: [URL: [SessionInfo]] = [:]
+    /// Per machine, the generation of the newest request started and of
+    /// the newest response applied; an older response arrives too late.
+    private var started: [URL: Int] = [:]
+    private var accepted: [URL: Int] = [:]
 
-    init(clients: [EvClient]) {
+    /// Fetches one server's list; production asks the server, tests hold
+    /// responses or fail them.
+    typealias Fetch = @MainActor @Sendable (EvClient, _ info: Bool, _ known: [String: String]?) async throws -> Fetched
+    private let fetch: Fetch
+
+    init(clients: [EvClient], fetch: Fetch? = nil) {
         machines = clients.map { Machine(client: $0) }
+        self.fetch = fetch ?? { try await Self.fetch($0, info: $1, projects: $2) }
     }
 
     /// The client of exactly this server: an id means nothing on another.
@@ -60,52 +73,50 @@ final class SessionsModel {
         sessions.first { $0.ref == ref }
     }
 
-    /// Polls every server at once and merges their sessions; a server
-    /// that does not answer keeps its error and its last sessions.
+    /// Polls every server at once and shows each answer as it arrives,
+    /// so a slow machine does not hold back the others.
     func refresh() async {
-        let results = await fetchAll(info: polls % 10 == 0)
+        let info = polls % 10 == 0
         polls += 1
-        merge(results)
-        loaded = true
-    }
-
-    private func fetchAll(info: Bool) async -> [(Int, Result<Fetched, Error>)] {
-        let jobs = machines.enumerated().map { i, machine in (i, machine.client, projectNames[machine.id]) }
-        return await withTaskGroup(of: (Int, Result<Fetched, Error>).self) { group in
-            for (i, client, known) in jobs {
-                group.addTask { await (i, Result { try await Self.fetch(client, info: info, projects: known) }) }
+        let jobs = machines.map { machine in
+            let generation = started[machine.id, default: 0] + 1
+            started[machine.id] = generation
+            return (machine.id, generation, machine.client, projectNames[machine.id])
+        }
+        let fetch = fetch
+        await withTaskGroup(of: (URL, Int, Result<Fetched, Error>).self) { group in
+            for (id, generation, client, known) in jobs {
+                group.addTask { await (id, generation, Result { try await fetch(client, info, known) }) }
             }
-            var results: [(Int, Result<Fetched, Error>)] = []
-            for await result in group {
-                results.append(result)
+            for await (id, generation, result) in group {
+                apply(result, from: id, generation: generation)
             }
-            return results
         }
     }
 
-    private func merge(_ results: [(Int, Result<Fetched, Error>)]) {
-        var failed = Set<URL>()
-        var fresh: [SessionInfo] = []
-        for (i, result) in results {
-            switch result {
-            case let .success(fetched):
-                fresh += adopt(fetched, at: i)
-            case let .failure(error):
-                failed.insert(machines[i].id)
-                if !(error is CancellationError) {
-                    machines[i].error = error.localizedDescription
-                }
+    private func apply(_ result: Result<Fetched, Error>, from id: URL, generation: Int) {
+        // a poll, a pull, and a command can overlap; an answer to an older
+        // request than the one shown would bring back stale rows.
+        guard generation > accepted[id, default: 0], let i = machines.firstIndex(where: { $0.id == id }) else { return }
+        accepted[id] = generation
+        switch result {
+        case let .success(fetched):
+            snapshots[id] = adopt(fetched, at: i)
+        case let .failure(error):
+            // a server that did not answer keeps its last sessions.
+            if !(error is CancellationError) {
+                machines[i].error = error.localizedDescription
             }
         }
-        // a server that did not answer keeps its last sessions on the board.
-        let kept = sessions.filter { $0.server.map(failed.contains) ?? false }
-        let next = arrange((kept + fresh).filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
+        let all = machines.flatMap { snapshots[$0.id] ?? [] }
+        let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
         // an unchanged poll leaves the list alone, so nothing redraws.
         if next != sessions {
             sessions = next
         }
         let failing = machines.filter { $0.error != nil }
         error = failing.isEmpty ? nil : failing.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
+        loaded = true
     }
 
     /// Machine `i`'s name, with its port when another machine shares it.
@@ -139,7 +150,7 @@ final class SessionsModel {
         return mine
     }
 
-    private struct Fetched: Sendable {
+    struct Fetched: Sendable {
         var sessions: [SessionInfo]
         var info: ServerInfo?
         var projects: [String: String]?
@@ -252,6 +263,11 @@ final class SessionsModel {
     func archive(_ s: SessionInfo) async {
         guard let client = client(for: s.server) else { return }
         sessions.removeAll { $0.ref == s.ref }
+        // and from its machine's snapshot, so another machine's answer
+        // does not bring it back before the archive lands.
+        if let server = s.server {
+            snapshots[server]?.removeAll { $0.id == s.id }
+        }
         do { try await client.archive(s.id) } catch { self.error = error.localizedDescription }
         await refresh()
     }
