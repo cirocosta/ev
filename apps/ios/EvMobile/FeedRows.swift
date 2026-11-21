@@ -306,11 +306,18 @@ struct ApprovalPrompt: View {
                 .tint(.green)
             }
             .controlSize(.large)
-            .disabled(working)
+            // an approval replayed from history may already be decided
+            // further on; act only on the one that waits now.
+            .disabled(working || !live)
         }
     }
 
+    private var live: Bool {
+        model.caughtUp && model.transcript.pendingApproval?.id == approval.id
+    }
+
     private func decide(_ approved: Bool) {
+        guard live else { return }
         working = true
         Task {
             await model.decide(approval, approved: approved)

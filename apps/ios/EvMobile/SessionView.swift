@@ -73,7 +73,7 @@ struct SessionView: View {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if let q = model.transcript.pendingQuestion {
+                if model.caughtUp, let q = model.transcript.pendingQuestion {
                     AttentionBanner(text: q.questions.first?.question ?? "The model has a question", symbol: "questionmark.bubble.fill") {
                         answering = q
                     }
