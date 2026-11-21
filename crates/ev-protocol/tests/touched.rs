@@ -502,3 +502,86 @@ fn tracking_is_not_content() {
     tracked.take_touched(&mut out);
     assert!(out.is_empty(), "turning tracking off stops recording");
 }
+
+/// Folds `events` with tracking on and returns what each fold touched.
+fn touched_by_each(t: &mut Transcript, events: &[Event]) -> Vec<Vec<Touched>> {
+    t.track_changes(true);
+    events
+        .iter()
+        .map(|event| {
+            t.push(event);
+            let mut out = Vec::new();
+            t.take_touched(&mut out);
+            out
+        })
+        .collect()
+}
+
+/// The result of item `item` of the first turn.
+fn spawn_result(t: &Transcript, item: usize) -> &ev_protocol::ToolResult {
+    let Entry::Turn(turn) = &t.entries[0] else {
+        panic!("entry 0 is the turn")
+    };
+    let Item::Tool(tool) = &turn.items[item] else {
+        panic!("item {item} is a call")
+    };
+    tool.result.as_ref().expect("the spawn shows its child")
+}
+
+/// Child A ends, then child B starts in the same open turn, at distinct
+/// times.
+fn a_then_b() -> Vec<Event> {
+    let (a, b) = (child_id("parent", "a"), child_id("parent", "b"));
+    let start = |call: &str, child: &str| json!({"action":"start","child":child,"call":call,"task":"work","permissions":"ask","status":"starting"});
+    number(vec![
+        ("session", json!({"id":"parent","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t1"})),
+        (
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":"a","name":"subagent","arguments":{"task":"work"}},
+                {"id":"b","name":"subagent","arguments":{"task":"work"}},
+            ]}),
+        ),
+        ("delegation", start("a", &a)),
+        (
+            "delegation",
+            json!({"action":"update","child":a,"status":"done","text":"ra"}),
+        ),
+        ("delegation", start("b", &b)),
+        (
+            "message",
+            json!({"role":"tool","tool_call_id":"b","text":"handle"}),
+        ),
+    ])
+}
+
+#[test]
+fn a_later_child_leaves_an_ended_child_alone() {
+    let a = child_id("parent", "a");
+    let mut events = a_then_b();
+    // delivering the report of an unpaused child changes nothing shown.
+    let next = events.len() as u64 + 1;
+    events.push(raw(
+        next,
+        "message",
+        json!({"role":"user","delegation":a,"text":format!("Subagent {a} on this machine (done):\nra")}),
+    ));
+    no_errors(&events);
+    let mut t = Transcript::default();
+    let touched = touched_by_each(&mut t, &events);
+    let ended = events[4].time;
+    assert_eq!(spawn_result(&t, 0).text, "done\n\nra");
+    assert_eq!(spawn_result(&t, 0).time, ended, "A ends when it ended");
+    let a = Touched {
+        entry: 0,
+        item: Some(0),
+    };
+    for (event, touched) in events.iter().zip(&touched).skip(5) {
+        assert!(
+            !touched.contains(&a),
+            "seq {} does not touch A: {touched:?}",
+            event.seq
+        );
+    }
+}

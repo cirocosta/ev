@@ -1669,8 +1669,9 @@ fn spoken<'a>(voice: &'a HashMap<String, VoiceInput>, m: &Message) -> Option<&'a
 /// its link to a child that a delegation of another call owns. It looks
 /// only at the delegations that came since the call was last checked: a
 /// delegation never changes its call or child, and the list only grows.
-/// The result is rebuilt only when the delegation shows something new.
-/// It returns whether the call changed.
+/// The result is rebuilt only when the delegation shows something new,
+/// so it keeps the time of the child's last change: an unrelated event
+/// leaves it alone. It returns whether the call changed.
 fn overlay_spawn(
     delegations: &[crate::DelegationState],
     spawn: &mut Spawn,
@@ -1710,10 +1711,7 @@ fn overlay_spawn(
         changed = true;
     }
     match &mut tool.result {
-        Some(result) if shows(result, d) => {
-            changed |= result.time != time;
-            result.time = time;
-        }
+        Some(result) if shows(result, d) => {}
         result => {
             changed = true;
             *result = Some(ToolResult {
@@ -2379,6 +2377,25 @@ mod tests {
         );
     }
 
+    /// `steps` with the time of each delegation's result cleared.
+    fn untimed(steps: &[Vec<Entry>]) -> Vec<Vec<Entry>> {
+        let mut steps = steps.to_vec();
+        for entry in steps.iter_mut().flatten() {
+            let Entry::Turn(turn) = entry else { continue };
+            for item in &mut turn.items {
+                if let Item::Tool(ToolCallItem {
+                    result: Some(result),
+                    ..
+                }) = item
+                    && result.seq == 0
+                {
+                    result.time = Time::default();
+                }
+            }
+        }
+        steps
+    }
+
     #[test]
     fn delegations_overlay_as_a_walk_of_every_call_does() {
         let log = delegations_log();
@@ -2396,7 +2413,9 @@ mod tests {
             steps
         };
         let (all, spawns) = (walked(true), walked(false));
-        assert_eq!(all, spawns);
+        // the walk stamps every overlay with the event's time; the
+        // spawns keep the time of the child's last change.
+        assert_eq!(untimed(&all), untimed(&spawns));
         let errors = |entries: &[Entry]| {
             entries.iter().any(|e| match e {
                 Entry::Note(note) => matches!(note, Note::Error(_)),
