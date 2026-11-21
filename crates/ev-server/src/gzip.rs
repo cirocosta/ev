@@ -126,13 +126,31 @@ pub(crate) async fn compress(accepted: bool, mut response: Response) -> Response
 /// compression: megabytes that each poll would otherwise compress again.
 /// A response carries the memo of the body it answers.
 #[derive(Clone, Default)]
-pub(crate) struct Memo(Arc<tokio::sync::Mutex<Option<(Bytes, Bytes)>>>);
+pub(crate) struct Memo {
+    kept: Arc<tokio::sync::Mutex<Option<(Bytes, Bytes)>>>,
+    listing_gate: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
 impl Memo {
+    /// Each listing gets its own memo, but those listings share one worker.
+    pub(crate) fn with_listing_gate(gate: &Arc<tokio::sync::Mutex<()>>) -> Self {
+        Self {
+            kept: Arc::default(),
+            listing_gate: Some(Arc::clone(gate)),
+        }
+    }
+
     /// `bytes` compressed, reusing the last answer for the same buffer.
     async fn gzip(&self, bytes: Bytes) -> Option<io::Result<Bytes>> {
-        // one compression at a time: callers that wait hold no thread,
-        // and reuse it.
-        let mut kept = self.0.lock().await;
+        self.gzip_with(bytes, whole).await
+    }
+
+    async fn gzip_with(
+        &self,
+        bytes: Bytes,
+        encode: impl FnOnce(&[u8]) -> io::Result<Vec<u8>> + Send + 'static,
+    ) -> Option<io::Result<Bytes>> {
+        let mut kept = self.kept.clone().lock_owned().await;
         // the kept buffer is alive, so its address names only itself.
         if let Some((source, compressed)) = &*kept
             && source.as_ptr() == bytes.as_ptr()
@@ -140,15 +158,22 @@ impl Memo {
         {
             return Some(Ok(compressed.clone()));
         }
-        let source = bytes.clone();
-        let compressed = tokio::task::spawn_blocking(move || whole(&bytes))
-            .await
-            .ok()?
-            .map(Bytes::from);
-        if let Ok(compressed) = &compressed {
-            *kept = Some((source, compressed.clone()));
-        }
-        Some(compressed)
+        // a warm body needs no worker slot. wait before spawning, so a
+        // canceled request does not leave queued work behind.
+        let slot = match &self.listing_gate {
+            Some(gate) => Some(gate.clone().lock_owned().await),
+            None => None,
+        };
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let result = encode(&bytes).map(Bytes::from);
+            if let Ok(compressed) = &result {
+                *kept = Some((bytes, compressed.clone()));
+            }
+            result
+        })
+        .await
+        .ok()
     }
 }
 
@@ -433,16 +458,17 @@ mod tests {
             assert!(decoded == body, "{length} bytes");
         }
     }
+    fn inflate(bytes: &Bytes) -> Vec<u8> {
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(bytes.as_ref())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        decoded
+    }
+
     #[tokio::test]
     async fn a_memo_compresses_a_shared_body_once_and_another_body_afresh() {
         let memo = Memo::default();
-        let inflate = |bytes: &Bytes| {
-            let mut decoded = Vec::new();
-            flate2::read::GzDecoder::new(bytes.as_ref())
-                .read_to_end(&mut decoded)
-                .unwrap();
-            decoded
-        };
         let first = Bytes::from("first ".repeat(1000));
         let compressed = memo.gzip(first.clone()).await.unwrap().unwrap();
         assert_eq!(inflate(&compressed), first);
@@ -456,6 +482,166 @@ mod tests {
         assert_ne!(back.as_ptr(), compressed.as_ptr());
         assert_eq!(inflate(&back), first);
     }
+    async fn hold_canceled_worker(memo: &Memo, body: &Bytes) -> std::sync::mpsc::Sender<()> {
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let memo = memo.clone();
+        let body = body.clone();
+        let request = tokio::spawn(async move {
+            memo.gzip_with(body, move |bytes| {
+                started.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                whole(bytes)
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        release
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delayed_old_listing_does_not_evict_warm_newer_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().to_path_buf(),
+        );
+        let app = crate::make_app(
+            config,
+            "scratch".into(),
+            tokio::sync::watch::channel(false).0,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
+        let (old, _, old_memo) = crate::listing::listing(&app).unwrap();
+        app.sessions
+            .create(
+                "12345678901234567890123456789012",
+                root.path().to_str().unwrap(),
+                Vec::new(),
+                ev_protocol::Settings {
+                    permissions: "ask".into(),
+                    ..ev_protocol::Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let (new, _, new_memo) = crate::listing::listing(&app).unwrap();
+        assert_ne!(old, new);
+        let warm = new_memo.gzip(new.clone()).await.unwrap().unwrap();
+
+        let release = hold_canceled_worker(&old_memo, &old).await;
+        let slot = old_memo.listing_gate.as_ref().unwrap();
+        assert!(Arc::ptr_eq(slot, new_memo.listing_gate.as_ref().unwrap()));
+        assert!(slot.try_lock().is_err());
+        let during = tokio::time::timeout(
+            Duration::from_secs(3),
+            new_memo.gzip_with(new.clone(), |_| panic!("newer listing must stay warm")),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(during.as_ptr(), warm.as_ptr());
+
+        release.send(()).unwrap();
+        let completed = tokio::time::timeout(
+            Duration::from_secs(3),
+            old_memo.gzip_with(old.clone(), |_| panic!("the canceled worker must publish")),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(inflate(&completed), old);
+        assert_eq!(inflate(&during), new);
+        let after = new_memo.gzip(new).await.unwrap().unwrap();
+        assert_eq!(after.as_ptr(), warm.as_ptr());
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cold_listing_waits_for_a_canceled_older_worker() {
+        use std::{
+            future::{Future, poll_fn},
+            task::Poll,
+            time::Instant,
+        };
+        use tokio::sync::oneshot::{channel, error::TryRecvError};
+
+        let slot = Arc::default();
+        let old_memo = Memo::with_listing_gate(&slot);
+        let new_memo = Memo::with_listing_gate(&slot);
+        let old = Bytes::from_static(b"old listing");
+        let new = Bytes::from_static(b"new listing");
+        let release = hold_canceled_worker(&old_memo, &old).await;
+
+        let (abandoned, mut abandoned_entered) = channel::<()>();
+        let mut canceled = Box::pin(new_memo.gzip_with(new.clone(), move |bytes| {
+            abandoned.send(()).unwrap();
+            whole(bytes)
+        }));
+        assert!(poll_fn(|cx| Poll::Ready(canceled.as_mut().poll(cx).is_pending())).await);
+        drop(canceled);
+        assert_eq!(abandoned_entered.try_recv(), Err(TryRecvError::Closed));
+        assert!(new_memo.kept.try_lock().unwrap().is_none());
+
+        let (started, mut entered) = channel();
+        let queued = Instant::now();
+        let mut waiting = Box::pin(new_memo.gzip_with(new.clone(), move |bytes| {
+            started.send(queued.elapsed()).unwrap();
+            whole(bytes)
+        }));
+        assert!(poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx).is_pending())).await);
+        assert!(slot.try_lock().is_err());
+        assert!(new_memo.kept.try_lock().is_err());
+        assert_eq!(entered.try_recv(), Err(TryRecvError::Empty));
+        release.send(()).unwrap();
+
+        let compressed = tokio::time::timeout(Duration::from_secs(3), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        eprintln!("cold listing queued for {:?}", entered.await.unwrap());
+        assert_eq!(inflate(&compressed), new);
+        let warm = new_memo.gzip(new).await.unwrap().unwrap();
+        assert_eq!(warm.as_ptr(), compressed.as_ptr());
+        let old_warm = old_memo
+            .gzip_with(old.clone(), |_| panic!("old worker must have published"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(inflate(&old_warm), old);
+    }
+
+    #[tokio::test]
+    async fn a_failed_listing_worker_releases_the_slot_for_retry() {
+        let memo = Memo::with_listing_gate(&Arc::default());
+        let body = Bytes::from_static(b"listing");
+        let failed = memo
+            .gzip_with(body.clone(), |_| {
+                Err(io::Error::other("injected gzip failure"))
+            })
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(failed.to_string(), "injected gzip failure");
+        let retry = tokio::time::timeout(Duration::from_secs(3), memo.gzip(body.clone()))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(inflate(&retry), body);
+    }
+
     #[tokio::test]
     async fn compression_negotiates_large_json_and_preserves_small_or_refused_responses() {
         let text = "large answer ".repeat(1000);
