@@ -10,6 +10,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var status: String
     public var created: String
     public var updated: String
+    /// `updated`, parsed once: lists sort and label by it on every render.
+    public var updatedDate: Date?
     public var controller: String
     public var repo: String
     public var provider: String
@@ -83,6 +85,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         status = c.lenient(.status, "")
         created = c.lenient(.created, "")
         updated = c.lenient(.updated, "")
+        updatedDate = EvTime.parse(updated)
         controller = c.lenient(.controller, "")
         repo = c.lenient(.repo, "")
         provider = c.lenient(.provider, "")
@@ -134,9 +137,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         return general ? "Chat" : URL(fileURLWithPath: cwd).lastPathComponent
     }
 
-    public var updatedDate: Date? {
-        EvTime.parse(updated)
-    }
 
     public var needsAttention: Bool {
         status == "approval" || status == "question"
