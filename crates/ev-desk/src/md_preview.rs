@@ -884,17 +884,15 @@ impl MdPreview {
     /// The store reported pictures of rows: the preview's rows among them
     /// prepare again. Returns whether any did.
     pub(crate) fn pictures_changed(&mut self, reported: &[(SessionKey, u64)]) -> bool {
-        let ids: Vec<u64> = reported
-            .iter()
-            .filter(|(key, _)| *key == self.key)
-            .flat_map(|(_, id)| {
-                self.list
-                    .images
-                    .rows_for(*id)
-                    .unwrap_or(std::slice::from_ref(id))
-            })
-            .copied()
-            .collect();
+        let mut ids = Vec::new();
+        for (session, id) in reported {
+            if *session == self.key {
+                ids.extend_from_slice(
+                    self.raster_changed(ev_draw::image::ImageKey(*id))
+                        .unwrap_or(std::slice::from_ref(id)),
+                );
+            }
+        }
         self.bump(&ids)
     }
 
