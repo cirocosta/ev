@@ -296,7 +296,7 @@ struct QuestionRow: View {
                 .foregroundStyle(.orange)
             ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(q.question).font(.subheadline.weight(.medium))
+                    Text(inlineMarkdown(q.question)).font(.subheadline.weight(.medium))
                     if let answer = item.answer, i < answer.answers.count {
                         Text(describe(q, answer.answers[i]))
                             .font(.callout)

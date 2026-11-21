@@ -194,7 +194,7 @@ struct AttentionBanner: View {
                 Image(systemName: symbol)
                     .foregroundStyle(.orange)
                     .symbolEffect(.bounce, options: .repeat(.periodic(delay: 3)))
-                Text(text)
+                Text(inlineMarkdown(text))
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -447,7 +447,7 @@ struct QuestionSheet: View {
                         }
                         TextField("Your own words", text: $notes[i], axis: .vertical)
                     } header: {
-                        Text(q.question).textCase(nil).font(.headline).foregroundStyle(.primary)
+                        Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
                     } footer: {
                         if !q.hint.isEmpty {
                             Text(q.hint)

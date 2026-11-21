@@ -217,3 +217,10 @@ extension String {
         prefix(1).uppercased() + dropFirst()
     }
 }
+
+/// Inline Markdown such as `code` and *emphasis*, as models write in
+/// short text like questions; the text as written when it does not parse.
+func inlineMarkdown(_ text: String) -> AttributedString {
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+}
