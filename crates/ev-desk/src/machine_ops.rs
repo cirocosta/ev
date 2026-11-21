@@ -98,7 +98,7 @@ impl Desk {
             notices = page.memory.take_answers();
         }
         for notice in notices {
-            self.notify(notice);
+            self.notify_at(crate::app::NoticeHost::Window, notice);
         }
     }
 

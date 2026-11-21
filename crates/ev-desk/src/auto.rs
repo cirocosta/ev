@@ -32,12 +32,16 @@ use ev_live::{Firehose, Params, SessionKey, Source, Status};
 use ev_ui::surface::Anchor;
 use ev_ui::{Guides, Ui};
 
+#[cfg(all(test, target_os = "macos"))]
+mod composer_anchor;
 mod expanded_preview;
 mod explorer_find;
 #[cfg(all(test, target_os = "macos"))]
 mod inline_mermaid_capture;
 mod mcp;
 mod missing;
+#[cfg(all(test, target_os = "macos"))]
+mod offscreen;
 mod recovery;
 mod waits;
 

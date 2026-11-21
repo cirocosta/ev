@@ -20,6 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use ev_host::Waker;
 use ev_live::{Config, DirectorySnap, Hub, Requests, SessionKey, Slot, Source, Wakes};
 
+use crate::app::NoticeHost;
 use crate::instance::Request;
 
 /// The hub and the slots of the window.
@@ -85,6 +86,9 @@ pub struct Asked {
     pub ticket: u64,
 }
 
+/// A failed copy keeps the resource that asked for the transcript.
+pub type ShellCopy = Result<String, (NoticeHost, String)>;
+
 /// What waits for the UI thread besides slots.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mail {
@@ -104,12 +108,12 @@ pub enum Mail {
     Prompt(SessionKey, u64, Result<Arc<ev_live::TurnPrompt>, String>),
     /// What a copy of a shell call puts on the clipboard, or why it
     /// cannot be made.
-    ShellCopy(ev_ui::ClipboardRequest, Result<String, String>),
+    ShellCopy(ev_ui::ClipboardRequest, ShellCopy),
     /// Ordinary mail interleaved with label hints in the mailbox fixture.
     #[cfg(any(test, feature = "probe"))]
     ProbeCopy(String),
     /// Where the session's journal file is, or why it cannot be said.
-    Journal(Result<String, String>),
+    Journal(u64, Result<String, String>),
     /// How a change of a memory panel ended: the panel, the ticket of the
     /// change, and the end.
     Memory(
@@ -118,7 +122,7 @@ pub enum Mail {
         ev_live::MemoryDone,
     ),
     /// The server's answer to a refresh of the AI title and summary.
-    Refreshed(SessionKey, Result<(), String>),
+    Refreshed(u64, SessionKey, Result<(), String>),
     /// The listing of a folder of a session's workspace, or why there
     /// is none.
     Listing(
@@ -156,7 +160,7 @@ pub enum Mail {
     /// How many targets of the deletion with this ticket were dealt with.
     ArchivesStep(u64, usize),
     /// How an archive of a session ended.
-    Archived(SessionKey, ev_live::ArchiveReport),
+    Archived(NoticeHost, SessionKey, ev_live::ArchiveReport),
     /// A machine's providers, for Home's model picker to tell which can
     /// run a turn: the machine, the providers or why there are none.
     Credentials(String, Result<Arc<ev_live::Providers>, String>),

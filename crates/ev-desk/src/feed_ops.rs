@@ -270,9 +270,34 @@ impl Desk {
         self.open_workspace_file_as_in(origin, &session, &root, relative, line, followed);
     }
 
-    /// Shows `text` in the status bar for a few seconds.
+    pub(crate) fn notice_host(&self) -> crate::app::NoticeHost {
+        use crate::app::NoticeHost;
+        if self
+            .start
+            .as_ref()
+            .is_some_and(|start| start.kind == crate::start::Kind::Home)
+        {
+            NoticeHost::Home
+        } else if self.covered() {
+            NoticeHost::Window
+        } else {
+            self.command_resource()
+                .map_or(NoticeHost::Window, NoticeHost::Resource)
+        }
+    }
+
+    /// Shows feedback at the resource that received the action.
     pub fn notify(&mut self, text: String) {
-        self.notice = Some(crate::app::Notice { text, until: None });
+        self.notify_at(self.notice_host(), text);
+    }
+
+    pub(crate) fn notify_at(&mut self, host: crate::app::NoticeHost, text: String) {
+        self.notice = Some(crate::app::Notice {
+            host,
+            text,
+            until: None,
+        });
+        self.notice_presented = false;
         self.again = true;
     }
 
@@ -448,8 +473,17 @@ impl Desk {
     ) {
         use std::sync::Arc;
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let origin = self
+            .tabs
+            .iter()
+            .find(|tab| &tab.key == key)
+            .map_or(crate::app::NoticeHost::Window, |tab| {
+                crate::app::NoticeHost::Resource(crate::panes::Resource::Session(tab.serial))
+            });
         self.wiring.hub().shell_transcript(key, row, move |answer| {
-            let answer = answer.map(|t| t.transcript).map_err(|e| e.to_string());
+            let answer = answer
+                .map(|t| t.transcript)
+                .map_err(|e| (origin, e.to_string()));
             inbox.push(crate::wiring::Mail::ShellCopy(request, answer), &waker);
         });
     }
@@ -461,7 +495,7 @@ impl Desk {
         {
             match answer {
                 Ok(text) => ui.clipboard_set(&text),
-                Err(why) => self.notify(format!("Could not copy: {why}")),
+                Err((host, why)) => self.notify_at(host, format!("Could not copy: {why}")),
             }
         }
     }

@@ -164,6 +164,7 @@ fn a_large_image_goes_scaled_to_2048_pixels() {
 #[test]
 fn dropped_files_attach_when_they_are_images_and_the_rest_say_why_not() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let before = rig.composer_rect();
     let dir = tempfile::tempdir().expect("dir");
     let (image, other) = (dir.path().join("shot.png"), dir.path().join("notes.txt"));
     std::fs::write(&image, png(32, 32)).expect("image");
@@ -180,6 +181,12 @@ fn dropped_files_attach_when_they_are_images_and_the_rest_say_why_not() {
     settle_chips(&mut rig, "the image is ready", all_ready);
     assert_eq!(chips(&mut rig).len(), 1);
     assert_eq!(chips(&mut rig)[0].0, "shot.png");
+    rig.until_shown("Only images can be attached");
+    assert_eq!(
+        rig.composer_rect(),
+        before,
+        "attachment chip and composer notice"
+    );
     assert_eq!(bus.uploads()[0].0, "shot.png");
 }
 

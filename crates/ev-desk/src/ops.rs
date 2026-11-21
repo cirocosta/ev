@@ -741,10 +741,10 @@ impl Desk {
                 }
                 #[cfg(any(test, feature = "probe"))]
                 Mail::ProbeCopy(text) => ui.clipboard_set(&text),
-                Mail::Journal(answer) => self.journal_answer(answer),
+                Mail::Journal(serial, answer) => self.journal_answer(serial, answer),
                 Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, &ticket, answer),
                 Mail::ProjectRepos(ticket, repos) => self.project_repositories(ticket, &repos),
-                Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
+                Mail::Refreshed(serial, key, answer) => self.refreshed(serial, &key, answer),
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::Review(serial, ticket, answer) => {
                     self.review_answer(ui, serial, ticket, answer);
@@ -806,7 +806,7 @@ impl Desk {
                 Mail::Settings(answer) => self.settings_answer(answer, ui),
                 Mail::Archives(ticket, answer) => self.archives_answer(ticket, answer),
                 Mail::ArchivesStep(ticket, done) => self.archives_step(ticket, done),
-                Mail::Archived(key, report) => self.archived(&key, &report),
+                Mail::Archived(host, key, report) => self.archived(host, &key, &report),
                 Mail::Found(found) => self.found_sessions(found, ui.frame_time().now),
             }
         }

@@ -15,9 +15,8 @@
 //! Home uses the same pickers before a session exists, with more: a
 //! third picker for the permission mode (the composer has none: a
 //! session keeps the mode it starts with), the models of a provider that
-//! cannot run listed with why and not offered, menus that open below the
-//! row (which sits near the top of the page), and triggers that are
-//! disabled while the page waits for the server.
+//! cannot run listed with why and not offered, menus that open above the
+//! row, and triggers that are disabled while the page waits for the server.
 
 use ev_host::{Event, Key, KeyState};
 use ev_live::{Command, Models};
@@ -162,8 +161,6 @@ pub struct Facts<'a> {
     pub blocked: &'a [(String, String)],
     /// Home's permission picker, after the other two.
     pub permission: Option<Permission<'a>>,
-    /// The menus open below the triggers instead of above.
-    pub below: bool,
     /// The triggers take no input (Home while the server prepares the
     /// session its picks went into).
     pub disabled: bool,
@@ -321,16 +318,11 @@ fn menu(
     let panel = Popup::MENU
         .panel()
         .size(Sizing::fit(metrics::MENU_MIN, f32::INFINITY), Sizing::FIT);
-    let (side, dy) = if facts.below {
-        (Side::Below, space::S4)
-    } else {
-        (Side::Above, -space::S4)
-    };
     let at = Anchor::Node {
         id: trigger,
-        side,
+        side: Side::Above,
         align: Align::Start,
-        offset: ev_draw::geom::Point::new(0.0, dy),
+        offset: ev_draw::geom::Point::new(0.0, -space::S4),
     };
     let mut chosen = false;
     ui.floating(Id::new("menu").with(which as u64), at, &panel, |ui| {
@@ -568,7 +560,6 @@ mod tests {
             effort: "",
             blocked: &[],
             permission: None,
-            below: false,
             disabled: false,
             truncate: false,
         };

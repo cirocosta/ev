@@ -1,6 +1,6 @@
 //! What Home draws of its mentions (`crate::mention`): the chips inside
 //! the box, the line under it that says where the session will run, and
-//! the picker that floats under the box while it holds an `@` query.
+//! the picker that floats above the box while it holds an `@` query.
 //!
 //! ```text
 //!  What would you like to do?
@@ -33,7 +33,7 @@ use crate::theme::{Styles, height, icon, radius, role, space};
 /// The picker's width: room for a project's name and what the row is.
 pub const PICKER_WIDTH: f32 = 360.0;
 
-/// The words of the line under the box, made when what they say
+/// The words of the line above the box, made when what they say
 /// changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
@@ -132,7 +132,7 @@ pub fn keys(ui: &Ui, field: Id, picking: bool, at_start: bool, chips: bool) -> K
     keys
 }
 
-/// The chips of the taken mentions, inside the box before the text;
+/// The chips of the taken mentions, above the message field;
 /// returns the one whose remove control was clicked.
 pub fn chips(
     ui: &mut Ui,
@@ -181,12 +181,11 @@ pub fn chips(
                 removed = Some(at);
             }
         });
-        ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
     }
     removed
 }
 
-/// The line under the box: where the session runs, its project and its
+/// The line above the box: where the session runs, its project and its
 /// directory, each a quiet control that opens the picker for its kind
 /// (none while `live` is off). Its text lands on the box's text edge:
 /// on a row of its own (`own_row`) it starts `S4` in and each control
@@ -280,7 +279,7 @@ pub struct PickerOut {
     pub retry: Option<usize>,
 }
 
-/// The picker, floating under the node `under` (declared in this scope),
+/// The picker, floating above the message box `under` (declared in this scope),
 /// its left edge on that node's.
 pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> PickerOut {
     let mut out = PickerOut::default();
@@ -299,9 +298,9 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
     let panel = popup.panel().size(Sizing::Fixed(width), Sizing::FIT);
     let at = Anchor::Node {
         id: under,
-        side: Side::Below,
+        side: Side::Above,
         align: Align::Start,
-        offset: ev_draw::geom::Point::new(0.0, space::S4),
+        offset: ev_draw::geom::Point::new(0.0, -space::S4),
     };
     let placed = ui.rect(float).is_some();
     // a refused row still takes a click (it says why), in the faint ink

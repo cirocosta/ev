@@ -56,6 +56,8 @@ pub(crate) mod flag {
     pub const PASS_WHEEL: u16 = 1 << 12;
     /// Tracks pointer moves within the same hit node.
     pub const TRACK_POINTER: u16 = 1 << 13;
+    /// A floating decoration passes pointer hits to the surface below.
+    pub const PASS_POINTER: u16 = 1 << 14;
 }
 
 /// What layout walks: a subtree's end, its flags and its style.
@@ -509,7 +511,9 @@ impl Table {
 
     /// The topmost node under `p` that takes pointer input or blocks it.
     pub fn hit(&self, p: Point) -> Option<usize> {
-        self.topmost(p, |bits| bits & (flag::HIT | flag::FLOAT) != 0)
+        self.topmost(p, |bits| {
+            bits & flag::HIT != 0 || (bits & flag::FLOAT != 0 && bits & flag::PASS_POINTER == 0)
+        })
     }
 
     /// The first node under `p` that consumes the wheel, searching from

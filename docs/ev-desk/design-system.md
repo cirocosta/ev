@@ -36,6 +36,12 @@ style for anything small or secondary.
 
 ## Layout and type
 
+- Anchor the conversation and new-session input at a constant bottom inset.
+  Place help, context, attachments, errors and actions above it. Wrap long
+  feedback and let it scroll within a bounded height. Open menus above the
+  field or as overlays. Only the field's own multiline growth changes its
+  height. Window diagnostics must leave pane geometry and input targets intact.
+
 - Use `space` in `theme.rs` for authored padding and gaps. The scale is
   0, 2, 4, 8, 12, 16, 24, 32 and 48 points. Use the named height, radius,
   icon and type roles for their own dimensions. Use one density throughout.

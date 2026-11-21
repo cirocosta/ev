@@ -52,11 +52,13 @@ fn edge(rig: &Rig) -> f32 {
     b.x + b.w + 12.0
 }
 
-/// Nothing under the box ends past its edge, and the line is whole.
+/// The controls stay above the field and within its horizontal edges.
 fn nothing_past_the_edge(rig: &Rig, width: f32) {
     let edge = edge(rig);
+    let field = message_box(rig);
     for label in PICKERS.iter().chain(&["Start", "Change directory"]) {
         let r = rect(rig, label);
+        assert!(r.y + r.h <= field.y, "{label} below the field at {width}");
         assert!(
             r.x + r.w <= edge + 0.5,
             "{label} ends at {} past {edge} at {width}",

@@ -8,7 +8,7 @@ use ev_live::{Command, Fate, GoalCommand, Outcome, RequestId, SessionKey, Status
 use ev_protocol::command::ExpectTitle;
 use ev_ui::{Id, Ui};
 
-use crate::app::Desk;
+use crate::app::{Desk, NoticeHost};
 use crate::chrome::details::{Details, Field, FieldSave, GoalAct, Out};
 use crate::memory_ops::Owner;
 use crate::pane_ops::Origin;
@@ -17,6 +17,7 @@ use crate::wiring::Mail;
 
 /// A save that was sent and has not come back.
 pub(crate) struct Save {
+    pub serial: u64,
     pub key: SessionKey,
     pub request: RequestId,
     pub field: Field,
@@ -134,11 +135,11 @@ impl Desk {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
             self.wiring.hub().journal_path(key, move |answer| {
                 let answer = answer.map_err(|e| e.to_string());
-                inbox.push(Mail::Journal(answer), &waker);
+                inbox.push(Mail::Journal(serial, answer), &waker);
             });
         }
         if let Some(save) = out.save.take() {
-            self.save_field(key, save);
+            self.save_field(serial, key, save);
         }
         if let Some(act) = out.goal.take() {
             let goal = match act {
@@ -160,7 +161,7 @@ impl Desk {
             }
         }
         if std::mem::take(&mut out.refresh) {
-            self.refresh_label(key);
+            self.refresh_label(serial, key);
         }
         if std::mem::take(&mut out.instructions) {
             self.open_instructions(key);
@@ -235,7 +236,7 @@ impl Desk {
 
     /// Sends the text of an editor: a title or description to the
     /// server's metadata, or a goal's new objective.
-    fn save_field(&mut self, key: &SessionKey, save: FieldSave) {
+    fn save_field(&mut self, serial: u64, key: &SessionKey, save: FieldSave) {
         let FieldSave {
             field,
             text,
@@ -261,6 +262,7 @@ impl Desk {
         };
         let request = hub.request(key, command);
         self.details_saves.push(Save {
+            serial,
             key: key.clone(),
             request,
             field,
@@ -272,7 +274,7 @@ impl Desk {
 
     /// Asks the server to write the AI title and summary again. A title
     /// the reader set is kept.
-    fn refresh_label(&mut self, key: &SessionKey) {
+    fn refresh_label(&mut self, serial: u64, key: &SessionKey) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         if let Some(d) = self.details.get_mut(key) {
             d.set_refreshing(true);
@@ -280,19 +282,22 @@ impl Desk {
         let reply = key.clone();
         self.wiring.hub().refresh_label(key, None, move |answer| {
             let answer = answer.map(drop).map_err(|e| e.to_string());
-            inbox.push(Mail::Refreshed(reply, answer), &waker);
+            inbox.push(Mail::Refreshed(serial, reply, answer), &waker);
         });
         self.again = true;
     }
 
     /// The server's answer to a refresh of the label: the new label
     /// shows in the facts when its event arrives.
-    pub(crate) fn refreshed(&mut self, key: &SessionKey, answer: Result<(), String>) {
+    pub(crate) fn refreshed(&mut self, serial: u64, key: &SessionKey, answer: Result<(), String>) {
         if let Some(d) = self.details.get_mut(key) {
             d.set_refreshing(false);
         }
         if let Err(why) = answer {
-            self.notify(format!("Could not refresh the AI title and summary: {why}"));
+            self.notify_at(
+                NoticeHost::Resource(Resource::View(serial)),
+                format!("Could not refresh the AI title and summary: {why}"),
+            );
         }
         self.again = true;
     }
@@ -381,19 +386,22 @@ impl Desk {
                 (Fate::Failed(error), None)
                     if save.field == Field::Title && error.is_uncertain() =>
                 {
-                    told.push(UNKNOWN_TITLE.to_owned());
+                    told.push((save.serial, UNKNOWN_TITLE.to_owned()));
                 }
                 (Fate::Failed(error), None) if save.generation == 0 => {
-                    told.push(format!("Could not save: {error}"));
+                    told.push((save.serial, format!("Could not save: {error}")));
                 }
                 (Fate::Failed(error), None) => {
-                    told.push(format!("Could not save {}: {error}", quoted(&save.sent)));
+                    told.push((
+                        save.serial,
+                        format!("Could not save {}: {error}", quoted(&save.sent)),
+                    ));
                 }
                 (Fate::Unknown, Some(edit)) => {
                     edit.saving = false;
                     edit.error = Some(unknown.to_owned());
                 }
-                (Fate::Unknown, None) => told.push(unknown.to_owned()),
+                (Fate::Unknown, None) => told.push((save.serial, unknown.to_owned())),
             }
             // an outcome dropped unread is not there to acknowledge
             if fate != Fate::Unknown {
@@ -401,8 +409,8 @@ impl Desk {
             }
             false
         });
-        for line in told {
-            self.notify(line);
+        for (serial, line) in told {
+            self.notify_at(NoticeHost::Resource(Resource::View(serial)), line);
         }
         if let Some(origin) = rename_return {
             self.return_from_rename(origin);
@@ -447,12 +455,11 @@ impl Desk {
 
     /// Where the journal is: the file editor does not exist in this
     /// viewer yet, so the path is named instead of opened.
-    pub(crate) fn journal_answer(&mut self, answer: Result<String, String>) {
-        match answer {
-            Ok(path) => self.notify(format!(
-                "The session journal is {path} (the file editor is not built yet)"
-            )),
-            Err(why) => self.notify(format!("Could not find the journal: {why}")),
-        }
+    pub(crate) fn journal_answer(&mut self, serial: u64, answer: Result<String, String>) {
+        let text = match answer {
+            Ok(path) => format!("The session journal is {path} (the file editor is not built yet)"),
+            Err(why) => format!("Could not find the journal: {why}"),
+        };
+        self.notify_at(NoticeHost::Resource(Resource::View(serial)), text);
     }
 }
