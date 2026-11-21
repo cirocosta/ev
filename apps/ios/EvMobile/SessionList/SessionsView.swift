@@ -1,99 +1,76 @@
 import EvKit
 import SwiftUI
 
+/// The sessions of one machine, or of all of them, as Mail's inbox is
+/// one mailbox or all inboxes.
 struct SessionsView: View {
-    @Environment(AppModel.self) private var app
-    @State private var model: SessionsModel
-    @State private var path: [String] = []
+    let model: SessionsModel
+    /// The machine whose sessions show; nil shows every machine's.
+    let scope: URL?
+    let open: (SessionRef) -> Void
     @State private var search = ""
     @State private var creating = false
 
-    init(client: EvClient) {
-        _model = State(initialValue: SessionsModel(client: client))
+    var body: some View {
+        List {
+            if let error = model.error {
+                Label(error, systemImage: "wifi.exclamationmark")
+                    .font(.callout)
+                    .foregroundStyle(Theme.waiting)
+                    .listRowBackground(Color.clear)
+            }
+            section("Needs you", filtered(model.attention))
+            section("Running", filtered(model.running))
+            section("Recent", filtered(model.rest))
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .animation(.snappy, value: model.sessions.map(\.id))
+        .onScrollPhaseChange { _, phase in
+            if phase != .idle {
+                model.holdingOrder = true
+            } else {
+                // a moment after the list settles, let it reorder.
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    model.holdingOrder = false
+                }
+            }
+        }
+        .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
+        .overlay { emptyState }
+        .navigationTitle(title)
+        .navigationSubtitle(model.loaded ? model.summary(for: scope) : "")
+        .searchable(text: $search, prompt: "Search sessions")
+        .refreshable { await model.refresh() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("New session", systemImage: "square.and.pencil") { creating = true }
+            }
+        }
+        .sheet(isPresented: $creating) {
+            NewSessionSheet(machines: model.machines, directories: model.recentDirectories) { ref in
+                creating = false
+                Task {
+                    await model.refresh()
+                    open(ref)
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
-    var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                if let error = model.error {
-                    Label(error, systemImage: "wifi.exclamationmark")
-                        .font(.callout)
-                        .foregroundStyle(Theme.waiting)
-                        .listRowBackground(Color.clear)
-                }
-                section("Needs you", filtered(model.attention))
-                section("Running", filtered(model.running))
-                section("Recent", filtered(model.rest))
-            }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .animation(.snappy, value: model.sessions.map(\.id))
-            .onScrollPhaseChange { _, phase in
-                if phase != .idle {
-                    model.holdingOrder = true
-                } else {
-                    // a moment after the list settles, let it reorder.
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        model.holdingOrder = false
-                    }
-                }
-            }
-            .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
-            .overlay { emptyState }
-            .navigationTitle(app.info?.name.isEmpty == false ? app.info!.name : "Sessions")
-            .navigationSubtitle(model.loaded ? model.summary : "")
-            .searchable(text: $search, prompt: "Search sessions")
-            .refreshable { await model.refresh() }
-            .navigationDestination(for: String.self) { id in
-                SessionView(client: model.client, id: id, initial: model.sessions.first { $0.id == id })
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        if let info = app.info {
-                            Text("\(info.name.isEmpty ? "ev server" : info.name) · \(info.build)")
-                        }
-                        Text(model.client.endpoint.baseURL.absoluteString)
-                        Button("Disconnect", systemImage: "xmark.circle", role: .destructive) { app.disconnect() }
-                    } label: {
-                        Image(systemName: "server.rack")
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("New session", systemImage: "square.and.pencil") { creating = true }
-                }
-            }
-            .sheet(isPresented: $creating) {
-                NewSessionSheet(
-                    client: model.client,
-                    directories: model.recentDirectories,
-                    home: app.info?.host?.dir ?? ""
-                ) { id in
-                    creating = false
-                    Task {
-                        await model.refresh()
-                        path.append(id)
-                    }
-                }
-                .presentationDetents([.medium, .large])
-            }
-        }
-        .task { await app.refreshInfo() }
-        .task { await model.poll() }
-        .onAppear {
-            // for development: open a session at launch.
-            if path.isEmpty, let id = ProcessInfo.processInfo.environment["EV_OPEN"] {
-                path = [id]
-            }
-        }
+    private var title: String {
+        guard let scope, let i = model.machines.firstIndex(where: { $0.id == scope }) else { return "All Sessions" }
+        return model.label(i)
     }
 
     private func filtered(_ list: [SessionInfo]) -> [SessionInfo] {
+        let mine = scope.map { scope in list.filter { $0.server == scope } } ?? list
         let q = search.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return list }
-        return list
+        guard !q.isEmpty else { return mine }
+        return mine
             .filter { $0.displayTitle.localizedCaseInsensitiveContains(q) || $0.cwd.localizedCaseInsensitiveContains(q)
             }
     }
@@ -103,26 +80,29 @@ struct SessionsView: View {
         if !list.isEmpty {
             Section(title) {
                 ForEach(list) { s in
-                    NavigationLink(value: s.id) { SessionRow(session: s) }
-                        .listRowBackground(Theme.raised)
-                        .contextMenu {
-                            decisions(for: s)
-                            if s.status == "running", !s.turn.isEmpty {
-                                Button("Stop turn", systemImage: "stop.circle", role: .destructive) {
-                                    Task { await model.interrupt(s) }
-                                }
-                            }
-                            Button("Copy session ID", systemImage: "doc.on.doc") {
-                                UIPasteboard.general.string = s.id
-                            }
-                        } preview: {
-                            SessionPeek(session: s)
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button("Archive", systemImage: "archivebox", role: .destructive) {
-                                Task { await model.archive(s) }
+                    NavigationLink(value: SessionRef(server: s.server ?? model.machines[0].id, id: s.id)) {
+                        // a machine's own list need not repeat its name.
+                        SessionRow(session: s, showsMachine: scope == nil && model.machines.count > 1)
+                    }
+                    .listRowBackground(Theme.raised)
+                    .contextMenu {
+                        decisions(for: s)
+                        if s.status == "running", !s.turn.isEmpty {
+                            Button("Stop turn", systemImage: "stop.circle", role: .destructive) {
+                                Task { await model.interrupt(s) }
                             }
                         }
+                        Button("Copy session ID", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = s.id
+                        }
+                    } preview: {
+                        SessionPeek(session: s)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button("Archive", systemImage: "archivebox", role: .destructive) {
+                            Task { await model.archive(s) }
+                        }
+                    }
                 }
             }
         }
@@ -144,7 +124,9 @@ struct SessionsView: View {
                 }
             }
         } else if s.question != nil {
-            NavigationLink(value: s.id) { Label("Open to answer", systemImage: "questionmark.bubble") }
+            NavigationLink(value: SessionRef(server: s.server ?? model.machines[0].id, id: s.id)) {
+                Label("Open to answer", systemImage: "questionmark.bubble")
+            }
         }
     }
 
@@ -167,6 +149,8 @@ struct SessionsView: View {
 
 struct SessionRow: View {
     let session: SessionInfo
+    /// With several servers, the row says which machine runs it.
+    var showsMachine = false
 
     var body: some View {
         // a fixed status column beside both lines, so text stays aligned
@@ -195,8 +179,9 @@ struct SessionRow: View {
     }
 
     private var subtitle: String {
-        guard let detail else { return session.place }
-        return "\(session.place) · \(detail)"
+        let place = showsMachine && !session.machine.isEmpty ? "\(session.machine) · \(session.place)" : session.place
+        guard let detail else { return place }
+        return "\(place) · \(detail)"
     }
 
     /// The time for today, as Mail shows it; the day otherwise.

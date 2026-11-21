@@ -2,19 +2,39 @@ import EvKit
 import SwiftUI
 
 struct NewSessionSheet: View {
-    let client: EvClient
+    let machines: [Machine]
     let directories: [Directory]
-    let home: String
-    let created: (String) -> Void
+    let created: (SessionRef) -> Void
 
+    @State private var server: URL?
     @State private var cwd = ""
     @State private var permissions = "full-access"
     @State private var working = false
     @State private var error: String?
 
+    private var machine: Machine? {
+        machines.first { $0.id == server } ?? machines.first
+    }
+
+    /// Recent checkouts on the chosen machine: a path means nothing on
+    /// another one.
+    private var shortcuts: [Directory] {
+        directories.filter { $0.server == machine?.id }
+    }
+
+    private var home: String {
+        machine?.info?.host?.dir ?? ""
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                if machines.count > 1 {
+                    Picker("Machine", selection: $server) {
+                        ForEach(machines) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    .onChange(of: server) { cwd = shortcuts.first?.path ?? home }
+                }
                 Section("Working directory") {
                     HStack {
                         TextField("/path/on/the/server", text: $cwd)
@@ -28,10 +48,10 @@ struct NewSessionSheet: View {
                                 .buttonStyle(.borderless)
                         }
                     }
-                    if !directories.isEmpty {
+                    if !shortcuts.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack {
-                                ForEach(directories, id: \.path) { d in
+                                ForEach(shortcuts, id: \.path) { d in
                                     Button(d.name) { cwd = d.path }
                                         .buttonStyle(.glass)
                                         .controlSize(.small)
@@ -71,8 +91,9 @@ struct NewSessionSheet: View {
                 }
             }
             .onAppear {
+                server = server ?? machines.first?.id
                 if cwd.isEmpty {
-                    cwd = directories.first?.path ?? home
+                    cwd = shortcuts.first?.path ?? home
                 }
             }
         }
@@ -82,8 +103,9 @@ struct NewSessionSheet: View {
         working = true
         defer { working = false }
         do {
-            let s = try await client.createSession(cwd: cwd, permissions: permissions)
-            created(s.id)
+            guard let machine else { return }
+            let s = try await machine.client.createSession(cwd: cwd, permissions: permissions)
+            created(SessionRef(server: machine.id, id: s.id))
         } catch {
             self.error = error.localizedDescription
         }
@@ -93,4 +115,5 @@ struct NewSessionSheet: View {
 struct Directory: Hashable {
     var path: String
     var name: String
+    var server: URL?
 }

@@ -3,77 +3,87 @@ import Foundation
 import Observation
 import Security
 
-/// The server the app talks to, remembered across launches: the address
-/// in user defaults, the token in the keychain.
+/// The servers the app talks to, remembered across launches: their
+/// addresses in user defaults, their tokens in the keychain.
 @MainActor @Observable
 final class AppModel {
-    private(set) var client: EvClient?
-    private(set) var info: ServerInfo?
+    private(set) var clients: [EvClient] = []
 
     init() {
-        // for development: `SIMCTL_CHILD_EV_URL=... xcrun simctl launch ...`
+        // for development: `SIMCTL_CHILD_EV_URL=url[,url] SIMCTL_CHILD_EV_TOKEN=token[,token]`.
         let env = ProcessInfo.processInfo.environment
-        if let raw = env["EV_URL"], let url = URL(string: raw) {
-            client = EvClient(endpoint: Endpoint(baseURL: url, token: env["EV_TOKEN"] ?? ""))
-        } else if let saved = Self.loadEndpoint() {
-            client = EvClient(endpoint: saved)
+        if let urls = env["EV_URL"] {
+            let tokens = (env["EV_TOKEN"] ?? "").split(separator: ",", omittingEmptySubsequences: false)
+                .map(String.init)
+            clients = urls.split(separator: ",").enumerated().compactMap { i, raw in
+                URL(string: String(raw)).map { EvClient(endpoint: Endpoint(
+                    baseURL: $0,
+                    token: i < tokens.count ? tokens[i] : ""
+                )) }
+            }
+        } else {
+            clients = Self.loadEndpoints().map { EvClient(endpoint: $0) }
         }
     }
 
-    var endpoint: Endpoint? {
-        client?.endpoint
+    var endpoints: [Endpoint] {
+        clients.map(\.endpoint)
     }
 
     /// Checks that the server answers and speaks our API, then keeps it.
-    func connect(url: URL, token: String) async throws {
+    @discardableResult
+    func add(url: URL, token: String) async throws -> ServerInfo {
         let candidate = EvClient(endpoint: Endpoint(baseURL: url, token: token))
         let info = try await candidate.info()
         _ = try await candidate.sessions()
-        try Self.save(candidate.endpoint)
-        self.info = info
-        client = candidate
+        var next = endpoints.filter { $0.baseURL != url }
+        next.append(candidate.endpoint)
+        try Self.save(next, previous: endpoints)
+        clients = clients.filter { $0.endpoint.baseURL != url } + [candidate]
+        return info
     }
 
-    func refreshInfo() async {
-        info = try? await client?.info()
-    }
-
-    func disconnect() {
-        try? Self.save(nil)
-        client = nil
-        info = nil
+    func remove(_ url: URL) {
+        let next = endpoints.filter { $0.baseURL != url }
+        try? Self.save(next, previous: endpoints)
+        clients.removeAll { $0.endpoint.baseURL == url }
     }
 
     // MARK: persistence
 
-    private static let urlKey = "server.url"
+    private static let listKey = "servers"
+    /// The single server of versions before several were supported.
+    private static let legacyKey = "server.url"
     private static let service = "dev.cirocosta.ev.mobile"
 
-    private static func loadEndpoint() -> Endpoint? {
-        guard let raw = UserDefaults.standard.string(forKey: urlKey), let url = URL(string: raw) else { return nil }
-        return Endpoint(baseURL: url, token: Keychain.read(service: service, account: raw) ?? "")
+    private static func loadEndpoints() -> [Endpoint] {
+        var raws = UserDefaults.standard.stringArray(forKey: listKey) ?? []
+        if raws.isEmpty, let legacy = UserDefaults.standard.string(forKey: legacyKey) {
+            raws = [legacy]
+            UserDefaults.standard.set(raws, forKey: listKey)
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+        }
+        return raws.compactMap { raw in
+            URL(string: raw).map { Endpoint(baseURL: $0, token: Keychain.read(service: service, account: raw) ?? "") }
+        }
     }
 
-    /// Stores the new pairing before forgetting the old one: if the
-    /// token cannot be written, the working pairing stays as it was.
-    private static func save(_ endpoint: Endpoint?) throws {
-        let old = UserDefaults.standard.string(forKey: urlKey)
-        guard let endpoint else {
-            if let old {
-                Keychain.delete(service: service, account: old)
+    /// Stores new tokens before the list that points at them, and forgets
+    /// a removed server's token last: if a write fails, the servers that
+    /// worked keep working.
+    private static func save(_ endpoints: [Endpoint], previous: [Endpoint]) throws {
+        for endpoint in endpoints {
+            let raw = endpoint.baseURL.absoluteString
+            if endpoint.token.isEmpty {
+                Keychain.delete(service: service, account: raw)
+            } else {
+                try Keychain.write(endpoint.token, service: service, account: raw)
             }
-            UserDefaults.standard.removeObject(forKey: urlKey)
-            return
         }
-        let raw = endpoint.baseURL.absoluteString
-        if endpoint.token.isEmpty {
-            Keychain.delete(service: service, account: raw)
-        } else {
-            try Keychain.write(endpoint.token, service: service, account: raw)
-        }
-        UserDefaults.standard.set(raw, forKey: urlKey)
-        if let old, old != raw {
-            Keychain.delete(service: service, account: old)
+        UserDefaults.standard.set(endpoints.map(\.baseURL.absoluteString), forKey: listKey)
+        let kept = Set(endpoints.map(\.baseURL))
+        for gone in previous where !kept.contains(gone.baseURL) {
+            Keychain.delete(service: service, account: gone.baseURL.absoluteString)
         }
     }
 }

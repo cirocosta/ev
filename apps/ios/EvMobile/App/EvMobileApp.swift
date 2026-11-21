@@ -18,15 +18,15 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if let client = model.client {
-                SessionsView(client: client)
-                    .id(client.endpoint)
+            if !model.clients.isEmpty {
+                Board(clients: model.clients)
+                    .id(model.endpoints)
                     .transition(.opacity)
             } else {
                 ConnectView()
                     .transition(.opacity)
             }
         }
-        .animation(.smooth, value: model.endpoint)
+        .animation(.smooth, value: model.clients.isEmpty)
     }
 }

@@ -4,6 +4,8 @@ import SwiftUI
 /// First launch: where the server is and the token that admits us.
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
+    /// Called once a server is added, as when this is a sheet.
+    var added: (() -> Void)?
     @AppStorage("connect.lastURL") private var address = "http://127.0.0.1:7448"
     @State private var token = ""
     @State private var connecting = false
@@ -140,8 +142,9 @@ struct ConnectView: View {
         error = nil
         defer { connecting = false }
         do {
-            try await model.connect(url: url, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
+            try await model.add(url: url, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
             address = raw
+            added?()
         } catch let e as EvError where e.status == 401 {
             error = "The server refused the token."
         } catch {

@@ -2,40 +2,148 @@ import EvKit
 import Foundation
 import Observation
 
+/// One server the list follows, with what it last said about itself.
+struct Machine: Identifiable {
+    let client: EvClient
+    var info: ServerInfo?
+    var error: String?
+    var lastSeen: Date?
+    var running = 0
+    var waiting = 0
+
+    var id: URL {
+        client.endpoint.baseURL
+    }
+
+    /// The tailnet name, else the address.
+    var name: String {
+        if let info, !info.name.isEmpty {
+            return info.name
+        }
+        return client.endpoint.baseURL.host() ?? client.endpoint.baseURL.absoluteString
+    }
+}
+
+/// A session and the server that runs it: ids belong to a server.
+struct SessionRef: Hashable {
+    let server: URL
+    let id: String
+}
+
 @MainActor @Observable
 final class SessionsModel {
-    let client: EvClient
+    private(set) var machines: [Machine]
     private(set) var sessions: [SessionInfo] = []
     private(set) var loaded = false
     var error: String?
-    private var projectNames: [String: String] = [:]
+    private var projectNames: [URL: [String: String]] = [:]
+    private var polls = 0
 
-    init(client: EvClient) {
-        self.client = client
+    init(clients: [EvClient]) {
+        machines = clients.map { Machine(client: $0) }
     }
 
+    func client(for server: URL?) -> EvClient? {
+        machines.first { $0.id == server }?.client ?? machines.first?.client
+    }
+
+    /// Polls every server at once and merges their sessions; a server
+    /// that does not answer keeps its error and its last sessions.
     func refresh() async {
-        do {
-            if projectNames.isEmpty, let projects = try? await client.projects() {
-                projectNames = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let results = await fetchAll(info: polls % 10 == 0)
+        polls += 1
+        merge(results)
+        loaded = true
+    }
+
+    private func fetchAll(info: Bool) async -> [(Int, Result<Fetched, Error>)] {
+        let jobs = machines.enumerated().map { i, machine in (i, machine.client, projectNames[machine.id]) }
+        return await withTaskGroup(of: (Int, Result<Fetched, Error>).self) { group in
+            for (i, client, known) in jobs {
+                group.addTask { await (i, Result { try await Self.fetch(client, info: info, projects: known) }) }
             }
-            let all = try await client.sessions().map { s in
-                var s = s
-                s.projectName = projectNames[s.projectID] ?? ""
-                return s
+            var results: [(Int, Result<Fetched, Error>)] = []
+            for await result in group {
+                results.append(result)
             }
-            let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
-            // an unchanged poll leaves the list alone, so nothing redraws.
-            if next != sessions {
-                sessions = next
-            }
-            error = nil
-        } catch {
-            if !(error is CancellationError) {
-                self.error = error.localizedDescription
+            return results
+        }
+    }
+
+    private func merge(_ results: [(Int, Result<Fetched, Error>)]) {
+        var failed = Set<URL>()
+        var fresh: [SessionInfo] = []
+        for (i, result) in results {
+            switch result {
+            case let .success(fetched):
+                fresh += adopt(fetched, at: i)
+            case let .failure(error):
+                failed.insert(machines[i].id)
+                if !(error is CancellationError) {
+                    machines[i].error = error.localizedDescription
+                }
             }
         }
-        loaded = true
+        // a server that did not answer keeps its last sessions on the board.
+        let kept = sessions.filter { $0.server.map(failed.contains) ?? false }
+        let next = arrange((kept + fresh).filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
+        // an unchanged poll leaves the list alone, so nothing redraws.
+        if next != sessions {
+            sessions = next
+        }
+        let failing = machines.filter { $0.error != nil }
+        error = failing.isEmpty ? nil : failing.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
+    }
+
+    /// Machine `i`'s name, with its port when another machine shares it.
+    func label(_ i: Int) -> String {
+        let name = machines[i].name
+        let shared = machines.indices.contains { $0 != i && machines[$0].name == name }
+        guard shared, let port = machines[i].id.port else { return name }
+        return "\(name):\(port)"
+    }
+
+    /// Records what server `i` said and labels its sessions with it.
+    private func adopt(_ fetched: Fetched, at i: Int) -> [SessionInfo] {
+        if let info = fetched.info {
+            machines[i].info = info
+        }
+        if let names = fetched.projects {
+            projectNames[machines[i].id] = names
+        }
+        machines[i].error = nil
+        machines[i].lastSeen = .now
+        let names = projectNames[machines[i].id] ?? [:]
+        let mine = fetched.sessions.map { s in
+            var s = s
+            s.server = machines[i].id
+            s.machine = label(i)
+            s.projectName = names[s.projectID] ?? ""
+            return s
+        }
+        machines[i].running = mine.count { $0.status == "running" }
+        machines[i].waiting = mine.count(where: \.needsAttention)
+        return mine
+    }
+
+    private struct Fetched: Sendable {
+        var sessions: [SessionInfo]
+        var info: ServerInfo?
+        var projects: [String: String]?
+    }
+
+    private nonisolated static func fetch(
+        _ client: EvClient,
+        info: Bool,
+        projects known: [String: String]?
+    ) async throws -> Fetched {
+        async let sessions = client.sessions()
+        let info = info ? try? await client.info() : nil
+        var projects: [String: String]?
+        if known == nil, let list = try? await client.projects() {
+            projects = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        }
+        return try await Fetched(sessions: sessions, info: info, projects: projects)
     }
 
     /// While a finger is on the list, rows keep their places and only
@@ -53,13 +161,15 @@ final class SessionsModel {
     private func arrange(_ list: [SessionInfo]) -> [SessionInfo] {
         let newest = list.sorted { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
         guard holdingOrder else { return newest }
-        let place = Dictionary(uniqueKeysWithValues: sessions.enumerated().map { ($1.id, $0) })
+        let place = Dictionary(sessions.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
         let known = newest.filter { place[$0.id] != nil }.sorted { place[$0.id]! < place[$1.id]! }
         return newest.filter { place[$0.id] == nil } + known
     }
 
-    var summary: String {
-        let (needs, runs) = (attention.count, running.count)
+    /// "1 needs you · 4 running", or "All quiet", over one machine or all.
+    func summary(for scope: URL? = nil) -> String {
+        let mine = { (list: [SessionInfo]) in scope.map { s in list.filter { $0.server == s } } ?? list }
+        let (needs, runs) = (mine(attention).count, mine(running).count)
         switch (needs, runs) {
         case (0, 0): return "All quiet"
         case (0, _): return "\(runs) running"
@@ -93,8 +203,11 @@ final class SessionsModel {
     /// directory belongs to that chat, so it is left out.
     var recentDirectories: [Directory] {
         var seen = Set<String>()
-        return sessions.filter { !$0.general && !$0.cwd.isEmpty && seen.insert($0.cwd).inserted }
-            .prefix(8).map { Directory(path: $0.cwd, name: $0.place) }
+        return sessions
+            .filter {
+                !$0.general && !$0.cwd.isEmpty && seen.insert("\($0.server?.absoluteString ?? "") \($0.cwd)").inserted
+            }
+            .prefix(24).map { Directory(path: $0.cwd, name: $0.place, server: $0.server) }
     }
 
     /// Decides the approval the row shows; the server refuses a stale one.
@@ -110,6 +223,7 @@ final class SessionsModel {
     }
 
     private func run(_ s: SessionInfo, _ command: Command) async {
+        guard let client = client(for: s.server) else { return }
         do {
             try await client.commandClaiming(s.id, command)
             await refresh()
@@ -119,15 +233,11 @@ final class SessionsModel {
     }
 
     func interrupt(_ s: SessionInfo) async {
-        do {
-            try await client.commandClaiming(s.id, .interrupt(turn: s.turn))
-            await refresh()
-        } catch {
-            self.error = error.localizedDescription
-        }
+        await run(s, .interrupt(turn: s.turn))
     }
 
     func archive(_ s: SessionInfo) async {
+        guard let client = client(for: s.server) else { return }
         sessions.removeAll { $0.id == s.id }
         do { try await client.archive(s.id) } catch { self.error = error.localizedDescription }
         await refresh()
