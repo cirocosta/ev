@@ -29,7 +29,7 @@ final class AppModel {
         let candidate = EvClient(endpoint: Endpoint(baseURL: url, token: token))
         let info = try await candidate.info()
         _ = try await candidate.sessions()
-        Self.save(candidate.endpoint)
+        try Self.save(candidate.endpoint)
         self.info = info
         client = candidate
     }
@@ -39,7 +39,7 @@ final class AppModel {
     }
 
     func disconnect() {
-        Self.save(nil)
+        try? Self.save(nil)
         client = nil
         info = nil
     }
@@ -54,18 +54,26 @@ final class AppModel {
         return Endpoint(baseURL: url, token: Keychain.read(service: service, account: raw) ?? "")
     }
 
-    private static func save(_ endpoint: Endpoint?) {
-        if let old = UserDefaults.standard.string(forKey: urlKey) {
-            Keychain.delete(service: service, account: old)
-        }
+    /// Stores the new pairing before forgetting the old one: if the
+    /// token cannot be written, the working pairing stays as it was.
+    private static func save(_ endpoint: Endpoint?) throws {
+        let old = UserDefaults.standard.string(forKey: urlKey)
         guard let endpoint else {
+            if let old {
+                Keychain.delete(service: service, account: old)
+            }
             UserDefaults.standard.removeObject(forKey: urlKey)
             return
         }
         let raw = endpoint.baseURL.absoluteString
+        if endpoint.token.isEmpty {
+            Keychain.delete(service: service, account: raw)
+        } else {
+            try Keychain.write(endpoint.token, service: service, account: raw)
+        }
         UserDefaults.standard.set(raw, forKey: urlKey)
-        if !endpoint.token.isEmpty {
-            Keychain.write(endpoint.token, service: service, account: raw)
+        if let old, old != raw {
+            Keychain.delete(service: service, account: old)
         }
     }
 }
@@ -85,16 +93,29 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func write(_ value: String, service: String, account: String) {
-        delete(service: service, account: account)
-        let item: [String: Any] = [
+    struct WriteError: LocalizedError {
+        var status: OSStatus
+        var errorDescription: String? {
+            "Could not save the token to the keychain (\(status))."
+        }
+    }
+
+    /// Updates the item in place, or adds it when there is none.
+    static func write(_ value: String, service: String, account: String) throws {
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecValueData as String: Data(value.utf8),
         ]
-        SecItemAdd(item as CFDictionary, nil)
+        let fields: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        var status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(fields) { $1 } as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw WriteError(status: status) }
     }
 
     static func delete(service: String, account: String) {
