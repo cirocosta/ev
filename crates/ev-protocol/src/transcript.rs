@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Bound::{Included, Unbounded};
 
 use crate::event::{
     Answer, Approval, Attachment, Decision, Event, Fact, Facts, MEMORY_HEADER, MEMORY_SEARCH, Mark,
@@ -38,9 +39,16 @@ pub struct Transcript {
     /// The subagent calls: the server delegates only those, so only
     /// they show delegations.
     spawns: Vec<Spawn>,
-    /// The call of each delegation in the state, which every tool result
-    /// looks up.
-    delegation_calls: rustc_hash::FxHashSet<String>,
+    /// The spawns by call id, which a delegation's change visits.
+    spawn_calls: rustc_hash::FxHashMap<String, Vec<usize>>,
+    /// The spawns that no delegation owns, by the child they link, which
+    /// a later delegation drops when it starts with it.
+    linked: rustc_hash::FxHashMap<String, Vec<usize>>,
+    /// Each delegation in the state by its call, which a spawn row looks
+    /// up when it arrives.
+    delegation_calls: rustc_hash::FxHashMap<String, usize>,
+    /// Each delegation by its child, in order, so a prefix finds one.
+    delegation_children: std::collections::BTreeMap<String, usize>,
     /// Whether a pause came since input last resumed the delegations.
     paused: bool,
     /// Evidence navigation indexes, derived alongside visible message items.
@@ -123,15 +131,13 @@ impl Changes {
     }
 }
 
-/// Where a subagent call is, by entry and item, the delegation it
-/// started once one names it, and how many delegations it was checked
-/// against.
+/// Where a subagent call is, by entry and item, and the delegation it
+/// started once one names it.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Spawn {
     entry: usize,
     item: usize,
     delegation: Option<usize>,
-    checked: usize,
 }
 
 /// How a session met one fact: the fact as its log last showed it, where
@@ -1219,19 +1225,20 @@ impl Transcript {
             .and_then(|facts| facts.memory.as_ref())
             .filter(|_| !m.failed)
             .map(|facts| (m.tool_call_id.clone(), facts.clone()));
-        // a spawn's result shows its delegation's latest state.
-        let spawn = m.role == ROLE_TOOL && self.delegation_calls.contains(&m.tool_call_id);
+        let spawns = self.spawns.len();
         // a delivered report is no longer paused.
-        let delivered = !m.delegation.is_empty();
+        let delivered = (!m.delegation.is_empty())
+            .then(|| self.delegation_children.get(&m.delegation).copied())
+            .flatten();
         self.add_message(seq, time, m);
         if !recall.is_empty() || result.is_some() {
             self.index_memory(recall, result);
         }
-        if spawn {
-            self.overlay_delegations(time, false);
-        }
-        if delivered {
-            self.overlay_delegations(time, true);
+        // a call that comes after its delegation shows it at once, so a
+        // raw result never lands on a spawn that has a delegation.
+        self.match_spawns(spawns, time);
+        if let Some(k) = delivered {
+            self.overlay_delegations(&[k], time, true);
         }
     }
 
@@ -1515,13 +1522,29 @@ impl Transcript {
     }
 
     fn delegation(&mut self, e: &Event) {
-        // only a start adds a delegation.
-        if let Some(d) = e.delegation.as_ref().filter(|d| d.action == "start") {
-            self.delegation_calls.insert(d.call.clone());
+        let Some(change) = e.delegation.as_deref() else {
+            return;
+        };
+        let last = self.state.delegations.len().wrapping_sub(1);
+        match change.action.as_str() {
+            "start" => {
+                self.delegation_calls.insert(change.call.clone(), last);
+                self.delegation_children.insert(change.child.clone(), last);
+                self.start_delegation(last);
+                self.overlay_delegations(&[last], e.time, false);
+            }
+            "update" => {
+                if let Some(&k) = self.delegation_children.get(&change.child) {
+                    self.overlay_delegations(&[k], e.time, false);
+                }
+            }
+            "pause" => {
+                self.paused = true;
+                let undelivered = self.undelivered();
+                self.overlay_delegations(&undelivered, e.time, true);
+            }
+            _ => {}
         }
-        let pause = e.delegation.as_ref().is_some_and(|d| d.action == "pause");
-        self.paused |= pause;
-        self.overlay_delegations(e.time, pause);
     }
 
     /// Clears the pause marks after input that resumes the delegations;
@@ -1529,36 +1552,89 @@ impl Transcript {
     fn resume(&mut self, time: Time) {
         if self.paused && self.state.queue().last().is_some_and(|i| !i.compact) {
             self.paused = false;
-            self.overlay_delegations(time, true);
+            let undelivered = self.undelivered();
+            self.overlay_delegations(&undelivered, time, true);
         }
     }
 
-    /// Shows the delegations on their calls. `relabel` says the event
-    /// changed only whether they are paused, which keeps their times.
-    fn overlay_delegations(&mut self, time: Time, relabel: bool) {
-        if self.state.delegations.is_empty() {
-            return;
+    /// The delegations whose calls show whether they are paused.
+    fn undelivered(&self) -> Vec<usize> {
+        let delegations = self.state.delegations.iter();
+        delegations
+            .enumerate()
+            .filter_map(|(k, d)| (!d.delivered).then_some(k))
+            .collect()
+    }
+
+    /// Binds delegation `k` to the calls that wait for it, and
+    /// drops the link of each unowned call whose child it starts with.
+    fn start_delegation(&mut self, k: usize) {
+        let d = &self.state.delegations[k];
+        for &s in self.spawn_calls.get(&d.call).into_iter().flatten() {
+            self.spawns[s].delegation.get_or_insert(k);
         }
-        #[cfg(test)]
-        if tests::WALK_ALL.get() {
-            tests::walk_all(&mut self.entries, &self.state.delegations, time);
-            // the test walk may have changed any call.
-            for (entry, item) in self.spawns.iter().map(|s| (s.entry, s.item)) {
-                self.changes.mark(entry, Some(item));
+        let prefixes = (0..=d.child.len()).filter(|&end| d.child.is_char_boundary(end));
+        for end in prefixes {
+            for s in self.linked.remove(&d.child[..end]).unwrap_or_default() {
+                let spawn = &self.spawns[s];
+                if spawn.delegation.is_none()
+                    && let Some(tool) = tool_mut(&mut self.entries, spawn.entry, spawn.item)
+                {
+                    tool.child = None;
+                    self.changes.mark(spawn.entry, Some(spawn.item));
+                }
             }
-            return;
         }
-        let delegations = &self.state.delegations;
-        for spawn in &mut self.spawns {
-            let Some(Entry::Turn(turn)) = self.entries.get_mut(spawn.entry) else {
+    }
+
+    /// Shows the delegations in `changed` on their calls. `relabel` says
+    /// the event changed only whether they are paused, which keeps their
+    /// times.
+    fn overlay_delegations(&mut self, changed: &[usize], time: Time, relabel: bool) {
+        for &k in changed {
+            let d = &self.state.delegations[k];
+            for &s in self.spawn_calls.get(&d.call).into_iter().flatten() {
+                let spawn = &self.spawns[s];
+                if spawn.delegation == Some(k)
+                    && let Some(tool) = tool_mut(&mut self.entries, spawn.entry, spawn.item)
+                    && overlay_spawn(d, tool, time, relabel)
+                {
+                    self.changes.mark(spawn.entry, Some(spawn.item));
+                }
+            }
+        }
+    }
+
+    /// Matches the spawns from `from` on with the delegations so far: a
+    /// spawn shows the delegation of its call, or drops its link to a
+    /// child that a delegation of another call owns.
+    fn match_spawns(&mut self, from: usize, time: Time) {
+        for s in from..self.spawns.len() {
+            let spawn = &mut self.spawns[s];
+            let Some(tool) = tool_mut(&mut self.entries, spawn.entry, spawn.item) else {
                 continue;
             };
-            let Some(Item::Tool(tool)) = turn.items.get_mut(spawn.item) else {
-                continue;
-            };
-            if overlay_spawn(delegations, spawn, tool, time, relabel) {
-                self.changes.mark(spawn.entry, Some(spawn.item));
+            if let Some(&k) = self.delegation_calls.get(&tool.call.id) {
+                spawn.delegation = Some(k);
+                if overlay_spawn(&self.state.delegations[k], tool, time, false) {
+                    self.changes.mark(spawn.entry, Some(spawn.item));
+                }
+            } else if let Some(child) = &tool.child {
+                let owned = self
+                    .delegation_children
+                    .range::<str, _>((Included(child.session.as_str()), Unbounded))
+                    .next()
+                    .is_some_and(|(c, _)| c.starts_with(&child.session));
+                if owned {
+                    tool.child = None;
+                    self.changes.mark(spawn.entry, Some(spawn.item));
+                } else {
+                    let linked = self.linked.entry(child.session.clone()).or_default();
+                    linked.push(s);
+                }
             }
+            let calls = self.spawn_calls.entry(tool.call.id.clone()).or_default();
+            calls.push(s);
         }
     }
 
@@ -1688,40 +1764,18 @@ fn spoken<'a>(voice: &'a HashMap<String, VoiceInput>, m: &Message) -> Option<&'a
         .filter(|h| !h.is_empty())
 }
 
-/// Shows on a subagent call the delegation that it started, or drops
-/// its link to a child that a delegation of another call owns. It looks
-/// only at the delegations that came since the call was last checked: a
-/// delegation never changes its call or child, and the list only grows.
-/// The result is rebuilt only when the delegation shows something new,
-/// so it keeps the time of the child's last change: an unrelated event
+/// Shows delegation `d` on the subagent call that started it. The
+/// result is rebuilt only when the delegation shows something new, so
+/// it keeps the time of the child's last change: an unrelated event
 /// leaves it alone. It returns whether the call changed.
 fn overlay_spawn(
-    delegations: &[crate::DelegationState],
-    spawn: &mut Spawn,
+    d: &crate::DelegationState,
     tool: &mut ToolCallItem,
     time: Time,
     relabel: bool,
 ) -> bool {
-    let fresh = delegations.get(spawn.checked..).unwrap_or_default();
-    spawn.checked = delegations.len();
-    if spawn.delegation.is_none() {
-        let start = delegations.len() - fresh.len();
-        spawn.delegation = fresh
-            .iter()
-            .position(|d| d.call == tool.call.id)
-            .map(|i| start + i);
-    }
-    let Some(d) = spawn.delegation.map(|i| &delegations[i]) else {
-        if tool
-            .child
-            .as_ref()
-            .is_some_and(|child| fresh.iter().any(|d| d.child.starts_with(&child.session)))
-        {
-            tool.child = None;
-            return true;
-        }
-        return false;
-    };
+    #[cfg(test)]
+    tests::VISITS.set(tests::VISITS.get() + 1);
     let mut changed = false;
     if tool
         .child
@@ -1773,6 +1827,13 @@ fn turn_of(entry: &Entry) -> Option<&Turn> {
     match entry {
         Entry::Turn(turn) => Some(turn),
         Entry::Setup(_) | Entry::Note(_) => None,
+    }
+}
+
+fn tool_mut(entries: &mut [Entry], entry: usize, item: usize) -> Option<&mut ToolCallItem> {
+    match turn_of_mut(entries.get_mut(entry)?)?.items.get_mut(item)? {
+        Item::Tool(tool) => Some(tool),
+        _ => None,
     }
 }
 
@@ -1876,17 +1937,12 @@ mod tests {
     use super::*;
 
     thread_local! {
-        /// Makes delegations walk every tool call, as they did before
-        /// the transcript kept where the subagent calls are.
-        pub(super) static WALK_ALL: Cell<bool> = const { Cell::new(false) };
+        /// How many times a delegation was shown on a call.
+        pub(super) static VISITS: Cell<usize> = const { Cell::new(0) };
     }
 
     /// Overlays the delegations on every tool call, as before.
-    pub(super) fn walk_all(
-        entries: &mut [Entry],
-        delegations: &[crate::DelegationState],
-        time: Time,
-    ) {
+    fn walk_all(entries: &mut [Entry], delegations: &[crate::DelegationState], time: Time) {
         for entry in entries {
             let Entry::Turn(turn) = entry else { continue };
             for item in &mut turn.items {
@@ -2340,6 +2396,17 @@ mod tests {
             // a delivered report is no longer paused.
             json!(["message", {"role": "user", "delegation": last,
                 "text": format!("Subagent {last} on xps (done):\nresult 3")}]),
+            // a delegation that starts before its call's row, and a row
+            // that reuses the first spawn's call id.
+            json!(["delegation", {"action": "start", "child": child_id("parent", "late"),
+                "call": "late", "task": "work", "permissions": "ask", "status": "starting"}]),
+            json!(["message", {"role": "assistant", "tool_calls": [
+                {"id": "late", "name": "subagent", "arguments": {"task": "work"}},
+                {"id": "spawn0", "name": "subagent", "arguments": {"task": "work"}},
+            ]}]),
+            json!(["message", {"role": "tool", "tool_call_id": "late", "text": "handle"}]),
+            json!(["message", {"role": "tool", "tool_call_id": "spawn0", "text": "boom",
+                "failed": true}]),
         ]);
         log.into_iter()
             .enumerate()
@@ -2411,10 +2478,10 @@ mod tests {
         );
     }
 
-    /// `steps` with the time of each delegation's result cleared.
-    fn untimed(steps: &[Vec<Entry>]) -> Vec<Vec<Entry>> {
-        let mut steps = steps.to_vec();
-        for entry in steps.iter_mut().flatten() {
+    /// `entries` with the time of each delegation's result cleared.
+    fn untimed(entries: &[Entry]) -> Vec<Entry> {
+        let mut entries = entries.to_vec();
+        for entry in &mut entries {
             let Entry::Turn(turn) = entry else { continue };
             for item in &mut turn.items {
                 if let Item::Tool(ToolCallItem {
@@ -2427,29 +2494,22 @@ mod tests {
                 }
             }
         }
-        steps
+        entries
     }
 
     #[test]
     fn delegations_overlay_as_a_walk_of_every_call_does() {
-        let log = delegations_log();
-        let walked = |all: bool| {
-            WALK_ALL.set(all);
-            let mut t = Transcript::default();
-            let steps: Vec<Vec<Entry>> = log
-                .iter()
-                .map(|e| {
-                    t.push(e);
-                    t.entries.clone()
-                })
-                .collect();
-            WALK_ALL.set(false);
-            steps
-        };
-        let (all, spawns) = (walked(true), walked(false));
-        // the walk stamps every overlay with the event's time; the
-        // spawns keep the time of the child's last change.
-        assert_eq!(untimed(&all), untimed(&spawns));
+        let mut t = Transcript::default();
+        for e in delegations_log() {
+            t.push(&e);
+            // after every event, whatever overlays it ran, a walk of
+            // every call with the state's delegations changes nothing.
+            // the walk stamps the event's time; the spawns keep the time
+            // of the child's last change.
+            let mut walked = t.entries.clone();
+            walk_all(&mut walked, &t.state.delegations, e.time);
+            assert_eq!(untimed(&walked), untimed(&t.entries), "seq {}", e.seq);
+        }
         let errors = |entries: &[Entry]| {
             entries.iter().any(|e| match e {
                 Entry::Note(note) => matches!(note, Note::Error(_)),
@@ -2460,8 +2520,8 @@ mod tests {
                 Entry::Setup(_) => false,
             })
         };
-        assert!(!errors(all.last().unwrap()), "every event folds");
-        let Entry::Turn(turn) = &all.last().unwrap()[2] else {
+        assert!(!errors(&t.entries), "every event folds");
+        let Entry::Turn(turn) = &t.entries[2] else {
             panic!("the third entry is a turn");
         };
         let Item::Tool(spawn) = &turn.items[1] else {
@@ -2472,5 +2532,51 @@ mod tests {
             panic!("the third item continues a child");
         };
         assert_eq!(again.child, None, "the child is the first spawn's");
+        let Some(Entry::Turn(turn)) = t.entries.last() else {
+            panic!("the last entry is a turn");
+        };
+        let Item::Tool(late) = &turn.items[0] else {
+            panic!("the first item is the late spawn");
+        };
+        assert_eq!(late.result.as_ref().unwrap().text, "starting\n\n");
+    }
+
+    #[test]
+    fn a_delegation_visits_only_its_own_calls() {
+        let turns = 200;
+        let mut log = vec![json!(["session", {"id": "parent", "cwd": "/tmp"}])];
+        for turn in 0..turns {
+            let call = format!("spawn{turn}");
+            let child = child_id("parent", &call);
+            log.extend([
+                json!(["turn.start", {"id": format!("t{turn}")}]),
+                json!(["message", {"role": "assistant", "tool_calls": [
+                    {"id": call, "name": "subagent", "arguments": {"task": "work"}},
+                ]}]),
+                json!(["delegation", {"action": "start", "child": child, "call": call,
+                    "task": "work", "permissions": "ask", "status": "starting"}]),
+                json!(["delegation", {"action": "update", "child": child, "status": "done",
+                    "text": "ok"}]),
+                json!(["message", {"role": "tool", "tool_call_id": call, "text": "handle"}]),
+                json!(["turn.end", {"id": format!("t{turn}"), "status": "done"}]),
+            ]);
+        }
+        let log: Vec<Event> = log
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| event(i + 1, v[0].as_str().unwrap(), v[1].clone()))
+            .collect();
+        VISITS.set(0);
+        let t = Transcript::from_events(&log);
+        // each call once when its start matches it and once on its
+        // update, where a walk visited every spawn at every event.
+        assert_eq!(VISITS.get(), 2 * turns);
+        let Some(Entry::Turn(turn)) = t.entries.last() else {
+            panic!("the last entry is a turn");
+        };
+        let Item::Tool(spawn) = &turn.items[0] else {
+            panic!("the first item is the spawn");
+        };
+        assert_eq!(spawn.result.as_ref().unwrap().text, "done\n\nok");
     }
 }
