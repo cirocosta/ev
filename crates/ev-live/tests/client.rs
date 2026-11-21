@@ -14,8 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    ClientConfig, ClientSource, Command, Config, DirectorySnap, DocumentImageRequest, Hub,
-    MachineStatus, RequestError, RequestId, SessionKey, SessionSnap, Slot, Source, Status, Wakes,
+    ClientConfig, ClientSource, Command, Config, DirectorySnap, DocumentImageRequest, ForkImage,
+    ForkInput, ForkRequest, Hub, MachineStatus, RequestError, RequestId, SessionKey, SessionSnap,
+    Slot, Source, Status, Wakes,
 };
 use fake_server::{Attempt, FakeServer, Fault, fixture, machine, session};
 use parking_lot::Mutex;
@@ -202,6 +203,139 @@ fn last_seq(lines: &[String]) -> u64 {
 
 fn id(n: usize) -> String {
     format!("{n:032x}")
+}
+
+#[test]
+fn fork_routes_to_source_machine_and_can_create_an_idle_target() {
+    let local = FakeServer::start("alpha");
+    let remote = FakeServer::start("ssh:beta");
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(remote.path())),
+    ]);
+    let source = key("ssh:beta", &id(1));
+    let target = id(2);
+    let route = format!("/v1/sessions/{}/forks", source.id);
+    let rig = rig(config(&local));
+    let request = ForkRequest {
+        target: target.clone(),
+        seq: 37,
+        created: false,
+        input: None,
+    };
+    let send = || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        rig.hub.fork(&source, request.clone(), move |answer| {
+            tx.send(answer).unwrap()
+        });
+        rx.recv_timeout(WAIT).unwrap()
+    };
+    remote.set_route(
+        "POST",
+        &route,
+        400,
+        serde_json::json!({"code":"invalid","error":"bad cut"}),
+    );
+    assert_eq!(send(), Err(RequestError::new("bad cut")));
+    remote.set_route("POST", &route, 0, serde_json::Value::Null);
+    assert!(send().unwrap_err().is_uncertain());
+    remote.set_route(
+        "POST",
+        &route,
+        200,
+        session(&target, "fork", "idle", "2026-10-18T12:00:00Z"),
+    );
+    let result = send().unwrap();
+    assert_eq!(result.target, key("ssh:beta", &target));
+    assert_eq!(result.first_input, Ok(()));
+    assert!(local.seen_where("POST", "/v1/sessions/").is_empty());
+    let posts = remote.seen_where("POST", "/v1/sessions/");
+    assert_eq!(posts.len(), 3);
+    for post in posts {
+        assert_eq!(post.path, route);
+        assert_eq!(post.body, serde_json::json!({"id": target, "seq": 37}));
+    }
+}
+
+#[test]
+fn fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity() {
+    let server = FakeServer::start("alpha");
+    let rig = rig(config(&server));
+    let source = key("alpha", &id(1));
+    let target = id(2);
+    let input = id(3);
+    server.set_journal(&target, vec![]);
+    let forks = format!("/v1/sessions/{}/forks", source.id);
+    let blobs = format!("/v1/sessions/{target}/blobs");
+    let commands = format!("/v1/sessions/{target}/commands");
+    server.set_route(
+        "POST",
+        &forks,
+        200,
+        session(&target, "fork", "idle", "2026-10-18T12:00:00Z"),
+    );
+    server.set_route(
+        "POST",
+        &blobs,
+        200,
+        serde_json::json!({"ref":"hash","mime":"image/png"}),
+    );
+    let request = |created| ForkRequest {
+        target: target.clone(),
+        seq: 12,
+        created,
+        input: Some(ForkInput {
+            id: input.clone(),
+            text: String::new(),
+            images: ["z.png", "a.png"]
+                .map(|name| ForkImage {
+                    attachment: ev_protocol::Attachment {
+                        reference: "hash".into(),
+                        name: name.into(),
+                        mime: "image/png".into(),
+                        ..Default::default()
+                    },
+                    bytes: Arc::from(&b"frozen image bytes"[..]),
+                })
+                .into(),
+        }),
+    };
+    let send = |created| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        rig.hub.fork(&source, request(created), move |answer| {
+            tx.send(answer).unwrap()
+        });
+        rx.recv_timeout(WAIT).unwrap().unwrap()
+    };
+    server.fault([Fault::Drop]);
+    let result = send(false);
+    assert_eq!(result.target, key("alpha", &target));
+    assert!(result.first_input.unwrap_err().is_uncertain());
+    assert_eq!(
+        server.commands(&target).len(),
+        1,
+        "do not silently replay input"
+    );
+    assert_eq!(send(true).first_input, Ok(()));
+
+    let posts = server.seen_where("POST", "/v1/sessions/");
+    assert_eq!(
+        posts
+            .iter()
+            .map(|post| post.path.as_str())
+            .collect::<Vec<_>>(),
+        [&forks, &blobs, &blobs, &commands, &blobs, &blobs, &commands]
+    );
+    for post in posts.iter().filter(|post| post.path == blobs) {
+        assert_eq!(post.raw, b"frozen image bytes");
+        assert_eq!(post.content_type, "image/png");
+    }
+    let inputs = server.commands(&target);
+    assert_eq!(inputs[0], inputs[1]);
+    assert_eq!(inputs[0]["type"], "input.submit");
+    assert_eq!(inputs[0]["id"], input);
+    assert_eq!(inputs[0]["attachments"][0]["name"], "z.png");
+    assert_eq!(inputs[0]["attachments"][1]["name"], "a.png");
 }
 
 // ---- follows ----

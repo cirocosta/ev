@@ -39,8 +39,8 @@ use crate::pace::Pace;
 use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{
-    self, Command, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note, Queued, Refreshed,
-    RequestError, RequestId, Requests, SubmitMode, UploadError,
+    self, Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note,
+    Queued, Refreshed, RequestError, RequestId, Requests, SubmitMode, UploadError,
 };
 use crate::row::{Row, RowId};
 use crate::session::{self, Folder, Local, SessionSnap};
@@ -90,6 +90,9 @@ const BACKGROUND_FILE_REQUESTS: usize = FILE_REQUESTS - INTERACTIVE_FILE_RESERVE
 /// How many file requests wait for one of those to end before the next
 /// is refused.
 pub const FILE_WAITING: usize = 256;
+
+/// Concurrent forks, including their attachment uploads and first inputs.
+const FORKS: usize = 4;
 
 /// A watch of a memory store: dropping it, or [`MemoryWatch::stop`], ends
 /// the watch.
@@ -415,6 +418,7 @@ struct Inner {
     document_images: tokio::sync::Semaphore,
     /// Bounds the uploads that run.
     uploads: tokio::sync::Semaphore,
+    forks: Arc<tokio::sync::Semaphore>,
     /// What each machine's server offered lately, for [`Hub::models`].
     models: Mutex<FxHashMap<Arc<str>, KeptModels>>,
     garbage: Garbage,
@@ -488,6 +492,7 @@ impl Hub {
             )),
             document_images: tokio::sync::Semaphore::new(DOCUMENT_IMAGE_LIMIT),
             uploads: tokio::sync::Semaphore::new(UPLOADS),
+            forks: Arc::new(tokio::sync::Semaphore::new(FORKS)),
             models: Mutex::new(FxHashMap::default()),
             garbage: Garbage {
                 items: Mutex::new(Vec::with_capacity(RETIRE_BACKLOG)),
@@ -1043,6 +1048,32 @@ impl Hub {
         let machine: Arc<str> = machine.into();
         self.inner.handle.spawn(async move {
             done(inner.source.create_session(machine, create).await);
+        });
+    }
+
+    /// Forks `source` on its machine. Persist the request, including its IDs
+    /// and image bytes, before calling. No claim, follow, or automatic retry
+    /// occurs. An outer error means creation was not confirmed by this call;
+    /// [`Forked`] names the target even if its first input could not be sent.
+    /// Returns at once and calls `done` on the runtime. If all fork slots
+    /// are in use, it refuses rather than queueing more frozen payloads.
+    pub fn fork(
+        &self,
+        source: &SessionKey,
+        request: ForkRequest,
+        done: impl FnOnce(Result<Forked, RequestError>) + Send + 'static,
+    ) {
+        let Ok(permit) = Arc::clone(&self.inner.forks).try_acquire_owned() else {
+            self.inner.handle.spawn(async move {
+                done(Err(RequestError::new("too many fork requests")));
+            });
+            return;
+        };
+        let future = self.inner.source.fork(source.clone(), request);
+        self.inner.handle.spawn(async move {
+            let answer = future.await;
+            drop(permit);
+            done(answer);
         });
     }
 

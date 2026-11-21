@@ -236,6 +236,40 @@ pub struct Image {
     pub bytes: Arc<[u8]>,
 }
 
+/// An exact, caller-persisted fork intent. The source key routes the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkRequest {
+    pub target: String,
+    pub seq: u64,
+    /// Skip creation only if this exact fork's creation is already confirmed.
+    pub created: bool,
+    /// `None` creates an idle fork.
+    pub input: Option<ForkInput>,
+}
+
+/// The frozen first turn. The caller supplies a stable input id for retries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkInput {
+    pub id: String,
+    pub text: String,
+    pub images: Vec<ForkImage>,
+}
+
+/// A source attachment and its exact bytes, staged by the caller before sending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkImage {
+    pub attachment: ev_protocol::Attachment,
+    pub bytes: Arc<[u8]>,
+}
+
+/// A confirmed fork, even if uploading or sending its first input failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forked {
+    pub target: SessionKey,
+    /// `Ok(())` if no first input was requested or the server accepted it.
+    pub first_input: Result<(), RequestError>,
+}
+
 /// Why an image did not upload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UploadError {

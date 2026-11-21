@@ -207,6 +207,7 @@ pub struct SessionSnap {
     pub closed: bool,
     /// The last persisted sequence folded.
     pub seq: u64,
+    pub(crate) fork_seq: Option<u64>,
     pub running: bool,
     pub title: Arc<str>,
     /// Persisted events folded.
@@ -302,6 +303,12 @@ pub fn diffs_here() -> u64 {
 }
 
 impl SessionSnap {
+    /// Latest recorded user or assistant message in this session's journal.
+    /// Streaming text and tool results are not fork boundaries for the composer.
+    pub fn fork_seq(&self) -> Option<u64> {
+        self.fork_seq
+    }
+
     /// Puts into `out` the regions that turn `old_rows`, the rows of the
     /// snapshot the reader last applied (generation `seen_generation`),
     /// into these rows. A reader that last applied `prev_generation` gets
@@ -330,6 +337,7 @@ impl SessionSnap {
             status: Status::Connecting,
             closed: false,
             seq: 0,
+            fork_seq: None,
             running: false,
             title: Arc::clone(&empty),
             events: 0,
@@ -394,6 +402,7 @@ pub struct Folder {
     status: Status,
     closed: bool,
     seq: u64,
+    fork_seq: Option<u64>,
     events: u64,
     title: Option<Arc<str>>,
     pending: Pending,
@@ -487,6 +496,7 @@ impl Folder {
             status: Status::Connecting,
             closed: false,
             seq: 0,
+            fork_seq: None,
             events: 0,
             title: None,
             pending: Pending::default(),
@@ -617,6 +627,7 @@ impl Folder {
         self.replay_complete = false;
         self.closed = false;
         self.seq = 0;
+        self.fork_seq = None;
         self.events = 0;
         self.title = None;
         self.summarizer.reset();
@@ -674,6 +685,14 @@ impl Folder {
             _ => {}
         }
         if event.persisted() {
+            if event.kind == ev_protocol::TYPE_MESSAGE
+                && event
+                    .message
+                    .as_ref()
+                    .is_some_and(|message| matches!(message.role.as_str(), "user" | "assistant"))
+            {
+                self.fork_seq = self.fork_seq.max(Some(event.seq));
+            }
             self.seq = self.seq.max(event.seq);
             self.events += 1;
             self.last_time = Some(event.time);
@@ -1054,6 +1073,7 @@ impl Folder {
                 .clone()
                 .unwrap_or_else(|| SessionSnap::connecting(Arc::clone(&self.id)));
             snap.status = self.status.clone();
+            snap.fork_seq = self.fork_seq;
             snap.approval_row = None;
             snap.question_row = None;
             snap.lag = lag;
@@ -1123,6 +1143,7 @@ impl Folder {
             status: self.status.clone(),
             closed: self.closed,
             seq: self.seq,
+            fork_seq: self.fork_seq,
             running,
             title: self.title.clone().unwrap_or_else(|| "".into()),
             events: self.events,

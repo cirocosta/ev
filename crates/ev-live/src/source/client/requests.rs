@@ -24,8 +24,8 @@ use super::{Inner, transport_of};
 use crate::directory::SessionKey;
 use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::request::{
-    Command, GoalCommand, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
-    client_error_text,
+    Command, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer, MemoryRequest,
+    Refreshed, RequestError, UploadError, client_error_text,
 };
 use crate::source::DocumentImageRequest;
 
@@ -216,20 +216,24 @@ pub(super) async fn blob(
     if !plain(&session.id) || !plain(&reference) {
         return Err(RequestError::new("that is not a blob reference"));
     }
-    let mut known = inner.registry.client(&session.machine);
-    if known.is_none() {
-        // a machine the first discovery has not named yet
-        inner.discover_for_request().await;
-        known = inner.registry.client(&session.machine);
-    }
-    let client = known
-        .ok_or_else(|| RequestError::new(&format!("machine {} is not known", session.machine)))?;
+    let client = client_of(&inner, &session.machine).await?;
     let id = session.id.to_string();
     let bytes = tokio::task::spawn_blocking(move || client.blob(&id, &reference))
         .await
         .map_err(|_| RequestError::new("the blob load was cancelled"))?
         .map_err(|error| RequestError::new(&client_error_text(&error)))?;
     Ok(Arc::from(bytes))
+}
+
+async fn client_of(inner: &Inner, machine: &str) -> Result<ev_client::Client, RequestError> {
+    if let Some(client) = inner.registry.client(machine) {
+        return Ok(client);
+    }
+    inner.discover_for_request().await;
+    inner
+        .registry
+        .client(machine)
+        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
 }
 
 /// The models and efforts the server of `machine` offers.
@@ -371,6 +375,112 @@ pub(super) async fn create_session(
         machine,
         id: info.id.as_str().into(),
     })
+}
+
+/// Fork creation and input are independent mutations; neither is replayed here.
+pub(super) async fn fork(
+    inner: Arc<Inner>,
+    source: SessionKey,
+    request: ForkRequest,
+) -> Result<Forked, RequestError> {
+    let valid_id = ev_protocol::peer::valid_session;
+    if !valid_id(&source.id)
+        || !valid_id(&request.target)
+        || source.id.as_ref() == request.target
+        || request.seq == 0
+    {
+        return Err(RequestError::new("invalid fork source, target or sequence"));
+    }
+    let target = SessionKey::new(&source.machine, &request.target);
+    let created = request.created;
+    let work = async {
+        // The blocking client supplies the exact-cut fork and one-shot input APIs.
+        let client = client_of(&inner, &source.machine).await?;
+        tokio::task::spawn_blocking(move || {
+            if !created {
+                let answer = client.fork(&source.id, &request.target, request.seq);
+                // A lost response can hide a new target, so also refresh on error.
+                inner.wake_listings();
+                let info = answer.map_err(|error| failure(&error, true, true))?;
+                if info.id != request.target {
+                    return Err(RequestError::Uncertain(
+                        "the server did not confirm the requested fork id".into(),
+                    ));
+                }
+            }
+            Ok(match request.input {
+                Some(input) => fork_input(&client, &request.target, input),
+                None => Ok(()),
+            })
+        })
+        .await
+        .map_err(|_| RequestError::Uncertain("the fork worker did not return a result".into()))?
+    };
+    let first_input = match work.await {
+        Ok(first_input) => first_input,
+        Err(error) if created => Err(error),
+        Err(error) => return Err(error),
+    };
+    Ok(Forked {
+        target,
+        first_input,
+    })
+}
+
+fn fork_input(
+    client: &ev_client::Client,
+    target: &str,
+    input: ForkInput,
+) -> Result<(), RequestError> {
+    const TIMEOUT: Duration = Duration::from_secs(15);
+    if !ev_protocol::peer::valid_session(&input.id)
+        || input.images.len() > 8
+        || input.text.len() > ev_protocol::MAX_INPUT_TEXT
+        || (input.text.trim().is_empty() && input.images.is_empty())
+    {
+        return Err(RequestError::new("invalid first input for the fork"));
+    }
+    let mut attachments = Vec::with_capacity(input.images.len());
+    for image in input.images {
+        let frozen = image.attachment;
+        let mut uploaded = client
+            .upload(target, &frozen.mime, &image.bytes, &mut |_| {})
+            .map_err(|error| {
+                RequestError::new(&format!(
+                    "could not upload {} to the fork: {}",
+                    frozen.name,
+                    client_error_text(&error),
+                ))
+            })?;
+        if uploaded.reference.is_empty() || uploaded.reference != frozen.reference {
+            return Err(RequestError::new(&format!(
+                "{}: the uploaded image does not match the frozen attachment",
+                frozen.name,
+            )));
+        }
+        uploaded.name = frozen.name;
+        attachments.push(uploaded);
+    }
+    // A fresh fork has no controller. The server checks for an already
+    // recorded input before checking control, so retry needs no claim either.
+    let input = Input {
+        id: input.id,
+        text: input.text,
+        mode: ev_protocol::QUEUE.into(),
+        attachments,
+        ..Input::default()
+    };
+    client
+        .submit_with_timeout(target, &input, TIMEOUT)
+        .map_err(|error| {
+            if error.code() == Some("not_controller") {
+                RequestError::NotController {
+                    controller: "".into(),
+                }
+            } else {
+                failure(&error, true, true)
+            }
+        })
 }
 
 /// Regenerates the label of `session`, and clears the custom title that

@@ -48,7 +48,8 @@ use tokio_util::sync::CancellationToken;
 use super::{Batch, BoxFuture, DocumentImageRequest, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
 use crate::request::{
-    Command, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
+    Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError,
+    UploadError,
 };
 
 mod directory;
@@ -265,6 +266,14 @@ impl Source for ClientSource {
             machine,
             create,
         ))
+    }
+
+    fn fork(
+        &self,
+        source: SessionKey,
+        request: ForkRequest,
+    ) -> BoxFuture<'static, Result<Forked, RequestError>> {
+        Box::pin(requests::fork(Arc::clone(&self.inner), source, request))
     }
 
     fn refresh_label(
