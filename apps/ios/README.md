@@ -1,0 +1,97 @@
+# ev for iOS
+
+A native SwiftUI client for an ev server. It lists the server's sessions,
+follows a session's event stream live, and sends what a person sends:
+prompts (steer or queue), image attachments, approval decisions, answers
+to questions, and interrupts. It holds no state of its own beyond the
+server address and token.
+
+This is an experiment. It speaks [HTTP API](../../docs/http-api.md)
+version 9 and refuses other versions.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `EvKit/` | Swift package: wire types, the HTTP and NDJSON client, and the fold from events to feed rows. No UI; builds and tests on macOS. |
+| `EvMobile/` | The app (iOS 26, SwiftUI, Liquid Glass). |
+| `EvMobileUITests/` | UI tests that drive the app against a live server. |
+| `project.yml` | [XcodeGen](https://github.com/yonaskolb/XcodeGen) spec. The `.xcodeproj` is generated and not checked in. |
+
+## Build
+
+You need Xcode 26 or later with an iOS simulator runtime, and XcodeGen
+(`brew install xcodegen`).
+
+```sh
+cd apps/ios
+xcodegen generate
+open EvMobile.xcodeproj
+```
+
+Or from the command line:
+
+```sh
+xcodebuild -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build
+```
+
+To run on a phone, open the project in Xcode, select the `EvMobile`
+target, and choose your team under Signing & Capabilities.
+
+## Connect to a server
+
+The app needs a TCP or tailnet listener; it cannot open the server's Unix
+socket. On the machine that runs ev:
+
+```sh
+ev serve --listen 0.0.0.0:7448
+cat ~/.local/state/ev/server-token
+```
+
+Enter `http://<machine>:7448` and the token in the app. Over Tailscale,
+use the machine's tailnet address (port 7448 to 7457) and leave the
+token empty: the server admits devices of the same owner.
+
+**The token grants full use of the server's account.** The server speaks
+plain HTTP, so use it on a trusted network or over Tailscale.
+
+For development, the app also reads `EV_URL`, `EV_TOKEN`, and `EV_OPEN`
+(a session id to open at launch) from its environment:
+
+```sh
+SIMCTL_CHILD_EV_URL=http://127.0.0.1:7448 SIMCTL_CHILD_EV_TOKEN="$token" \
+  xcrun simctl launch booted dev.cirocosta.ev.mobile
+```
+
+## Test
+
+```sh
+cd apps/ios/EvKit && swift test
+```
+
+The EvKit tests decode every recorded session log in
+`crates/ev-protocol/tests/fixtures` and fold them into feeds.
+
+The UI tests skip unless you point them at a server. Both spend model
+tokens:
+
+- `FlowTests` approves the waiting call of the session `EV_OPEN` and
+  sends one follow-up.
+- `RealWorkTests` creates a session in `EV_REAL_DIR`, asks for code,
+  approves its calls, answers a question, and interrupts a turn. Use an
+  empty scratch directory: the model writes and runs code there.
+
+```sh
+TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN="$token" \
+TEST_RUNNER_EV_REAL_DIR=/tmp/ev-ios-real \
+xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -only-testing:EvMobileUITests/RealWorkTests
+```
+
+## Not yet
+
+Forks, Plan mode, goals, documents, file browsing, the terminal, and
+child sessions' own feeds. Server discovery (`/v1/machines`) answers only
+on the Unix socket, so the address is entered by hand.
