@@ -31,14 +31,14 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A folder listing and, for a live endpoint, its registration lifetime.
 pub struct HostDirectoryReply {
-    pub listing: ev_protocol::HostDirectories,
+    pub listing: Result<ev_protocol::HostDirectories, RequestError>,
     pub route: Option<DirectoryRoute>,
 }
 
 impl From<ev_protocol::HostDirectories> for HostDirectoryReply {
     fn from(listing: ev_protocol::HostDirectories) -> Self {
         Self {
-            listing,
+            listing: Ok(listing),
             route: None,
         }
     }

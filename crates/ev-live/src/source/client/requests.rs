@@ -632,12 +632,10 @@ pub(super) async fn host_directories(
     if !inner.registry.holds_route(&machine, &route) {
         return Err(changed());
     }
-    answer
-        .map(|listing| crate::HostDirectoryReply {
-            listing,
-            route: Some(route.directory_route),
-        })
-        .map_err(|error| RequestError::new(&client_error_text(&error)))
+    Ok(crate::HostDirectoryReply {
+        listing: answer.map_err(|error| RequestError::new(&client_error_text(&error))),
+        route: Some(route.directory_route),
+    })
 }
 
 /// One directory of the session's workspace.

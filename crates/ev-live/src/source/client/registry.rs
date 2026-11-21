@@ -367,3 +367,33 @@ pub(super) fn discovery_wait(config: &ClientConfig, found_once: bool) -> Duratio
         config.list_interval.min(config.discover_interval)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_directories_expire_when_the_same_name_changes_route() {
+        let server = |address| Server {
+            machine: "remote".to_owned(),
+            client: Client::from_url(address, "regression").unwrap(),
+            local: false,
+            host: None,
+            build: String::new(),
+        };
+        let known = Registry::new();
+        let now = Instant::now();
+        known.found(vec![server("http://127.0.0.1:1234")], now);
+        let first = known.routed("remote").unwrap().directory_route;
+        assert!(first.is_current());
+
+        known.found(vec![server("http://127.0.0.1:1235")], now);
+        let second = known.routed("remote").unwrap().directory_route;
+        assert!(!first.is_current());
+        assert!(second.is_current());
+
+        known.found(Vec::new(), now);
+        known.forget("remote");
+        assert!(!second.is_current());
+    }
+}

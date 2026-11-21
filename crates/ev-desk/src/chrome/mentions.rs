@@ -65,6 +65,7 @@ pub struct PickerView<'a> {
     pub entries: &'a [Entry],
     pub(crate) directory: Option<directory_picker::View<'a>>,
     pub(crate) target: u64,
+    pub(crate) route: u64,
     /// The row the keyboard is on.
     pub at: usize,
     /// A machine's projects are being asked for.
@@ -120,8 +121,7 @@ pub fn keys(
         match key.key {
             Key::Up if picking => keys.moved -= 1,
             Key::Down if picking => keys.moved += 1,
-            Key::Enter if picking => keys.take = true,
-            Key::Tab if picking && directory.is_none() => keys.take = true,
+            Key::Enter | Key::Tab if picking && directory.is_none() => keys.take = true,
             Key::Escape if picking => keys.dismiss = true,
             Key::Backspace if at_start && chips => keys.pop = true,
             _ => continue,
@@ -335,7 +335,7 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                     "typed"
                 };
                 let group = Id::within(
-                    Id::new(category).with(view.target),
+                    Id::new(category).with(view.target).with(view.route),
                     Id::new(dir.query.parent),
                 );
                 Id::within(group, Id::new(label))

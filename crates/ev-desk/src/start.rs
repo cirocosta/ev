@@ -253,20 +253,19 @@ impl Start {
             self.pinned = None;
         }
     }
+}
 
-    /// Removes `@query` at `range` from the box, with the space after it
-    /// when it stood alone.
-    fn cut(&mut self, range: Range<usize>) {
-        let text = self.message.text();
-        let alone = range.start == 0 || text[..range.start].ends_with(char::is_whitespace);
-        let end = if alone && text[range.end..].starts_with(' ') {
-            range.end + 1
-        } else {
-            range.end
-        };
-        self.message.select(range.start, end);
-        self.message.insert("");
-    }
+/// Removes the query and its following space when the token stood alone.
+pub(crate) fn cut_query(message: &mut TextFieldState, range: Range<usize>) {
+    let text = message.text();
+    let alone = range.start == 0 || text[..range.start].ends_with(char::is_whitespace);
+    let end = if alone && text[range.end..].starts_with(' ') {
+        range.end + 1
+    } else {
+        range.end
+    };
+    message.select(range.start, end);
+    message.insert("");
 }
 
 /// Where a session from Home runs.
@@ -374,6 +373,15 @@ impl Desk {
         picker
             .directory_view(&start.browser, start.target.as_deref())?
             .name(0)
+    }
+
+    /// Whether the selected machine's folder is ready in the Home cache.
+    #[cfg(feature = "probe")]
+    pub fn home_has_cached_folders(&self, path: &str) -> bool {
+        self.start
+            .as_ref()
+            .and_then(|start| Some(start.browser.has_listing(start.target.as_deref()?, path)))
+            .unwrap_or(false)
     }
 
     /// What Home's line above the box says: machine, project, place.
@@ -715,6 +723,7 @@ impl Desk {
             return;
         }
         start.dismissed = None;
+        let painted_version = start.browser.version();
         start.browser.invalidate();
         let key = PickerKey {
             text: revision,
@@ -755,7 +764,9 @@ impl Desk {
             if start.picker.as_ref().is_some_and(|p| p.made == key) {
                 return;
             }
-            let rows = ranked.unwrap_or_else(|| start.browser.rank(machine, query));
+            let rows = ranked
+                .filter(|_| painted_version == start.browser.version())
+                .unwrap_or_else(|| start.browser.rank(machine, query));
             let picker = start.picker.get_or_insert_with(|| Picker {
                 typed: String::new(),
                 range: 0..0,
@@ -824,6 +835,10 @@ impl Desk {
             request.parent.to_string(),
             request.cancel,
             move |answer| {
+                let (answer, route) = match answer {
+                    Ok(list) => (list.listing, list.route),
+                    Err(error) => (Err(error), None),
+                };
                 let answer = answer
                     .map(|list| Arc::new(directory_picker::Listing::pack(list)))
                     .map_err(|error| error.to_string());
@@ -833,7 +848,11 @@ impl Desk {
                 inbox.push(
                     Mail::HomeDirectories(
                         request.ticket,
-                        directory_picker::Reply { answer, recent },
+                        directory_picker::Reply {
+                            answer,
+                            route,
+                            recent,
+                        },
                     ),
                     &waker,
                 );
@@ -900,6 +919,7 @@ impl Desk {
                 .next()
                 .is_none_or(char::is_whitespace)
             && start.rev == picker.made.rev
+            && start.target_rev == picker.made.target
     }
 
     /// Takes row `at` of the picker: a mention becomes a chip and its
@@ -912,13 +932,7 @@ impl Desk {
             if !Self::current_directory(start, picker) || at >= view.len() {
                 return;
             }
-            let path = if let Some(path) = view.recent.get(at) {
-                path.to_string()
-            } else if let Some(name) = view.name(at) {
-                format!("{}{name}", view.query.parent)
-            } else {
-                view.query.path.to_owned()
-            };
+            let path = view.path(at);
             self.record_mention(
                 start,
                 picker.range.clone(),
@@ -956,8 +970,12 @@ impl Desk {
         replacing: Option<MentionKind>,
         taken: Mention,
     ) {
+        cut_query(&mut start.message, range);
+        self.attach_mention(start, replacing, taken);
+    }
+
+    fn attach_mention(&self, start: &mut Start, replacing: Option<MentionKind>, taken: Mention) {
         let machine = self.context(start).machine;
-        start.cut(range);
         if let Some(kind) = replacing {
             start.mentions.retain(|m| m.kind() != kind);
         }
@@ -993,10 +1011,11 @@ impl Desk {
         if let Some(picker) = &start.picker
             && let Some((at, kind)) = start.replacing
             && picker.range.start == at
+            && picker.made.text == start.message.revision()
             && picker.typed == kind.prefix()
         {
             let range = picker.range.clone();
-            start.cut(range);
+            cut_query(&mut start.message, range);
         }
         start.replacing = None;
         start.picker = None;
@@ -1005,7 +1024,7 @@ impl Desk {
 
     /// Applies what the reader did to Home's mentions; whether anything
     /// changed.
-    fn apply_home(&self, start: &mut Start, out: &empty::HomeOut) -> bool {
+    fn apply_home(&self, start: &mut Start, out: &mut empty::HomeOut) -> bool {
         let mut changed = out.changed;
         if let Some(at) = out.remove.filter(|&at| at < start.mentions.len()) {
             start.mentions.remove(at);
@@ -1033,7 +1052,11 @@ impl Desk {
                 .cast_unsigned();
             changed = true;
         }
-        if out.keys.take
+        if let Some(path) = out.accepted_directory.take() {
+            let replacing = start.picker.as_ref().and_then(|p| p.replacing);
+            self.attach_mention(start, replacing, Mention::Directory(path));
+            changed = true;
+        } else if out.keys.take
             && let Some(at) = start.picker.as_ref().map(|p| p.at)
         {
             self.take_mention(start, at);
@@ -1287,6 +1310,7 @@ impl Desk {
             entries: &p.entries,
             directory: p.directory_view(&start.browser, start.target.as_deref()),
             target: start.target_rev,
+            route: start.browser.route_revision(),
             at: p.at,
             loading: p.loading,
             failed: &p.failed,
@@ -1355,14 +1379,16 @@ impl Desk {
         let painted_revision = start.message.revision();
         self.home_images_out(start, &out);
         if !locked {
-            if self.apply_home(start, &out) {
-                // the picker and the line follow in the next frame
+            if self.apply_home(start, &mut out) {
                 self.refresh_line(start);
                 let rank = (start.rev == edits.0 && start.message.revision() == painted_revision)
                     .then(|| out.ranked.take())
                     .flatten();
+                // the text field already painted warm results and their
+                // preview. A second frame would just redraw those rows.
+                self.again |=
+                    rank.is_none() || out.dismissed || out.retry.is_some() || out.remove.is_some();
                 self.refresh_picker(start, rank);
-                self.again = true;
             }
             self.prefetch_home_directory(ui, start);
             if Self::apply_picks(start, &out.pick, model, effort) {

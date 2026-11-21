@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ev_host::Time;
-#[cfg(test)]
 use ev_protocol::HostDirectories;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -20,7 +19,16 @@ pub(crate) type Answer = Result<Arc<Listing>, String>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     pub answer: Answer,
+    pub route: Option<ev_live::DirectoryRoute>,
     pub recent: Vec<Arc<str>>,
+}
+
+impl Reply {
+    fn is_current(&self) -> bool {
+        self.route
+            .as_ref()
+            .is_none_or(ev_live::DirectoryRoute::is_current)
+    }
 }
 
 const SHOWN_RECENT: usize = 4;
@@ -59,21 +67,14 @@ const MAX_BYTES: usize = MAX_NAMES * 255;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Listing {
-    route: Option<ev_live::DirectoryRoute>,
     text: String,
     ends: Vec<u32>,
     truncated: bool,
 }
 
 impl Listing {
-    pub fn pack(source: ev_live::HostDirectoryReply) -> Self {
-        let ev_live::HostDirectoryReply {
-            listing: source,
-            route,
-        } = source;
-
+    pub fn pack(source: HostDirectories) -> Self {
         let mut list = Self {
-            route,
             text: String::with_capacity(
                 source
                     .names
@@ -98,12 +99,6 @@ impl Listing {
                 .push(u32::try_from(list.text.len()).expect("bounded names"));
         }
         list
-    }
-
-    fn is_current(&self) -> bool {
-        self.route
-            .as_ref()
-            .is_none_or(ev_live::DirectoryRoute::is_current)
     }
 
     fn name(&self, index: usize) -> Option<&str> {
@@ -153,6 +148,7 @@ pub(crate) struct Browser {
     flight: Option<Flight>,
     child: Option<Flight>,
     dwell: Option<Dwell>,
+    route_rev: u64,
     version: u64,
 }
 
@@ -196,24 +192,20 @@ impl<'a> Query<'a> {
 impl Browser {
     pub fn invalidate(&mut self) {
         let count = self.cache.len();
-        self.cache.retain(|row| {
-            !row.reply
-                .answer
-                .as_ref()
-                .is_ok_and(|list| !list.is_current())
-        });
+        self.cache.retain(|row| row.reply.is_current());
         if self.cache.len() != count {
             self.version = self.version.wrapping_add(1);
+            self.route_rev = self.route_rev.wrapping_add(1);
         }
     }
 
+    pub fn route_revision(&self) -> u64 {
+        self.route_rev
+    }
+
     pub fn is_current(&self, machine: &str, parent: &str) -> bool {
-        self.cached(machine, parent).is_none_or(|row| {
-            !row.reply
-                .answer
-                .as_ref()
-                .is_ok_and(|list| !list.is_current())
-        })
+        self.cached(machine, parent)
+            .is_none_or(|row| row.reply.is_current())
     }
 
     pub fn version(&self) -> u64 {
@@ -242,6 +234,12 @@ impl Browser {
         self.flight = None;
         self.child = None;
         self.dwell = None;
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn has_listing(&self, machine: &str, parent: &str) -> bool {
+        self.cached(machine, parent)
+            .is_some_and(|row| row.reply.is_current() && row.reply.answer.is_ok())
     }
 
     fn fresh(&self, machine: &str, path: &str) -> bool {
@@ -323,7 +321,7 @@ impl Browser {
         .expect("matching flight");
         if machine != Some(flight.machine.as_ref())
             || query.is_none_or(|q| selected && q.parent != &*flight.parent)
-            || reply.answer.as_ref().is_ok_and(|list| !list.is_current())
+            || !reply.is_current()
             || (!selected && reply.answer.is_err())
         {
             return;
@@ -568,7 +566,7 @@ pub(crate) struct View<'a> {
 
 impl<'a> View<'a> {
     pub fn len(self) -> usize {
-        self.recent.len() + self.rows.len + 1
+        self.recent.len() + self.list.map_or(0, |_| self.rows.len) + 1
     }
 
     pub fn name(self, row: usize) -> Option<&'a str> {
@@ -582,6 +580,16 @@ impl<'a> View<'a> {
         self.recent
             .get(row)
             .map_or_else(|| self.name(row).unwrap_or(self.query.path), AsRef::as_ref)
+    }
+
+    pub fn path(self, row: usize) -> String {
+        if let Some(path) = self.recent.get(row) {
+            path.to_string()
+        } else if let Some(name) = self.name(row) {
+            format!("{}{name}", self.query.parent)
+        } else {
+            self.query.path.to_owned()
+        }
     }
 
     pub fn completion(self) -> Option<&'a str> {
@@ -598,13 +606,10 @@ mod tests {
     use super::*;
 
     fn listing(names: &[&str], truncated: bool) -> Listing {
-        Listing::pack(
-            HostDirectories {
-                names: names.iter().map(ToString::to_string).collect(),
-                truncated,
-            }
-            .into(),
-        )
+        Listing::pack(HostDirectories {
+            names: names.iter().map(ToString::to_string).collect(),
+            truncated,
+        })
     }
 
     #[test]
@@ -651,13 +656,10 @@ mod tests {
     fn ranking_two_thousand_warm_names_allocates_nothing() {
         use ev_gauge::alloc::{installed, thread_counts};
         assert!(installed(), "use the counting allocator for this test");
-        let list = Listing::pack(
-            HostDirectories {
-                names: (0..2_000).map(|n| format!("project-{n:04}")).collect(),
-                truncated: false,
-            }
-            .into(),
-        );
+        let list = Listing::pack(HostDirectories {
+            names: (0..2_000).map(|n| format!("project-{n:04}")).collect(),
+            truncated: false,
+        });
         let before = thread_counts();
         for prefix in ["p", "project-1", "p9", "unlikely", ".hidden"]
             .into_iter()
@@ -681,6 +683,7 @@ mod tests {
             Reply {
                 answer: Ok(Arc::new(listing(&["project"], false))),
                 recent: Vec::new(),
+                route: None,
             },
         );
         let rows = browser.rank("alpha", parent);
@@ -700,6 +703,7 @@ mod tests {
             Reply {
                 answer: Ok(Arc::new(listing(&["child"], false))),
                 recent: Vec::new(),
+                route: None,
             },
         );
         assert_eq!(
@@ -723,6 +727,7 @@ mod tests {
             Reply {
                 answer: Ok(Arc::new(listing(&["old"], false))),
                 recent: Vec::new(),
+                route: None,
             },
         );
         assert_eq!(browser.version(), 0);
@@ -734,6 +739,7 @@ mod tests {
             Reply {
                 answer: Ok(Arc::new(listing(&["stale"], false))),
                 recent: Vec::new(),
+                route: None,
             },
         );
         browser.receive(
@@ -743,6 +749,7 @@ mod tests {
             Reply {
                 answer: Ok(Arc::new(listing(&["current"], false))),
                 recent: Vec::new(),
+                route: None,
             },
         );
         let rows = browser.rank("beta", current);
