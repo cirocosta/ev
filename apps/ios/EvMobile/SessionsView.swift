@@ -201,40 +201,45 @@ struct SessionRow: View {
     let session: SessionInfo
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            StatusDot(status: session.status)
-                .padding(.top, 5)
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // a dot only when something happens: idle needs no mark.
+                if session.status == "running" || session.status == "provisioning" || session.needsAttention {
+                    StatusDot(status: session.status)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                }
                 Text(session.displayTitle)
-                    .font(.body.weight(.medium))
                     .lineLimit(2)
-                HStack(spacing: 6) {
-                    Label(session.place, systemImage: "folder")
-                        .labelStyle(.titleAndIcon)
-                    if !session.model.isEmpty {
-                        Text("·")
-                        Text(session.model)
-                    }
+                Spacer(minLength: 8)
+                if let date = session.updatedDate {
+                    Text(Self.when(date))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
-                .font(.caption)
+            }
+            Text(subtitle)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                if let detail {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(session.needsAttention ? Color.orange : Color.secondary)
-                        .lineLimit(2)
-                }
-            }
-            Spacer(minLength: 4)
-            if let date = session.updatedDate {
-                Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-            }
+                .lineLimit(2)
         }
         .padding(.vertical, 2)
+    }
+
+    private var subtitle: String {
+        guard let detail else { return session.place }
+        return "\(session.place) · \(detail)"
+    }
+
+    /// The time for today, as Mail shows it; the day otherwise.
+    static func when(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if Calendar.current.isDateInYesterday(date) {
+            return "Yesterday"
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     private var detail: String? {
