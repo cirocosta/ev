@@ -638,6 +638,9 @@ fn project_filters_keep_folds_and_previews_unless_text_search_opens_them() {
     for project in [ProjectFilter::Id("p1".into()), ProjectFilter::Unassigned] {
         let assigned = matches!(project, ProjectFilter::Id(_));
         let mut listing = branchy();
+        for session in &mut listing[..5] {
+            session.title = format!("release {}", session.key.id).into();
+        }
         listing[0].project = assigned.then(|| Arc::from("p1"));
         // The root's project decides membership, not the child's own project.
         listing[1].project = Some("other".into());
@@ -693,6 +696,16 @@ fn project_filters_keep_folds_and_previews_unless_text_search_opens_them() {
             ..filter.clone()
         });
         assert_eq!(shape(&directory.snapshot().shown), ["0 d 0"]);
+        directory.set_filter(Filter {
+            query: "release".into(),
+            ..filter.clone()
+        });
+        let snap = directory.snapshot();
+        assert_eq!(
+            shape(&snap.shown),
+            ["0 p 4", "1 a 0", "1 b 0", "1 c 0", "1 d 0"]
+        );
+        assert!(snap.shown.iter().all(|row| !row.folded));
         directory.set_filter(filter);
         assert_eq!(shape(&directory.snapshot().shown), ["0 p 4"]);
         assert!(directory.snapshot().shown.get(0).unwrap().folded);
