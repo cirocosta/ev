@@ -12,6 +12,9 @@ final class SessionModel {
     private(set) var connection: Connection = .connecting
     /// Bumps when an approval or question starts waiting, for haptics.
     private(set) var attentionTick = 0
+    /// Set by the first `live` frame, which the server sends after the
+    /// replay of the log: the feed then holds the whole session.
+    private(set) var replayed = false
     var error: String?
 
     enum Connection: Equatable {
@@ -41,6 +44,9 @@ final class SessionModel {
             case let .event(e):
                 let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
                 transcript.apply(e)
+                if case .live = e.payload, !replayed {
+                    replayed = true
+                }
                 let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
                 if let now, now != waiting {
                     attentionTick += 1
