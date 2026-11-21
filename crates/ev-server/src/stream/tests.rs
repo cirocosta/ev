@@ -3,6 +3,7 @@ use axum::body::Body;
 use ev_protocol::{MetaChange, Settings};
 use http_body_util::BodyExt as _;
 
+pub(crate) mod memory;
 mod text_recovery;
 
 fn test_app(root: &tempfile::TempDir) -> App {

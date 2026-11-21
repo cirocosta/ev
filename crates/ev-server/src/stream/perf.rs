@@ -256,3 +256,78 @@ fn reencode(values: &[Value], budget: Duration) -> Vec<Sample> {
         sample
     })
 }
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_memory_watch() {
+    use super::tests::memory::{journal, replay_bytes, versions};
+    perf::header("memory watch open from seq 0, read through ready");
+    let rt = runtime();
+    let _context = rt.enter();
+    let budget = Duration::from_secs(2);
+    let text = "a synthetic fact that changes with each version of the fixture.";
+    // 200 machine facts and their revisions, as a long-lived store holds.
+    for count in [128, 4000] {
+        let root = perf::scratch("memory-watch");
+        let stored = versions(count, 200, text);
+        let size = replay_bytes(&stored);
+        journal(&root, &stored);
+        drop(stored);
+        let app = app(&root);
+        let samples = perf::repeat(2, 5, budget, || {
+            let timer = Timer::start();
+            let received = rt.block_on(async {
+                let response = super::memory(app.clone(), 0).await.unwrap();
+                ready(response.into_body()).await
+            });
+            let sample = timer.stop();
+            assert_eq!(received, size);
+            sample
+        });
+        let case = format!("{count} versions");
+        perf::report(
+            "memory.watch",
+            &format!("{case} local"),
+            count as u64,
+            size as u64,
+            &samples,
+        );
+        let path = "/v1/memory/watch?after=0";
+        let samples = perf::repeat(2, 5, budget, || {
+            let timer = Timer::start();
+            let gzip = rt.block_on(async {
+                let response = crate::network_router(app.clone())
+                    .oneshot(request(path, true))
+                    .await
+                    .unwrap();
+                assert_eq!(response.headers()["Content-Encoding"], "gzip");
+                compressed(response.into_body()).await
+            });
+            let sample = timer.stop();
+            assert_eq!(inflate(&gzip, size + (1 << 20)), size);
+            sample
+        });
+        perf::report(
+            "memory.watch",
+            &format!("{case} network gzip"),
+            count as u64,
+            size as u64,
+            &samples,
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// Read an unencoded memory watch through its ready line.
+async fn ready(body: Body) -> usize {
+    let mut body = body;
+    let mut received = Vec::new();
+    while !received.ends_with(b"{\"type\":\"ready\"}\n") {
+        let frame = body.frame().await.unwrap().unwrap();
+        if let Ok(data) = frame.into_data() {
+            received.extend_from_slice(&data);
+        }
+    }
+    black_box(received).len()
+}
