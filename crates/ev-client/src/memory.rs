@@ -8,7 +8,9 @@ use ev_protocol::{Fact, Time, Version};
 use serde::{Deserialize, Serialize};
 
 use crate::raw_follow::{network_error, timeout_error};
-use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, Transport, decode, ended, escape, refusal};
+use crate::{
+    Client, Error, HEAD_TIMEOUT, SILENCE, Transport, decode, ended, escape, refusal, split_lines,
+};
 
 /// Facts as a server lists them: those of a level and scope, or those a
 /// session sees, with the store's sequence number and load to watch
@@ -222,15 +224,14 @@ impl Transport {
             let Some(chunk) = chunk else {
                 return Err(ended("memory watch"));
             };
-            pending.extend_from_slice(&chunk);
-            while let Some(end) = pending.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = pending.drain(..=end).collect();
-                let Ok(version) = serde_json::from_slice::<Version>(&line) else {
-                    continue;
-                };
-                if handle(version).is_break() {
-                    return Ok(());
+            let flow = split_lines(&mut pending, &chunk, |line| {
+                match serde_json::from_slice::<Version>(line) {
+                    Ok(version) => handle(version),
+                    Err(_) => ControlFlow::Continue(()),
                 }
+            });
+            if flow.is_break() {
+                return Ok(());
             }
         }
     }
@@ -338,5 +339,34 @@ mod tests {
             serde_json::to_string(&change).unwrap(),
             r#"{"pinned":true,"session":"s"}"#
         );
+    }
+
+    #[tokio::test]
+    async fn the_watch_decodes_whole_lines_however_the_reads_split_them() {
+        use crate::scripted::{chunked, serve};
+        let parts = [
+            // several lines, one not a version, in one read
+            "{\"id\":\"m1\",\"seq\":1}\nnot json\n{\"id\":\"m2\",\"seq\":2}\n",
+            // one version over three reads, the middle without a newline
+            "{\"id\":\"m3\",",
+            "\"seq\":3",
+            "}\n{\"seq\":0}\n{\"id\":\"m4\",",
+            // a partial line the stream ends on
+            "\"seq\":4}",
+        ];
+        let (transport, _seen, server) = serve(vec![chunked(&parts)]).await;
+        let mut got = Vec::new();
+        let ended = transport
+            .watch_memory(0, |v| {
+                got.push((v.seq, v.fact.id));
+                ControlFlow::Continue(())
+            })
+            .await
+            .unwrap_err();
+        // the partial m4 at the end is not delivered
+        let want = [(1, "m1"), (2, "m2"), (3, "m3"), (0, "")];
+        assert_eq!(got, want.map(|(seq, id)| (seq, id.to_string())));
+        assert_eq!(ended.to_string(), "the memory watch ended");
+        server.await.unwrap();
     }
 }

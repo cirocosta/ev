@@ -1659,3 +1659,37 @@ fn the_async_memory_watch_reads_versions_as_the_blocking_watch_does() {
     task.join().unwrap();
     assert_eq!(count, 1);
 }
+
+#[test]
+fn split_lines_yields_the_same_lines_however_the_chunks_cut_them() {
+    let body: &[u8] = b"one\n\ntwo three\r\n{\"x\":1}\nfour";
+    let split = |chunks: &[&[u8]]| {
+        let (mut pending, mut lines) = (Vec::new(), Vec::new());
+        for chunk in chunks {
+            let flow = split_lines::<()>(&mut pending, chunk, |line| {
+                lines.push(line.to_vec());
+                ControlFlow::Continue(())
+            });
+            assert!(flow.is_continue());
+        }
+        (lines, pending)
+    };
+    let want = split(&[body]);
+    let lines: [&[u8]; 4] = [b"one\n", b"\n", b"two three\r\n", b"{\"x\":1}\n"];
+    assert_eq!(want, (lines.map(<[u8]>::to_vec).to_vec(), b"four".to_vec()));
+    for a in 0..=body.len() {
+        for b in a..=body.len() {
+            assert_eq!(split(&[&body[..a], &body[a..b], &body[b..]]), want);
+        }
+    }
+    let bytes: Vec<&[u8]> = body.chunks(1).collect();
+    assert_eq!(split(&bytes), want);
+
+    // a break stops at its line.
+    let mut seen = 0;
+    let flow = split_lines(&mut b"on".to_vec(), b"e\ntwo\n", |line| {
+        seen += 1;
+        ControlFlow::Break(line.to_vec())
+    });
+    assert_eq!((flow, seen), (ControlFlow::Break(b"one\n".to_vec()), 1));
+}
