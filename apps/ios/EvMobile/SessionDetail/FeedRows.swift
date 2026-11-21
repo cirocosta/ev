@@ -313,15 +313,57 @@ struct FullText: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
+    /// The reading size, kept between sheets; a pinch changes it.
+    @AppStorage("output.fontSize") private var size = FullText.standardSize
+    /// The pinch in progress, applied on top of `size` until it ends.
+    @GestureState private var pinch = 1.0
+
+    private static let standardSize = 13.0
+
+    /// The text in pieces small enough to draw: lines longer than 200
+    /// characters, such as one-line json, wrap; then 80 lines a piece.
+    private var chunks: [String] {
+        let lines: [Substring] = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .flatMap { line -> [Substring] in
+                line.count <= 200 ? [line] : stride(from: 0, to: line.count, by: 200).map { start in
+                    let from = line.index(line.startIndex, offsetBy: start)
+                    return line[from ..< (line.index(from, offsetBy: 200, limitedBy: line.endIndex) ?? line.endIndex)]
+                }
+            }
+        return stride(from: 0, to: lines.count, by: 80)
+            .map { lines[$0 ..< min($0 + 80, lines.count)].joined(separator: "\n") }
+    }
+
+    private static let sizes = 9.0 ... 28.0
 
     var body: some View {
+        let shown = min(max(size * pinch, Self.sizes.lowerBound), Self.sizes.upperBound)
         NavigationStack {
             ScrollView([.vertical, .horizontal]) {
-                Text(text)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding()
+                // chunks of lines, lazily: one text of a long log outgrows
+                // what a single view can draw and comes out blank. a pinch
+                // sets the font size rather than scaling, so it stays sharp.
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(chunks.indices, id: \.self) { i in
+                        Text(chunks[i])
+                            .font(.system(size: shown, design: .monospaced))
+                            .fixedSize()
+                    }
+                }
+                .textSelection(.enabled)
+                .padding()
             }
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .updating($pinch) { value, state, _ in state = value.magnification }
+                    .onEnded { value in
+                        size = min(max(size * value.magnification, Self.sizes.lowerBound), Self.sizes.upperBound)
+                    }
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.snappy) { size = Self.standardSize }
+            }
+            .sensoryFeedback(.selection, trigger: size)
             .background(Theme.background)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
