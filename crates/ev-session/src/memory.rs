@@ -237,15 +237,21 @@ impl Session {
         }
         Ok(())
     }
-    pub(crate) fn recall(&self, query: &str, fresh: bool) -> Result<()> {
+    /// Recall against the same provider and effective model as the next request.
+    pub(crate) fn recall(
+        &self,
+        provider: &str,
+        model: &str,
+        query: &str,
+        fresh: bool,
+    ) -> Result<()> {
         let Some(store) = &self.config.memory else {
             return Ok(());
         };
         // decode after the lock: a copied line record shares its bytes.
         let (records, session_facts, project, turn, budget) = {
             let owner = lock(&self.inner);
-            let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
-                .unwrap_or(usize::MAX);
+            let start = owner.state.conversation_start(provider, model);
             let records: Vec<_> = owner.state.memory_records(start).cloned().collect();
             let repository = text(&owner.state.session["discovery"], "repository");
             let project: String = if repository.is_empty() {
@@ -924,7 +930,9 @@ mod tests {
             arguments: json!({"action":"add","text":"bravo detail"}),
         });
         assert!(!added.failed, "{}", added.text);
-        session.recall("question", true).unwrap();
+        session
+            .recall("codex", "test-model", "question", true)
+            .unwrap();
         record(
             &session,
             "message",
@@ -952,7 +960,8 @@ mod tests {
         );
         turn(&fork);
         let before = fork.events().len();
-        fork.recall("question", false).unwrap();
+        fork.recall("codex", "test-model", "question", false)
+            .unwrap();
         let events = fork.events();
         assert_eq!(
             events.len(),
@@ -1037,7 +1046,9 @@ mod tests {
         call("memory", json!([fact("d", "delta note")]));
         let query = session.recall_query();
         assert_eq!(query, "bravo please");
-        session.recall(&query, false).unwrap();
+        session
+            .recall("codex", "test-model", &query, false)
+            .unwrap();
         let owner = lock(&session.inner);
         let last = owner.state.message_records.last().unwrap().value();
         let recall = Recall::deserialize(&last["memory"]).unwrap();

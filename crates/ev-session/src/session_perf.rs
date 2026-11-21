@@ -859,7 +859,7 @@ fn bench_server_turn_prepare() {
             let timer = Timer::start();
             session.prepare_context(&cancel).unwrap();
             let query = session.recall_query();
-            session.recall(&query, false).unwrap();
+            session.recall("codex", "gpt-5.5", &query, false).unwrap();
             timer.stop()
         });
         perf::report(
@@ -896,7 +896,7 @@ fn bench_server_turn_prepare() {
         let query = session.recall_query();
         let samples = perf::repeat(2, 10, budget, || {
             let timer = Timer::start();
-            session.recall(&query, false).unwrap();
+            session.recall("codex", "gpt-5.5", &query, false).unwrap();
             timer.stop()
         });
         perf::report(
