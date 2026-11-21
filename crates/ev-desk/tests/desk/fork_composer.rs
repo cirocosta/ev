@@ -213,12 +213,7 @@ fn an_enter_followed_by_a_replacement_fork_paste_cannot_send_to_the_source() {
     assert!(bus.forks.lock().unwrap().is_empty());
 }
 
-#[test]
-fn restart_does_not_send_until_the_origin_retries_the_saved_creation() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut before, bus) = rig(dir.path());
-    submit(&mut before, "/fork original prompt");
-    let create = called(&mut before, &bus, 0);
+fn lose_creation(rig: &mut Rig, bus: &Bus) {
     bus.forks.lock().unwrap()[0]
         .2
         .take()
@@ -227,15 +222,48 @@ fn restart_does_not_send_until_the_origin_retries_the_saved_creation() {
             "lost creation response".into(),
         )))
         .unwrap();
-    before.settle("creation uncertainty", |desk| {
+    rig.settle("creation uncertainty", |desk| {
         desk.feed()
             .unwrap()
             .composer
             .notice()
             .is_some_and(|text| text.contains("creation was not confirmed"))
     });
+}
+
+#[test]
+fn retry_in_the_same_viewer_clears_the_unchanged_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    submit(&mut rig, "/fork");
+    let create = called(&mut rig, &bus, 0);
+    lose_creation(&mut rig, &bus);
+
+    rig.click_label("Retry saved fork");
+    assert_eq!(called(&mut rig, &bus, 1), create);
+    confirm(&bus, 1, Ok(()));
+    rig.settle("unchanged draft cleared", |desk| {
+        desk.feed().unwrap().composer.field.text().is_empty()
+    });
+}
+
+#[test]
+fn restart_retries_the_saved_creation_without_consuming_identical_new_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut before, bus) = rig(dir.path());
+    submit(&mut before, "/fork original prompt");
+    let create = called(&mut before, &bus, 0);
+    lose_creation(&mut before, &bus);
     let records = Records::new(dir.path()).fork_intents();
     let frozen = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
+    before.cmd('a', code::A);
+    before.type_text("replacement draft");
+    assert_eq!(
+        before.desk().feed().unwrap().composer.field.text(),
+        "replacement draft"
+    );
+    before.cmd('a', code::A);
+    before.type_text("/fork original prompt");
     drop(before);
 
     let (mut after, bus) = rig(dir.path());
@@ -244,22 +272,7 @@ fn restart_does_not_send_until_the_origin_retries_the_saved_creation() {
         "/fork original prompt"
     );
     let retry_label = "Retry saved fork";
-    // The outbox read is asynchronous, so wait for the actual button.
-    let mut shown = false;
-    for _ in 0..100 {
-        after.nudge();
-        shown = after
-            .script
-            .handler()
-            .geometry()
-            .iter()
-            .any(|node| node.label() == retry_label);
-        if shown {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(shown);
+    after.until_shown(retry_label);
     assert!(bus.forks.lock().unwrap().is_empty());
     after.click_label(retry_label);
     assert_eq!(called(&mut after, &bus, 0), create);
@@ -269,10 +282,17 @@ fn restart_does_not_send_until_the_origin_retries_the_saved_creation() {
     assert!(submit.created);
     assert_eq!(input.text, "original prompt");
     assert_eq!(Some(input.id), frozen.input);
+    assert_eq!(submit.target, create.target);
+    after.until_shown("Creating or finishing fork…");
     confirm(&bus, 1, Ok(()));
-    after.settle("matching restored draft cleared", |desk| {
-        desk.feed().unwrap().composer.field.text().is_empty()
+    after.settle_frame("saved fork settled", |rig| {
+        !frozen.path(&records).exists() && rig.rect_of("Creating or finishing fork…").is_none()
     });
+    assert_eq!(
+        after.desk().feed().unwrap().composer.field.text(),
+        "/fork original prompt"
+    );
+    assert_eq!(bus.forks.lock().unwrap().len(), 2);
 }
 
 #[test]

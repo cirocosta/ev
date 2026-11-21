@@ -20,6 +20,8 @@ pub(crate) struct Forks {
     active: Option<Attempt>,
     removed: bool,
     open: Option<(PaneId, SessionKey)>,
+    // only the original in-memory capture proves draft identity; matching
+    // saved contents could identify a later edit with the same bytes.
     captures: Vec<(String, Capture)>,
 }
 
@@ -94,38 +96,6 @@ fn read_images(dir: &Path, intent: &ForkIntent) -> Result<Vec<ForkImage>, String
             })
         })
         .collect()
-}
-
-// After a restart, rebind only the exact frozen draft. A changed field or
-// chip sequence belongs to the reader and is not consumed by recovery.
-fn restored_capture(
-    serial: u64,
-    composer: &crate::chrome::composer::Composer,
-    intent: &ForkIntent,
-) -> Option<Capture> {
-    if intent.draft.as_deref() != Some(composer.field.text()) {
-        return None;
-    }
-    let ready = composer.attach.ready().ok()?;
-    if ready.len() != intent.attachments.len()
-        || !ready
-            .iter()
-            .zip(&intent.attachments)
-            .all(|(actual, saved)| serde_json::to_value(actual).ok().as_ref() == Some(saved))
-    {
-        return None;
-    }
-    let images = composer
-        .attach
-        .ready_ids()
-        .into_iter()
-        .filter_map(|id| composer.attach.ready_image(id).map(|(_, image)| image))
-        .collect();
-    Some(Capture {
-        serial,
-        revision: composer.field.revision(),
-        images,
-    })
 }
 
 impl Desk {
@@ -230,7 +200,6 @@ impl Desk {
             input.as_deref(),
             prompt,
         );
-        intent.draft = Some(text.to_owned());
         let reviews = dir
             .parent()
             .expect("fork directory has state parent")
@@ -350,7 +319,6 @@ impl Desk {
                 let target = intent.target.clone();
                 let path = intent.path(&dir);
                 let expected = intent.clone();
-                let capture = restored_capture(tab.serial, &tab.data.composer, intent);
                 let result = self.fork_worker(move || {
                     Event::Prepared((|| {
                         let intent: ForkIntent = atomic::read_json(&path)
@@ -368,11 +336,6 @@ impl Desk {
                 });
                 match result {
                     Ok(()) => {
-                        if let Some(capture) = capture
-                            && !self.forks.captures.iter().any(|(id, _)| *id == target)
-                        {
-                            self.forks.captures.push((target.clone(), capture));
-                        }
                         self.forks.active = Some(Attempt {
                             source,
                             origin,
