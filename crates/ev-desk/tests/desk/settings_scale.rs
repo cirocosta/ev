@@ -30,6 +30,7 @@ fn near(a: f32, b: f32) -> bool {
 fn providers() -> (tempfile::TempDir, Rig) {
     let dir = tempfile::tempdir().expect("scratch");
     let (mut setup, firehose) = showcase::setup(calm(), 1);
+    setup.restored.sidebar_open = true;
     setup.files = Files {
         settings: Some(dir.path().join("home").join("settings.json")),
         shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),

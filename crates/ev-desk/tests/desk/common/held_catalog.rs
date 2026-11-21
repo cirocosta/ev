@@ -79,6 +79,7 @@ impl Source for HeldCatalog {
 /// answer. no source answer can cross the gate until the caller releases it.
 pub fn home() -> (Rig, oneshot::Sender<()>, Notifications) {
     let (mut setup, firehose) = ev_desk::showcase::setup(calm(), 0);
+    setup.restored.sidebar_open = true;
     firehose.pause_live();
     let (release, beta) = oneshot::channel();
     setup.source = Arc::new(HeldCatalog {

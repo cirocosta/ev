@@ -290,7 +290,8 @@ pub fn rig(sessions: Vec<Summary>) -> (Rig, World) {
         fixture,
         world: world.clone(),
     });
-    let setup = Setup::new(source);
+    let mut setup = Setup::new(source);
+    setup.restored.sidebar_open = true;
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 1,
         ..calm()

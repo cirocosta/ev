@@ -79,6 +79,7 @@ impl Harness {
         let mut setup = Setup::new(Arc::new(Quiet {
             entered: Mutex::new(Some(entered)),
         }));
+        setup.restored.sidebar_open = true;
         let key = SessionKey::new("alpha", ID);
         setup.open = vec![key.clone()];
         setup.clock = Arc::new(|| 1_792_324_800_000);

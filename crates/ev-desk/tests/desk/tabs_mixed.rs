@@ -180,6 +180,7 @@ fn showing_each_tab_in_turn_shows_only_that_one_and_the_keys_reach_only_it() {
 /// Three sessions, a terminal on the last of them.
 fn sessions_and_a_terminal() -> (Rig, Arc<SyntheticTerminals>) {
     let (mut setup, firehose) = showcase::setup(calm(), 1);
+    setup.restored.sidebar_open = true;
     let source = SyntheticTerminals::new();
     setup.terminals = Some(source.clone());
     firehose.pause_live();

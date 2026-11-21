@@ -129,6 +129,7 @@ fn rig_with(
         catalog,
     };
     let mut setup = Setup::new(Arc::new(source));
+    setup.restored.sidebar_open = true;
     setup.clock = Arc::new(|| NOW);
     setup.restored.seen =
         Seen::new(chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").expect("a date"));
@@ -458,6 +459,7 @@ fn quiet() -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
         catalog: None,
     };
     let mut setup = Setup::new(Arc::new(source));
+    setup.restored.sidebar_open = true;
     setup.clock = Arc::new(|| NOW);
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 0,
@@ -562,6 +564,7 @@ fn sidebar_rename_cancel_returns_to_the_existing_composer_draft() {
     let source = common::listed::Listed::new(vec![session], &common::journal(&[("hi", "hello")]));
     let bus = source.bus();
     let mut setup = Setup::new(Arc::new(source));
+    setup.restored.sidebar_open = true;
     setup.open = vec![key];
     let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
     rig.ready();

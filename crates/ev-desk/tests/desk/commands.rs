@@ -18,6 +18,7 @@ fn shift() -> Modifiers {
 
 fn rig_with(keymap: Keymap) -> Rig {
     let (mut setup, firehose) = showcase::setup(calm(), 1);
+    setup.restored.sidebar_open = true;
     setup.keys = Keys::new(keymap);
     let mut rig = Rig::with_setup(setup, firehose);
     rig.ready();

@@ -445,6 +445,7 @@ pub fn rig_with(store: Store, journal: &str) -> (Rig, Server) {
         server: server.clone(),
     });
     let mut setup = Setup::new(source);
+    setup.restored.sidebar_open = true;
     setup.clock = Arc::new(|| 1_800_000_000_000);
     setup.open = vec![SessionKey::new("alpha", SESSION)];
     let firehose = Arc::new(Firehose::new(Params {

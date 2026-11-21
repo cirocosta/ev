@@ -179,6 +179,7 @@ impl TimelineRig {
             }
         }
         let mut setup = Setup::new(journals.clone());
+        setup.restored.sidebar_open = true;
         setup.open = vec![SessionKey::new("alpha", "fixture")];
         if restore {
             setup.restored.tabs.clone_from(&setup.open);

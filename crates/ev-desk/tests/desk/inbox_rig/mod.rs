@@ -277,6 +277,7 @@ fn rig_with(now_ms: i64, first: Vec<Notification>, wire: Wire) -> (Rig, Server) 
     });
     let clock: ev_desk::app::Clock = Arc::new(move || now_ms);
     let mut setup = Setup::new(source);
+    setup.restored.sidebar_open = true;
     setup.clock = clock;
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 1,
