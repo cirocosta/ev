@@ -14,8 +14,9 @@ version 9 and refuses other versions.
 | Path | Contents |
 | --- | --- |
 | `EvKit/` | Swift package: wire types, the HTTP and NDJSON client, and the fold from events to feed rows. No UI; builds and tests on macOS. |
-| `EvMobile/` | The app (iOS 26, SwiftUI, Liquid Glass). |
-| `EvMobileUITests/` | UI tests that drive the app against a live server. |
+| `EvMobile/` | The app (iOS 26, SwiftUI, Liquid Glass), by feature: `App/` (entry, connection), `SessionList/`, `SessionDetail/`, `SharedUI/` (palette, status glyph). |
+| `EvMobileTests/` | Model tests that run in the app without a server. |
+| `EvMobileUITests/` | UI tests that drive the app against a live server, and a driver an agent can operate step by step. |
 | `project.yml` | [XcodeGen](https://github.com/yonaskolb/XcodeGen) spec. The `.xcodeproj` is generated and not checked in. |
 
 ## Build
@@ -75,7 +76,7 @@ the settings in `.swiftformat` and `.swiftlint.yml`
 cd apps/ios
 make fmt     # format and apply safe lint fixes
 make lint    # what review expects: no formatting changes, no warnings
-make check   # lint, EvKit tests, and a simulator build
+make check   # lint, EvKit tests, and the app model tests
 ```
 
 ## Test
