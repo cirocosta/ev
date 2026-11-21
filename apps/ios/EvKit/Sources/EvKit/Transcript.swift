@@ -1,0 +1,298 @@
+import Foundation
+
+/// One row of the session feed.
+public struct FeedItem: Identifiable, Sendable {
+    /// Stable across updates: the record's seq, or the call or input id.
+    public var id: String
+    public var seq: UInt64
+    public var time: String
+    public var kind: Kind
+
+    public enum Kind: Sendable {
+        case user(UserItem)
+        case assistant(String)
+        case tool(ToolItem)
+        case question(QuestionItem)
+        case turnEnd(TurnEnd)
+        case notice(String)
+    }
+}
+
+public struct UserItem: Sendable {
+    public var input: Input
+    public var state: State
+
+    public enum State: Sendable {
+        /// Waits in the queue for the running turn to end.
+        case queued
+        case delivered
+        case discarded(String)
+    }
+}
+
+public struct ToolItem: Sendable {
+    public var call: ToolCall
+    public var result: String?
+    public var failed = false
+    public var interrupted = false
+    public var skipped = false
+    public var approval: Approval?
+    /// The decision on `approval`: nil while it waits.
+    public var approved: Bool?
+    public var decisionReason = ""
+
+    public var isRunning: Bool {
+        result == nil && !interrupted && !skipped
+    }
+}
+
+public struct QuestionItem: Sendable {
+    public var question: Question
+    public var answer: Answer?
+}
+
+/// The feed a session's events fold into, mirroring what
+/// crates/ev-protocol/src/transcript.rs gives the desktop viewer, reduced
+/// to what a phone shows.
+public struct Transcript: Sendable {
+    public private(set) var items: [FeedItem] = []
+    /// The highest record seq folded in; the stream's resume cursor.
+    public private(set) var cursor: UInt64 = 0
+    public private(set) var runningTurn: String?
+    public private(set) var activity = ""
+    public private(set) var controller = ""
+    public private(set) var pendingApproval: Approval?
+    public private(set) var pendingQuestion: Question?
+    public private(set) var streamed = Streamed()
+    public private(set) var cwd = ""
+    /// How many turns ended, however they ended.
+    public private(set) var endedTurns = 0
+
+    private var toolIndex: [String: Int] = [:]
+    private var inputIndex: [String: Int] = [:]
+    private var questionIndex: [String: Int] = [:]
+
+    public init() {}
+
+    public var isRunning: Bool {
+        runningTurn != nil
+    }
+
+    /// Inputs that wait in the queue.
+    public var queued: [Input] {
+        items.compactMap {
+            if case let .user(u) = $0.kind, case .queued = u.state {
+                return u.input
+            }
+            return nil
+        }
+    }
+
+    public mutating func apply(_ e: Event) {
+        if e.seq > 0 {
+            // a replay after a reconnect can repeat records we hold.
+            guard e.seq > cursor else { return }
+            cursor = e.seq
+        }
+        streamed.apply(e)
+        switch e.payload {
+        case let .session(s):
+            cwd = s.cwd
+        case let .input(input):
+            let state: UserItem.State = runningTurn == nil ? .delivered : .queued
+            inputIndex[input.id] = items.count
+            append(e, id: "input-\(input.id)", .user(UserItem(input: input, state: state)))
+        case let .discard(d):
+            if let i = inputIndex[d.input], case var .user(u) = items[i].kind {
+                u.state = .discarded(d.reason)
+                items[i].kind = .user(u)
+            }
+        case let .turnStart(t):
+            runningTurn = t.id
+        case let .message(m):
+            message(e, m)
+        case let .approval(a):
+            pendingApproval = a
+            updateTool(a.callID, e, placeholder: a.tool) { $0.approval = a }
+        case let .decision(d):
+            if pendingApproval?.id == d.approval {
+                pendingApproval = nil
+            }
+            if let (i, found) = toolFor(approval: d.approval) {
+                var tool = found
+                tool.approved = d.approved
+                tool.decisionReason = d.reason
+                items[i].kind = .tool(tool)
+            }
+        case let .question(q):
+            pendingQuestion = q
+            questionIndex[q.id] = items.count
+            append(e, id: "question-\(q.id)", .question(QuestionItem(question: q)))
+        case let .answer(a):
+            if pendingQuestion?.id == a.question {
+                pendingQuestion = nil
+            }
+            if let i = questionIndex[a.question], case var .question(q) = items[i].kind {
+                q.answer = a
+                items[i].kind = .question(q)
+            }
+        case let .turnEnd(t):
+            runningTurn = nil
+            endedTurns += 1
+            pendingApproval = nil
+            pendingQuestion = nil
+            activity = ""
+            append(e, id: "end-\(e.seq)", .turnEnd(t))
+        case let .live(l):
+            activity = l.status.activity
+            controller = l.controller
+        case let .status(s):
+            activity = s.activity
+        case let .control(c):
+            controller = c.client
+        case .settings, .text, .ping, .other:
+            break
+        }
+    }
+
+    private mutating func message(_ e: Event, _ m: Message) {
+        // records relayed from a child session belong to the child's feed.
+        guard m.delegation.isEmpty else { return }
+        switch m.role {
+        case "user":
+            if let i = inputIndex[m.input], case var .user(u) = items[i].kind {
+                u.state = .delivered
+                items[i].kind = .user(u)
+            }
+        case "assistant":
+            let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                append(e, id: "msg-\(e.seq)", .assistant(m.text))
+            }
+            // a question record shows an `ask` call better than its arguments.
+            for call in m.toolCalls where call.name != "ask" {
+                toolIndex[call.id] = items.count
+                append(e, id: "call-\(call.id)", .tool(ToolItem(call: call)))
+            }
+        case "tool":
+            updateTool(m.toolCallID, e, placeholder: nil) {
+                $0.result = m.text
+                $0.failed = m.failed
+                $0.interrupted = m.interrupted
+                $0.skipped = m.skipped
+            }
+        default:
+            break
+        }
+    }
+
+    private mutating func updateTool(_ callID: String, _ e: Event, placeholder: String?, _ change: (inout ToolItem) -> Void) {
+        if let i = toolIndex[callID], case var .tool(tool) = items[i].kind {
+            change(&tool)
+            items[i].kind = .tool(tool)
+        } else if let placeholder {
+            // an approval whose call we did not see, as for a child's call.
+            var tool = ToolItem(call: ToolCall(id: callID, name: placeholder))
+            change(&tool)
+            toolIndex[callID] = items.count
+            append(e, id: "call-\(callID)", .tool(tool))
+        }
+    }
+
+    private func toolFor(approval id: String) -> (Int, ToolItem)? {
+        for i in items.indices.reversed() {
+            if case let .tool(t) = items[i].kind, t.approval?.id == id {
+                return (i, t)
+            }
+        }
+        return nil
+    }
+
+    private mutating func append(_ e: Event, id: String, _ kind: FeedItem.Kind) {
+        items.append(FeedItem(id: id, seq: e.seq, time: e.time, kind: kind))
+    }
+}
+
+extension ToolCall {
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+        arguments = .null
+    }
+}
+
+/// The text the current model call streamed so far: the live frame starts
+/// it, text frames extend it, and the assistant message or the end of the
+/// turn clears it. Offsets count UTF-8 bytes. Mirrors `Streamed` in
+/// crates/ev-protocol/src/event.rs.
+public struct Streamed: Sendable {
+    private var bytes: [UInt8] = []
+    /// A frame was missed; the text stays as it is until it clears.
+    public private(set) var gap = false
+
+    public init() {}
+
+    public var text: String {
+        String(decoding: bytes, as: UTF8.self)
+    }
+
+    public var isEmpty: Bool {
+        bytes.isEmpty
+    }
+
+    /// Folds `e` in and reports whether the text changed.
+    @discardableResult
+    public mutating func apply(_ e: Event) -> Bool {
+        switch e.payload {
+        case let .text(t):
+            return extend(t)
+        case let .live(l):
+            let new = Array(l.text.utf8)
+            let changed = new != bytes
+            bytes = new
+            gap = false
+            return changed
+        case .turnStart, .turnEnd:
+            return clear()
+        case let .message(m) where m.role == "assistant" && m.delegation.isEmpty:
+            return clear()
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    public mutating func clear() -> Bool {
+        let changed = !bytes.isEmpty
+        bytes = []
+        gap = false
+        return changed
+    }
+
+    /// Appends the part of `t` the text lacks; an overlap, as after an
+    /// attach whose live text was ahead of the frames, is skipped.
+    mutating func extend(_ t: TextDelta) -> Bool {
+        let delta = Array(t.delta.utf8)
+        let have = bytes.count
+        let (end, overflow) = t.offset.addingReportingOverflow(delta.count)
+        if overflow || t.offset < 0 {
+            gap = true
+            return false
+        }
+        if gap || end <= have {
+            return false
+        }
+        if t.offset > have {
+            gap = true
+            return false
+        }
+        let rest = delta[(have - t.offset)...]
+        // the overlap must end on a character boundary, or the frames disagree.
+        if let first = rest.first, first & 0xC0 == 0x80 {
+            gap = true
+            return false
+        }
+        bytes.append(contentsOf: rest)
+        return true
+    }
+}
