@@ -237,12 +237,19 @@ fn directory(parent: &File) -> Result<Vec<(String, bool)>, ServerError> {
 pub(crate) fn image(root: &str, path: &str) -> Result<(Vec<u8>, &'static str), ServerError> {
     let file = open(root, path, false)?;
     let info = file.metadata()?;
-    if !info.is_file() || info.len() > MAX_IMAGE {
+    let len = info.len();
+    if !info.is_file() || len > MAX_IMAGE {
         return Err(ServerError::invalid(
             "open an ordinary raster image of at most 8 MiB",
         ));
     }
-    let mut bytes = Vec::new();
+    read_image(file, usize::try_from(len).expect("checked image cap"))
+}
+
+fn read_image(file: File, checked_len: usize) -> Result<(Vec<u8>, &'static str), ServerError> {
+    // Leave room for the EOF probe. The checked stat length is only a
+    // capacity hint; the opened file could change size before the read.
+    let mut bytes = Vec::with_capacity(checked_len + 1);
     file.take(MAX_IMAGE + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_IMAGE {
         return Err(ServerError::invalid("image exceeds 8 MiB"));
@@ -552,6 +559,44 @@ mod tests {
         );
         let listed = all(repo.path().to_str().unwrap()).unwrap();
         assert_eq!(listed["files"], json!([".gitignore", "kept", "new"]));
+    }
+
+    #[test]
+    fn raster_read_checks_the_bytes_after_the_open_file_changes_size() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("raster.png");
+        let max = usize::try_from(MAX_IMAGE).unwrap();
+        let png = b"\x89PNG\r\n\x1a\n";
+
+        for (before, after) in [(max, 32), (max - 1, max), (32, max + 1)] {
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(u64::try_from(before).unwrap())
+                .unwrap();
+            let opened = open(root.path().to_str().unwrap(), "raster.png", false).unwrap();
+            let checked_len = usize::try_from(opened.metadata().unwrap().len()).unwrap();
+            assert_eq!(checked_len, before);
+
+            let mut contents = vec![b'x'; after];
+            contents[..png.len()].copy_from_slice(png);
+            // Rewrite this inode after stat, keeping the reader's descriptor open.
+            std::fs::write(&path, &contents).unwrap();
+
+            let result = read_image(opened, checked_len);
+            if after <= max {
+                assert_eq!(result.unwrap(), (contents, "image/png"));
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+                assert_eq!(error.message, "image exceeds 8 MiB");
+                let error = image(root.path().to_str().unwrap(), "raster.png").unwrap_err();
+                assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+                assert_eq!(
+                    error.message,
+                    "open an ordinary raster image of at most 8 MiB"
+                );
+            }
+        }
     }
 
     #[test]

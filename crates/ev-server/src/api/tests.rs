@@ -31,6 +31,9 @@ async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads
     let legacy_route = format!("/v1/sessions/{id}/image?path=image.png");
     let legacy = request(app.clone(), "GET", &legacy_route, "").await;
     assert_eq!(legacy.status(), StatusCode::OK);
+    assert_eq!(legacy.headers()["content-type"], "image/png");
+    assert_eq!(legacy.headers()["cache-control"], "no-store");
+    assert_eq!(legacy.headers()["x-content-type-options"], "nosniff");
     assert_eq!(
         to_bytes(legacy.into_body(), 1024).await.unwrap().as_ref(),
         bytes
@@ -49,6 +52,9 @@ async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads
     )
     .await;
     assert_eq!(checked.status(), StatusCode::OK);
+    assert_eq!(checked.headers()["content-type"], "image/png");
+    assert_eq!(checked.headers()["cache-control"], "no-store");
+    assert_eq!(checked.headers()["x-content-type-options"], "nosniff");
     assert_eq!(
         to_bytes(checked.into_body(), 1024).await.unwrap().as_ref(),
         bytes
