@@ -112,7 +112,8 @@ fn list(
         .pools(
             refresh,
             pods,
-            || Ok((settings, sessions)),
+            || Ok(settings),
+            || Ok(sessions),
             |pool: &Pool| Ok(target(pool)),
         )
         .unwrap()
@@ -227,10 +228,7 @@ fn one_listing_serves_callers_for_a_few_seconds_unless_refreshed() {
         reads.fetch_add(1, Ordering::SeqCst);
         // long enough that every caller asks while the first lists.
         std::thread::sleep(Duration::from_millis(500));
-        Ok((
-            json!({"compute": {"kind-ev": {}, "colima": {}}}),
-            Vec::new(),
-        ))
+        Ok(json!({"compute": {"kind-ev": {}, "colima": {}}}))
     };
     // callers at the same time share one run of checks, refreshing or not.
     for refresh in [false, true] {
@@ -241,7 +239,13 @@ fn one_listing_serves_callers_for_a_few_seconds_unless_refreshed() {
                 scope.spawn(|| {
                     gate.wait();
                     listing
-                        .pools(refresh, &pods, read, |pool: &Pool| Ok(target(pool)))
+                        .pools(
+                            refresh,
+                            &pods,
+                            read,
+                            || Ok(Vec::new()),
+                            |pool| Ok(target(pool)),
+                        )
                         .unwrap()
                 });
             }
@@ -255,14 +259,75 @@ fn one_listing_serves_callers_for_a_few_seconds_unless_refreshed() {
     assert_eq!(fake.checks.load(Ordering::SeqCst), 4);
     // a fresh listing serves a later caller; a refresh lists again.
     listing
-        .pools(false, &pods, read, |pool: &Pool| Ok(target(pool)))
+        .pools(
+            false,
+            &pods,
+            read,
+            || Ok(Vec::new()),
+            |pool| Ok(target(pool)),
+        )
         .unwrap();
     assert_eq!(fake.checks.load(Ordering::SeqCst), 4);
     listing
-        .pools(true, &pods, read, |pool: &Pool| Ok(target(pool)))
+        .pools(
+            true,
+            &pods,
+            read,
+            || Ok(Vec::new()),
+            |pool| Ok(target(pool)),
+        )
         .unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 3);
     assert_eq!(fake.checks.load(Ordering::SeqCst), 6);
+}
+
+#[test]
+fn no_pools_skip_sessions_on_first_list_and_refresh() {
+    let (fake, pods) = slow(Duration::ZERO);
+    let listing = Listing::default();
+    let settings_reads = AtomicUsize::new(0);
+    for (refresh, settings, expected_reads) in [
+        (false, json!({}), 1),
+        (false, json!({"compute": {"configured": {}}}), 1),
+        (true, json!({"compute": {}}), 2),
+    ] {
+        let listed = listing
+            .pools(
+                refresh,
+                &pods,
+                || {
+                    settings_reads.fetch_add(1, Ordering::SeqCst);
+                    Ok(settings)
+                },
+                || panic!("empty listings must not read the session catalogue"),
+                |_| panic!("empty listings have no pods to prepare"),
+            )
+            .unwrap();
+        assert!(listed.is_empty());
+        assert_eq!(settings_reads.load(Ordering::SeqCst), expected_reads);
+    }
+    assert_eq!(fake.checks.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn malformed_compute_settings_are_not_cached_as_an_empty_listing() {
+    let (_, pods) = slow(Duration::ZERO);
+    let listing = Listing::default();
+    for malformed in [json!(null), json!([]), json!("not a pool map")] {
+        let error = listing
+            .pools(
+                false,
+                &pods,
+                || Ok(json!({"compute": malformed})),
+                || panic!("malformed settings must not read the session catalogue"),
+                |_| panic!("malformed settings have no pods to prepare"),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "settings compute must be an object of entries by name"
+        );
+    }
 }
 
 #[test]

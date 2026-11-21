@@ -314,7 +314,8 @@ impl Manager {
         self.compute.pools(
             refresh,
             &self.config.pods,
-            || Ok((self.server_settings()?, self.list()?)),
+            || self.server_settings(),
+            || self.list(),
             |pool| {
                 self.prepare_pod(listing::CHECK_ID, "", pool)
                     .map(|(_, target)| target)
