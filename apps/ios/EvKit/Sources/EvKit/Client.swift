@@ -139,21 +139,53 @@ public final class EvClient: Sendable {
     }
 
     /// Creates a session in `cwd` on the server's machine.
+    /// Where a new session works on its machine.
+    public enum Place: Hashable, Sendable {
+        /// A persistent folder the server allocates for the session.
+        case ownFolder
+        case directory(String)
+    }
+
+    /// Creates a session on this server's machine.
     public func createSession(
         id: String = EvID.make(),
-        cwd: String,
+        place: Place,
+        project: String? = nil,
         permissions: String? = nil,
-        model: String? = nil
+        model: String? = nil,
+        effort: String? = nil
     ) async throws -> SessionInfo {
-        var body: [String: String] = ["id": id, "cwd": cwd]
-        if let permissions, !permissions.isEmpty {
-            body["permissions"] = permissions
+        struct Body: Encodable {
+            var projectID: String?
+            var id: String
+            var cwd: String
+            var general: Bool?
+            var permissions: String?
+            var model: String?
+            var effort: String?
+
+            enum CodingKeys: String, CodingKey {
+                case projectID = "project_id"
+                case id, cwd, general, permissions, model, effort
+            }
         }
-        if let model, !model.isEmpty {
-            body["model"] = model
+        let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
+        var body = Body(
+            projectID: nonempty(project), id: id, cwd: "",
+            permissions: nonempty(permissions), model: nonempty(model), effort: nonempty(effort)
+        )
+        switch place {
+        case .ownFolder: body.general = true
+        case let .directory(path): body.cwd = path
         }
+        // the server refuses unknown fields; nil fields stay off the wire.
         let data = try JSONEncoder().encode(body)
         return try await send(request("/v1/sessions", method: "POST", body: data), as: SessionInfo.self)
+    }
+
+    /// `GET /v1/models`: the default provider's models and efforts.
+    public func catalog() async throws -> Catalog {
+        try await send(request("/v1/models"), as: Catalog.self)
     }
 
     /// Runs one command; the answer is the log's length when the server
@@ -296,4 +328,17 @@ public final class EvClient: Sendable {
         /// A failure that a reconnect cannot fix, such as a bad token.
         case failed(EvError)
     }
+}
+
+public struct Catalog: Decodable, Sendable {
+    public var models: [String]
+    public var efforts: [String]
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        models = c.lenient(.models, [])
+        efforts = c.lenient(.efforts, [])
+    }
+
+    enum CodingKeys: String, CodingKey { case models, efforts }
 }

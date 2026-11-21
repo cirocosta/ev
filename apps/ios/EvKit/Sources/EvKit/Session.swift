@@ -245,6 +245,12 @@ public struct ServerInfo: Decodable, Sendable {
 public struct Project: Decodable, Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.lenient(.id, "")
