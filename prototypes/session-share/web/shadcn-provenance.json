@@ -1,0 +1,18 @@
+{
+  "button": {
+    "source": "https://ui.shadcn.com/r/styles/new-york-v4/button.json",
+    "source_sha256": "4b8d7d848742727973c1b088af8d15f0b628272a1316f2d2fa344e73ddff9e9c"
+  },
+  "badge": {
+    "source": "https://ui.shadcn.com/r/styles/new-york-v4/badge.json",
+    "source_sha256": "0f988b37cf1c56e7ecc83b1dcf24c9af4e73ce4341da5caf2c9d9b07a551319b"
+  },
+  "card": {
+    "source": "https://ui.shadcn.com/r/styles/new-york-v4/card.json",
+    "source_sha256": "c7ebaa49ba2a0613838558f3892c5007523c2dc26d6b36a244145d454a796106"
+  },
+  "alert": {
+    "source": "https://ui.shadcn.com/r/styles/new-york-v4/alert.json",
+    "source_sha256": "413c97869ec0e53efa4a37f590833bcf4a7a57255f5a2e909c6bb5bac7b4570d"
+  }
+}
