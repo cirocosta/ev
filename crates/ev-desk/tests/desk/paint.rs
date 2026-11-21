@@ -268,6 +268,7 @@ fn a_turn_header_shows_its_number_time_and_state_and_folds_on_click() {
             depth: 0,
             fold: Fold::Open,
             body: Arc::new(ev_live::RowBody::Turn(ev_live::row::model::TurnHead {
+                human_shell: false,
                 number: head.number,
                 start: head.start,
                 state: head.state,
@@ -284,6 +285,33 @@ fn a_turn_header_shows_its_number_time_and_state_and_folds_on_click() {
 }
 
 #[test]
+fn a_shell_turn_header_has_no_model_prompt_control() {
+    let bench = Bench::new();
+    let row = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 0,
+            fold: Fold::Open,
+            body: Arc::new(RowBody::Turn(ev_live::row::model::TurnHead {
+                human_shell: true,
+                number: 2,
+                start: chrono::DateTime::UNIX_EPOCH.fixed_offset(),
+                state: TurnState::Done,
+                prompt: "printf hello".into(),
+            })),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let painted = bench.paint(&row, 780.0, 1.0);
+    assert!(painted.has_text("Shell"));
+    assert!(!painted.can_hit(Hit::Prompt));
+    assert!(painted.can_hit(Hit::Fold));
+}
+
+#[test]
 fn a_turn_header_shows_the_start_in_the_readers_zone_not_the_records() {
     let bench = Bench::new();
     // recorded at +14:00, a zone no reader of this test sits in
@@ -295,6 +323,7 @@ fn a_turn_header_shows_the_start_in_the_readers_zone_not_the_records() {
             depth: 0,
             fold: Fold::Open,
             body: Arc::new(ev_live::RowBody::Turn(ev_live::row::model::TurnHead {
+                human_shell: false,
                 number: 1,
                 start,
                 state: TurnState::Done,

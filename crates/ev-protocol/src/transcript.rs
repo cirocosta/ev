@@ -193,6 +193,7 @@ pub struct Setup {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     pub id: String,
+    human_shell: bool,
     pub start: Time,
     /// The time and contents of `turn.end`, `None` while the turn runs.
     pub end: Option<(Time, TurnEnd)>,
@@ -219,6 +220,10 @@ pub struct Response {
 }
 
 impl Turn {
+    /// This turn is a direct controller command, not a model conversation.
+    pub fn is_human_shell(&self) -> bool {
+        self.human_shell
+    }
     /// What the reader asked in the turn: its first prompt, or `/compact`
     /// for a turn that command started.
     pub fn prompt(&self) -> Option<&str> {
@@ -341,6 +346,8 @@ pub struct ToolCallItem {
     pub time: Time,
     pub call: ToolCall,
     pub result: Option<ToolResult>,
+    /// The session controller explicitly requested this shell command.
+    pub human_shell: bool,
     /// The session a `subagent` call runs in.
     pub child: Option<Child>,
 }
@@ -557,8 +564,9 @@ impl Transcript {
         match self.fold(e, Moved::default()) {
             Rest::Nothing => {}
             Rest::TurnStart => {
-                let id = e.turn_start.as_ref().map(|t| t.id.clone());
-                self.start_turn(e.time, id.unwrap_or_default());
+                if let Some(turn) = &e.turn_start {
+                    self.start_turn(e.time, turn.id.clone(), turn.human_shell);
+                }
             }
             Rest::Message => {
                 if let Some(m) = &e.message {
@@ -608,8 +616,9 @@ impl Transcript {
         match self.fold(&e, moved) {
             Rest::Nothing => {}
             Rest::TurnStart => {
-                let id = e.turn_start.take().map(|t| t.id);
-                self.start_turn(e.time, id.unwrap_or_default());
+                if let Some(turn) = e.turn_start.take() {
+                    self.start_turn(e.time, turn.id, turn.human_shell);
+                }
             }
             Rest::Message => {
                 if let Some(m) = e.message.take() {
@@ -662,6 +671,11 @@ impl Transcript {
     fn discard_note(&self, e: &Event) -> Option<Note> {
         let d = e.discard.as_ref()?;
         let input = self.state.queue().iter().find(|i| i.id == d.input);
+        if input.is_some_and(|i| i.from == crate::INPUT_FROM_HUMAN_SHELL)
+            && d.reason == crate::HUMAN_SHELL_CONSUMED
+        {
+            return None;
+        }
         if input.is_some_and(|i| i.compact) && d.reason == crate::COMPACT_REQUESTED {
             return Some(Note::CompactRequested { time: e.time });
         }
@@ -1169,7 +1183,7 @@ impl Transcript {
         }
     }
 
-    fn start_turn(&mut self, start: Time, id: String) {
+    fn start_turn(&mut self, start: Time, id: String, human_shell: bool) {
         self.turn_models.push((
             self.entries.len(),
             self.state.session.settings.model.clone(),
@@ -1178,6 +1192,7 @@ impl Transcript {
         self.changes.mark(self.entries.len(), None);
         self.entries.push(Entry::Turn(Turn {
             id,
+            human_shell,
             start,
             end: None,
             items: Vec::new(),
@@ -1223,6 +1238,7 @@ impl Transcript {
             time,
             call: c.call.clone(),
             result: None,
+            human_shell: false,
             child: None,
         }));
         self.changes.mark(entry, Some(item));
@@ -1441,11 +1457,13 @@ impl Transcript {
             }
             ROLE_ASSISTANT => {
                 let first = (has_text || !m.tool_calls.is_empty()).then_some(turn.items.len());
-                turn.calls.push(Response {
-                    time,
-                    item: first,
-                    call: m.call,
-                });
+                if !m.human_shell {
+                    turn.calls.push(Response {
+                        time,
+                        item: first,
+                        call: m.call,
+                    });
+                }
                 self.changes.mark(entry, None);
                 if has_text {
                     turn.items.push(Item::Assistant {
@@ -1471,6 +1489,7 @@ impl Transcript {
                         child: child(parent, &call),
                         call,
                         result: None,
+                        human_shell: m.human_shell,
                     }));
                     self.changes.mark(entry, Some(turn.items.len() - 1));
                 }

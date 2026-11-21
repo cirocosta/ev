@@ -97,6 +97,10 @@ pub struct AuthoritativeState {
     turn_call_ids: BTreeSet<String>,
     turn_answered: BTreeSet<String>,
     turn_open: BTreeSet<(String, String)>,
+    /// A direct controller tool call is open for recovery, but never model input.
+    pub human_shell_open: Option<String>,
+    /// Direct host shell work keeps the standard turn lifecycle.
+    pub human_shell_turn: bool,
     /// Human notices must follow all results of the pending tool group.
     file_notices: Vec<model::Message>,
     assistant_sequences: BTreeMap<u64, usize>,
@@ -707,9 +711,13 @@ impl AuthoritativeState {
                 self.view.check_project_association(e)
             }
             "message" => {
+                let check = |fields: &MessageFields<'_>| -> Result<()> {
+                    self.check_nested_ids(fields)?;
+                    self.check_human_shell_message(fields)
+                };
                 match &message {
-                    Some(fields) => self.check_nested_ids(fields)?,
-                    None => self.check_nested_ids(&MessageFields::of(&raw["message"]))?,
+                    Some(fields) => check(fields)?,
+                    None => check(&MessageFields::of(&raw["message"]))?,
                 }
                 return match message {
                     Some(message) => Ok(Some(message)),
@@ -1008,6 +1016,37 @@ impl AuthoritativeState {
         Ok(())
     }
 
+    fn check_human_shell_message(&self, fields: &MessageFields<'_>) -> Result<()> {
+        if !fields.human_shell {
+            return Ok(());
+        }
+        let mut calls = fields.tool_calls.iter();
+        let valid = match fields.role.as_ref() {
+            "assistant" => {
+                self.human_shell_turn
+                    && self.human_shell_open.is_none()
+                    && self.turn_open.is_empty()
+                    && fields.tool_call_id.is_empty()
+                    && calls.next().is_some_and(|(id, name)| {
+                        id.starts_with("human-shell-")
+                            && name == "shell"
+                            && !self.turn_call_ids.contains(id)
+                    })
+                    && calls.next().is_none()
+            }
+            "tool" => {
+                self.human_shell_open.as_deref() == Some(fields.tool_call_id.as_ref())
+                    && calls.next().is_none()
+            }
+            _ => false,
+        };
+        if valid && fields.input.is_empty() {
+            Ok(())
+        } else {
+            Err("a human shell result needs its open shell call".into())
+        }
+    }
+
     fn check_codemode_call(&self, e: &Event) -> Result<()> {
         let c = e.codemode_call.as_deref().ok_or("missing code-mode call")?;
         if self.turn.is_none() {
@@ -1213,6 +1252,8 @@ impl AuthoritativeState {
             "fork.origin" => self.pending_fork = e.fork_origin.as_deref().cloned(),
             "turn.start" => {
                 self.start_turn();
+                self.human_shell_turn =
+                    e.turn_start.as_ref().is_some_and(|start| start.human_shell);
                 self.retain_turn_notice(e.turn_start.as_ref().expect("validated turn start"));
             }
             "message" => {
@@ -1260,6 +1301,14 @@ impl AuthoritativeState {
         // null for a message folded from its line, which holds no
         // mail or memory facts: only those are read from it.
         let record = &raw["message"];
+        if message.human_shell {
+            self.track_calls(message);
+            self.human_shell_open = message.tool_calls.iter().next().map(|(id, _)| id.into());
+            if self.turn_open.is_empty() {
+                self.flush_file_notices();
+            }
+            return;
+        }
         if message.role == "assistant" {
             self.assistant_sequences
                 .insert(e.seq, self.message_records.len());
@@ -1377,6 +1426,7 @@ impl AuthoritativeState {
         self.turn_call_ids.clear();
         self.turn_answered.clear();
         self.turn_open.clear();
+        self.human_shell_open = None;
         self.assistant_sequences.clear();
         self.diagram_pending = None;
         self.diagram_target = None;

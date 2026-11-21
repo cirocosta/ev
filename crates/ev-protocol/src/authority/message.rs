@@ -20,6 +20,7 @@ use crate::{Event, Plan, Run, SearchFacts, SubagentFacts, Time};
 /// line by [`decode`]. Mail, delegation results and memory facts are
 /// read from the `Value` alone, which [`decode`] leaves to it.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent flags read from journal messages.
 pub(super) struct MessageFields<'a> {
     pub role: Cow<'a, str>,
     pub tool_call_id: Cow<'a, str>,
@@ -29,6 +30,7 @@ pub(super) struct MessageFields<'a> {
     pub failed: bool,
     pub planning: bool,
     pub voice: bool,
+    pub human_shell: bool,
     /// `facts.edit.path` of a tool result, when `facts.edit` is set.
     pub edit: Option<Cow<'a, str>>,
 }
@@ -47,6 +49,7 @@ impl<'a> MessageFields<'a> {
             failed: flag(m, "failed"),
             planning: flag(m, "planning"),
             voice: flag(m, "voice"),
+            human_shell: flag(m, "human_shell"),
             edit: edit.then(|| text(&facts["edit"], "path").into()),
         }
     }
@@ -118,6 +121,7 @@ pub(super) fn decode(text: &str) -> Option<(Event, MessageFields<'_>)> {
         failed: m.failed,
         planning: m.planning,
         voice: m.voice,
+        human_shell: m.human_shell,
         edit,
     };
     let message = view_message(&fields, plan, proposal, m.skipped, m.interrupted);
@@ -151,6 +155,7 @@ fn view_message(
             })
             .collect(),
         tool_call_id: fields.tool_call_id.as_ref().into(),
+        human_shell: fields.human_shell,
         input: fields.input.as_ref().into(),
         failed: fields.failed,
         interrupted,
@@ -261,6 +266,8 @@ struct MessageLine<'a> {
     planning: bool,
     #[serde(default)]
     voice: bool,
+    #[serde(default)]
+    human_shell: bool,
     #[serde(default, borrow)]
     facts: Option<Map<FactsLine<'a>>>,
     // mail and delegation results are checked against their text, and
@@ -437,6 +444,7 @@ fn lines_cover_every_field(
         skill: _,
         planning: _,
         voice: _,
+        human_shell: _,
     } = message;
     // with the fields above, the model's.
     let crate::model::Message {

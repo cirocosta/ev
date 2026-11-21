@@ -2,6 +2,7 @@ use crate::journal::AppendClass;
 use crate::timing::{self, Regime};
 mod codemode;
 mod hosted;
+mod human_shell;
 
 use crate::{
     Arc, AtomicBool, Duration, Inner, Input, OpenThinking, Ordering, PathBuf, Result, Session,
@@ -82,6 +83,33 @@ impl Session {
             || (owner.state.queue().is_empty() && !Self::has_delegation_result(&owner))
             || owner.state.view.compaction_paused.is_some()
         {
+            return;
+        }
+        // A partial durable shell receipt is never delivered to a model, nor
+        // assumed safe to start again after a failed opening.
+        while let Some(input) = owner
+            .state
+            .queue()
+            .first()
+            .filter(|input| input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL)
+        {
+            let input = input.id.clone();
+            if self
+                .append(
+                    &mut owner,
+                    "discard",
+                    "discard",
+                    json!({
+                        "input":input,"reason":ev_protocol::HUMAN_SHELL_UNSTARTED
+                    }),
+                    AppendClass::Finalization,
+                )
+                .is_err()
+            {
+                return;
+            }
+        }
+        if owner.state.queue().is_empty() && !Self::has_delegation_result(&owner) {
             return;
         }
         let id = new_id();
@@ -1714,6 +1742,16 @@ impl Session {
                 AppendClass::Finalization,
             )?;
         }
+        if let Some(call) = owner.state.human_shell_open.clone() {
+            self.append(
+                owner,
+                "message",
+                "message",
+                json!({"role":"tool","human_shell":true,"tool_call_id":call,
+                    "text":unknown_outcome(interrupted),"failed":true}),
+                AppendClass::Finalization,
+            )?;
+        }
         for call in owner.state.open_calls() {
             let mut result_text: String = unknown_outcome(interrupted).into();
             if call.name == "subagent" {
@@ -1793,6 +1831,9 @@ impl Session {
         let mut end = json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason,"usage":usage});
         if let Some(connection) = connection {
             end["connection"] = connection.into();
+        }
+        if owner.state.human_shell_turn {
+            end["human_shell"] = true.into();
         }
         self.append(
             owner,

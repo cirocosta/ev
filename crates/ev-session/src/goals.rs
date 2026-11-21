@@ -235,6 +235,7 @@ impl Session {
         let events: Vec<Value> = events
             .iter()
             .map(|line| crate::journal::decode(line))
+            .filter(|event| !crate::background::human_shell_event(event))
             .collect();
         let model = crate::timing::enter(crate::timing::Regime::Model);
         let result = if let Some(auditor) = &self.config.auditor {

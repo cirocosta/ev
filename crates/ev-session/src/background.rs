@@ -852,7 +852,10 @@ fn companion_batch_from_records(
     };
     for event in records {
         let event = &event;
-        if event["seq"].as_u64().unwrap_or(0) <= batch.base || !source_kind(text(event, "type")) {
+        if event["seq"].as_u64().unwrap_or(0) <= batch.base
+            || !source_kind(text(event, "type"))
+            || human_shell_event(event)
+        {
             continue;
         }
         let bytes = companion_source_text(event)?;
@@ -967,6 +970,21 @@ fn companion_source_text(event: &Value) -> Result<String> {
     }
     Ok(serde_json::to_string(&projected)?)
 }
+pub(crate) fn human_shell_event(event: &Value) -> bool {
+    match text(event, "type") {
+        "input" => text(&event["input"], "from") == ev_protocol::INPUT_FROM_HUMAN_SHELL,
+        "message" => event["message"]["human_shell"] == true,
+        "turn.start" => event["turn_start"]["human_shell"] == true,
+        "turn.end" => event["turn_end"]["human_shell"] == true,
+        "discard" => matches!(
+            text(&event["discard"], "reason"),
+            ev_protocol::HUMAN_SHELL_CONSUMED | ev_protocol::HUMAN_SHELL_UNSTARTED
+        ),
+        "shell.lifecycle" => text(&event["shell_lifecycle"], "call_id").starts_with("human-shell-"),
+        _ => false,
+    }
+}
+
 fn source_kind(kind: &str) -> bool {
     matches!(
         kind,

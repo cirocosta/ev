@@ -1,0 +1,245 @@
+use super::*;
+use ev_protocol::command::ShellCommand;
+
+#[derive(Default)]
+struct NoModel(std::sync::atomic::AtomicUsize);
+impl RuntimeFactory for NoModel {
+    fn provider(&self, _settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(Error::Protocol(
+            "direct shell should not construct a provider".into(),
+        ))
+    }
+}
+
+#[test]
+fn explicit_shell_is_model_free_scoped_and_replay_safe() {
+    let root = std::env::temp_dir().join(format!("ev-human-shell-test-{}", new_id()));
+    let cwd = root.join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    let model = Arc::new(NoModel::default());
+    let mut config = private_config(root.join("sessions"));
+    Arc::get_mut(&mut config.provider).unwrap().environment =
+        BTreeMap::from([("EV_MODEL_ONLY".into(), "credential-fixture".into())]);
+    config.runtime = Some(model.clone());
+    let manager = Manager::open(config.clone()).unwrap();
+    let session_id = new_id();
+    let session = manager
+        .create(
+            &session_id,
+            cwd.to_str().unwrap(),
+            vec!["PATH=/usr/bin:/bin".into(), "EV_SHELL_SCOPE=fixture".into()],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    session.claim("owner").unwrap();
+    let observed_before = lock(&session.inner).state.view.source_seq();
+    let shell = ShellCommand {
+        id:new_id(),
+        command:"printf '%s|%s|%s\n' \"$PWD\" \"$EV_SHELL_SCOPE\" \"${EV_MODEL_ONLY-unset}\"; printf x >> ran; exit 7".into(),
+    };
+    assert!(session.submit_shell("observer", shell.clone()).is_err());
+    session.submit_shell("owner", shell.clone()).unwrap();
+    session.submit_shell("owner", shell.clone()).unwrap();
+    done(&session);
+    let events = session.events();
+    assert_eq!(
+        events.iter().filter(|e| e["type"] == "turn.start").count(),
+        1
+    );
+    assert!(events.iter().any(|e| e["input"]["id"] == shell.id
+        && e["input"]["from"] == ev_protocol::INPUT_FROM_HUMAN_SHELL));
+    assert!(events.iter().any(|e| {
+        let msg = &e["message"];
+        msg["human_shell"] == true
+            && msg["role"] == "tool"
+            && msg["facts"]["shell"]["exit_code"] == 7
+            && msg["text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{}|fixture|unset", cwd.display()))
+    }));
+    assert_eq!(model.0.load(Ordering::Acquire), 0);
+    assert!(lock(&session.inner).state.messages().is_empty());
+    assert_eq!(
+        lock(&session.inner).state.view.source_seq(),
+        observed_before
+    );
+    let mut transcript = ev_protocol::Transcript::default();
+    for event in events {
+        transcript.push(&serde_json::from_value(event).unwrap());
+    }
+    let turn = transcript
+        .entries
+        .iter()
+        .find_map(|entry| match entry {
+            ev_protocol::Entry::Turn(turn) => Some(turn),
+            _ => None,
+        })
+        .unwrap();
+    assert!(turn.is_human_shell());
+    assert!(turn.calls.is_empty());
+    assert!(turn.items.iter().any(|item| matches!(
+        item, ev_protocol::Item::Tool(tool) if tool.human_shell && tool.result.is_some()
+    )));
+    let mut conflicting = shell.clone();
+    conflicting.command = "true".into();
+    assert!(session.submit_shell("owner", conflicting).is_err());
+    assert!(
+        session
+            .submit(
+                "owner",
+                Input {
+                    id: shell.id.clone(),
+                    text: shell.command.clone(),
+                    mode: "queue".into(),
+                    ..Input::default()
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(cwd.join("ran")).unwrap(), b"x");
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&session_id).unwrap();
+    session.submit_shell("owner", shell).unwrap();
+    assert_eq!(fs::read(cwd.join("ran")).unwrap(), b"x");
+    assert!(lock(&session.inner).state.messages().is_empty());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn interrupt_stops_only_the_owned_shell_and_busy_rejects_a_second_command() {
+    let (root, manager, session) = fixture(&Script::default());
+    let other = session.toolset().execute(
+        &ToolCall {
+            id: "unrelated".into(),
+            name: "shell".into(),
+            arguments: json!({"command":"sleep 30","yield_ms":0}),
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(!other.failed);
+    let other = &other.facts.as_ref().unwrap().shell.as_ref().unwrap().id;
+    let shell = ShellCommand {
+        id: new_id(),
+        command: "printf started; sleep 30".into(),
+    };
+    session.submit_shell("owner", shell.clone()).unwrap();
+    wait(|| {
+        session.events().iter().any(|e| {
+            e["shell_lifecycle"]["phase"] == "started"
+                && e["shell_lifecycle"]["call_id"] == format!("human-shell-{}", shell.id)
+        })
+    });
+    assert!(
+        session
+            .submit_shell(
+                "owner",
+                ShellCommand {
+                    id: new_id(),
+                    command: "true".into()
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        session
+            .submit("owner", input("do not silently lose this text"))
+            .is_err()
+    );
+    assert!(session.interrupt("owner", &new_id()).is_err());
+    let turn = lock(&session.inner).state.turn.clone().unwrap();
+    session.interrupt("owner", &turn).unwrap();
+    done(&session);
+    wait(|| {
+        session
+            .shells()
+            .iter()
+            .all(|p| p.id == *other || !p.running)
+    });
+    assert!(session.shells().iter().any(|p| p.id == *other && p.running));
+    let events = session.events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["turn_end"]["status"] == "interrupted")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["shell_lifecycle"]["phase"] == "stop_requested")
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn plan_and_read_only_refuse_before_recording_a_command() {
+    let shell = || ShellCommand {
+        id: new_id(),
+        command: "true".into(),
+    };
+    let (root, manager, session) = fixture(&Script::default());
+    session.planning("owner", true).unwrap();
+    assert!(
+        session
+            .submit_shell("owner", shell())
+            .unwrap_err()
+            .to_string()
+            .contains("Plan mode")
+    );
+    assert!(!session.events().iter().any(|e| e["type"] == "turn.start"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    let settings = Settings {
+        permissions: ev_protocol::PERMISSIONS_READ_ONLY.into(),
+        ..settings_for_test()
+    };
+    let (root, manager, session) = fixture_as(Arc::new(Script::default()), settings);
+    assert!(
+        session
+            .submit_shell("owner", shell())
+            .unwrap_err()
+            .to_string()
+            .contains("read-only")
+    );
+    assert!(!session.events().iter().any(|e| e["type"] == "turn.start"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn uncertain_opening_repairs_to_unknown_without_launch_or_provider() {
+    let model = Arc::new(NoModel::default());
+    let (root, manager, session) = fixture_with(model.clone());
+    let shell = ShellCommand {
+        id: new_id(),
+        command: "printf x >> ran".into(),
+    };
+    lock(&session.inner).journal.fail_next_sync();
+    assert!(session.submit_shell("owner", shell.clone()).is_err());
+    assert!(!root.join("ran").exists());
+    session.submit_shell("owner", shell.clone()).unwrap();
+    assert!(!root.join("ran").exists());
+    let events = session.events();
+    assert_eq!(
+        events.iter().filter(|e| e["type"] == "turn.start").count(),
+        1
+    );
+    assert!(events.iter().any(|e| e["turn_end"]["status"] == "error"));
+    assert!(events.iter().any(|e| {
+        e["message"]["human_shell"] == true
+            && e["message"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("outcome is unknown"))
+    }));
+    assert_eq!(model.0.load(Ordering::Acquire), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

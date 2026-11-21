@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ev_protocol::{EndReason, Entry, Note, Query, Recall, Setup, Transcript, Turn};
+use ev_protocol::{EndReason, Entry, Item, Note, Query, Recall, Setup, Transcript, Turn};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::model::{
@@ -276,12 +276,22 @@ pub fn turn_head(transcript: &Transcript, entry: usize, turn: &Turn) -> RowBody 
         None => TurnState::Running,
         Some((_, end)) => end_state(&end.status),
     };
-    let prompt = turn.prompt().unwrap_or_default();
+    let human_shell = turn.is_human_shell();
+    let prompt = if human_shell {
+        turn.items.iter().find_map(|item| match item {
+            Item::Tool(tool) if tool.human_shell => Some(tools::argument(&tool.call, "command")),
+            _ => None,
+        })
+    } else {
+        turn.prompt()
+    }
+    .unwrap_or_default();
     let first = prompt
         .lines()
         .find(|l| !l.trim_ascii().is_empty())
         .unwrap_or_default();
     RowBody::Turn(TurnHead {
+        human_shell,
         number: u32::try_from(transcript.turn_number(entry)).unwrap_or(u32::MAX),
         start: turn.start,
         state,

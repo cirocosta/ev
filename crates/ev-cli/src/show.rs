@@ -257,13 +257,15 @@ impl History {
         !state.closed && state.can_stop()
     }
 
-    /// What the last turn that ended came to. A reader's `/compact` is a
-    /// turn that sends the model nothing: the answer before it stands.
+    /// What the last answering turn that ended came to. Reader compaction
+    /// and direct shell runs do not replace a model answer.
     fn last_answer(&self) -> Option<&Outcome> {
         self.transcript
             .turns()
             .zip(&self.outcomes)
-            .filter(|(turn, outcome)| outcome.ended() && !turn.compact_requested())
+            .filter(|(turn, outcome)| {
+                outcome.ended() && !turn.compact_requested() && !turn.is_human_shell()
+            })
             .last()
             .map(|(_, outcome)| outcome)
     }
@@ -506,6 +508,34 @@ mod tests {
         assert_eq!(history.text(), "> first\nfirst answer\n\n> /compact\n");
         let answer = history.last_answer().unwrap();
         assert_eq!(answer.printed(), Some("first answer"));
+    }
+
+    #[test]
+    fn a_direct_shell_run_does_not_replace_the_last_answer() {
+        let history = history(&[
+            input("i1", "first"),
+            start("t1"),
+            user("i1", "first"),
+            says("first answer"),
+            end("t1", "done", ""),
+            json!({"type":"input","input":{
+                "id":"shell1","text":"printf hello","mode":"queue",
+                "from":ev_protocol::INPUT_FROM_HUMAN_SHELL
+            }}),
+            json!({"type":"turn.start","turn_start":{"id":"shell1","human_shell":true}}),
+            json!({"type":"discard","discard":{
+                "input":"shell1","reason":ev_protocol::HUMAN_SHELL_CONSUMED
+            }}),
+            message(&json!({"role":"assistant","human_shell":true,"tool_calls":[
+                {"id":"c1","name":"shell","arguments":{"action":"run","command":"printf hello"}}
+            ]})),
+            message(&json!({"role":"tool","human_shell":true,"tool_call_id":"c1","text":"hello"})),
+            end("shell1", "done", ""),
+        ]);
+        assert_eq!(
+            history.last_answer().unwrap().printed(),
+            Some("first answer")
+        );
     }
 
     #[test]

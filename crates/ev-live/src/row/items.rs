@@ -668,11 +668,25 @@ fn build_tool(
     let duration_ms = tools::duration_ms(tool).filter(|_| !running);
     let line = ToolLine {
         name,
-        verb: match (&surface, result) {
-            (Some(surface), Some(r)) if !(r.failed || r.interrupted || r.skipped) => {
-                surface.verb(call.name == "experiment")
+        verb: if tool.human_shell
+            && call.name == "shell"
+            && tools::argument(call, "action") == "run"
+        {
+            match (surface.as_ref().map(|s| s.status), state) {
+                (_, ToolState::Interrupted) => "User command interrupted",
+                (Some(ProcessStatus::Completed | ProcessStatus::Failed(_)), _) => "User ran",
+                (Some(ProcessStatus::Running), _) => "User started",
+                (_, ToolState::Failed) => "User command failed",
+                _ => "User requested",
             }
-            _ => tools::verb(call, result),
+            .into()
+        } else {
+            match (&surface, result) {
+                (Some(surface), Some(r)) if !(r.failed || r.interrupted || r.skipped) => {
+                    surface.verb(call.name == "experiment")
+                }
+                _ => tools::verb(call, result),
+            }
         },
         hint: Arc::clone(&hint),
         state,

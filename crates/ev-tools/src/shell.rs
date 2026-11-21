@@ -454,6 +454,13 @@ impl Manager {
         process.stop(force);
         Ok(process.observe(Duration::ZERO, cancelled))
     }
+    /// Cleanup only: stop this owned process even when the journal cannot
+    /// record another request, as `close` does for its whole registry.
+    pub(crate) fn abort(&self, id: &str) {
+        if let Ok(process) = self.get(id) {
+            process.stop(true);
+        }
+    }
     pub fn list(&self) -> Vec<Info> {
         lock(&self.registry)
             .processes

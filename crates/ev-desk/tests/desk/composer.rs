@@ -9,7 +9,7 @@ use ev_desk::chrome::composer::{Composer, Discard};
 use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
-use ev_host::{Key, Modifiers, code};
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
 use ev_live::{Command, SessionKey, SubmitMode};
 use ev_protocol::Reply;
 
@@ -61,6 +61,291 @@ fn settle_sent(rig: &mut Rig, bus: &Bus, count: usize) {
     rig.settle(
         &format!("{count} commands arrived, have {:?}", bus.sent()),
         |_| bus.sent().len() >= count,
+    );
+}
+
+#[test]
+fn shell_enter_sends_only_the_literal_script_and_keeps_the_staged_effort() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    pick_effort(&mut rig, "high");
+    let script = "  printf '%s\\n' 'hello'\n\t# comment\n ";
+    rig.cmd('l', code::L);
+    rig.type_text(&format!("!{script}"));
+    assert!(rig.center_of("Shell mode").is_some());
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [Command::Shell { command, id }]
+        if command == script && !id.is_empty()),
+        "{sent:?}"
+    );
+    rig.settle("the shell draft cleared", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    assert_eq!(staged(&mut rig).effort, "high");
+
+    type_and_send(&mut rig, "use effort");
+    settle_sent(&mut rig, &bus, 3);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [
+        Command::Shell { .. },
+        Command::Configure { effort, .. },
+        Command::Submit { text, .. },
+    ] if effort == "high" && text == "use effort"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn shell_mode_requires_a_literal_leading_bang_and_a_nonempty_script() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.cmd('l', code::L);
+    rig.type_text("!");
+    rig.enter(false);
+    assert_eq!(composer_text(&mut rig), "!");
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.notice(),
+        Some("Type a command after !.")
+    );
+
+    rig.cmd('a', code::A);
+    rig.type_text(" !printf 'not a command'");
+    assert!(rig.center_of("Shell mode").is_none());
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [Command::Submit { text, .. }]
+        if text == " !printf 'not a command'"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn shell_draft_is_not_queued_and_failed_acceptance_can_retry_the_same_input() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let draft = "! printf 'keep me' ";
+    rig.cmd('l', code::L);
+    rig.type_text(draft);
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    assert_eq!(composer_text(&mut rig), draft);
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.notice(),
+        Some("Shell commands are not queued. Press Enter to run.")
+    );
+
+    bus.refuse("test refusal");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the shell refusal shows", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.composer
+                .error()
+                .is_some_and(|e| e.contains("test refusal"))
+        })
+    });
+    assert_eq!(composer_text(&mut rig), draft);
+    let sent = bus.sent();
+    let [Command::Shell { command, id }] = sent.as_slice() else {
+        panic!("one shell request: {sent:?}");
+    };
+    assert_eq!(command, " printf 'keep me' ");
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.retry_id(),
+        Some(id.as_str())
+    );
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert_eq!(bus.sent(), [sent[0].clone(), sent[0].clone()]);
+    rig.settle("the shell retry cleared the draft", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+}
+
+#[test]
+fn shell_enter_is_blocked_in_a_running_turn_and_in_plan_mode() {
+    let draft = "!printf 'keep me'";
+    for (journal, why) in [
+        (
+            head("idle", 4),
+            "Wait for this session to be idle before running a shell command.",
+        ),
+        (
+            common::plan::planning(None),
+            "Turn off Plan mode before running a shell command.",
+        ),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        type_and_send(&mut rig, draft);
+        assert_eq!(composer_text(&mut rig), draft);
+        assert_eq!(
+            rig.desk().feed().expect("feed").composer.notice(),
+            Some(why)
+        );
+        assert_eq!(bus.sent(), []);
+    }
+}
+
+fn shell_return(repeat: bool) -> Event {
+    let key = KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN);
+    Event::Key(if repeat { key.with_repeat() } else { key })
+}
+
+#[test]
+fn shell_activation_uses_the_draft_at_fresh_return_not_a_later_edit_in_the_same_frame() {
+    let script = "!printf 'new'";
+    for (before, edit, return_first) in [
+        ("", TextEvent::Commit(script.into()), true),
+        (
+            "a note",
+            TextEvent::CommitReplacing {
+                text: script.into(),
+                range: (0, 6),
+            },
+            true,
+        ),
+        (
+            "!printf 'old'",
+            TextEvent::CommitReplacing {
+                text: script.into(),
+                range: (0, 13),
+            },
+            true,
+        ),
+        ("", TextEvent::Commit(script.into()), false),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&calm_session());
+        rig.cmd('l', code::L);
+        if !before.is_empty() {
+            rig.type_text(before);
+        }
+        let edit = Event::Text(edit, Time::default());
+        let enter = shell_return(false);
+        let events = if return_first {
+            [enter, edit]
+        } else {
+            [edit, enter]
+        };
+        for event in events {
+            rig.send(event);
+        }
+        rig.pump();
+        if return_first {
+            assert_eq!(composer_text(&mut rig), script);
+            assert!(!rig.desk().feed().expect("feed").composer.sending());
+            assert_eq!(bus.sent(), []);
+            rig.enter(false);
+        }
+        settle_sent(&mut rig, &bus, 1);
+        let sent = bus.sent();
+        assert!(
+            matches!(&sent[..], [Command::Shell { command, .. }] if command == "printf 'new'"),
+            "{sent:?}"
+        );
+        rig.settle("the explicitly activated script was accepted", |desk| {
+            desk.feed().is_some_and(|f| f.composer.field.is_empty())
+        });
+    }
+}
+
+#[test]
+fn shell_takeover_rejects_a_held_return_and_escape_cancels_confirmation() {
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    rig.settle("the control frame", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    type_and_send(&mut rig, "!printf 'mine'");
+    assert!(rig.desk().feed().expect("feed").composer.confirming());
+
+    rig.send(shell_return(true));
+    rig.send(shell_return(true));
+    rig.pump();
+    let feed = rig.desk().feed().expect("feed");
+    assert!(feed.composer.confirming());
+    assert!(!feed.composer.sending());
+    assert_eq!(feed.composer.field.text(), "!printf 'mine'");
+    assert_eq!(bus.sent(), []);
+
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Up, Key::Enter).with_code(code::RETURN),
+    ));
+    rig.pump();
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(!rig.desk().feed().expect("feed").composer.confirming());
+    assert_eq!(composer_text(&mut rig), "!printf 'mine'");
+    assert_eq!(bus.sent(), []);
+
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    assert!(rig.desk().feed().expect("feed").composer.confirming());
+    assert_eq!(bus.sent(), []);
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [Command::Claim, Command::Shell { command, .. }]
+            if command == "printf 'mine'"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_late_shell_control_refusal_cannot_confirm_a_new_draft() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold(true);
+    bus.refuse_control("terminal-1");
+    type_and_send(&mut rig, "!printf 'old'");
+    bus.await_entered(1);
+    rig.cmd('a', code::A);
+    rig.type_text("!printf 'new'");
+    bus.hold(false);
+    rig.settle("the old command's control refusal shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert!(!rig.desk().feed().expect("feed").composer.confirming());
+    assert_eq!(composer_text(&mut rig), "!printf 'new'");
+
+    rig.enter(false);
+    assert!(rig.desk().feed().expect("feed").composer.confirming());
+    assert_eq!(bus.sent().len(), 1);
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 3);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [
+            Command::Shell { id: first, command: old },
+            Command::Claim,
+            Command::Shell { id: second, command: new },
+        ] if first != second && old == "printf 'old'" && new == "printf 'new'"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn shell_acceptance_never_strips_a_newer_draft_that_starts_with_the_old_script() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold(true);
+    let first = "!printf 'old'";
+    let next = "!printf 'old' && printf 'new'";
+    type_and_send(&mut rig, first);
+    bus.await_entered(1);
+    assert!(rig.desk().feed().expect("feed").composer.sending());
+    rig.cmd('a', code::A);
+    rig.type_text(next);
+    assert_eq!(composer_text(&mut rig), next);
+
+    bus.hold(false);
+    rig.settle("the older shell request completed", |desk| {
+        desk.feed().is_some_and(|f| !f.composer.sending())
+    });
+    assert_eq!(composer_text(&mut rig), next);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [Command::Shell { command, .. }] if command == "printf 'old'"),
+        "{sent:?}"
     );
 }
 
@@ -187,6 +472,46 @@ fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
             turn: String::new()
         }
     );
+}
+
+#[test]
+fn an_active_human_shell_cannot_be_steered_but_a_message_can_be_queued() {
+    let journal = [
+        calm_session().as_str(),
+        r#"{"seq":11,"time":"2026-10-18T11:00:00Z","type":"input","input":{"id":"shell-1","text":"printf test","mode":"queue","from":"human_shell"}}"#,
+        r#"{"seq":12,"time":"2026-10-18T11:00:00Z","type":"turn.start","turn_start":{"id":"t2","human_shell":true}}"#,
+        r#"{"seq":13,"time":"2026-10-18T11:00:00Z","type":"discard","discard":{"input":"shell-1","reason":"handed to the shell worker"}}"#,
+        r#"{"seq":14,"time":"2026-10-18T11:00:00Z","type":"message","message":{"role":"assistant","human_shell":true,"tool_calls":[{"id":"human-shell-shell-1","name":"shell","arguments":{"action":"run","command":"printf test"}}]}}"#,
+    ]
+    .join("\n");
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    assert!(
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .snapshot()
+            .human_shell_running
+    );
+    let draft = "after the shell";
+    type_and_send(&mut rig, draft);
+    assert_eq!(composer_text(&mut rig), draft);
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.notice(),
+        Some("Wait for the shell command to finish, or queue this message.")
+    );
+    assert_eq!(bus.sent(), []);
+
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    settle_sent(&mut rig, &bus, 1);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [Command::Submit { text, mode: SubmitMode::Queue, .. }]
+            if text == draft),
+        "{sent:?}"
+    );
+    rig.settle("the queued draft cleared on acceptance", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
 }
 
 #[test]

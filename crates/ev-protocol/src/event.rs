@@ -738,6 +738,12 @@ pub struct Input {
 // message without `from` is a person's.
 /// A parent session's task or stop request.
 pub const INPUT_FROM_PARENT: &str = "parent";
+/// Server-owned receipt of an explicit shell command, never ordinary input.
+pub const INPUT_FROM_HUMAN_SHELL: &str = "human_shell";
+/// A shell receipt was handed to its dedicated worker.
+pub const HUMAN_SHELL_CONSUMED: &str = "handed to the shell worker";
+/// An incomplete shell receipt must not be run as text or started again.
+pub const HUMAN_SHELL_UNSTARTED: &str = "the shell command could not be started safely";
 /// The wrapper of a plan a person accepted, around the plan a model wrote.
 pub const INPUT_FROM_PLAN: &str = "plan";
 /// A voice assistant's delegation, with the person's transcript.
@@ -842,6 +848,9 @@ pub struct Discard {
 #[serde(default)]
 pub struct TurnStart {
     pub id: String,
+    /// This turn runs only a literal shell command, without a model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub human_shell: bool,
     /// A harness boundary delivered with this turn; absent in legacy journals.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notice: String,
@@ -865,6 +874,9 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default)]
     pub tool_call_id: String,
+    /// A direct controller command rendered as a tool row, not a model message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub human_shell: bool,
     #[serde(default)]
     pub input: String,
     #[serde(default)]
@@ -1479,6 +1491,9 @@ pub struct Reply {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TurnEnd {
+    /// The ended work was a direct shell command, not a model request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub human_shell: bool,
     #[serde(default)]
     pub reason: EndReason,
     pub id: String,

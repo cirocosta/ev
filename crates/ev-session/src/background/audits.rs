@@ -123,7 +123,7 @@ fn audit_target(session: &crate::Session) -> Option<AuditTarget> {
     let Some(ended) = &state.ended else {
         return None;
     };
-    if text(ended, "status") != "done" {
+    if text(ended, "status") != "done" || ended["human_shell"] == true {
         return None;
     }
     let marker = text(ended, "id").to_owned();
@@ -133,6 +133,7 @@ fn audit_target(session: &crate::Session) -> Option<AuditTarget> {
     let records: Vec<Value> = lines
         .iter()
         .map(|line| crate::journal::decode(line))
+        .filter(|event| !super::human_shell_event(event))
         .collect();
     let start = records
         .iter()

@@ -250,18 +250,36 @@ impl State {
         };
         result.map_err(fail)?;
         self.last_seq = e.seq;
-        if matches!(
-            e.kind.as_str(),
-            TYPE_INPUT
-                | TYPE_MESSAGE
-                | TYPE_TURN_START
-                | TYPE_TURN_END
-                | TYPE_QUESTION
-                | TYPE_ANSWER
-                | TYPE_APPROVAL
-                | TYPE_DECISION
-                | TYPE_DISCARD
-        ) {
+        let human_shell = match e.kind.as_str() {
+            TYPE_INPUT => e
+                .input
+                .as_ref()
+                .is_some_and(|i| i.from == crate::INPUT_FROM_HUMAN_SHELL),
+            TYPE_MESSAGE => e.message.as_ref().is_some_and(|m| m.human_shell),
+            TYPE_TURN_START => e.turn_start.as_ref().is_some_and(|t| t.human_shell),
+            TYPE_TURN_END => e.turn_end.as_ref().is_some_and(|t| t.human_shell),
+            TYPE_DISCARD => e.discard.as_ref().is_some_and(|d| {
+                matches!(
+                    d.reason.as_str(),
+                    crate::HUMAN_SHELL_CONSUMED | crate::HUMAN_SHELL_UNSTARTED
+                )
+            }),
+            _ => false,
+        };
+        if !human_shell
+            && matches!(
+                e.kind.as_str(),
+                TYPE_INPUT
+                    | TYPE_MESSAGE
+                    | TYPE_TURN_START
+                    | TYPE_TURN_END
+                    | TYPE_QUESTION
+                    | TYPE_ANSWER
+                    | TYPE_APPROVAL
+                    | TYPE_DECISION
+                    | TYPE_DISCARD
+            )
+        {
             self.observation_sources.push((e.seq, e.time));
         }
         Ok(())
@@ -593,7 +611,7 @@ impl State {
         {
             self.title = title(&voice.human);
         }
-        if self.title.is_empty() {
+        if self.title.is_empty() && input.from != crate::INPUT_FROM_HUMAN_SHELL {
             self.title = title(&input.text);
         }
         self.seen.insert(input.id.clone(), seq);
@@ -638,6 +656,9 @@ impl State {
     fn apply_message(&mut self, e: &Event) -> Result<(), String> {
         self.check_message_event(e)?;
         let message = e.message.as_ref().expect("validated message");
+        if message.human_shell {
+            return Ok(());
+        }
         if message.role == crate::ROLE_ASSISTANT
             && self.planning.as_ref().is_some_and(|p| p.enabled)
         {

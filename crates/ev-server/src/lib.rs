@@ -690,6 +690,117 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[tokio::test]
+    async fn network_session_shell_command_is_typed_and_idempotent() {
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("workspace");
+        std::fs::create_dir(&cwd).unwrap();
+        let config = Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        let (shutdown, _) = watch::channel(false);
+        let mut app = make_app(config, "secret".into(), shutdown, identity::synthetic()).unwrap();
+        app.trusted = false;
+        let session_id = "11223344556677889900aabbccddeeff";
+        let session = app
+            .sessions
+            .create(
+                session_id,
+                cwd.to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                ev_protocol::Settings {
+                    permissions: "ask".into(),
+                    ..ev_protocol::Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        session.claim("test").unwrap();
+        let mut command = json!({
+            "type":"shell.run","id":"223344556677889900aabbccddeeff11",
+            "command":"printf x >> ran; printf fixture"
+        });
+        let request = |client: &str, command: &Value| {
+            axum::http::Request::post(format!("/v1/sessions/{session_id}/commands"))
+                .header("X-Ev-Client", client)
+                .header("Authorization", "Bearer secret")
+                .body(axum::body::Body::from(command.to_string()))
+                .unwrap()
+        };
+        let route = network_router(app.clone());
+        let mut no_auth = request("test", &command);
+        no_auth.headers_mut().remove("Authorization");
+        assert_eq!(
+            route.clone().oneshot(no_auth).await.unwrap().status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        let invalid = route
+            .clone()
+            .oneshot(request(
+                "test",
+                &json!({
+                    "type":"shell.run","id":"3344556677889900aabbccddeeff1122",
+                    "command":"printf ignored", "cwd":"/"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), axum::http::StatusCode::BAD_REQUEST);
+        let denied = route
+            .clone()
+            .oneshot(request("observer", &command))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), axum::http::StatusCode::CONFLICT);
+        let bytes = denied.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["code"],
+            "not_controller"
+        );
+        for _ in 0..2 {
+            let result = route
+                .clone()
+                .oneshot(request("test", &command))
+                .await
+                .unwrap();
+            let status = result.status();
+            let body = result.into_body().collect().await.unwrap().to_bytes();
+            assert!(status.is_success(), "{}", String::from_utf8_lossy(&body));
+        }
+        command["command"] = "true".into();
+        let conflict = route.oneshot(request("test", &command)).await.unwrap();
+        assert_eq!(conflict.status(), axum::http::StatusCode::CONFLICT);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if session
+                    .events()
+                    .iter()
+                    .any(|event| event["type"] == "turn.end")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(cwd.join("ran")).unwrap(), b"x");
+        let events = session.events();
+        assert!(events.iter().any(|e| {
+            e["message"]["human_shell"] == true
+                && e["message"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("fixture"))
+        }));
+        assert!(!events.iter().any(|e| e["type"] == "prompt"));
+        app.sessions.shutdown().unwrap();
+    }
+
     #[test]
     fn network_callers_create_sessions_with_the_servers_environment() {
         let root = tempfile::tempdir().unwrap();

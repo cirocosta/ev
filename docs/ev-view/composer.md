@@ -142,9 +142,31 @@ your next Enter goes.
 | **Plan** | [Plan mode](planning.md) is on, or you typed a `/plan` command. |
 | **Goal** | A goal is working or being checked, or you typed a `/goal` command. |
 | **Goal paused** | The session's goal is paused. |
+| **Shell mode** | The first character of the session draft is a literal `!`. |
 
 Search, answers, and comments use their own field. Your message draft
 stays as it was and returns when you leave them.
+
+## Run a shell command
+
+In an open session, type `!` as the very first character, followed by a
+shell command, for example `!pwd`. The composer changes its border and
+shows **Shell mode**. Delete the leading `!` to return to the
+session's normal composer. A space before `!` keeps the draft a message.
+
+Press Enter to run on the machine and in the workspace that own the session,
+not on the machine running Desk. The command goes straight to the session's
+shell tool and never starts a model request. Its output and exit status
+appear in the feed. While it runs, you can queue a message but cannot steer
+the shell command. Cmd-Enter does not queue a shell command, and shell
+commands do not take image attachments. An occupied session, Plan mode,
+or read-only permissions prevent execution. Shell mode is not available for
+pod-backed sessions. Taking over another client's
+session uses the same explicit confirmation as sending a message.
+
+If the connection drops during submission, check the feed before trying
+again. Enter with the same retained draft reuses the request ID in the open
+composer; changing the draft is a new command.
 
 ## Model and effort
 
