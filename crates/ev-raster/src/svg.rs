@@ -17,7 +17,7 @@
 //! of more than that makes another (a new key, hence a new job) while the
 //! old picture keeps showing.
 
-use resvg::{tiny_skia, usvg};
+use resvg::tiny_skia;
 
 use crate::Raster;
 
@@ -28,47 +28,63 @@ const RUNG: f32 = 1.25;
 
 /// A validated SVG, ready to rasterize at any size within its limit.
 pub struct Svg {
-    tree: usvg::Tree,
-    logical: (f32, f32),
-    limit: (u32, u32),
+    prepared: ev_visuals::Prepared,
 }
 
 /// Validates `source` and builds its tree: a few milliseconds of work for
 /// a worker, never the UI thread.
 pub fn prepare(source: &str) -> Result<Svg, String> {
-    let prepared = ev_visuals::prepare(source)?;
     Ok(Svg {
-        tree: prepared.tree,
-        logical: prepared.logical,
-        limit: (prepared.width, prepared.height),
+        prepared: ev_visuals::prepare(source)?,
     })
 }
 
 impl Svg {
     /// The size the picture shows at, in points, before fitting a column.
     pub fn logical_size(&self) -> (f32, f32) {
-        self.logical
+        self.prepared.logical
     }
 
     /// The largest raster the product allows, in pixels: 1,600 on the
     /// longer side, 2,000,000 in all, and no more than twice the logical
     /// size.
     pub fn limit(&self) -> (u32, u32) {
-        self.limit
+        (self.prepared.width, self.prepared.height)
+    }
+
+    /// Renders an in-bounds crop on the uniformly scaled tree-pixel grid.
+    /// This renders the whole canvas first, so even a small crop fails if
+    /// the scaled canvas exceeds 1,600 pixels per side or 2,000,000 total.
+    /// Unlike [`Self::render`], this does not clamp the requested scale.
+    pub fn render_region(
+        &self,
+        scale: f32,
+        origin: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<Raster, String> {
+        let pixmap = self.prepared.render_region(scale, origin, size)?;
+        Ok(Raster {
+            width: pixmap.width(),
+            height: pixmap.height(),
+            rgba: pixmap.take(),
+            premultiplied: true,
+        })
     }
 
     /// Rasterizes at `width` by `height` pixels, each at most the limit.
     pub fn render(&self, width: u32, height: u32) -> Result<Raster, String> {
-        let (width, height) = (width.clamp(1, self.limit.0), height.clamp(1, self.limit.1));
+        let (max_width, max_height) = self.limit();
+        let (width, height) = (width.clamp(1, max_width), height.clamp(1, max_height));
         let mut pixmap =
             tiny_skia::Pixmap::new(width, height).ok_or("SVG raster allocation failed")?;
-        let size = self.tree.size();
+        let tree = self.prepared.tree();
+        let size = tree.size();
         #[allow(clippy::cast_precision_loss)] // raster sides are at most 1600
         let transform = tiny_skia::Transform::from_scale(
             width as f32 / size.width(),
             height as f32 / size.height(),
         );
-        resvg::render(&self.tree, transform, &mut pixmap.as_mut());
+        resvg::render(tree, transform, &mut pixmap.as_mut());
         Ok(Raster {
             width,
             height,
@@ -174,6 +190,114 @@ mod tests {
     fn pixel(r: &Raster, x: u32, y: u32) -> [u8; 4] {
         let at = ((y * r.width + x) * 4) as usize;
         r.rgba[at..at + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn region_matches_off_center_full_render_with_nested_opacity_and_clip() {
+        use tiny_skia::{Pixmap, Transform};
+
+        let picture = prepare(&svg(
+            r#"<defs><clipPath id="clip"><circle cx="47.25" cy="24.5" r="20"/></clipPath></defs>
+            <g opacity="0.7" transform="translate(3.25 1.5)">
+                <g opacity="0.6" clip-path="url(#clip)" transform="rotate(5 45 22)">
+                    <rect x="14" y="4" width="60" height="45" fill="red"/>
+                    <circle cx="51" cy="21" r="10" fill="blue"/>
+                </g>
+                <rect x="58" y="9.5" width="12" height="30" fill="green"/>
+            </g>"#,
+        ))
+        .unwrap();
+        let scale = 2.25; // past the overview cap, with a fractional bottom edge
+        let mut reference = Pixmap::new(225, 113).unwrap();
+        resvg::render(
+            picture.prepared.tree(),
+            Transform::from_scale(scale, scale),
+            &mut reference.as_mut(),
+        );
+        let (x, y, w, h) = (49, 13, 112, 79);
+        let crop = picture.render_region(scale, (x, y), (w, h)).unwrap();
+        assert_eq!((crop.width, crop.height, crop.premultiplied), (w, h, true));
+        assert_eq!(crop.rgba.len(), (w * h * 4) as usize);
+        for row in 0..h {
+            let start = ((y + row) * reference.width() + x) as usize * 4;
+            let offset = (row * w) as usize * 4;
+            let bytes = w as usize * 4;
+            assert_eq!(
+                crop.rgba[offset..offset + bytes],
+                reference.data()[start..start + bytes],
+                "row {row}"
+            );
+        }
+        // ensure the crop exercises both clipping and translucent drawing.
+        assert_eq!(pixel(&crop, 0, 0), [0; 4]);
+        assert!(pixel(&crop, 50, 35)[3] > 0 && pixel(&crop, 50, 35)[3] < 255);
+    }
+
+    #[test]
+    fn region_rejects_invalid_scale_and_crop() {
+        let picture = prepare(&svg("<rect width='50' height='50'/>")).unwrap();
+        for scale in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(picture.render_region(scale, (0, 0), (1, 1)).is_err());
+        }
+        for (origin, size) in [
+            ((0, 0), (0, 1)),
+            ((0, 0), (1, 0)),
+            ((99, 49), (2, 1)),
+            ((99, 49), (1, 2)),
+            ((u32::MAX, 0), (1, 1)),
+            ((0, 1), (1, u32::MAX)),
+        ] {
+            assert!(picture.render_region(1., origin, size).is_err());
+        }
+        assert!(picture.render_region(1., (99, 49), (1, 1)).is_ok());
+    }
+
+    #[test]
+    fn region_caps_the_full_canvas_even_for_a_tiny_crop() {
+        let wide = prepare(&svg("<rect width='100' height='50'/>")).unwrap();
+        let square = prepare(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100"/></svg>"#,
+        )
+        .unwrap();
+        assert!(wide.render_region(16., (1599, 799), (1, 1)).is_ok());
+        for (picture, scale) in [(&wide, 16.01), (&wide, f32::MAX), (&square, 15.)] {
+            let error = picture.render_region(scale, (0, 0), (1, 1)).err().unwrap();
+            assert!(error.contains("full canvas exceeds"), "{error}");
+        }
+        assert!(wide.render_region(1., (0, 0), (1601, 1)).is_err());
+        assert!(square.render_region(1., (0, 0), (1500, 1500)).is_err());
+    }
+
+    #[test]
+    fn tiny_region_cannot_bypass_aggregate_layer_budget_at_requested_scale() {
+        let mut body = String::from(
+            "<defs><clipPath id='clip'><circle cx='50' cy='25' r='25'/></clipPath></defs>",
+        );
+        body.push_str(
+            &"<g opacity='0.5' clip-path='url(#clip)'><rect width='100' height='50'/></g>"
+                .repeat(6),
+        );
+        let picture = prepare(&svg(&body)).unwrap();
+        assert!(picture.render_region(2., (100, 50), (1, 1)).is_ok());
+        let error = picture
+            .render_region(12., (600, 300), (1, 1))
+            .err()
+            .unwrap();
+        assert!(error.contains("32 MiB layer scratch"), "{error}");
+    }
+
+    #[test]
+    fn tiny_region_cannot_bypass_padded_layer_coordinate_check() {
+        let picture = prepare(&svg(
+            "<g opacity='0.5' transform='translate(-268435456 0)'><rect width='128' height='10'/></g>",
+        ))
+        .unwrap();
+        // The origin lands on i32::MIN before resvg subtracts its 2px pad.
+        let error = picture.render_region(8., (0, 0), (1, 1)).err().unwrap();
+        assert!(
+            error.contains("layer bounds are unrepresentable"),
+            "{error}"
+        );
     }
 
     #[test]

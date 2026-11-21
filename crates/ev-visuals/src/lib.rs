@@ -20,7 +20,7 @@ type Result<T> = std::result::Result<T, String>;
 
 /// A validated tree, the size it shows at, and the raster that draws it.
 pub struct Prepared {
-    pub tree: usvg::Tree,
+    tree: usvg::Tree,
     pub logical: (f32, f32),
     pub width: u32,
     pub height: u32,
@@ -55,11 +55,94 @@ pub fn prepare(source: &str) -> Result<Prepared> {
     })
 }
 
+impl Prepared {
+    pub fn tree(&self) -> &usvg::Tree {
+        &self.tree
+    }
+
+    /// Renders an in-bounds crop on the uniformly scaled pixel grid.
+    /// `origin` and `size` are integer pixels after applying `scale` to the
+    /// tree. The whole canvas (rounded up) must fit the raster limits even
+    /// for a tiny crop. The layer-buffer budget is checked before rendering.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked against MAX_SIDE
+    pub fn render_region(
+        &self,
+        scale: f32,
+        origin: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<tiny_skia::Pixmap> {
+        let tree = self.tree();
+        if !scale.is_finite() || scale <= 0. {
+            return Err("SVG region scale must be positive and finite".into());
+        }
+        let scaled_side = |side| {
+            let pixels = (f64::from(side) * f64::from(scale)).ceil();
+            if !(1. ..=f64::from(MAX_SIDE)).contains(&pixels) {
+                return None;
+            }
+            Some(pixels as u32)
+        };
+        let too_large = "SVG region full canvas exceeds the raster limits";
+        let width = scaled_side(tree.size().width()).ok_or(too_large)?;
+        let height = scaled_side(tree.size().height()).ok_or(too_large)?;
+        if width * height > MAX_PIXELS {
+            return Err(too_large.into());
+        }
+        let (x, y) = origin;
+        let (w, h) = size;
+        if w == 0
+            || h == 0
+            || x.checked_add(w).is_none_or(|right| right > width)
+            || y.checked_add(h).is_none_or(|bottom| bottom > height)
+        {
+            return Err("SVG region crop is empty or outside the full canvas".into());
+        }
+
+        let transform = tiny_skia::Transform::from_scale(scale, scale);
+        // resvg 0.45.1 uses one clamp for all layers, in their current parent
+        // coordinates. It renders the root's children, not the root as a group.
+        let canvas = tiny_skia::IntRect::from_xywh(
+            -2 * i32::try_from(width).unwrap(),
+            -2 * i32::try_from(height).unwrap(),
+            5 * width,
+            5 * height,
+        )
+        .unwrap();
+        check_nodes(
+            tree.root(),
+            transform,
+            &mut Budget {
+                canvas: Some(canvas),
+                ..Budget::default()
+            },
+        )?;
+
+        let mut pixmap =
+            tiny_skia::Pixmap::new(width, height).ok_or("SVG raster allocation failed")?;
+        resvg::render(tree, transform, &mut pixmap.as_mut());
+        if size == (width, height) {
+            return Ok(pixmap);
+        }
+        let crop = tiny_skia::IntRect::from_xywh(
+            i32::try_from(x).unwrap(),
+            i32::try_from(y).unwrap(),
+            w,
+            h,
+        )
+        .unwrap();
+        pixmap
+            .clone_rect(crop)
+            .ok_or("SVG crop allocation failed".into())
+    }
+}
+
 /// The work a tree asks of the renderer beyond its source size.
 #[derive(Default)]
 struct Budget {
     scratch: f64,
     dashes: f64,
+    // none preserves the overview admission check; some tracks actual rebasing.
+    canvas: Option<tiny_skia::IntRect>,
 }
 
 fn check_costs(
@@ -67,14 +150,38 @@ fn check_costs(
     transform: tiny_skia::Transform,
     budget: &mut Budget,
 ) -> Result<()> {
-    let transform = transform.pre_concat(group.transform());
+    let mut transform = transform.pre_concat(group.transform());
+    if budget.canvas.is_some() && !transform.is_finite() {
+        return Err("SVG transform is unrepresentable".into());
+    }
     if group.should_isolate() {
         let bbox = group
             .layer_bounding_box()
             .transform(transform)
             .ok_or("SVG layer bounds are unrepresentable")?;
-        charge_layer(bbox, group.clip_path().is_some(), &mut budget.scratch)?;
+        let padded = charge_layer(bbox, group.clip_path().is_some(), &mut budget.scratch)?;
+        if let Some(canvas) = budget.canvas {
+            let Some(layer) = padded.intersect(&canvas) else {
+                return Ok(()); // resvg skips this subtree, too.
+            };
+            // match resvg's f32 arithmetic, not just -layer.x/y: cancellation
+            // can change the shift when the unclamped origin is far away.
+            #[allow(clippy::cast_precision_loss)] // clamped origins are within 4800
+            let shift = tiny_skia::Transform::from_translate(
+                -(bbox.x() - (bbox.x() - layer.x() as f32)),
+                -(bbox.y() - (bbox.y() - layer.y() as f32)),
+            );
+            transform = shift.pre_concat(transform);
+        }
     }
+    check_nodes(group, transform, budget)
+}
+
+fn check_nodes(
+    group: &usvg::Group,
+    transform: tiny_skia::Transform,
+    budget: &mut Budget,
+) -> Result<()> {
     for node in group.children() {
         match node {
             usvg::Node::Group(group) => check_costs(group, transform, budget)?,
@@ -130,7 +237,12 @@ fn closing_length(path: &tiny_skia::Path) -> f64 {
     length
 }
 
-fn charge_layer(bbox: tiny_skia::NonZeroRect, clipped: bool, scratch: &mut f64) -> Result<()> {
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked bounds and cost
+fn charge_layer(
+    bbox: tiny_skia::NonZeroRect,
+    clipped: bool,
+    scratch: &mut f64,
+) -> Result<tiny_skia::IntRect> {
     // resvg expands layer dimensions by four pixels before integer conversion.
     // reject before its casts and arithmetic, without relying on its canvas clamp.
     let x = f64::from(bbox.x()).floor() - 2.;
@@ -152,7 +264,8 @@ fn charge_layer(bbox: tiny_skia::NonZeroRect, clipped: bool, scratch: &mut f64) 
     if !scratch.is_finite() || *scratch > MAX_SCRATCH {
         return Err("SVG exceeds the 32 MiB layer scratch limit".into());
     }
-    Ok(())
+    tiny_skia::IntRect::from_xywh(x as i32, y as i32, width as u32, height as u32)
+        .ok_or("SVG layer bounds are unrepresentable".into())
 }
 
 fn options() -> usvg::Options<'static> {
@@ -492,6 +605,58 @@ mod tests {
             &mut pixels.as_mut(),
         );
         Ok((prepared.logical, pixels))
+    }
+
+    #[test]
+    fn region_preflight_rebases_children_from_the_clamped_parent_origin() {
+        for x in [-290, 20] {
+            let prepared = prepare(&svg(&format!(
+                "<g opacity='0.5'><rect x='-300' width='350' height='10'/>
+                <g opacity='0.5' transform='translate({x} 0)'>
+                    <g opacity='0.5'><rect width='10' height='10'/></g>
+                </g></g>"
+            )))
+            .unwrap();
+            let mut budget = Budget {
+                canvas: tiny_skia::IntRect::from_xywh(-200, -100, 500, 250),
+                ..Budget::default()
+            };
+            check_nodes(
+                prepared.tree().root(),
+                tiny_skia::Transform::identity(),
+                &mut budget,
+            )
+            .unwrap();
+            // Both nested layers are visited: at -290 the child would be
+            // disjoint without rebasing, and at 20 it would be disjoint if
+            // rebased from the parent's unclamped left edge (-302).
+            let expected = f64::from((354 * 14 + 2 * 14 * 14) * 4);
+            assert!(
+                (budget.scratch - expected).abs() < f64::EPSILON,
+                "x={x}: {}",
+                budget.scratch
+            );
+        }
+    }
+
+    #[test]
+    fn region_preflight_skips_children_of_a_disjoint_layer() {
+        let prepared = prepare(&svg("<g opacity='0.5' transform='translate(-300 0)'>
+                <g opacity='0.5'><rect width='10' height='10'/></g>
+            </g>"))
+        .unwrap();
+        let mut budget = Budget {
+            canvas: tiny_skia::IntRect::from_xywh(-200, -100, 500, 250),
+            ..Budget::default()
+        };
+        check_nodes(
+            prepared.tree().root(),
+            tiny_skia::Transform::identity(),
+            &mut budget,
+        )
+        .unwrap();
+        // Charge the unclamped parent, but resvg never visits its child.
+        assert!((budget.scratch - f64::from(14 * 14 * 4)).abs() < f64::EPSILON);
     }
 
     #[test]
