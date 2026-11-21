@@ -28,7 +28,7 @@ struct Board: View {
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
                     if let client = model.client(for: ref.server) {
-                        SessionView(client: client, id: ref.id, initial: model.sessions.first { $0.id == ref.id })
+                        SessionView(client: client, id: ref.id, initial: model.session(ref))
                     }
                 }
         }
