@@ -558,6 +558,20 @@ impl Shared {
             }
             (None, None) => Err("the image cannot be loaded again".to_string()),
         };
+        // skip upload if the job went stale during decode. The table lock
+        // must not span upload; install still checks for a later removal.
+        if made.is_ok()
+            && !self
+                .table
+                .read()
+                .map
+                .get(&key)
+                .is_some_and(|e| job.matches(e))
+        {
+            drop(loader);
+            self.notify();
+            return;
+        }
         let made = made.and_then(|(pixels, again)| {
             let gpu = self.texture(&pixels)?;
             Ok((pixels, gpu, again))
