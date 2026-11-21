@@ -183,6 +183,10 @@ struct ToolRow: View {
             ProgressView().controlSize(.small)
         } else if tool.failed || tool.interrupted {
             Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+        } else if tool.isBackground {
+            Image(systemName: "play.circle")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Started in the background")
         } else if let code = tool.exitCode, code != 0 {
             Text("exit \(code)")
                 .font(.caption2.monospaced())
