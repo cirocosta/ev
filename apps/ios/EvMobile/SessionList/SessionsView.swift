@@ -1,15 +1,13 @@
 import EvKit
 import SwiftUI
 
-/// The sessions of one machine, or of all of them, as Mail's inbox is
-/// one mailbox or all inboxes.
+/// The sessions of a project, of a machine, or all of them.
 struct SessionsView: View {
     let model: SessionsModel
-    /// The machine whose sessions show; nil shows every machine's.
-    let scope: URL?
+    let scope: Scope
     let open: (SessionRef) -> Void
+    let new: () -> Void
     @State private var search = ""
-    @State private var creating = false
 
     var body: some View {
         List {
@@ -46,28 +44,39 @@ struct SessionsView: View {
         .refreshable { await model.refresh() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("New session", systemImage: "square.and.pencil") { creating = true }
+                Button("New session", systemImage: "square.and.pencil", action: new)
             }
-        }
-        .sheet(isPresented: $creating) {
-            NewSessionSheet(machines: model.machines, scope: scope, directories: model.recentDirectories) { ref in
-                creating = false
-                Task {
-                    await model.refresh()
-                    open(ref)
-                }
-            }
-            .presentationDetents([.medium, .large])
         }
     }
 
     private var title: String {
-        guard let scope, let i = model.machines.firstIndex(where: { $0.id == scope }) else { return "All Sessions" }
-        return model.label(i)
+        switch scope {
+        case .all: "All Sessions"
+        case let .project(name): name
+        case let .machine(url):
+            model.machines.firstIndex { $0.id == url }.map(model.label) ?? "Machine"
+        }
+    }
+
+    private var isMachineScope: Bool {
+        if case .machine = scope {
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether a session belongs to this list.
+    private func inScope(_ s: SessionInfo) -> Bool {
+        switch scope {
+        case .all: true
+        case let .project(name): s.projectName == name
+        case let .machine(url): s.server == url
+        }
     }
 
     private func filtered(_ list: [SessionInfo]) -> [SessionInfo] {
-        let mine = scope.map { scope in list.filter { $0.server == scope } } ?? list
+        let mine = list.filter(inScope)
         let q = search.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return mine }
         return mine
@@ -83,7 +92,7 @@ struct SessionsView: View {
                 ForEach(list, id: \.ref) { s in
                     NavigationLink(value: s.ref) {
                         // a machine's own list need not repeat its name.
-                        SessionRow(session: s, showsMachine: scope == nil && model.machines.count > 1)
+                        SessionRow(session: s, showsMachine: !isMachineScope && model.machines.count > 1)
                     }
                     .listRowBackground(Theme.raised)
                     .contextMenu {
@@ -141,7 +150,7 @@ struct SessionsView: View {
             } description: {
                 Text("Start one here or from the ev CLI.")
             } actions: {
-                Button("New session") { creating = true }
+                Button("New session", action: new)
                     .buttonStyle(.glassProminent)
             }
         }
