@@ -9,7 +9,7 @@ use crate::common;
 
 use common::{Bus, Rig, png};
 use ev_desk::chrome::attach::State;
-use ev_host::{Button, Event, Pointer, PointerKind, code};
+use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 use ev_live::{Command, SessionKey};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -103,6 +103,31 @@ fn submits(bus: &Bus) -> Vec<(String, Vec<String>)> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn a_paste_in_the_same_frame_as_enter_blocks_a_bang_command() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let draft = "!printf hi";
+    rig.cmd('l', code::L);
+    rig.type_text(draft);
+    rig.script.host_mut().clipboard_image = Some(png(64, 32));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('v'))
+            .with_modifiers(Modifiers::META)
+            .with_code(code::V),
+    ));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    rig.pump();
+    assert_eq!(chips(&mut rig).len(), 1);
+    assert_eq!(text(&mut rig), draft);
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some("Remove the attachments before running a shell command.")
+    );
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]

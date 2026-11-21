@@ -1017,6 +1017,52 @@ fn text_typed_while_a_send_is_outstanding_stays_after_it_is_accepted() {
 }
 
 #[test]
+fn accepting_a_message_keeps_a_later_bang_as_a_message() {
+    for suffix in [" !printf hi", "!printf hi"] {
+        let (mut rig, bus) = Rig::with_bus(&calm_session());
+        bus.hold(true);
+        type_and_send(&mut rig, "first");
+        bus.await_entered(1);
+        rig.type_text(suffix);
+        bus.hold(false);
+        rig.settle("the first message was accepted", |desk| {
+            desk.feed().is_some_and(|f| !f.composer.sending())
+        });
+        assert_eq!(composer_text(&mut rig), " !printf hi");
+        rig.enter(false);
+        settle_sent(&mut rig, &bus, 2);
+        assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == " !printf hi"));
+    }
+}
+
+#[test]
+fn an_unconfirmed_message_is_kept_beside_a_new_bang_draft() {
+    for unknown in [false, true] {
+        let (mut rig, bus) = Rig::with_bus(&calm_session());
+        bus.hold(true);
+        bus.refuse("the server is down");
+        type_and_send(&mut rig, "first");
+        await_sending_label(&mut rig);
+        bus.await_entered(1);
+        rig.cmd('a', code::A);
+        rig.type_text("!printf hi");
+        if unknown {
+            flood(&mut rig, 64);
+        }
+        bus.hold(false);
+        if unknown {
+            hub_settles(&mut rig);
+        }
+        rig.settle("the message outcome was observed", |desk| {
+            desk.feed().is_some_and(|f| f.composer.error().is_some())
+        });
+        let composer = &rig.desk().feed().unwrap().composer;
+        assert_eq!(composer.error().unwrap().contains("unknown"), unknown);
+        assert_eq!(composer.field.text(), "first\n!printf hi");
+    }
+}
+
+#[test]
 fn a_failed_send_keeps_what_was_typed_meanwhile_and_the_failed_text() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     bus.hold(true);

@@ -164,6 +164,9 @@ fn stack(failed: &str, now: &str) -> String {
 /// sent part (that is a new draft).
 fn remainder(now: &str, sent: &str) -> String {
     match now.trim_end().strip_prefix(sent) {
+        // removing an accepted prefix must not introduce Shell mode
+        Some(rest) if shell_source(rest).is_some() => format!(" {rest}"),
+        Some(rest) if shell_source(rest.trim_start()).is_some() => rest.to_owned(),
         Some(rest) => rest.trim_start().to_owned(),
         None => now.to_owned(),
     }
@@ -702,6 +705,7 @@ impl Composer {
         hub: &Hub,
         session: &SessionKey,
         blocked: Option<&str>,
+        pasted_image: bool,
     ) -> bool {
         self.initial_draft = None;
         if self.sent.is_some() || self.slash_sent.is_some() {
@@ -722,7 +726,7 @@ impl Composer {
             self.notice = Some(reason.into());
             return false;
         }
-        if !self.attach.is_empty() {
+        if pasted_image || !self.attach.is_empty() {
             self.notice = Some("Remove the attachments before running a shell command.".into());
             return false;
         }
@@ -1317,7 +1321,7 @@ impl Composer {
                     // the failed text is back in the box without losing
                     // what was typed since (the old viewer's
                     // `composer::stack`)
-                    if !sent.shell && !self.shell_draft() {
+                    if !sent.shell {
                         let merged = stack(&sent.text, self.field.text());
                         if merged != self.field.text() {
                             self.field.set_text(&merged);
@@ -1367,11 +1371,9 @@ impl Composer {
                     self.error = Some(if sent.shell {
                         "Shell command acceptance is unknown. Check the feed; Enter with the same draft reuses this command's ID.".into()
                     } else {
-                        if !self.shell_draft() {
-                            let merged = stack(&sent.text, self.field.text());
-                            if merged != self.field.text() {
-                                self.field.set_text(&merged);
-                            }
+                        let merged = stack(&sent.text, self.field.text());
+                        if merged != self.field.text() {
+                            self.field.set_text(&merged);
                         }
                         UNKNOWN.into()
                     });
