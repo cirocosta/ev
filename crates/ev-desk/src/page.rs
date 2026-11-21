@@ -23,7 +23,7 @@ use ev_draw::instance::Instance;
 use ev_host::Cursor;
 use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Style, Ui};
 
-use crate::app::Desk;
+use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
@@ -120,6 +120,7 @@ impl Desk {
         ui.container(Id::new("root"), &column, |ui| {
             let now = ui.frame_time().now;
             if let Some(notice) = &mut self.notice {
+                notice.presented = false;
                 match notice.until {
                     None => {
                         let until = now + crate::app::NOTICE_FOR;
@@ -130,7 +131,6 @@ impl Desk {
                     Some(_) => {}
                 }
             }
-            self.notice_presented = false;
             let body = Style::row().grow();
             ui.container(Id::new("body"), &body, |ui| {
                 if self.sidebar_open {
@@ -142,7 +142,7 @@ impl Desk {
             let notice = self
                 .notice
                 .as_ref()
-                .filter(|_| !self.notice_presented)
+                .filter(|notice| !notice.presented)
                 .map(|n| n.text.as_str());
             if trace.is_some() || notice.is_some() {
                 let text = StatusText {
@@ -816,13 +816,11 @@ impl Desk {
         let serial = tab.serial;
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
-            if let Some(n) = self
-                .notice
-                .as_ref()
-                .filter(|n| n.host == crate::app::NoticeHost::Resource(Resource::Session(serial)))
-            {
-                crate::chrome::statusbar::composer_notice(ui, n.text.as_str(), styles);
-                self.notice_presented = true;
+            if let Some(text) = Notice::present(
+                &mut self.notice,
+                NoticeHost::Resource(Resource::Session(serial)),
+            ) {
+                crate::chrome::statusbar::composer_notice(ui, text, styles);
             }
             out = show(ui, styles, composer, &view, marks);
         });

@@ -1553,7 +1553,7 @@ pub fn show(
                         .size(Sizing::GROW, Sizing::FIT)
                         .padding(Edges::xy(bleed::READING, 0.0));
                     ui.container(Id::new("aside"), &aside, |ui| {
-                        let link = TextStyle {
+                        let resume_ink = TextStyle {
                             paint: Paint::indexed(slots::QUESTION),
                             ..styles.small
                         };
@@ -1566,7 +1566,7 @@ pub fn show(
                                 ui.label(
                                     Id::new("l"),
                                     "Question waiting \u{b7} Resume answering",
-                                    &link,
+                                    &resume_ink,
                                     false,
                                 );
                             },
@@ -1687,7 +1687,11 @@ pub fn show(
                     .as_ref()
                     .and_then(|items| items.get(composer.slash.at))
                 {
-                    ui.container(Id::new("command-detail"), &line, |ui| {
+                    // Remote model names can make one hint taller than a pane.
+                    let hint = Style::column()
+                        .padding(notice)
+                        .size(Sizing::GROW, Sizing::fit(0.0, ui.input().size.h * 0.25));
+                    ui.scroll(Id::new("command-detail"), &hint, |ui| {
                         ui.label(Id::new("detail"), &detail.detail, &informs, true);
                     });
                 }

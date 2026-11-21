@@ -294,10 +294,10 @@ impl Desk {
     pub(crate) fn notify_at(&mut self, host: crate::app::NoticeHost, text: String) {
         self.notice = Some(crate::app::Notice {
             host,
+            presented: false,
             text,
             until: None,
         });
-        self.notice_presented = false;
         self.again = true;
     }
 

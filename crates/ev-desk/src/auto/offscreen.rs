@@ -21,7 +21,7 @@ impl crate::meter::Script for Capture {
 
 pub(super) struct Window {
     pub script: Script<Driver<Desk, MetalPresenter>>,
-    window: ev_host::WindowId,
+    id: ev_host::WindowId,
     captured: Arc<Mutex<Option<ev_ui::Capture>>>,
     dimensions: (u32, u32),
 }
@@ -96,7 +96,7 @@ impl Window {
         script.send(window, Event::Resized { size, scale: 2.0 });
         Self {
             script,
-            window,
+            id: window,
             captured,
             dimensions: (u32::from(width) * 2, u32::from(height) * 2),
         }
@@ -107,11 +107,11 @@ impl Window {
     }
 
     pub fn draw(&mut self) {
-        self.script.send(self.window, Event::Visibility(true));
+        self.script.send(self.id, Event::Visibility(true));
         for _ in 0..64 {
             self.script.wake_pending();
             self.script.handler().app().cx.pool.run_pending(usize::MAX);
-            if !self.script.frame(self.window) {
+            if !self.script.frame(self.id) {
                 break;
             }
         }

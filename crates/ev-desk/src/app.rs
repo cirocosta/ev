@@ -413,7 +413,6 @@ pub struct Desk {
     /// A line the status bar shows for a few seconds: what a click could
     /// not do yet.
     pub(crate) notice: Option<Notice>,
-    pub(crate) notice_presented: bool,
     /// The image the preview over the window shows.
     pub(crate) preview: Option<(crate::preview::Preview, Option<crate::pane_ops::Origin>)>,
     /// Where the last frame declared the preview and where it drew it.
@@ -579,9 +578,19 @@ pub enum NoticeHost {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
     pub(crate) host: NoticeHost,
+    pub(crate) presented: bool,
     pub(crate) text: String,
     /// When it goes; set when the first frame shows it.
     pub(crate) until: Option<Time>,
+}
+
+impl Notice {
+    /// A hidden or retired host leaves the notice for the window overlay.
+    pub(crate) fn present(notice: &mut Option<Self>, host: NoticeHost) -> Option<&str> {
+        let notice = notice.as_mut().filter(|notice| notice.host == host)?;
+        notice.presented = true;
+        Some(&notice.text)
+    }
 }
 
 /// Opens `url` with the system's opener. The host's own `open_url` is
@@ -818,7 +827,6 @@ impl Desk {
             #[cfg(feature = "probe")]
             md_gate: crate::md_preview::Gate::default(),
             notice: None,
-            notice_presented: false,
             preview: None,
             preview_frame: crate::preview::Placed::default(),
             palette: None,

@@ -607,3 +607,67 @@ fn model_and_effort_picks_preserve_text_queued_in_the_same_frame() {
         );
     }
 }
+
+#[test]
+fn long_remote_model_hints_scroll_to_the_last_name_without_moving_the_input() {
+    use ev_host::{Event, Scroll, ScrollUnit};
+    use std::sync::Arc;
+
+    let mut rig = Rig::with_journal(&calm());
+    rig.resize(640.0, 400.0);
+    let before = rig.composer_rect();
+    let names: Vec<String> = (1..=6)
+        .map(|n| {
+            format!(
+                "Regional model {n} {}edition {n}",
+                "long deployment name ".repeat(12)
+            )
+        })
+        .collect();
+    composer(&mut rig).models = Some(Arc::new(ev_live::Models {
+        models: names.clone(),
+        efforts: Vec::new(),
+        providers: Vec::new(),
+    }));
+    // A complete command without a trailing space lists the available names
+    // in the highlighted command's description.
+    typed(&mut rig, "/model");
+    let detail = format!(
+        "Switch the model from the next message: {}",
+        names.join(", ")
+    );
+    rig.until_shown(&detail);
+    let bounds = |rig: &Rig| {
+        let node = rig
+            .script
+            .handler()
+            .geometry()
+            .iter()
+            .find(|node| node.label() == detail)
+            .expect("complete command description");
+        let text = node.rect();
+        (text, text.intersect(node.clip()))
+    };
+    assert_eq!(rig.composer_rect(), before, "long description opened");
+    let (text, visible) = bounds(&rig);
+    assert!(
+        visible.h > 0.0 && visible.h < text.h,
+        "the hint has a viewport"
+    );
+    assert!(visible.y + visible.h <= before.y);
+    assert!((visible.y - text.y).abs() <= 1.0, "first line is visible");
+    let center = (visible.x + visible.w * 0.5, visible.y + visible.h * 0.5);
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -text.h), ScrollUnit::Pixels).with_position(center),
+    ));
+    rig.pump();
+    let (text, visible) = bounds(&rig);
+    assert!(
+        visible.h > 0.0 && (text.y + text.h - visible.y - visible.h).abs() <= 1.0,
+        "last line is visible after scrolling: {text:?}, {visible:?}"
+    );
+    assert_eq!(rig.composer_rect(), before, "reading the last model");
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    rig.until_gone(&detail);
+    assert_eq!(rig.composer_rect(), before, "after dismissing the picker");
+}
