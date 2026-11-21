@@ -261,7 +261,7 @@ async fn finish_while_retired(
 
     slow.until(|view| view.count(TYPE_LIVE) == 4).await;
     let replacement = slow.events.last().unwrap().live.as_deref().unwrap();
-    assert!(replacement.text.is_empty());
+    assert_eq!(replacement.text, "");
     for view in [&*fast, &*slow] {
         assert_eq!(view.count(TYPE_TURN_END), 1);
         assert_eq!(view.streamed, Streamed::default());

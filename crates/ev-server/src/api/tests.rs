@@ -41,6 +41,15 @@ async fn fork_source(app: &App, workspace: &std::path::Path, id: &str) -> u64 {
         .unwrap()
 }
 
+fn journal_events(app: &App, id: &str) -> Vec<Value> {
+    let path = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 #[tokio::test]
 async fn fork_first_input_retry_after_a_lost_response() {
     use std::sync::{
@@ -53,14 +62,6 @@ async fn fork_first_input_retry_after_a_lost_response() {
     let source = "a".repeat(32);
     let target = "b".repeat(32);
     let seq = fork_source(&app, root.path(), &source).await;
-    let journals = app.config.state_dir.join("sessions");
-    let journal = |id: &str| -> Vec<Value> {
-        std::fs::read_to_string(journals.join(format!("{id}.jsonl")))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    };
     let path = format!("/v1/sessions/{target}/commands");
     let attempts = Arc::new(AtomicUsize::new(0));
     let router = crate::router(app.clone());
@@ -134,7 +135,7 @@ async fn fork_first_input_retry_after_a_lost_response() {
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
     app.sessions.shutdown().unwrap();
-    let source_events = journal(&source);
+    let source_events = journal_events(&app, &source);
     let receipts: Vec<_> = source_events
         .iter()
         .filter(|event| event["type"] == "fork.created")
@@ -142,7 +143,7 @@ async fn fork_first_input_retry_after_a_lost_response() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0]["fork_created"]["session"], target);
     assert_eq!(receipts[0]["fork_created"]["seq"], seq);
-    let target_events = journal(&target);
+    let target_events = journal_events(&app, &target);
     check_input(&target_events);
     let origins: Vec<_> = target_events
         .iter()
