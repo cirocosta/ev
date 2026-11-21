@@ -117,7 +117,7 @@ impl Discovery {
                 let tasks: Vec<_> = batch
                     .iter()
                     .map(|machine| {
-                        let last = cache.last.get(&machine.name).map(String::as_str);
+                        let last = cache.last.get(&machine.dns).map(String::as_str);
                         scope.spawn(move || discover_machine(machine, last))
                     })
                     .collect();
@@ -137,7 +137,7 @@ impl Discovery {
         cache.last = servers
             .iter()
             .filter(|server| !server.url.is_empty())
-            .map(|server| (server.name.clone(), server.url.clone()))
+            .map(|server| (server.dns.clone(), server.url.clone()))
             .collect();
         cache.at = Some(Instant::now());
         cache.servers.clone_from(&servers);
@@ -166,8 +166,13 @@ fn discover_machine(machine: &Machine, last: Option<&str>) -> Server {
         return server;
     }
     let started = Instant::now();
+    // the remembered address is keyed by full dns name, since shared peers
+    // can repeat a short name; reuse it only while the peer still owns its ip.
     if let Some(last) = last
         && let Some(address) = last.strip_prefix("http://")
+        && address
+            .parse::<SocketAddr>()
+            .is_ok_and(|address| machine.addrs.contains(&address.ip()))
         && let Ok(info) = probe_tcp(address, Duration::from_millis(800))
     {
         server.url = last.into();
@@ -348,6 +353,30 @@ mod tests {
         (temporary, Arc::new(Daemon::at_socket(path)), server)
     }
 
+    /// A loopback ev peer that answers each info request once `hold` returns.
+    fn peer(build: &str, hold: impl Fn() + Send + 'static) -> String {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let info = serde_json::json!({"api": ev_protocol::API, "build": build});
+        let body = serde_json::to_vec(&info).unwrap();
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
+                let mut reader = BufReader::new(connection.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    line.clear();
+                }
+                hold();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = connection.write_all(head.as_bytes());
+                let _ = connection.write_all(&body);
+            }
+        });
+        url
+    }
+
     #[test]
     fn fresh_success_advances_generation_but_cached_or_failed_reads_do_not() {
         let status = serde_json::json!({"Self":{"DNSName":"self.example.","UserID":42},"Peer":{}});
@@ -398,10 +427,57 @@ mod tests {
             .lock()
             .unwrap()
             .last
-            .insert("peer".into(), "http://100.64.0.2:7448".into());
+            .insert("peer.example".into(), "http://100.64.0.2:7448".into());
         let (_, servers) = discovery.snapshot(true).unwrap();
         assert!(servers.iter().any(|s| s.name == "peer" && s.url.is_empty()));
         assert!(discovery.cache.lock().unwrap().last.is_empty());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn remembered_addresses_belong_to_one_peer_and_its_current_ips() {
+        // tailscale shares peers under full names, so two can share a label.
+        let node = |dns: &str, ip: &str| serde_json::json!({"DNSName":dns,"TailscaleIPs":[ip],"Online":true});
+        let status = serde_json::json!({
+            "Self":{"DNSName":"self.example.","UserID":42},
+            "Peer":{
+                "1":node("same.first.example.", "127.0.0.1"),
+                "2":node("same.second.example.", "127.0.0.1"),
+                "3":node("same.third.example.", "::1"),
+            },
+        });
+        let (_temporary, daemon, server) = fixture(vec![(200, status.clone()), (200, status)]);
+        let (first, second) = (peer("first", || {}), peer("second", || {}));
+        let discovery = Discovery::new(daemon);
+        let mut cache = discovery.cache.lock().unwrap();
+        cache
+            .last
+            .insert("same.first.example".into(), first.clone());
+        cache
+            .last
+            .insert("same.second.example".into(), second.clone());
+        // the third peer moved to ::1, so its remembered 127.0.0.1 is stale.
+        cache
+            .last
+            .insert("same.third.example".into(), second.clone());
+        drop(cache);
+        // the second refresh dials only what the first one remembered.
+        for _ in 0..2 {
+            let (_, servers) = discovery.snapshot(true).unwrap();
+            let found: Vec<_> = servers
+                .iter()
+                .map(|s| (&*s.dns, &*s.url, &*s.build))
+                .collect();
+            assert_eq!(
+                found,
+                [
+                    ("self.example", "", ""),
+                    ("same.first.example", &*first, "first"),
+                    ("same.second.example", &*second, "second"),
+                    ("same.third.example", "", ""),
+                ]
+            );
+        }
         server.join().unwrap();
     }
 
