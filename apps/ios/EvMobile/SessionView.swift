@@ -89,6 +89,14 @@ struct SessionView: View {
                         .padding(.horizontal, 12)
                         .onTapGesture { model.error = nil }
                 }
+                ForEach(model.outgoing.filter { $0.failure != nil }) { item in
+                    UnsentRow(item: item, retry: { model.retry(item) }, edit: {
+                        if let taken = model.takeBack(item) {
+                            draft = draft.isEmpty ? taken.text : taken.text + "\n\n" + draft
+                        }
+                    })
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 Composer(model: model, draft: $draft)
             }
             .padding(.horizontal, 12)
@@ -328,15 +336,7 @@ struct Composer: View {
         draft = ""
         attachments = []
         sent += 1
-        Task {
-            if await !model.send(text, mode: mode, attachments: images) {
-                // put the unsent message back ahead of anything typed
-                // since, so neither is lost.
-                draft = draft.isEmpty ? text : text + "\n\n" + draft
-                let refs = Set(images.map(\.ref))
-                attachments = Array((images + attachments.filter { !refs.contains($0.ref) }).prefix(8))
-            }
-        }
+        model.send(text, mode: mode, attachments: images)
     }
 
     private func upload(_ items: [PhotosPickerItem]) async {
@@ -519,5 +519,40 @@ struct QuestionSheet: View {
         } else {
             chosen[i] = chosen[i].contains(j) ? [] : [j]
         }
+    }
+}
+
+/// A message the server did not acknowledge: retry keeps its input id,
+/// so a send that did land is not run twice.
+struct UnsentRow: View {
+    let item: SessionModel.Outgoing
+    let retry: () -> Void
+    let edit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Not sent")
+                    .font(.footnote.weight(.semibold))
+                Text(item.text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button("Edit", action: edit)
+                .buttonStyle(.borderless)
+            Button("Retry", action: retry)
+                .buttonStyle(.borderless)
+                .fontWeight(.semibold)
+        }
+        .font(.footnote)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Not sent: \(item.text)")
     }
 }
