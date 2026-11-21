@@ -10,6 +10,8 @@
 //! without one (`session`, `meta`), and the frames are `control` and
 //! `live`. Streamed answer text (`text` frames) therefore never flows
 //! here; the fake server's tests and the firehose cover its replacement.
+//! The shell-routing scenario advertises the real worker beside a decoy
+//! with the same session ID and checks which workspace gets the command.
 //!
 //! What the process shares with other tests of this binary: the signal
 //! handlers `ev_server::run` installs, and the file-descriptor limit it
@@ -893,4 +895,155 @@ async fn a_replay_is_the_same_with_gzip_and_without() {
     assert_eq!(results[0], results[1], "the same records either way");
     assert!(results[0].len() >= 13);
     server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn composer_shell_reaches_the_selected_worker_with_a_duplicate_local_id() {
+    use crate::{
+        common::{Rig, calm, journal_titled},
+        fake_server::{FakeServer, machine, session},
+    };
+    use ev_desk::app::Setup;
+    use ev_host::code;
+    use ev_live::{Firehose, row::model::OutputKind};
+    use serde_json::Value;
+
+    const VIEWER: &str = "composer-shell-route";
+    const SCRIPT: &str = "printf x >> shell-route-marker; printf %s REMOTE_SHELL_OK";
+
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, false).await;
+    let work = server.work();
+    let writer = server.client(VIEWER);
+    let id = blocking(move || {
+        let id = create(&writer, &work, 43);
+        writer.claim(&id).expect("own the worker session");
+        id
+    })
+    .await;
+    let socket = server.socket.clone();
+    let marker = server.work().join("shell-route-marker");
+    let journal = scratch.path(&format!("state/sessions/{id}.jsonl"));
+    let check = tokio::task::spawn_blocking(move || {
+        let alpha = FakeServer::start("alpha");
+        alpha.set_machines(vec![
+            machine("alpha", true, None),
+            machine("ssh:beta", false, Some(&socket)),
+        ]);
+        alpha.set_sessions(&[session(
+            &id,
+            "Local decoy with the same ID",
+            "idle",
+            "2026-10-18T10:00:03Z",
+        )]);
+        let decoy = journal_titled(
+            "Local decoy with the same ID",
+            &[("Local request", "LOCAL_DECOY_RESULT")],
+        )
+        .replace("0123456789abcdef0123456789abcdef", &id);
+        alpha.set_journal(&id, decoy.lines().map(str::to_owned).collect());
+        let local = SessionKey::new("alpha", &id);
+        let remote = SessionKey::new("ssh:beta", &id);
+        let mut setup = Setup::new(Arc::new(ClientSource::new(config_for(
+            Endpoint::Socket(alpha.path().to_path_buf()),
+            VIEWER,
+        ))));
+        setup.config.client = VIEWER.into();
+        setup.open = vec![local.clone()];
+        let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+        rig.settle("local decoy replay arrived", |desk| {
+            desk.active_key() == Some(&local)
+                && desk.feed().is_some_and(|feed| {
+                    let snap = feed.snapshot();
+                    snap.status == Status::Live && snap.events >= 6
+                })
+        });
+        assert!(
+            !alpha
+                .seen_where("GET", &format!("/v1/sessions/{id}/events"))
+                .is_empty()
+        );
+
+        rig.desk().open_session(&remote);
+        rig.settle("the selected worker session is live and owned", |desk| {
+            desk.active_key() == Some(&remote)
+                && desk.feed().is_some_and(|feed| {
+                    let snap = feed.snapshot();
+                    snap.status == Status::Live && &*snap.controller.client == VIEWER
+                })
+        });
+        assert!(rig.desk().tabs().find(&local).is_some());
+        rig.cmd('l', code::L);
+        rig.type_text(&format!("!{SCRIPT}"));
+        assert_eq!(
+            rig.desk().feed().unwrap().composer.field.text(),
+            format!("!{SCRIPT}")
+        );
+        assert!(!marker.exists(), "a typed draft has no effect");
+        rig.enter(false);
+
+        let has_result = |snap: &SessionSnap| {
+            snap.rows.iter().any(|row| {
+                matches!(&*row.body, RowBody::Output(output)
+                if matches!(output.kind, OutputKind::Result | OutputKind::Terminal)
+                    && output.text().contains("REMOTE_SHELL_OK"))
+            })
+        };
+        rig.settle("the worker's shell result arrived in Desk", |desk| {
+            desk.feed()
+                .is_some_and(|feed| feed.composer.field.is_empty() && has_result(feed.snapshot()))
+                && std::fs::read_to_string(&journal).is_ok_and(|text| {
+                    text.lines().any(|line| {
+                        serde_json::from_str::<Value>(line)
+                            .is_ok_and(|event| event["type"] == "turn.end")
+                    })
+                })
+        });
+        assert_eq!(rig.desk().active_key(), Some(&remote));
+        assert_eq!(
+            std::fs::read(&marker).expect("remote workspace marker"),
+            b"x"
+        );
+        let records: Vec<Value> = std::fs::read_to_string(&journal)
+            .expect("worker journal")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("complete record"))
+            .collect();
+        let inputs: Vec<_> = records
+            .iter()
+            .filter(|event| event["type"] == "input")
+            .collect();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0]["input"]["from"], "human_shell");
+        assert_eq!(inputs[0]["input"]["text"], SCRIPT);
+        assert_eq!(
+            records.iter().filter(|e| e["type"] == "turn.start").count(),
+            1
+        );
+        assert!(records.iter().any(|event| {
+            let message = &event["message"];
+            message["role"] == "tool"
+                && message["human_shell"] == true
+                && message["facts"]["shell"]["exit_code"] == 0
+                && message["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("REMOTE_SHELL_OK"))
+        }));
+        assert!(!records.iter().any(|event| event["type"] == "prompt"));
+        rig.desk().open_session(&local);
+        rig.settle("the decoy is selected again", |desk| {
+            desk.active_key() == Some(&local)
+                && desk.feed().is_some_and(|feed| feed.snapshot().events >= 6)
+        });
+        assert!(!has_result(rig.desk().feed().unwrap().snapshot()));
+        assert!(
+            alpha
+                .seen_where("POST", &format!("/v1/sessions/{id}/commands"))
+                .iter()
+                .all(|seen| seen.body["type"] != "shell.run")
+        );
+    })
+    .await;
+    server.stop().await;
+    check.expect("completed composer and worker assertions");
 }
