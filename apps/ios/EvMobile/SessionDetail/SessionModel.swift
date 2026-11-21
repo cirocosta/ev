@@ -215,7 +215,13 @@ final class SessionModel {
     func retry(_ item: Outgoing) {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
         outgoing[i].failure = nil
-        Task { await deliver(outgoing[i]) }
+        // find it again by id when the task runs: taking back another
+        // message can shift the list first, and a message taken back
+        // meanwhile is not sent.
+        Task {
+            guard let pending = outgoing.first(where: { $0.id == item.id }) else { return }
+            await deliver(pending)
+        }
     }
 
     /// Drops a failed message, handing its text back for editing.

@@ -87,3 +87,32 @@ func recordedInputSettlesALostReceipt(recordFirst: Bool) async throws {
     #expect(receipts.posted.filter { $0 == a }.count == 1)
     receipts.deliver(b)
 }
+
+/// A retry sends the message it was asked to, even when taking back an
+/// earlier one shifts the list before the send starts.
+@MainActor
+@Test
+func retrySendsTheChosenMessage() async {
+    let receipts = Receipts()
+    let model = session(receipts)
+    for n in 1 ... 3 {
+        model.send("message \(n)", mode: .queue)
+        await receipts.settle(posts: n)
+    }
+    let (a, b, c) = (receipts.posted[0], receipts.posted[1], receipts.posted[2])
+    for id in [a, b, c] {
+        receipts.lose(id)
+    }
+    while model.outgoing.contains(where: { $0.failure == nil }) {
+        await Task.yield()
+    }
+
+    model.retry(model.outgoing[1])
+    _ = model.takeBack(model.outgoing[0])
+    await receipts.settle(posts: 4)
+
+    #expect(receipts.posted[3] == b)
+    #expect(model.outgoing.map(\.id) == [b, c])
+    #expect(model.outgoing.first?.failure == nil)
+    receipts.deliver(b)
+}
