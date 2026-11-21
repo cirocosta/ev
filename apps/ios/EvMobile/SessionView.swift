@@ -408,6 +408,7 @@ struct QuestionSheet: View {
     @State private var chosen: [Set<Int>]
     @State private var notes: [String]
     @State private var sending = false
+    @State private var failure: String?
 
     init(question: Question, model: SessionModel) {
         self.question = question
@@ -419,6 +420,10 @@ struct QuestionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                }
                 ForEach(Array(question.questions.enumerated()), id: \.offset) { i, q in
                     Section {
                         ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
@@ -465,28 +470,37 @@ struct QuestionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Decline", role: .destructive) {
-                        Task {
-                            await model.withdraw(question)
-                            dismiss()
-                        }
+                        submit { await model.withdraw(question) }
                     }
+                    .disabled(sending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") {
-                        sending = true
-                        Task {
-                            let replies = question.questions.indices.map {
-                                Reply(options: chosen[$0].sorted(), text: notes[$0].trimmingCharacters(in: .whitespacesAndNewlines))
-                            }
-                            await model.answer(question, replies: replies)
-                            dismiss()
+                        let replies = question.questions.indices.map {
+                            Reply(options: chosen[$0].sorted(), text: notes[$0].trimmingCharacters(in: .whitespacesAndNewlines))
                         }
+                        submit { await model.answer(question, replies: replies) }
                     }
                     .disabled(sending || !answeredAll)
                 }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// Sends, and dismisses only once the server accepted: on a failure
+    /// the choices stay and the error shows here.
+    private func submit(_ send: @escaping () async -> Bool) {
+        sending = true
+        failure = nil
+        Task {
+            if await send() {
+                dismiss()
+            } else {
+                failure = model.error ?? "Could not send."
+                sending = false
+            }
+        }
     }
 
     private var answeredAll: Bool {

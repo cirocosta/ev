@@ -132,11 +132,13 @@ final class SessionModel {
         await run(.decide(approval: approval.id, approved: approved, reason: reason))
     }
 
-    func answer(_ question: Question, replies: [Reply]) async {
+    @discardableResult
+    func answer(_ question: Question, replies: [Reply]) async -> Bool {
         await run(.answer(question: question.id, answers: replies))
     }
 
-    func withdraw(_ question: Question) async {
+    @discardableResult
+    func withdraw(_ question: Question) async -> Bool {
         await run(.answer(question: question.id, answers: [], reason: "declined from ev mobile"))
     }
 
