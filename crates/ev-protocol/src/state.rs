@@ -34,6 +34,8 @@ pub struct State {
     pub title: String,
     /// The title and description people set.
     pub meta: crate::event::Meta,
+    /// The `meta` records made under a request id, by that id.
+    pub meta_requests: HashMap<String, MetaRequest>,
     pub fork_created: HashMap<String, crate::ForkCreated>,
     pub fork_origin: Option<crate::ForkOrigin>,
     /// How many messages the log holds, including explicit turn notices.
@@ -82,6 +84,28 @@ pub struct State {
     seen: HashMap<String, u64>,
     observation_sources: Vec<(u64, crate::Time)>,
     observation_seen: HashMap<String, crate::Observation>,
+}
+
+/// A `meta` record made under a request id, which a repeat answers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetaRequest {
+    pub seq: u64,
+    pub time: crate::Time,
+    pub change: crate::MetaChange,
+}
+
+impl MetaRequest {
+    /// The receipt of the title it wrote, if it wrote one.
+    pub fn title_edit(&self) -> Option<crate::command::TitleEdit> {
+        let change = &self.change;
+        change
+            .title
+            .as_deref()
+            .map(|text| crate::command::TitleEdit {
+                seq: self.seq,
+                title: crate::event::edited(text, &change.client, self.time),
+            })
+    }
 }
 
 /// Payloads an owner took out of an event, so the fold keeps them without a
@@ -166,6 +190,29 @@ impl State {
         Ok(())
     }
 
+    fn apply_meta(&mut self, e: &Event) -> Result<(), String> {
+        check_meta_event(e)?;
+        let change = e.meta.as_deref().expect("validated metadata");
+        if !change.request.is_empty() {
+            if !valid_id(&change.request) {
+                return Err("meta request needs a lowercase 32-hex id".into());
+            }
+            if self.meta_requests.contains_key(&change.request) {
+                return Err("meta request identity already used".into());
+            }
+            self.meta_requests.insert(
+                change.request.clone(),
+                MetaRequest {
+                    seq: e.seq,
+                    time: e.time,
+                    change: change.clone(),
+                },
+            );
+        }
+        self.meta.edit(change, e.seq, e.time);
+        Ok(())
+    }
+
     /// Folds the next persisted event into the state. An inconsistent
     /// event leaves the state unchanged.
     pub fn apply(&mut self, e: &Event) -> Result<(), FoldError> {
@@ -240,10 +287,7 @@ impl State {
             crate::TYPE_FORK_ORIGIN => self.check_fork_origin(e).map(|()| {
                 self.fork_origin = e.fork_origin.as_deref().cloned();
             }),
-            TYPE_META => check_meta_event(e).map(|()| {
-                self.meta
-                    .edit(e.meta.as_ref().expect("validated metadata"), e.time);
-            }),
+            TYPE_META => self.apply_meta(e),
             // memory, which the transcript indexes itself, and types
             // from a newer server carry nothing this fold needs.
             _ => Ok(()),

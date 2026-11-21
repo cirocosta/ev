@@ -616,6 +616,9 @@ pub struct MetaChange {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client: String,
+    /// The request that made the change; a repeat answers this record.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub request: String,
 }
 
 /// What people set of a session; it wins over the label routine's.
@@ -624,25 +627,39 @@ pub struct MetaChange {
 pub struct Meta {
     pub title: Option<Edited>,
     pub description: Option<Edited>,
+    /// The seq of the record that last set or cleared the title, 0 when
+    /// none did: unlike the text, it changes on a return to an old value.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub title_revision: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub description_revision: u64,
 }
 
 impl Meta {
-    /// Applies a person's change made at `time`.
-    pub fn edit(&mut self, change: &MetaChange, time: Time) {
-        let field = |old: &mut Option<Edited>, text: &Option<String>| match text.as_deref() {
-            None => {}
-            Some("") => *old = None,
-            Some(text) => {
-                *old = Some(Edited {
-                    text: text.to_string(),
-                    client: change.client.clone(),
-                    time: Some(time),
-                });
+    /// Applies a person's change recorded at `seq` and `time`.
+    pub fn edit(&mut self, change: &MetaChange, seq: u64, time: Time) {
+        let field = |old: &mut Option<Edited>, revision: &mut u64, text: &Option<String>| {
+            if let Some(text) = text {
+                *old = edited(text, &change.client, time);
+                *revision = seq;
             }
         };
-        field(&mut self.title, &change.title);
-        field(&mut self.description, &change.description);
+        field(&mut self.title, &mut self.title_revision, &change.title);
+        field(
+            &mut self.description,
+            &mut self.description_revision,
+            &change.description,
+        );
     }
+}
+
+/// An empty text clears a field, so that the automatic one shows.
+pub(crate) fn edited(text: &str, client: &str, time: Time) -> Option<Edited> {
+    (!text.is_empty()).then(|| Edited {
+        text: text.to_owned(),
+        client: client.to_owned(),
+        time: Some(time),
+    })
 }
 
 /// Text a person set, the client that set it, and when.

@@ -76,6 +76,7 @@ fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
 /// Sends `command`, moving its text and lists into the wire value: the
 /// transport borrows that value for delivery, and for a retry, so
 /// nothing is copied on the way.
+#[allow(clippy::too_many_lines)] // one flat arm per command
 async fn send(
     transport: &Transport,
     session: &str,
@@ -145,7 +146,8 @@ async fn send(
             let meta = command::Meta {
                 title,
                 description,
-                expect: expect_title,
+                expect: expect_title.map(Into::into),
+                ..command::Meta::default()
             };
             if guarded_title {
                 return transport
@@ -509,7 +511,7 @@ pub(super) async fn refresh_label(
         Some(title) => {
             let reset = command::Meta {
                 title: Some(String::new()),
-                expect: Some(command::ExpectTitle { title: Some(title) }),
+                expect: Some(command::ExpectTitle { title: Some(title) }.into()),
                 ..command::Meta::default()
             };
             transport

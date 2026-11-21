@@ -1236,13 +1236,17 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     let meta = command::Meta {
         title: Some("Mine".into()),
         description: Some(String::new()),
-        expect: Some(command::ExpectTitle {
-            title: Some(ev_protocol::Edited {
-                text: "Old".into(),
-                client: "c".into(),
-                time: None,
-            }),
-        }),
+        expect: Some(
+            command::ExpectTitle {
+                title: Some(ev_protocol::Edited {
+                    text: "Old".into(),
+                    client: "c".into(),
+                    time: None,
+                }),
+            }
+            .into(),
+        ),
+        ..command::Meta::default()
     };
     let goal = Command::GoalEdit(command::GoalEdit {
         objective: "ship it".into(),

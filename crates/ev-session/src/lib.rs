@@ -43,7 +43,7 @@ pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::{AuthoritativeState, text};
-use ev_protocol::command::{ExpectTitle, TitleEdit};
+use ev_protocol::command::{MetaExpect, TitleEdit};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 use ev_protocol::{TYPE_LIVE, TYPE_TEXT};
 pub use files::{file_version, read_file};
@@ -1956,20 +1956,63 @@ impl Session {
     pub fn set_meta(&self, client: &str, change: MetaChange) -> Result<()> {
         self.set_meta_if_title(client, change, None).map(drop)
     }
+    /// Changes the metadata unless `expected` saw an older edit of a field
+    /// it guards. A change under a recorded request answers that record,
+    /// even after a newer edit, so a retry never writes twice.
     pub fn set_meta_if_title(
         &self,
         client: &str,
         mut change: MetaChange,
-        expected: Option<&ExpectTitle>,
+        expected: Option<&MetaExpect>,
     ) -> Result<Option<TitleEdit>> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        if let Some(expected) = expected
-            && owner.state.view.meta.title != expected.title
-        {
-            return Err(SessionError::conflict(
-                "session title changed; reload before saving",
+        if !change.request.is_empty() && !ev_protocol::is_lower_hex(&change.request, 32) {
+            return Err(SessionError::invalid(
+                "request_id needs 32 lowercase hexadecimal characters",
             ));
+        }
+        if let Some(done) = owner.state.view.meta_requests.get(&change.request) {
+            if (&done.change.title, &done.change.description)
+                != (&change.title, &change.description)
+            {
+                return Err(SessionError::conflict(
+                    "meta request identity belongs to different content",
+                ));
+            }
+            return Ok(done.title_edit());
+        }
+        if let Some(expected) = expected {
+            let meta = &owner.state.view.meta;
+            if expected == &MetaExpect::default() {
+                return Err(SessionError::invalid("expect needs a title or a revision"));
+            }
+            let stale = |revision: Option<u64>, current: u64, changes: bool| {
+                changes && revision.is_some_and(|revision| revision != current)
+            };
+            if expected
+                .title
+                .as_ref()
+                .is_some_and(|title| &meta.title != title)
+                || stale(
+                    expected.title_revision,
+                    meta.title_revision,
+                    change.title.is_some(),
+                )
+            {
+                return Err(SessionError::conflict(
+                    "session title changed; reload before saving",
+                ));
+            }
+            if stale(
+                expected.description_revision,
+                meta.description_revision,
+                change.description.is_some(),
+            ) {
+                return Err(SessionError::conflict(
+                    "session description changed; reload before saving",
+                ));
+            }
         }
         if change
             .title
@@ -1983,15 +2026,15 @@ impl Session {
             return Err(SessionError::invalid("session metadata is too long"));
         }
         client.clone_into(&mut change.client);
-        let guarded_title = expected.is_some() && change.title.is_some();
+        let receipt = expected.is_some() || !change.request.is_empty();
         self.append(
             &mut owner,
             "meta",
             "meta",
-            serde_json::to_value(change)?,
+            serde_json::to_value(&change)?,
             AppendClass::Normal,
         )?;
-        Ok(guarded_title.then(|| TitleEdit {
+        Ok((receipt && change.title.is_some()).then(|| TitleEdit {
             seq: owner.state.last_seq,
             title: owner.state.view.meta.title.clone(),
         }))

@@ -130,6 +130,7 @@ pub(crate) fn command(call: &Call) -> Reply {
             let change = MetaChange {
                 title: meta.title,
                 description: meta.description,
+                request: meta.request_id,
                 ..MetaChange::default()
             };
             title_edit = session.set_meta_if_title(client, change, meta.expect.as_ref())?;

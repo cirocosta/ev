@@ -1084,6 +1084,72 @@ async fn a_guarded_title_save_returns_the_edit_it_committed() {
 }
 
 #[tokio::test]
+async fn meta_revisions_guard_only_the_fields_a_change_supplies() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"general":true}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let commands = format!("/v1/sessions/{id}/commands");
+    let save = |change: Value| {
+        let (app, commands) = (app.clone(), commands.clone());
+        async move { request(app, "POST", &commands, &change.to_string()).await }
+    };
+    let listed = || {
+        let app = app.clone();
+        async move { value(request(app, "GET", "/v1/sessions", "").await).await[0].clone() }
+    };
+
+    let a = value(save(json!({"type":"meta.change","title":"A"})).await).await;
+    let seen = listed().await["meta"]["title_revision"].clone();
+    assert_eq!(seen, a["seq"]);
+    // a -> b -> a restores the text but not the revision.
+    for title in ["B", "A"] {
+        let other = save(json!({"type":"meta.change","title":title})).await;
+        assert_eq!(other.status(), StatusCode::OK);
+    }
+    let stale = json!({"type":"meta.change","title":"C","expect":{"title_revision":seen}});
+    assert_eq!(save(stale).await.status(), StatusCode::CONFLICT);
+    assert_eq!(listed().await["meta"]["title"]["text"], "A");
+
+    // a summary-only update ignores the title's revision.
+    let summary = json!({"type":"meta.change","description":"S",
+        "expect":{"title_revision":seen,"description_revision":0}});
+    assert_eq!(save(summary.clone()).await.status(), StatusCode::OK);
+    assert_eq!(save(summary).await.status(), StatusCode::CONFLICT);
+    // a combined update with one stale field changes neither.
+    let fresh = listed().await["meta"]["description_revision"].clone();
+    let combined = json!({"type":"meta.change","title":"C","description":"T",
+        "expect":{"title_revision":seen,"description_revision":fresh}});
+    assert_eq!(save(combined).await.status(), StatusCode::CONFLICT);
+    let meta = listed().await["meta"].clone();
+    assert_eq!(
+        (&meta["title"]["text"], &meta["description"]["text"]),
+        (&json!("A"), &json!("S"))
+    );
+
+    // a replay returns the original receipt after a newer edit.
+    let current = listed().await["meta"]["title_revision"].clone();
+    let request_id = "c".repeat(32);
+    let guarded = json!({"type":"meta.change","title":"E","request_id":request_id,
+        "expect":{"title_revision":current}});
+    let first = value(save(guarded.clone()).await).await;
+    assert_eq!(first["title_edit"]["seq"], first["seq"]);
+    assert_eq!(first["title_edit"]["title"]["text"], "E");
+    let newer = value(save(json!({"type":"meta.change","title":"F"})).await).await;
+    let replay = save(guarded).await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let replay = value(replay).await;
+    assert_eq!(replay["title_edit"], first["title_edit"]);
+    let after = listed().await;
+    assert_eq!(after["last_seq"], newer["seq"]);
+    assert_eq!(after["meta"]["title"]["text"], "F");
+    let reused = json!({"type":"meta.change","title":"G","request_id":request_id,
+        "expect":{"title_revision":current}});
+    assert_eq!(save(reused).await.status(), StatusCode::CONFLICT);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn a_compaction_request_reaches_the_session() {
     let (_root, app) = fixture(true);
     let id = "e".repeat(32);

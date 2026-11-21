@@ -200,7 +200,7 @@ instead of following the event stream.
 | --- | --- |
 | `id`, `cwd` | The session id and its working directory. |
 | `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
-| `title`, `meta` | The shown title, and the title and description that a person set. |
+| `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
 | `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
 | `controller` | The client name that holds control; empty when none does. |
