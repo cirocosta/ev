@@ -285,6 +285,81 @@ fn a_stop_of_a_finished_delegation_leaves_a_later_turn_alone() {
 }
 
 #[test]
+fn a_stop_the_parent_sees_late_leaves_a_later_turn_alone() {
+    // the parent's ledger still says running after the task's turn ended
+    // and the child began another, whether the stop comes after that or
+    // its grace runs out after it.
+    for mode in ["now", "ask", "grace"] {
+        let fixture = Fixture::new();
+        let (parent, child) = working_child(&fixture);
+        let id = id_of(&child);
+        let parent_id = id_of(&parent);
+        let task = lock(&child.inner).state.turn.clone().unwrap();
+        wait(|| status_of(&parent, &id) == "running");
+        wait(|| fixture.manager.followers.hold(&parent_id));
+        let worker = fixture.script("worker");
+        let report = "finished: parsed all the files";
+        // a child asked to stop reads the request in one call more.
+        for _ in 0..=usize::from(mode == "grace") {
+            worker.reply(Message {
+                role: "assistant".into(),
+                text: report.into(),
+                ..Message::default()
+            });
+        }
+        let clock = Clock::new();
+        let cancel = AtomicBool::new(false);
+        let stop = || parent.stop_child(&id, mode == "now", &cancel, &|| clock.now());
+        let (result, later) = thread::scope(|scope| {
+            let early = (mode == "grace").then(|| {
+                let stopping = scope.spawn(stop);
+                wait(|| request(&child).is_some());
+                stopping
+            });
+            release(&worker);
+            wait(|| turn_ends(&child) == ["done"] && text(&child.info(), "status") == "idle");
+            hold(&worker);
+            let calls = worker.requests().len();
+            child.submit("client", input("later work")).unwrap();
+            wait(|| worker.requests().len() == calls + 1);
+            let later = lock(&child.inner).cancel.clone().unwrap();
+            let stopping = match early {
+                Some(stopping) => {
+                    clock.advance(&parent, STOP_GRACE);
+                    stopping
+                }
+                None => scope.spawn(stop),
+            };
+            (finished(stopping, &cancel, &parent).unwrap(), later)
+        });
+        assert!(
+            !later.load(Ordering::Acquire),
+            "{mode}: stop interrupted a later turn: {}",
+            result.text
+        );
+        assert_eq!(
+            result.text,
+            format!("subagent {id}: {report}; status done"),
+            "{mode}"
+        );
+        assert_eq!(json!(result.facts)["subagent"]["status"], "done");
+        // only the task's turn was asked to stop, and only after a grace.
+        let steered: Vec<_> = kinds(&child, "input")
+            .iter()
+            .filter(|e| e["input"]["mode"] == "steer")
+            .map(|e| text(&e["input"], "turn").to_owned())
+            .collect();
+        let expected = if mode == "grace" { vec![task] } else { vec![] };
+        assert_eq!(steered, expected, "{mode}");
+        assert_eq!(status_of(&parent, &id), "running");
+        fixture.manager.followers.release(&parent_id);
+        wait(|| status_of(&parent, &id) == "done");
+        release(&worker);
+        wait(|| turn_ends(&child) == ["done", "done"]);
+    }
+}
+
+#[test]
 fn now_interrupts_at_once_and_sends_the_child_nothing() {
     let fixture = Fixture::new();
     let (parent, child) = working_child(&fixture);
