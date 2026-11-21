@@ -12,10 +12,23 @@ struct Composer: View {
     @State private var uploading = false
     @State private var sent = 0
     @State private var stops = 0
+    /// During a turn: reach the model at its next step, or wait for the
+    /// turn to end.
+    @State private var mode: Command.InputMode = .steer
 
     var body: some View {
         let running = model.state.isRunning
         VStack(alignment: .leading, spacing: 8) {
+            if running, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Picker("Send", selection: $mode) {
+                    Text("Steer now").tag(Command.InputMode.steer)
+                    Text("After this turn").tag(Command.InputMode.queue)
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(maxWidth: 280)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if !attachments.isEmpty || uploading {
                 HStack {
                     ForEach(attachments, id: \.ref) { a in
@@ -97,19 +110,11 @@ struct Composer: View {
             .foregroundStyle(.white)
             .frame(width: 44, height: 44)
         if running {
-            // during a turn, a tap steers; a long press offers the queue.
-            Menu {
-                Button("Steer now", systemImage: "arrow.uturn.right") { submit(.steer) }
-                Button("Queue for after this turn", systemImage: "text.badge.plus") { submit(.queue) }
-            } label: {
-                label
-            } primaryAction: {
-                submit(.steer)
-            }
-            .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
-            // images still uploading would miss this message.
-            .disabled(uploading)
-            .accessibilityLabel("Send")
+            Button { submit(mode) } label: { label }
+                .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
+                // images still uploading would miss this message.
+                .disabled(uploading)
+                .accessibilityLabel("Send")
         } else {
             let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
             Button { submit(.queue) } label: { label }
