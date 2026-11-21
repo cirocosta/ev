@@ -32,6 +32,7 @@ struct SessionView: View {
                 .padding(.top, 8)
             }
             .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { g in
                 // within a short reach of the end counts as following along.
                 g.visibleRect.maxY >= g.contentSize.height - 60
@@ -70,7 +71,7 @@ struct SessionView: View {
             }
             .animation(.smooth, value: atBottom)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if let q = model.transcript.pendingQuestion {
                     AttentionBanner(text: q.questions.first?.question ?? "The model has a question", symbol: "questionmark.bubble.fill") {
