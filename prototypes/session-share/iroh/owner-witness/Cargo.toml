@@ -1,0 +1,15 @@
+[package]
+name = "ev-iroh-owner-witness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+ev-session = { path = "../../../../crates/ev-session" }
+ev-protocol = { path = "../../../../crates/ev-protocol" }
+ev-provider = { path = "../../../../crates/ev-provider" }
+ev-iroh-spike = { path = "../transport" }
+ev-iroh-bridge = { path = "../bridge" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

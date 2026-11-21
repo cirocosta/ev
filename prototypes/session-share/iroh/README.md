@@ -53,3 +53,13 @@ direct UDP transports, and asserts the configured relay is the selected
 path on both sides. All three distinct Iroh identities reuse the same invite.
 This proves the local forced relay path, not NAT traversal across the
 Internet or a browser WASM build. The public direct-only spike API is unchanged.
+
+## Actual EV owner journal
+
+The [owner-witness](owner-witness/README.md) runs a fresh real EV session and
+checks its projected approved messages through the direct Iroh guest and
+HTTP/SSE gateway. Warm-linked Linux evidence: all five source tests passed;
+the packaged React bundle received a real post-cut durable row with stable
+identity and resumed without displaying it twice. The portable locked
+workspace graph was also verified. A clean rebuild of the EV library
+dependency closure and native browser layout were not run in this VM.

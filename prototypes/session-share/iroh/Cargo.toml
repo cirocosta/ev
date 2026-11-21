@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["transport", "bridge"]
+members = ["transport", "bridge", "owner-witness"]
+default-members = ["transport", "bridge"]
 
 [profile.dev]
 debug = 0
