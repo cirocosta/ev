@@ -63,6 +63,15 @@ final class SessionsModel {
             .prefix(8).map { Directory(path: $0.cwd, name: $0.place) }
     }
 
+    func interrupt(_ s: SessionInfo) async {
+        do {
+            try await client.commandClaiming(s.id, .interrupt(turn: s.turn))
+            await refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     func archive(_ s: SessionInfo) async {
         sessions.removeAll { $0.id == s.id }
         do { try await client.archive(s.id) } catch { self.error = error.localizedDescription }
@@ -151,6 +160,16 @@ struct SessionsView: View {
             Section(title) {
                 ForEach(list) { s in
                     NavigationLink(value: s.id) { SessionRow(session: s) }
+                        .contextMenu {
+                            if s.status == "running", !s.turn.isEmpty {
+                                Button("Stop turn", systemImage: "stop.circle", role: .destructive) {
+                                    Task { await model.interrupt(s) }
+                                }
+                            }
+                            Button("Copy session ID", systemImage: "doc.on.doc") {
+                                UIPasteboard.general.string = s.id
+                            }
+                        }
                         .swipeActions(edge: .trailing) {
                             Button("Archive", systemImage: "archivebox", role: .destructive) {
                                 Task { await model.archive(s) }
