@@ -218,7 +218,22 @@ pub fn decode_with_bounds(
     let decoder = reader(bytes, format, limits)
         .into_decoder()
         .map_err(|e| unreadable(&e))?;
-    decode_from(decoder, format, limits, target, on_size)
+    decode_from(decoder, format, limits, target, on_size, |_| false).map(|(raster, _)| raster)
+}
+
+/// Makes an overview and, when admitted by the oriented header, also keeps
+/// its unscaled pixels. Both come from one decode.
+pub fn decode_with_detail(
+    bytes: &[u8],
+    limits: &Limits,
+    on_size: impl FnOnce(Probe, (u32, u32)),
+    admit: impl FnOnce(Probe) -> bool,
+) -> Result<(Raster, Option<Raster>), String> {
+    let format = format_of(bytes, limits)?;
+    let decoder = reader(bytes, format, limits)
+        .into_decoder()
+        .map_err(|e| unreadable(&e))?;
+    decode_from(decoder, format, limits, Target::default(), on_size, admit)
 }
 
 /// Decodes a still PNG or JPEG for an edit that will replace the source.
@@ -240,16 +255,17 @@ pub fn decode_still(
             if decoder.is_apng().map_err(|e| unreadable(&e))? {
                 return Err("Animated images can’t be replaced".into());
             }
-            decode_from(decoder, format, limits, target, on_size)
+            decode_from(decoder, format, limits, target, on_size, |_| false)
         }
         ImageFormat::Jpeg => {
             let decoder = reader(bytes, format, limits)
                 .into_decoder()
                 .map_err(|e| unreadable(&e))?;
-            decode_from(decoder, format, limits, target, on_size)
+            decode_from(decoder, format, limits, target, on_size, |_| false)
         }
         _ => Err("Only still PNG and JPEG images can be replaced".into()),
     }
+    .map(|(raster, _)| raster)
 }
 
 fn decode_from(
@@ -258,29 +274,35 @@ fn decode_from(
     limits: &Limits,
     target: Target,
     on_size: impl FnOnce(Probe, (u32, u32)),
-) -> Result<Raster, String> {
+    admit: impl FnOnce(Probe) -> bool,
+) -> Result<(Raster, Option<Raster>), String> {
     let probe = probed(&mut decoder, format, limits)?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let (tw, th) = target_size(probe.width, probe.height, target);
+    let keep = (probe.width, probe.height) != (tw, th) && admit(probe);
     on_size(probe, (tw, th));
     let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| unreadable(&e))?;
     picture.apply_orientation(orientation);
-    let picture = match target {
+    let overview = match target {
         Target::Cover { .. } => picture.resize_to_fill(tw, th, FilterType::Triangle),
         Target::Fit { .. } if (picture.width(), picture.height()) != (tw, th) => {
             picture.resize_exact(tw, th, FilterType::Triangle)
         }
-        Target::Fit { .. } => picture,
+        Target::Fit { .. } => return Ok((raster(picture), None)),
     };
+    Ok((raster(overview), keep.then(|| raster(picture))))
+}
+
+fn raster(picture: DynamicImage) -> Raster {
     let rgba = picture.into_rgba8();
-    Ok(Raster {
+    Raster {
         width: rgba.width(),
         height: rgba.height(),
         rgba: rgba.into_raw(),
         premultiplied: false,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -430,6 +452,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!((raster.width, raster.height), (12, 24));
+    }
+
+    #[test]
+    fn preview_detail_keeps_rotated_pixels_before_overview_downscale() {
+        let jpeg = with_orientation(&encode(&quadrants(3000, 64), ImageFormat::Jpeg), 6);
+        let (overview, original) = decode_with_detail(
+            &jpeg,
+            &Limits::default(),
+            |source, output| {
+                assert_eq!((source.width, source.height), (64, 3000));
+                assert_eq!(output, (44, 2048));
+            },
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!((overview.width, overview.height), (44, 2048));
+        let original = original.unwrap();
+        assert_eq!((original.width, original.height), (64, 3000));
+        assert!(near(pixel(&original, 4, 100), [0, 0, 255, 255], 40));
+        assert!(near(pixel(&original, 60, 100), [255, 0, 0, 255], 40));
     }
 
     /// A TIFF-in-EXIF block holding only an orientation, spliced after the

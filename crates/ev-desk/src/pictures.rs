@@ -10,8 +10,8 @@
 //!
 //! **Keys.** An attachment's image is keyed by its blob reference (the
 //! hex hash of its bytes), so one image shown in two rows, two tabs or
-//! two sessions is one texture. The thumbnail and the full picture of the
-//! preview are two variants of that key.
+//! two sessions is one thumbnail. Open previews derive private keys from
+//! that identity for their overview and original detail.
 //!
 //! **Rows that must paint again.** A row that placed a picture whose size
 //! it had to guess, or whose load failed, is prepared again when the store
@@ -77,6 +77,52 @@ pub enum Variant {
 #[cfg(feature = "probe")]
 thread_local! {
     static LAYOUT_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One open attachment. The store owns uploaded/decoded images; this
+/// mailbox holds at most one unuploaded native buffer (16 MiB).
+pub(crate) struct AttachmentRaster {
+    pub(crate) overview: ImageKey,
+    detail: ImageKey,
+    staged: Arc<Mutex<Option<Pixels>>>,
+    requested_detail: bool,
+}
+
+impl AttachmentRaster {
+    pub(crate) fn detail(&mut self, store: &ImageStore) -> Option<ImageKey> {
+        if !self.requested_detail {
+            if !self.staged.try_lock()?.is_some() {
+                return None;
+            }
+            let staged = Arc::downgrade(&self.staged);
+            let _ = store.request_isolated(self.detail, move |_| {
+                staged
+                    .upgrade()
+                    .and_then(|staged| staged.lock().take())
+                    .ok_or_else(|| "Original pixels are no longer resident".into())
+            });
+            self.requested_detail = true;
+        }
+        // Detail is optional. If it falls out of the store, use the overview
+        // rather than compete for the same texture budget on each frame.
+        matches!(
+            store.peek(self.detail),
+            ev_draw::image::ImageState::Ready(_)
+        )
+        .then_some(self.detail)
+    }
+
+    pub(crate) fn remove(self, store: &ImageStore) {
+        store.remove(self.overview);
+        store.remove(self.detail);
+    }
+}
+
+fn admits_detail(source: decode::Probe) -> bool {
+    const MAX_DETAIL_SIDE: u32 = 4096;
+    const MAX_DETAIL_BYTES: u64 = 16 << 20;
+    source.width.max(source.height) <= MAX_DETAIL_SIDE
+        && u64::from(source.width) * u64::from(source.height) * 4 <= MAX_DETAIL_BYTES
 }
 
 /// The pictures of every feed of the window.
@@ -231,6 +277,54 @@ impl Pictures {
             pixels_of(raster)
         });
         key
+    }
+
+    /// Produces the preview overview and optional original from a single
+    /// decode. The isolated lane serializes this work even across a close
+    /// and reopen while an earlier decode/fetch is still running.
+    pub(crate) fn open_attachment(
+        &self,
+        session: &SessionKey,
+        reference: &str,
+    ) -> AttachmentRaster {
+        static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(0);
+        let overview = Self::key(reference, Variant::Full)
+            .derive(&[NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed)]);
+        let detail = overview.derive(&[5]);
+        let staged = Arc::new(Mutex::new(None));
+        let target = Arc::downgrade(&staged);
+        let fetch = Arc::clone(&self.fetch.lock());
+        let session = session.clone();
+        let reference = reference.to_owned();
+        let started = AtomicBool::new(false);
+        let _ = self.store.request_isolated(overview, move |ctx| {
+            if started.swap(true, Ordering::Relaxed) || target.strong_count() == 0 {
+                return Err("Preview pixels are no longer resident".into());
+            }
+            let bytes = fetch_bytes(&fetch, &session, &reference)?;
+            if target.strong_count() == 0 {
+                return Err("Preview was dismissed".into());
+            }
+            let (overview, original) = decode::decode_with_detail(
+                &bytes,
+                &decode::Limits::default(),
+                |source, size| ctx.set_bounds(size, Some((source.width, source.height))),
+                |source| target.strong_count() != 0 && admits_detail(source),
+            )?;
+            let overview = pixels_of(overview)?;
+            if let Some(original) = original.and_then(|raster| pixels_of(raster).ok())
+                && let Some(target) = target.upgrade()
+            {
+                *target.lock() = Some(original);
+            }
+            Ok(overview)
+        });
+        AttachmentRaster {
+            overview,
+            detail,
+            staged,
+            requested_detail: false,
+        }
     }
 
     /// Loads the exact session blob for a canvas. The worker keeps the

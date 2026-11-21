@@ -85,10 +85,11 @@ fn click_hit(rig: &mut Rig, index: usize, hit: Hit) {
 }
 
 fn ready(rig: &Rig, reference: &str, variant: Variant) -> bool {
-    matches!(
-        rig.images.peek(Pictures::key(reference, variant)),
-        ImageState::Ready(_)
-    )
+    let key = match variant {
+        Variant::Thumb => Some(Pictures::key(reference, variant)),
+        Variant::Full => rig.script.handler().app().preview_overview_key(),
+    };
+    key.is_some_and(|key| matches!(rig.images.peek(key), ImageState::Ready(_)))
 }
 
 fn settle_ready(rig: &mut Rig, reference: &str, variant: Variant) {
@@ -294,7 +295,7 @@ fn preview_controls_use_source_pixels_and_live_backing_scale() {
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
     settle_ready(&mut rig, SHOT1, Variant::Full);
-    let key = Pictures::key(SHOT1, Variant::Full);
+    let key = rig.desk().preview_overview_key().unwrap();
     assert_eq!(rig.images.size(key), Some((2048, 683)));
     assert_eq!(rig.images.source_size(key), Some((3000, 1000)));
     let set_scale = |rig: &mut Rig, scale| {
@@ -335,6 +336,131 @@ fn preview_controls_use_source_pixels_and_live_backing_scale() {
     assert_eq!(width(&mut rig), 2400.0);
     rig.click_label("+");
     assert_eq!(width(&mut rig), 3000.0);
+}
+
+fn shown_picture_key(rig: &Rig) -> ev_draw::image::ImageKey {
+    use ev_draw::render::Drawn;
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved_all()
+        .into_iter()
+        .rev()
+        .find_map(|draw| match draw {
+            Drawn::Image(image, _, key) if image.radius == 10.0 && image.rect.w > 120.0 => {
+                Some(key)
+            }
+            _ => None,
+        })
+        .expect("preview picture")
+}
+
+#[test]
+fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
+    use ev_draw::image::{Pixels, TextureFactory};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    struct HoldDetail(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+    impl TextureFactory for HoldDetail {
+        fn create(&self, pixels: &Pixels) -> Result<Box<dyn std::any::Any + Send + Sync>, String> {
+            if pixels.width() == 3000 {
+                let _ = self.0.send(());
+                let _ = self.1.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            }
+            Ok(Box::new(()))
+        }
+    }
+
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    rig.send(Event::Resized {
+        size: (1000.0, 750.0),
+        scale: 1.0,
+    });
+    rig.pump();
+    bus.set_blob(SHOT1, png(3000, 1000));
+    bus.set_blob(SHOT2, png(5000, 500)); // decodable, but exceeds the detail side cap
+    for reference in [PAGE, SHOT3] {
+        bus.set_blob(reference, png(64, 48));
+    }
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        settle_ready(&mut rig, reference, Variant::Thumb);
+    }
+    let first = attachment_rows(&mut rig)[0];
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    rig.images
+        .attach_textures(Arc::new(HoldDetail(started, Mutex::new(held))));
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    let old = rig.desk().preview_overview_key().unwrap();
+    rig.click_label("1:1");
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("native upload started");
+    assert_eq!(
+        shown_picture_key(&rig),
+        old,
+        "held native pixels use the overview"
+    );
+
+    rig.click_label("Close");
+    assert!(!rig.images.contains(old));
+    click_hit(&mut rig, first, Hit::Preview(1));
+    release.send(()).unwrap();
+    settle_ready(&mut rig, SHOT2, Variant::Full);
+    rig.pump();
+    let oversize = rig.desk().preview_overview_key().unwrap();
+    assert_ne!(oversize, old);
+    assert_eq!(
+        rig.images.stats().entries,
+        5,
+        "only thumbnails and the new overview"
+    );
+    rig.click_label("1:1");
+    assert_eq!(
+        shown_picture_key(&rig),
+        oversize,
+        "oversize uses the overview at 1:1"
+    );
+    assert_eq!(rig.images.stats().entries, 5);
+
+    rig.click_label("Close");
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    rig.pump();
+    let overview = rig.desk().preview_overview_key().unwrap();
+    assert_ne!(overview, old);
+    rig.click_label("1:1");
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("new native upload started");
+    release.send(()).unwrap();
+    let started = Instant::now();
+    let detail = loop {
+        rig.pump();
+        let key = shown_picture_key(&rig);
+        if key != overview {
+            break key;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "detail did not reach the frame"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(rig.images.size(detail), Some((3000, 1000)));
+    assert_eq!(rig.images.size(overview), Some((2048, 683)));
+    let loads = rig.images.stats().loads;
+    rig.click_label("Fit");
+    assert_eq!(shown_picture_key(&rig), overview);
+    rig.click_label("1:1");
+    assert_eq!(shown_picture_key(&rig), detail);
+    assert_eq!(rig.images.stats().loads, loads);
+    rig.click_label("Close");
+    assert!(!rig.images.contains(detail));
+    assert_eq!(rig.images.stats().entries, 4);
 }
 
 #[test]

@@ -440,6 +440,7 @@ impl Drop for Desk {
         // the hub and prepare pool still live while these are handed off
         self.dismiss_expansion(false);
         self.retire_file_previews();
+        self.retire_attachment_raster();
         if let Some(canvas) = &self.canvas {
             canvas.drop_photo(&self.pictures);
         }
@@ -1982,6 +1983,7 @@ impl App for Desk {
         note(self.machine_page_wants_frame(), "machine");
         note(self.project_page_wants_frame(), "project");
         note(pictures, "pictures");
+        note(self.attachment_pixels_changed(), "attachment-pixels");
         note(self.palette_wants_frame(), "palette");
         // rows of the calls the details panel listed came back
         note(
