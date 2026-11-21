@@ -183,6 +183,64 @@ fn image(rig: &mut Rig, size: (f32, f32), red: u8) -> ImageKey {
 }
 
 #[test]
+fn failed_decodes_release_the_document_image_budget() {
+    let expected = alpha_request("img/a.png");
+    let mut senders = Vec::new();
+    let held = [
+        "img/a.png",
+        "img/b.png",
+        "img/c.png",
+        "img/d.png",
+        "img/e.png",
+    ]
+    .into_iter()
+    .map(|path| {
+        let (send, receive) = oneshot::channel();
+        senders.push(send);
+        (path, receive)
+    })
+    .collect();
+    let text = "abcde"
+        .chars()
+        .map(|name| format!("![{name}](../img/{name}.png)\n\n"))
+        .collect();
+    let (mut rig, _) = image_rig(&expected, text, held);
+    open_preview(&mut rig, &expected);
+
+    // Four terminal decode errors would otherwise pin the entire 32 MiB
+    // encoded cache, even though none of these loaders can ever reload pixels.
+    let invalid: Arc<[u8]> = vec![0; 8 << 20].into();
+    let mut senders = senders.into_iter();
+    for send in senders.by_ref().take(4) {
+        send.send(Arc::clone(&invalid)).unwrap();
+    }
+    rig.settle("four decode failures show Retry", |desk| {
+        desk.shown_preview().is_some_and(|preview| {
+            preview
+                .view
+                .surface()
+                .shown_rows()
+                .filter(|row| {
+                    row.chunk
+                        .is_some_and(|chunk| chunk.hit_rect(RETRY).is_some())
+                })
+                .count()
+                == 4
+        })
+    });
+    senders
+        .next()
+        .unwrap()
+        .send(common::png(100, 40).into())
+        .unwrap();
+    image(&mut rig, (100.0, 40.0), 2);
+
+    let retry = point_of_retry(rig.desk()).expect("decode failure remains retryable");
+    rig.click(retry.x, retry.y);
+    image(&mut rig, (60.0, 30.0), 4);
+}
+
+#[test]
 fn a_workspace_image_retries_from_the_presented_row() {
     let expected = alpha_request("img/first image?#.png");
     let beta = DocumentImageRequest {

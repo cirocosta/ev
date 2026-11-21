@@ -215,15 +215,6 @@ impl Assets {
             }
         }
     }
-
-    /// Relates completion to the currently admitted occurrences, even
-    /// if the Markdown edit moved or replaced a row in the meantime.
-    pub(super) fn rows_for(&self, key: u64) -> Option<&[u64]> {
-        self.assets
-            .iter()
-            .find(|asset| matches!(asset.state, State::Stored(image) if image.0 == key))
-            .map(|asset| asset.rows.as_ref())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,6 +332,23 @@ impl MdPreview {
         };
         let rows = Arc::clone(&asset.rows);
         self.bump(&rows)
+    }
+
+    /// Relates store updates to the current occurrences, even after an edit.
+    pub(super) fn raster_changed(&mut self, key: ImageKey) -> Option<&[u64]> {
+        let at = self
+            .list
+            .images
+            .assets
+            .iter()
+            .position(|asset| matches!(asset.state, State::Stored(image) if image == key))?;
+        let pictures = &self.prepare.feed.pictures;
+        if let ImageState::Failed(reason) = pictures.store().peek(key) {
+            // keep the error for Retry, but stop charging bytes that cannot reload.
+            Arc::make_mut(&mut self.list.images).assets[at].state = State::Failed(reason);
+            pictures.forget_document_raster(key);
+        }
+        Some(&self.list.images.assets[at].rows)
     }
 
     pub(crate) fn ready_image(&self, index: usize, row: u64) -> Option<(ImageKey, Arc<str>)> {
