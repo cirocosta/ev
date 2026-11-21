@@ -15,66 +15,17 @@ struct SessionView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(model.blocks) { block in
-                    switch block {
-                    case let .item(item):
-                        FeedRow(item: item, model: model)
-                    case let .tools(_, tools):
-                        ToolGroupRow(tools: tools)
-                    }
-                }
-                LiveTail(model: model)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-        }
-        .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .onScrollGeometryChange(for: Bool.self) { g in
-            // within a short reach of the end counts as following along.
-            g.visibleRect.maxY >= g.contentSize.height - 60
-        } action: { _, near in
-            atBottom = near
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .onChange(of: model.replayed) {
-            // lazy rows settle their heights over a few layout passes after
-            // a long replay; follow the end until they have.
-            Task { @MainActor in
-                for _ in 0 ..< 4 {
-                    position.scrollTo(edge: .bottom)
-                    try? await Task.sleep(for: .milliseconds(120))
-                }
+        // the feed appears once the replay is in, so its scroll view starts
+        // at the end of the whole history instead of chasing a growing one.
+        Group {
+            if model.replayed {
+                feed
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onChange(of: model.state.itemCount) {
-            if atBottom {
-                withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
-            }
-        }
-        .onChange(of: model.streamRevision) {
-            if atBottom {
-                position.scrollTo(edge: .bottom)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !atBottom, model.replayed {
-                Button("Scroll to the end", systemImage: "arrow.down") {
-                    withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
-                }
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .controlSize(.large)
-                .padding(16)
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .animation(.smooth, value: atBottom)
+        .background(Theme.background)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if model.caughtUp, let approval = model.state.pendingApproval {
@@ -93,7 +44,7 @@ struct SessionView: View {
                 if let error = model.error {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Theme.failed)
                         .padding(.horizontal, 12)
                         .onTapGesture { model.error = nil }
                 }
@@ -130,6 +81,60 @@ struct SessionView: View {
         }
         .sensoryFeedback(.warning, trigger: model.attentionTick)
         .task { await model.follow() }
+    }
+
+    private var feed: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                ForEach(model.blocks) { block in
+                    switch block {
+                    case let .item(item):
+                        FeedRow(item: item, model: model)
+                    case let .tools(_, tools):
+                        ToolGroupRow(tools: tools)
+                    }
+                }
+                LiveTail(model: model)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .onScrollGeometryChange(for: Bool.self) { g in
+            // within a short reach of the end counts as following along.
+            g.visibleRect.maxY >= g.contentSize.height - 60
+        } action: { _, near in
+            atBottom = near
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: model.state.itemCount) {
+            if atBottom {
+                withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
+            }
+        }
+        .onChange(of: model.streamRevision) {
+            if atBottom {
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !atBottom, model.replayed {
+                Button("Scroll to the end", systemImage: "arrow.down") {
+                    withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
+                }
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .padding(16)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.smooth, value: atBottom)
     }
 }
 
@@ -223,7 +228,7 @@ struct AttentionBanner: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Theme.waiting)
                     // once on arrival; color and place carry it after.
                     .symbolEffect(.bounce, value: text)
                 Text(inlineMarkdown(text))
@@ -238,7 +243,7 @@ struct AttentionBanner: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.tint(.orange.opacity(0.15)).interactive(), in: .rect(cornerRadius: 20))
+        .glassEffect(.regular.tint(Theme.waiting.opacity(0.15)).interactive(), in: .rect(cornerRadius: 20))
     }
 }
 
