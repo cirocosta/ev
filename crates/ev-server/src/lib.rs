@@ -137,6 +137,7 @@ struct Shared {
     owner_domain: ev_protocol::OwnerDomain,
     /// Admits blocking handlers, at most [`api::BLOCKING_HANDLERS`] at once.
     handlers: Arc<tokio::sync::Semaphore>,
+    directory_readers: Arc<tokio::sync::Semaphore>,
     /// Admits the work that holds a blocking thread for minutes: preparing
     /// a session's volume, and volume transfers.
     transfers: Arc<tokio::sync::Semaphore>,
@@ -483,6 +484,7 @@ fn make_app(
         voice: Arc::new(OnceLock::new()),
         terminals: Arc::default(),
         handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
+        directory_readers: Arc::new(tokio::sync::Semaphore::new(2)),
         transfers: Arc::new(tokio::sync::Semaphore::new(api::LONG_WORKERS)),
         requests: &routes::REQUESTS,
     };

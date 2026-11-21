@@ -391,7 +391,7 @@ impl Source for ClientSource {
         &self,
         machine: Arc<str>,
         path: String,
-    ) -> BoxFuture<'static, Result<ev_protocol::HostDirectories, RequestError>> {
+    ) -> BoxFuture<'static, Result<crate::HostDirectoryReply, RequestError>> {
         Box::pin(requests::host_directories(
             Arc::clone(&self.inner),
             machine,

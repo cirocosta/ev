@@ -29,6 +29,37 @@ use crate::request::{
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// A folder listing and, for a live endpoint, its registration lifetime.
+pub struct HostDirectoryReply {
+    pub listing: ev_protocol::HostDirectories,
+    pub route: Option<DirectoryRoute>,
+}
+
+impl From<ev_protocol::HostDirectories> for HostDirectoryReply {
+    fn from(listing: ev_protocol::HostDirectories) -> Self {
+        Self {
+            listing,
+            route: None,
+        }
+    }
+}
+
+/// A read-only, lock-free guard against reusing folders after a route moves.
+#[derive(Clone, Debug)]
+pub struct DirectoryRoute(pub(crate) Arc<std::sync::atomic::AtomicBool>);
+
+impl DirectoryRoute {
+    pub fn is_current(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl PartialEq for DirectoryRoute {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One resolved raster asset and the document that owns its request.
 /// The workspace route uses the original session and the resolved path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,7 +432,7 @@ pub trait Source: Send + Sync + 'static {
         &self,
         machine: Arc<str>,
         path: String,
-    ) -> BoxFuture<'static, Result<ev_protocol::HostDirectories, RequestError>> {
+    ) -> BoxFuture<'static, Result<HostDirectoryReply, RequestError>> {
         let _ = (machine, path);
         Box::pin(async {
             Err(RequestError::new(

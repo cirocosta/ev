@@ -1665,23 +1665,24 @@ impl Hub {
         &self,
         machine: Arc<str>,
         path: String,
-        done: impl FnOnce(Result<Arc<ev_protocol::HostDirectories>, RequestError>) + Send + 'static,
+        request: CancellationToken,
+        done: impl FnOnce(Result<crate::HostDirectoryReply, RequestError>) + Send + 'static,
     ) {
-        let Ok(permit) = Arc::clone(&self.inner.host_directories).try_acquire_owned() else {
-            done(Err(RequestError::new("directory browsing is busy")));
-            return;
-        };
+        let permits = Arc::clone(&self.inner.host_directories);
         let source = Arc::clone(&self.inner.source);
         let cancel = self.inner.cancel.clone();
         self.inner.tasks.spawn_on(async move {
             let answer = tokio::select! {
+                biased;
+                () = request.cancelled() => return,
                 () = cancel.cancelled() => return,
-                answer = tokio::time::timeout(Duration::from_secs(3), source.host_directories(machine, path)) => {
-                    answer.unwrap_or_else(|_| Err(RequestError::new("directory listing timed out")))
-                }
+                answer = tokio::time::timeout(Duration::from_secs(3), async {
+                    let _permit = permits.acquire_owned().await
+                        .map_err(|_| RequestError::new("directory browsing is unavailable"))?;
+                    source.host_directories(machine, path).await
+                }) => answer.unwrap_or_else(|_| Err(RequestError::new("directory listing timed out"))),
             };
-            drop(permit);
-            done(answer.map(Arc::new));
+            done(answer);
         }, &self.inner.handle);
     }
 

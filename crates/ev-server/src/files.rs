@@ -98,7 +98,32 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub(crate) fn host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
+/// Reserve a dedicated slot before a cancellable HTTP request starts
+/// blocking work. A disconnected caller cannot free a hung read's slot.
+pub(crate) fn host_directories(call: crate::routes::Call) -> crate::routes::Pending {
+    Box::pin(async move {
+        let permit = call
+            .app
+            .directory_readers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                ServerError::new(
+                    hyper::StatusCode::SERVICE_UNAVAILABLE,
+                    "unavailable",
+                    "directory browsing is busy",
+                )
+            })?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            scan_host_directories(&call)
+        })
+        .await
+        .map_err(ServerError::from)?
+    })
+}
+
+fn scan_host_directories(call: &crate::routes::Call) -> crate::routes::Reply {
     let path = crate::sessions::expand_home(call.query("path"))?;
     if !Path::new(&path).is_absolute() || path.len() > 4096 || path.contains('\0') {
         return Err(ServerError::invalid("use an absolute directory path or ~/"));

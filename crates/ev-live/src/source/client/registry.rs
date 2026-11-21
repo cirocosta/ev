@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Server, Transport};
@@ -31,7 +32,18 @@ pub(super) struct Known {
     /// Since when discovery has not found it.
     pub(super) missing_since: Option<Instant>,
     registration: u64,
+    directory_route: crate::DirectoryRoute,
     client: Client,
+}
+
+impl Drop for Known {
+    fn drop(&mut self) {
+        self.directory_route.0.store(false, Ordering::Release);
+    }
+}
+
+fn directory_route() -> crate::DirectoryRoute {
+    crate::DirectoryRoute(Arc::new(AtomicBool::new(true)))
 }
 
 /// Where a machine was last reached, kept for as long as the registry
@@ -52,6 +64,7 @@ pub(super) struct Routed {
     pub(super) generation: u64,
     /// A hint only: look at [`Registry::moved_since`] after each wake.
     pub(super) moved: watch::Receiver<u64>,
+    pub(super) directory_route: crate::DirectoryRoute,
     registration: u64,
 }
 
@@ -137,6 +150,7 @@ impl Registry {
             generation: beacon.generation,
             moved: beacon.moved.subscribe(),
             registration: known.registration,
+            directory_route: known.directory_route.clone(),
         })
     }
 
@@ -239,6 +253,8 @@ impl Registry {
                 Some(known) => {
                     // a transport that cannot be made leaves the old one.
                     if let Ok(transport) = server.client.transport() {
+                        known.directory_route.0.store(false, Ordering::Release);
+                        known.directory_route = directory_route();
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -261,6 +277,7 @@ impl Registry {
                                 local: server.local,
                                 missing_since: None,
                                 registration,
+                                directory_route: directory_route(),
                                 client: server.client,
                             },
                         );

@@ -624,11 +624,19 @@ pub(super) async fn host_directories(
     inner: Arc<Inner>,
     machine: Arc<str>,
     path: String,
-) -> Result<ev_protocol::HostDirectories, RequestError> {
-    transport_of(&inner, &machine)
-        .await?
-        .host_directories(&path)
-        .await
+) -> Result<crate::HostDirectoryReply, RequestError> {
+    transport_of(&inner, &machine).await?;
+    let changed = || RequestError::new("The machine connection changed. Retry the folder listing.");
+    let route = inner.registry.routed(&machine).ok_or_else(changed)?;
+    let answer = route.transport.host_directories(&path).await;
+    if !inner.registry.holds_route(&machine, &route) {
+        return Err(changed());
+    }
+    answer
+        .map(|listing| crate::HostDirectoryReply {
+            listing,
+            route: Some(route.directory_route),
+        })
         .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
