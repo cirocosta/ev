@@ -132,7 +132,7 @@ final class SessionModel {
             pendingQuestion: transcript.pendingQuestion,
             activity: transcript.activity,
             endedTurns: transcript.endedTurns,
-            itemCount: transcript.items.count,
+            itemCount: transcript.items.count
         )
         if case let .tool(tool)? = transcript.items.last?.kind {
             next.toolRuns = tool.isRunning && !tool.isBackground
@@ -180,8 +180,13 @@ final class SessionModel {
     func send(_ text: String, mode: Command.InputMode, attachments: [Attachment] = []) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        let item = Outgoing(id: EvID.make(), text: trimmed, mode: mode, attachments: attachments,
-                            turn: mode == .steer ? transcript.runningTurn : nil)
+        let item = Outgoing(
+            id: EvID.make(),
+            text: trimmed,
+            mode: mode,
+            attachments: attachments,
+            turn: mode == .steer ? transcript.runningTurn : nil
+        )
         outgoing.append(item)
         Task { await deliver(item) }
     }
@@ -200,8 +205,13 @@ final class SessionModel {
 
     private func deliver(_ item: Outgoing) async {
         do {
-            try await client.commandClaiming(id, .submit(id: item.id, text: item.text, mode: item.mode,
-                                                         attachments: item.attachments, turn: item.turn))
+            try await client.commandClaiming(id, .submit(
+                id: item.id,
+                text: item.text,
+                mode: item.mode,
+                attachments: item.attachments,
+                turn: item.turn
+            ))
             outgoing.removeAll { $0.id == item.id }
         } catch let e as EvError where e.code == "conflict" && item.turn != nil {
             // the turn it steered ended first, so the server recorded

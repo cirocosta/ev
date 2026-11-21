@@ -47,9 +47,12 @@ struct UserBubble: View {
                     .strikethrough(isDiscarded)
                     .textSelection(.enabled)
                 if !item.input.attachments.isEmpty {
-                    Label("\(item.input.attachments.count) image\(item.input.attachments.count == 1 ? "" : "s")", systemImage: "photo")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Label(
+                        "\(item.input.attachments.count) image\(item.input.attachments.count == 1 ? "" : "s")",
+                        systemImage: "photo"
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
                 stateLabel
             }

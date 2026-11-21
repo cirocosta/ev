@@ -105,12 +105,20 @@ struct ConnectView: View {
 
     private var help: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("On the machine that runs ev:")
+            // tailscale first: it encrypts and needs no token, while the
+            // token over plain http is readable on the network.
+            Text("Over Tailscale")
                 .font(.footnote.weight(.semibold))
+            Text("Enter the machine's tailnet address, such as http://mac:7448. No token is needed.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text("On a trusted network")
+                .font(.footnote.weight(.semibold))
+                .padding(.top, 4)
             Text("ev serve --listen 0.0.0.0:7448")
                 .font(.footnote.monospaced())
                 .textSelection(.enabled)
-            Text("The token is in ~/.local/state/ev/server-token. Over Tailscale, use the machine's tailnet address and leave the token empty.")
+            Text("Paste the token from ~/.local/state/ev/server-token. The server speaks plain HTTP.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -148,7 +156,7 @@ struct Backdrop: View {
         LinearGradient(
             colors: [Color.accentColor.opacity(0.18), Color(.systemBackground), Color.indigo.opacity(0.10)],
             startPoint: .topLeading,
-            endPoint: .bottomTrailing,
+            endPoint: .bottomTrailing
         )
         .ignoresSafeArea()
     }
