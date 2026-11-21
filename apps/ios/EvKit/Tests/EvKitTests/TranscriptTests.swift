@@ -147,3 +147,19 @@ func fold(_ name: String) throws -> Transcript {
     #expect(EvTime.parse("2026-10-18T18:00:00.000000+02:00") != nil)
     #expect(EvTime.parse("2026-10-18T18:00:00Z") != nil)
 }
+
+@Test func shellVerbsClaimOnlyWhatTheResultShows() throws {
+    func tool(_ result: String?) throws -> ToolItem {
+        let call = try JSONDecoder().decode(ToolCall.self, from: Data(#"{"id":"c","name":"shell","arguments":{"command":"sleep 120"}}"#.utf8))
+        var t = ToolItem(call: call)
+        t.result = result
+        return t
+    }
+    // recorded when a turn was interrupted while `sleep 120` ran.
+    let started = try tool(#"{"exit_code":null,"id":"sh5","output":"","running":true}"#)
+    #expect(started.isBackground)
+    #expect(ToolPresentation(started).verb == "Started")
+    #expect(try ToolPresentation(tool(#"{"exit_code":1,"id":"sh1","output":"x","running":false}"#)).verb == "Ran")
+    #expect(try ToolPresentation(tool("done")).verb == "Requested command")
+    #expect(try ToolPresentation(tool(nil)).verb == "Running")
+}

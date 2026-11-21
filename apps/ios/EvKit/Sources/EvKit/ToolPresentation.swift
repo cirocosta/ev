@@ -96,6 +96,15 @@ public struct ToolPresentation: Sendable, Equatable {
             verb = "Attempted to \(words.attempt)"
         } else if tool.result != nil {
             verb = words.done
+            // a shell run proves it ran only with an exit code; a command
+            // still running when the tool returned went to the background.
+            if call.name == "shell", ["", "run"].contains(arg("action")) {
+                if tool.isBackground {
+                    verb = "Started"
+                } else if tool.exitCode == nil {
+                    verb = "Requested command"
+                }
+            }
         } else {
             verb = words.active
         }
@@ -122,6 +131,15 @@ public extension ToolItem {
               case let .number(n)? = value["exit_code"]
         else { return nil }
         return Int(n)
+    }
+
+    /// A shell command that still ran when the tool returned, so the
+    /// turn went on without its exit code.
+    var isBackground: Bool {
+        guard let result, result.hasPrefix("{"),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: Data(result.utf8))
+        else { return false }
+        return value["running"] == .bool(true)
     }
 
     /// Waits for a person's decision.
