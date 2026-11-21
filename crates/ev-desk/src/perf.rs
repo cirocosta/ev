@@ -109,6 +109,7 @@ pub const CASES: &[Case] = &[
     Case::new("desk.palette_files_50k", 4000, palette_files_50k),
     Case::new("desk.palette_steady", 1500, palette_steady).zero_alloc(),
     Case::new("desk.palette_keystroke", 2000, palette_keystroke),
+    Case::new("desk.mention_dir_keystroke", 1000, mention_dir_keystroke),
     Case::new("desk.terminal_busy", 1000, terminal_busy),
     // the editor's own budgets (`edit.type`, `edit.scroll`): measured with the
     // window around it, p95 was 54 us and 35 us (load 21), so the window adds
@@ -163,6 +164,7 @@ struct Spec {
     /// A session of this many timed turns, about ten spans each, instead
     /// of the firehose's (zero: the firehose's own).
     timed: usize,
+    directory_picker: bool,
 }
 
 const CALM: Spec = Spec {
@@ -174,6 +176,7 @@ const CALM: Spec = Spec {
     paused: true,
     archived: 0,
     timed: 0,
+    directory_picker: false,
 };
 
 impl Spec {
@@ -251,6 +254,10 @@ struct Parts {
 fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> World<P> {
     let (mut setup, firehose) = showcase::setup(spec.params(), spec.follows);
     setup.persist = None;
+    if spec.directory_picker {
+        setup.source = Arc::new(crate::staged::home_folders(2_000));
+        setup.open.clear();
+    }
     if spec.archived > 0 {
         setup.source = Arc::new(Archived(spec.archived));
     }
@@ -1225,6 +1232,53 @@ fn palette_keystroke(run: &mut Run) {
             let allocs = ev_gauge::alloc::thread_counts().0 - before;
             sums.add(&bench.stats(), allocs);
         }
+        finish(bench, run, &sums);
+    });
+}
+
+/// Keystroke through the results frame with a warm 2,000-name listing.
+fn mention_dir_keystroke(run: &mut Run) {
+    let spec = Spec {
+        sessions: 0,
+        follows: 0,
+        replay: 0,
+        directory_picker: true,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        bench
+            .desk()
+            .stage_home(&[], Vec::new(), "fix the picker @dir:~/workspace/project-");
+        bench.settle(&mut |desk| desk.home_first_folder() == Some("project-0000"));
+        let mut sums = Sums::default();
+        let mut worst_ns = 0;
+        for n in 0..120 {
+            let text = if n % 2 == 0 { "0" } else { "1" };
+            bench.text(text);
+            let (sample, stats) = bench.measured();
+            worst_ns = worst_ns.max(sample.nanos);
+            sums.add(&stats, sample.allocs);
+            run.record(sample);
+            let expected = if text == "0" {
+                "project-0000"
+            } else {
+                "project-1000"
+            };
+            assert_eq!(bench.desk().home_first_folder(), Some(expected));
+            bench.send(Event::Key(
+                ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Backspace)
+                    .with_code(ev_host::code::BACKSPACE),
+            ));
+            // Wait outside the measured frame so a tight scripted loop
+            // cannot fill the GPU queue with unsampled reset frames.
+            bench.measured();
+            bench.measured();
+            bench.send(Event::Key(
+                ev_host::KeyEvent::new(ev_host::KeyState::Up, ev_host::Key::Backspace)
+                    .with_code(ev_host::code::BACKSPACE),
+            ));
+        }
+        run.note("worst_key_frame_us", worst_ns as f64 / 1000.0);
         finish(bench, run, &sums);
     });
 }

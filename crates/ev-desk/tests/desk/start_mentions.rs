@@ -24,6 +24,8 @@ struct Ledger {
     created: Mutex<Vec<(String, Create)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
     refusals: Mutex<VecDeque<String>>,
+    folders: Mutex<Vec<(String, String)>>,
+    hold_folders: AtomicBool,
     /// The catalog is not answered while this holds.
     hold_projects: AtomicBool,
     /// The machines whose catalog is not answered while they are listed.
@@ -108,6 +110,36 @@ impl Source for Server {
                 return Err(RequestError::new("the server is down"));
             }
             Ok(vec![project("p1", "Research"), project("p2", "Website")])
+        })
+    }
+
+    fn host_directories(
+        &self,
+        machine: Arc<str>,
+        path: String,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::HostDirectoryReply, RequestError>> {
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            ledger
+                .folders
+                .lock()
+                .unwrap()
+                .push((machine.to_string(), path.clone()));
+            while ledger.hold_folders.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            let names: &[&str] = match (&*machine, path.as_str()) {
+                ("alpha", "~/") => &[".private", "Documents", "workspace"],
+                ("alpha", "~/workspace/") => &["ev", "ev site"],
+                ("alpha", "~/workspace/ev/") => &["crates", "docs"],
+                ("beta", "~/") => &["beta-only"],
+                _ => return Err(RequestError::new("Folder not found")),
+            };
+            Ok(ev_protocol::HostDirectories {
+                names: names.iter().map(ToString::to_string).collect(),
+                truncated: false,
+            }
+            .into())
         })
     }
 
@@ -240,7 +272,7 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
     let (mut rig, ledger) = rig();
     assert_eq!(
         line(&mut rig),
-        ["Runs on alpha", "No project", "Own folder"],
+        ["Runs on alpha", "+ project", "+ directory"],
         "no filter: the first machine, no project, a General session"
     );
     // the sidebar filters to beta and to a project: the line follows
@@ -251,7 +283,7 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
     rig.click_label("Website");
     rig.click_label("New");
     assert_eq!(rig.desk().start_page(), Some("home"));
-    assert_eq!(line(&mut rig), ["Runs on beta", "Website", "Own folder"]);
+    assert_eq!(line(&mut rig), ["Runs on beta", "Website", "+ directory"]);
     rig.type_text("ship it");
     let (machine, create) = send(&mut rig, &ledger);
     assert_eq!(machine, "beta");
@@ -354,7 +386,7 @@ fn a_second_project_is_refused_in_the_old_words_and_the_prompt_stays() {
     assert_eq!(rig.desk().start_notice(), Some(ONE_PROJECT));
     rig.pump();
     assert_eq!(rig.rect_of("New session message"), Some(field));
-    for name in ["Remove context", ONE_PROJECT] {
+    for name in ["Remove project", ONE_PROJECT] {
         let (_, y, _, h) = rig.rect_of(name).expect("context or its refusal");
         assert!(y + h <= field.1, "{name} above the field");
     }
@@ -375,7 +407,7 @@ fn a_typed_directory_runs_in_place_on_the_machine_it_was_named_on() {
     rig.type_text("@dir");
     assert_eq!(rows(&mut rig), ["Use existing directory\u{2026}"]);
     rig.enter(false);
-    assert_eq!(rows(&mut rig), ["Type a directory"]);
+    assert!(rows(&mut rig).contains(&"~/".to_owned()));
     rig.type_text("src");
     rig.enter(false);
     assert_eq!(
@@ -390,7 +422,7 @@ fn a_typed_directory_runs_in_place_on_the_machine_it_was_named_on() {
     assert_eq!(rows(&mut rig), ["~/src/app"]);
     rig.enter(false);
     assert_eq!(rig.desk().start_mentions(), ["~/src/app"]);
-    assert_eq!(line(&mut rig), ["Runs on alpha", "No project", "~/src/app"]);
+    assert_eq!(line(&mut rig), ["Runs on alpha", "+ project", "~/src/app"]);
     // the directory is alpha's: another machine is refused while it is named
     rig.type_text("@beta");
     rig.enter(false);
@@ -625,4 +657,184 @@ fn with_nothing_to_take_tab_reaches_retry() {
     key(&mut rig, Key::Enter, code::RETURN);
     rig.settle("Retry asked beta again", |_| asked_of(&ledger, "beta") == 2);
     assert!(created(&ledger).is_empty(), "nothing was sent");
+}
+
+#[test]
+fn browse_complete_open_go_up_and_take_context() {
+    let (mut rig, _) = rig();
+    rig.type_text("fix the picker @dir:~/work");
+    rig.settle("home folders", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "workspace"))
+    });
+    assert_eq!(rows(&mut rig), ["workspace", "~/work"]);
+    key(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("fix the picker @dir:~/workspace")
+    );
+    rig.type_text("/");
+    rig.settle("workspace folders", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "ev"))
+    });
+    assert_eq!(rows(&mut rig), ["ev", "ev site", "~/workspace/"]);
+    key(&mut rig, Key::Right, code::ARROW_RIGHT);
+    rig.settle("child folders", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "crates"))
+    });
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("fix the picker @dir:~/workspace/ev/")
+    );
+    key(&mut rig, Key::Left, code::ARROW_LEFT);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("fix the picker @dir:~/workspace/")
+    );
+    key(&mut rig, Key::Down, code::ARROW_DOWN);
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("fix the picker "));
+    assert_eq!(line(&mut rig)[2], "~/workspace/ev site");
+    rig.click_label("Remove directory");
+    assert_eq!(line(&mut rig)[2], "+ directory");
+}
+
+#[test]
+fn a_slow_listing_does_not_gate_the_typed_path() {
+    let (mut rig, ledger) = rig();
+    ledger.hold_folders.store(true, Ordering::SeqCst);
+    rig.type_text("check @dir:~/waiting");
+    assert_eq!(rows(&mut rig), ["~/waiting"]);
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("check "));
+    assert_eq!(line(&mut rig)[2], "~/waiting");
+}
+
+#[test]
+fn a_reply_cannot_turn_a_press_into_a_different_choice() {
+    use ev_host::{Button, Event, Pointer, PointerKind, Time};
+
+    let (mut rig, ledger) = rig();
+    ledger.hold_folders.store(true, Ordering::SeqCst);
+    rig.type_text("@dir:~/work");
+    let typed = rig.center_of("~/work").expect("typed path while loading");
+    let at = |kind| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (typed.x, typed.y),
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        })
+    };
+    rig.send(at(PointerKind::Down));
+    rig.pump();
+
+    ledger.hold_folders.store(false, Ordering::SeqCst);
+    rig.settle("home folders arrived during the press", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "workspace"))
+    });
+    rig.send(at(PointerKind::Up));
+    rig.pump();
+    let selected = rig.desk().start_mentions();
+    assert!(
+        selected.is_empty() || selected == ["~/work"],
+        "the pressed typed-path row selected a different folder: {selected:?}"
+    );
+}
+
+#[test]
+fn a_buffered_edit_before_slash_preserves_both_characters() {
+    let (mut rig, _) = rig();
+    rig.type_text("@dir:~/work");
+    rig.settle("home folders", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "workspace"))
+    });
+    for text in ["q", "/"] {
+        rig.send(ev_host::Event::Text(
+            ev_host::TextEvent::Commit(text.into()),
+            ev_host::Time::default(),
+        ));
+    }
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some("@dir:~/workq/"));
+}
+
+#[test]
+fn a_prefetched_child_is_painted_in_the_right_key_frame() {
+    use std::time::Duration;
+
+    let (mut rig, ledger) = rig();
+    rig.type_text("@dir:~/workspace/e");
+    rig.settle("workspace loaded", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "ev"))
+    });
+    rig.script.advance(Duration::from_millis(81));
+    rig.settle("prefetched child is in the window's cache", |desk| {
+        desk.home_has_cached_folders("~/workspace/ev/")
+    });
+
+    rig.send(ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Right).with_code(code::ARROW_RIGHT),
+    ));
+    assert!(rig.script.frame(rig.window));
+    assert!(
+        rig.center_of("crates").is_some(),
+        "the first frame must show the child"
+    );
+    assert_eq!(
+        ledger
+            .folders
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, path)| path == "~/workspace/ev/")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn buffered_enter_cuts_the_token_before_later_text() {
+    let (mut rig, _) = rig();
+    rig.type_text("review @dir:~/work");
+    rig.settle("workspace suggestion", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "workspace"))
+    });
+    rig.send(ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    rig.send(ev_host::Event::Text(
+        ev_host::TextEvent::Commit("today".into()),
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().start_mentions(), ["~/workspace"]);
+    assert_eq!(rig.desk().start_message(), Some("review today"));
+}
+
+#[test]
+fn buffered_edit_before_tab_does_not_insert_a_tab() {
+    let (mut rig, _) = rig();
+    rig.type_text("@dir:~/work");
+    rig.settle("workspace suggestion", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "workspace"))
+    });
+    rig.send(ev_host::Event::Text(
+        ev_host::TextEvent::Commit("q".into()),
+        ev_host::Time::default(),
+    ));
+    rig.send(ev_host::Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Tab).with_code(code::TAB),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some("@dir:~/workq"));
 }

@@ -3347,3 +3347,24 @@ async fn host_directories_lists_folders_without_a_session() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn host_directories_reports_a_partial_list_and_has_its_own_slots() {
+    let (root, app) = fixture(true);
+    for n in 0..=2_000 {
+        std::fs::create_dir(root.path().join(format!("folder-{n:04}"))).unwrap();
+    }
+    let path = format!("/v1/directories?path={}", root.path().display());
+    let permits = app.directory_readers.acquire_many(2).await.unwrap();
+    let response = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(app.handlers.available_permits(), super::BLOCKING_HANDLERS);
+    drop(permits);
+
+    let response = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listing = value(response).await;
+    assert_eq!(listing["truncated"], true);
+    assert_eq!(listing["names"].as_array().unwrap().len(), 2_000);
+    app.sessions.shutdown().unwrap();
+}
