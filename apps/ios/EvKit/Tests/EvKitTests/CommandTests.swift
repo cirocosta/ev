@@ -73,3 +73,11 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     #expect(host.memoryUsed == 0.75)
     #expect(host.diskUsed == 0.75)
 }
+
+@Test func catalogReadsModelsAndEfforts() throws {
+    let catalog = try JSONDecoder().decode(Catalog.self, from: Data(#"""
+    {"models":["gpt-6.2-sol","gpt-6-luna"],"efforts":["low","medium"],"providers":[]}
+    """#.utf8))
+    #expect(catalog.models == ["gpt-6.2-sol", "gpt-6-luna"])
+    #expect(catalog.efforts == ["low", "medium"])
+}
