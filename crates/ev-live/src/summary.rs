@@ -1596,6 +1596,7 @@ mod tests {
     fn read_tool(path: &str, facts: serde_json::Value) -> ToolCallItem {
         let time = now();
         ToolCallItem {
+            human_shell: false,
             time,
             call: ToolCall {
                 id: "read".into(),

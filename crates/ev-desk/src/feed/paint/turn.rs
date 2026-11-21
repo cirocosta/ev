@@ -49,8 +49,18 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     // from the right: "Prompt", then the state; what is left is the
     // rule's, or the folded prompt's
     let mut right = c.right();
-    right -= c.label_right("Prompt", st.small, right, text) + GAP;
-    let prompt_edge = right;
+    let prompt_edge = if head.human_shell {
+        right -= c.label_right(
+            "Shell",
+            tint(st.small, crate::theme::role::MODE_SHELL),
+            right,
+            text,
+        ) + GAP;
+        None
+    } else {
+        right -= c.label_right("Prompt", st.small, right, text) + GAP;
+        Some(right)
+    };
     let state = match head.state {
         TurnState::Running => Some(("running", slot::TEXT_DIM)),
         TurnState::Failed => Some(("failed", slots::FAILED)),
@@ -79,10 +89,16 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     // a click folds, except on "Prompt", which opens the turn's whole
     // prompt in the right panel
     let height = top + ROW;
-    let rect = Rect::new(0.0, 0.0, prompt_edge, height);
-    c.hit(rect, Hit::Fold);
-    let pill = Rect::new(prompt_edge, 0.0, (c.right() - prompt_edge).max(0.0), height);
-    c.hit(pill, Hit::Prompt);
+    c.hit(
+        Rect::new(0.0, 0.0, prompt_edge.unwrap_or(c.right()), height),
+        Hit::Fold,
+    );
+    if let Some(edge) = prompt_edge {
+        c.hit(
+            Rect::new(edge, 0.0, (c.right() - edge).max(0.0), height),
+            Hit::Prompt,
+        );
+    }
     height
 }
 

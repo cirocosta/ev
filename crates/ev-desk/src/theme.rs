@@ -173,6 +173,8 @@ pub mod role {
     pub const MODE_PLAN: u8 = slots::PLANNING;
     /// A goal's mode, likewise teal for now.
     pub const MODE_GOAL: u8 = slots::GOAL;
+    /// A human command on the session's machine.
+    pub const MODE_SHELL: u8 = slots::LINK;
 }
 
 /// `(slot, dark rgba, light rgba)` for the window and its controls.

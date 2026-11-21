@@ -25,6 +25,9 @@ pub enum Command {
     Claim(Empty),
     #[serde(rename = "input.submit")]
     Input(InputCommand),
+    /// Runs one command explicitly submitted by the session controller.
+    #[serde(rename = "shell.run")]
+    Shell(ShellCommand),
     /// Withdraws a queued input.
     #[serde(rename = "input.discard")]
     Discard(Discard),
@@ -58,6 +61,17 @@ pub enum Command {
     /// Records what a voice conversation did.
     #[serde(rename = "voice.record")]
     Voice(VoiceEvent),
+}
+
+/// UTF-8 byte ceiling for one literal shell command.
+pub const MAX_SHELL_COMMAND_BYTES: usize = 64 << 10;
+
+/// The literal command to run in this session; `id` makes acceptance repeat-safe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellCommand {
+    pub id: String,
+    pub command: String,
 }
 
 /// A command with no fields.

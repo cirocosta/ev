@@ -171,8 +171,12 @@ fn remainder(now: &str, sent: &str) -> String {
 
 /// What a send carries, for telling a retry of it from a new message:
 /// the text and the images it names.
-fn fingerprint(text: &str, attachments: &[Attachment]) -> String {
-    let mut print = text.to_owned();
+fn fingerprint(text: &str, attachments: &[Attachment], shell: bool) -> String {
+    let mut print = if shell {
+        format!("shell\0{text}")
+    } else {
+        text.to_owned()
+    };
     for attachment in attachments {
         print.push('\u{0}');
         print.push_str(&attachment.reference);
@@ -233,6 +237,8 @@ struct Sent {
     attachments: Vec<Attachment>,
     chips: Vec<u64>,
     mode: Send,
+    shell: bool,
+    draft_revision: u64,
     /// The request is the `Configure` that comes before the submit: the
     /// submit goes when it is accepted, and never when it fails.
     configuring: bool,
@@ -289,12 +295,14 @@ pub struct Composer {
     pub form: answer::Form,
     /// The client that controls the session when it is not this one.
     other: Option<String>,
+    seen_controller: String,
     /// The controller a refusal named, for when the snapshot has not.
     refused_by: Option<String>,
     /// The status line that says so.
     control_text: String,
     /// The first Enter asked to take control; the next one does.
     confirm: Option<Send>,
+    shell_confirm: Option<u64>,
     /// Commands sent without waiting for their outcome: acknowledged
     /// when they finish, so the hub does not keep them.
     loose: Vec<RequestId>,
@@ -355,6 +363,7 @@ pub enum Mode {
     Plan,
     Goal,
     GoalPaused,
+    Shell,
 }
 
 impl Mode {
@@ -369,12 +378,12 @@ impl Mode {
         }
     }
 
-    /// The mode with what is typed: a session in no mode takes the one
-    /// its box starts (`/goal`, `/plan`) as the old viewer's did
-    /// (`144c5067:crates/ev-view/src/composer.rs:63`). The text is only
-    /// looked at where it begins, and a line break is looked for only
-    /// after `/plan`.
+    /// A leading `!` always identifies a shell draft. Otherwise a session
+    /// in no mode previews the one its box starts (`/goal`, `/plan`).
     fn typed(self, text: &str) -> Self {
+        if shell_source(text).is_some() {
+            return Self::Shell;
+        }
         if self != Self::Compose {
             return self;
         }
@@ -396,18 +405,28 @@ impl Mode {
             Self::Plan => Some(("Plan mode", role::MODE_PLAN)),
             Self::Goal => Some(("Goal mode", role::MODE_GOAL)),
             Self::GoalPaused => Some(("Goal paused", role::MODE_GOAL)),
+            Self::Shell => Some(("Shell mode", role::MODE_SHELL)),
         }
     }
 }
 
+/// Only a literal first character changes the kind of a draft.
+fn shell_source(text: &str) -> Option<&str> {
+    text.strip_prefix('!')
+}
+
 /// What the composer shows besides its field.
 pub struct View<'a> {
-    /// Plan mode or a goal colors the box and names its mode above it.
+    /// The session mode before considering the first character of a draft.
     pub mode: Mode,
+    /// The machine owning this session, if shown on a live page.
+    pub machine: Option<&'a str>,
     /// The question that waits for an answer.
     pub question: Option<&'a Question>,
     /// A turn runs.
     pub running: bool,
+    /// The open turn is a shell command that cannot be steered.
+    pub shell_running: bool,
     /// The session's journal holds a `close`.
     pub closed: bool,
     /// Commands sent for the session and not finished.
@@ -593,8 +612,13 @@ impl Composer {
         let name = who(client);
         let mut chars = name.chars();
         let head = chars.next().map(|c| c.to_uppercase().collect::<String>());
+        let action = if self.shell_draft() {
+            "run the command"
+        } else {
+            "send"
+        };
         format!(
-            "{}{} controls this session. Press Enter again to take control and send.",
+            "{}{} controls this session. Press Enter again to take control and {action}.",
             head.unwrap_or_default(),
             chars.as_str()
         )
@@ -603,6 +627,13 @@ impl Composer {
     /// Takes the controller from the session's snapshot: the text of the
     /// control notice is made when it changes, not every frame.
     pub fn set_controller(&mut self, client: &str, ours: bool) {
+        if self.seen_controller != client {
+            self.seen_controller.clear();
+            self.seen_controller.push_str(client);
+            self.refused_by = None;
+            self.confirm = None;
+            self.shell_confirm = None;
+        }
         let other = (!client.is_empty() && !ours).then_some(client);
         if self.other.as_deref() != other {
             self.other = other.map(str::to_owned);
@@ -644,7 +675,64 @@ impl Composer {
         {
             return false;
         }
+        // a handed-off draft must never execute a command without an explicit Enter
+        if self.shell_draft() {
+            self.initial_draft = None;
+            return false;
+        }
         self.submit(hub, session, (Send::Queue, closed));
+        true
+    }
+
+    pub(crate) fn shell_draft(&self) -> bool {
+        shell_source(self.field.text()).is_some()
+    }
+
+    pub(crate) fn submit_shell(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        blocked: Option<&str>,
+    ) -> bool {
+        self.initial_draft = None;
+        if self.sent.is_some() || self.slash_sent.is_some() {
+            return false;
+        }
+        let Some(command) = shell_source(self.field.text()) else {
+            return false;
+        };
+        if command.trim().is_empty() {
+            self.notice = Some("Type a command after !.".into());
+            return false;
+        }
+        if command.len() > ev_protocol::command::MAX_SHELL_COMMAND_BYTES || command.contains('\0') {
+            self.notice = Some("Use a shell command of at most 64 KiB without NUL.".into());
+            return false;
+        }
+        if let Some(reason) = blocked {
+            self.notice = Some(reason.into());
+            return false;
+        }
+        if !self.attach.is_empty() {
+            self.notice = Some("Remove the attachments before running a shell command.".into());
+            return false;
+        }
+        let revision = self.field.revision();
+        if (self.other.is_some() || self.refused_by.is_some())
+            && (self.confirm.is_none() || self.shell_confirm != Some(revision))
+        {
+            self.confirm = Some(Send::Queue);
+            self.shell_confirm = Some(revision);
+            return false;
+        }
+        self.confirm = None;
+        self.shell_confirm = None;
+        self.send(
+            hub,
+            session,
+            (Send::Queue, self.field.text().to_owned(), Vec::new()),
+            true,
+        );
         true
     }
 
@@ -682,7 +770,7 @@ impl Composer {
             return false;
         }
         self.confirm = None;
-        self.send(hub, session, (mode, text, attachments));
+        self.send(hub, session, (mode, text, attachments), false);
         true
     }
 
@@ -691,32 +779,50 @@ impl Composer {
         hub: &Hub,
         session: &SessionKey,
         (mode, text, attachments): (Send, String, Vec<Attachment>),
+        shell: bool,
     ) {
         // what a failed send carried goes out under its old id: the server
         // knows whether it ever arrived; other text or other images are a
         // new message
-        let print = fingerprint(&text, &attachments);
+        let print = fingerprint(&text, &attachments, shell);
         let input = match self.retry.take() {
             Some((id, was)) if was == print => id,
             _ => ev_client::new_input_id(),
         };
         let chips = self.attach.ready_ids();
-        self.claim_if_needed(hub, session);
+        if shell && self.other.is_none() && self.refused_by.is_some() {
+            self.loose.push(hub.request(session, Command::Claim));
+        } else {
+            self.claim_if_needed(hub, session);
+        }
         let text_sent = text.clone();
         // a pick goes first, and the message only when it is accepted
-        let configure = picker::change(
-            &self.staged,
-            self.current_provider(),
-            &self.now.0,
-            &self.now.1,
-        );
+        let configure = (!shell)
+            .then(|| {
+                picker::change(
+                    &self.staged,
+                    self.current_provider(),
+                    &self.now.0,
+                    &self.now.1,
+                )
+            })
+            .flatten();
         let configuring = configure.is_some();
         let request = hub.request(
             session,
-            configure
-                .unwrap_or_else(|| command_with(text, input.clone(), mode, attachments.clone())),
+            configure.unwrap_or_else(|| {
+                if shell {
+                    Command::Shell {
+                        id: input.clone(),
+                        command: shell_source(&text).expect("a shell draft").into(),
+                    }
+                } else {
+                    command_with(text, input.clone(), mode, attachments.clone())
+                }
+            }),
         );
         self.error = None;
+        self.notice = None;
         self.sent = Some(Sent {
             request,
             input,
@@ -724,6 +830,8 @@ impl Composer {
             attachments,
             chips,
             mode,
+            shell,
+            draft_revision: self.field.revision(),
             configuring,
             staged: self.staged.clone(),
         });
@@ -1154,22 +1262,45 @@ impl Composer {
                         return;
                     };
                     if let RequestError::NotController { controller } = error {
-                        // the server says another client has it: ask to
-                        // take it
-                        self.confirm = Some(sent.mode);
-                        if !controller.is_empty() {
-                            self.refused_by = Some(controller.to_string());
+                        if sent.shell {
+                            self.refused_by = Some(if controller.is_empty() {
+                                "?".into()
+                            } else {
+                                controller.to_string()
+                            });
+                            let same =
+                                self.shell_draft() && self.field.revision() == sent.draft_revision;
+                            self.confirm = same.then_some(sent.mode);
+                            self.shell_confirm = same.then_some(sent.draft_revision);
+                        } else if !self.shell_draft() {
+                            self.confirm = Some(sent.mode);
+                            if !controller.is_empty() {
+                                self.refused_by = Some(controller.to_string());
+                            }
                         }
                     }
-                    self.error = Some(failure_text(error));
+                    self.error = Some(if sent.shell {
+                        match error {
+                            RequestError::Uncertain(_) => format!("{error}. Check the feed; Enter with the same draft reuses this command's ID."),
+                            RequestError::NotController { .. } => "Another client took control first; your command is still in the box.".into(),
+                            RequestError::Failed(_) => format!("Could not run the shell command: {error}."),
+                        }
+                    } else {
+                        failure_text(error)
+                    });
                     // the failed text is back in the box without losing
                     // what was typed since (the old viewer's
                     // `composer::stack`)
-                    let merged = stack(&sent.text, self.field.text());
-                    if merged != self.field.text() {
-                        self.field.set_text(&merged);
+                    if !sent.shell && !self.shell_draft() {
+                        let merged = stack(&sent.text, self.field.text());
+                        if merged != self.field.text() {
+                            self.field.set_text(&merged);
+                        }
                     }
-                    self.retry = Some((sent.input, fingerprint(&sent.text, &sent.attachments)));
+                    self.retry = Some((
+                        sent.input,
+                        fingerprint(&sent.text, &sent.attachments, sent.shell),
+                    ));
                     hub.acknowledge(session, sent.request);
                 }
                 Fate::Accepted => {
@@ -1178,14 +1309,22 @@ impl Composer {
                     };
                     // only the accepted text leaves the box: what was
                     // typed while the request was outstanding stays
-                    let left = remainder(self.field.text(), &sent.text);
-                    if left != self.field.text() {
-                        self.field.set_text(&left);
+                    let draft = self.field.text();
+                    if sent.shell {
+                        if self.field.revision() == sent.draft_revision && draft == sent.text {
+                            self.field.set_text("");
+                        }
+                        self.refused_by = None;
+                    } else if !self.shell_draft() {
+                        let left = remainder(draft, &sent.text);
+                        if left != draft {
+                            self.field.set_text(&left);
+                        }
                     }
                     self.attach.remove_sent(&sent.chips);
                     self.error = None;
                     self.retry = None;
-                    if self.staged == sent.staged {
+                    if !sent.shell && self.staged == sent.staged {
                         self.staged = Staged::default();
                     }
                     hub.acknowledge(session, sent.request);
@@ -1199,12 +1338,21 @@ impl Composer {
                     // is assumed: the text goes back in the box and the
                     // same input id stays for the retry, which the
                     // server records once when the text is the same
-                    self.error = Some(UNKNOWN.to_owned());
-                    let merged = stack(&sent.text, self.field.text());
-                    if merged != self.field.text() {
-                        self.field.set_text(&merged);
-                    }
-                    self.retry = Some((sent.input, fingerprint(&sent.text, &sent.attachments)));
+                    self.error = Some(if sent.shell {
+                        "Shell command acceptance is unknown. Check the feed; Enter with the same draft reuses this command's ID.".into()
+                    } else {
+                        if !self.shell_draft() {
+                            let merged = stack(&sent.text, self.field.text());
+                            if merged != self.field.text() {
+                                self.field.set_text(&merged);
+                            }
+                        }
+                        UNKNOWN.into()
+                    });
+                    self.retry = Some((
+                        sent.input,
+                        fingerprint(&sent.text, &sent.attachments, sent.shell),
+                    ));
                 }
                 Fate::Waiting => {}
             }
@@ -1408,6 +1556,8 @@ pub struct Outcome {
     pub action: Option<Action>,
     /// Enter (or Cmd-Enter, `true`) was pressed with text in the field.
     pub submitted: Option<bool>,
+    /// Explicit shell activation, with the draft revision and whether the queue key was used.
+    pub shell: Option<(u64, bool)>,
     /// What the reader did in the question panel.
     pub answer: answer::Out,
     /// The remove button of a pending input was clicked.
@@ -1456,7 +1606,11 @@ pub fn show(
     // in, so the edge never moves it: less that, the text is one reading
     // bleed inside the box, on the feed's column
     field_style.padding = Edges::all(bleed::READING - controls::EDGE);
-    if let Some((_, slot)) = view.mode.typed(composer.field.text()).look() {
+    let mode = view.mode.typed(composer.field.text());
+    if mode == Mode::Shell {
+        field_style.text.font = styles.mono.font;
+    }
+    if let Some((_, slot)) = mode.look() {
         // the mode stays recognizable without focus: 30 and 55 percent
         let tint = |alpha: u8| Paint::Indexed {
             index: ev_draw::color::PaletteIndex(slot),
@@ -1577,8 +1731,8 @@ pub fn show(
                 if let Some(plan) = &view.plan {
                     out.plan = crate::chrome::plan::show(ui, plan, marks);
                 }
-                if let Some((text, slot)) = view.mode.typed(composer.field.text()).look() {
-                    ui.container(Id::new("mode-box"), &line, |ui| {
+                if let Some((text, slot)) = mode.look() {
+                    ui.container(Id::new("mode-box"), &line.clone().gap(space::S8), |ui| {
                         ui.label(
                             Id::new("mode"),
                             text,
@@ -1588,6 +1742,14 @@ pub fn show(
                             },
                             false,
                         );
+                        if mode == Mode::Shell {
+                            let machine = match view.machine {
+                                Some("local") => "Local machine",
+                                Some(machine) if !machine.is_empty() => machine,
+                                _ => "Session machine",
+                            };
+                            ui.label(Id::new("shell-target"), machine, &informs, false);
+                        }
                     });
                 }
                 if composer.confirm.is_none() && !composer.control_text.is_empty() {
@@ -1623,7 +1785,12 @@ pub fn show(
                 }
                 if view.pending > 0 && composer.sending() {
                     ui.container(Id::new("sending-box"), &line, |ui| {
-                        ui.label(Id::new("sending"), "Sending\u{2026}", &informs, false);
+                        let text = if composer.sent.as_ref().is_some_and(|sent| sent.shell) {
+                            "Starting shell command…"
+                        } else {
+                            "Sending…"
+                        };
+                        ui.label(Id::new("sending"), text, &informs, false);
                     });
                 }
                 out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
@@ -1639,7 +1806,9 @@ pub fn show(
                     marks,
                 );
             });
-            let placeholder = if view.running {
+            let placeholder = if view.shell_running {
+                "Shell command running; queue a message"
+            } else if view.running {
                 "Steer the running turn, or / for commands"
             } else {
                 "Send a message, or / for commands"
@@ -1713,8 +1882,19 @@ pub fn show(
             }
             let id = Id::new("field");
             let mut picked = false;
+            let mut shell = None;
             let mut revision = composer.field.revision();
             let field = if let Some(at) = keyboard_pick {
+                let activation = ui.events().nth(at).and_then(|event| {
+                    let Event::Key(key) = &event.event else {
+                        return None;
+                    };
+                    match view.keys.composer_action(key) {
+                        Some(ComposerAction::Send) => Some((false, key.repeat)),
+                        Some(ComposerAction::Queue) => Some((true, key.repeat)),
+                        _ => None,
+                    }
+                });
                 // A later replacement range still refers to the pre-pick text.
                 let replaces = ui.events().skip(at + 1).any(|e| {
                     e.target == Some(field_id)
@@ -1734,6 +1914,18 @@ pub fn show(
                 let mut field = std::mem::take(&mut composer.field);
                 let response =
                     ui.text_field_with_key(id, &mut field, placeholder, &style, at, |field| {
+                        if shell_source(field.text()).is_some() {
+                            picked = true;
+                            // A repeat is not a second confirmation, and an IME
+                            // commit cannot implicitly run a shell command.
+                            if !replaces
+                                && field.composition().is_none()
+                                && let Some((queue, false)) = activation
+                            {
+                                shell = Some((field.revision(), queue));
+                            }
+                            return true;
+                        }
                         // An editor command can arrive before its chips are shown.
                         if !slash_on && !slash::opens_editor(field.text()) {
                             return false;
@@ -1764,8 +1956,10 @@ pub fn show(
             let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
             let asked = asked_of(ui, field_id, view.keys);
             let send = field.submitted || asked.send;
+            out.shell = shell.filter(|(at, _)| *at == composer.field.revision());
             if !slash_on
                 && !picked
+                && !composer.shell_draft()
                 && has_text
                 && (send || asked.queue)
                 && !slash::opens_editor(composer.field.text())
@@ -1787,6 +1981,11 @@ pub fn show(
             if field.escaped && !composer.eaten {
                 if matches!(out.command, Some((Slashed::Draw, _))) {
                     out.command = None;
+                } else if composer.shell_draft()
+                    && composer.shell_confirm.take().is_some()
+                    && composer.confirm.take().is_some()
+                {
+                    out.redraw = true;
                 } else if !slash_on && !picked {
                     out.escape = true;
                 }
@@ -2101,6 +2300,20 @@ mod tests {
             "another client controls"
         );
         assert!(!c.discarding("a"));
+    }
+
+    #[test]
+    fn shell_mode_requires_the_literal_first_character() {
+        for text in ["!", "!printf hi", "!  printf 'hi'\n", "!!true"] {
+            assert_eq!(Mode::Compose.typed(text), Mode::Shell);
+            assert_eq!(Mode::Plan.typed(text), Mode::Shell);
+        }
+        for text in [" !printf hi", "！printf hi", "hi!", "\n!ls"] {
+            assert_eq!(Mode::Compose.typed(text), Mode::Compose);
+        }
+        assert_eq!(shell_source("!  printf 'hi'\n"), Some("  printf 'hi'\n"));
+        assert_eq!(Mode::Plan.typed("ordinary text"), Mode::Plan);
+        assert_eq!(Mode::Goal.typed("ordinary text"), Mode::Goal);
     }
 
     #[test]

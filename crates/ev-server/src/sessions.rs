@@ -111,6 +111,7 @@ pub(crate) fn command(call: &Call) -> Reply {
     match command {
         Command::Claim(_) => session.claim(client)?,
         Command::Input(input) => session.submit(client, input.into())?,
+        Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
         Command::Interrupt(interrupt) => {
             let turn = interrupt.expect.map(|expect| expect.turn);

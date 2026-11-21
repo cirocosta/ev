@@ -15,7 +15,7 @@ use ev_protocol::{Query, QueryOption, Question};
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 use std::sync::Arc;
 
-const NAMES: [&str; 12] = [
+const NAMES: [&str; 13] = [
     "Idle",
     "Draft",
     "Running · steer or queue",
@@ -28,6 +28,7 @@ const NAMES: [&str; 12] = [
     "Send failure",
     "Control handover",
     "Stopping / closed",
+    "Shell",
 ];
 
 fn models() -> Models {
@@ -55,7 +56,7 @@ fn models() -> Models {
 
 /// Each specimen owns its field, slash choices and question answers.
 pub(crate) struct Atlas {
-    composers: [Composer; 12],
+    composers: [Composer; NAMES.len()],
     question: Question,
     waiting: Vec<PendingInput>,
     closed: bool,
@@ -78,6 +79,7 @@ impl Atlas {
         composers[10] = Composer::new("Continue from this draft.");
         composers[10].set_controller("terminal-1", false);
         composers[11].stop_sent(RequestId(1));
+        composers[12] = Composer::new("!printf '%s\\n' hello");
         let question = Question {
             id: "gallery-question".into(),
             call_id: "gallery-call".into(),
@@ -150,7 +152,9 @@ impl Atlas {
                     .gap(space::S8);
                 ui.container(Id::new("stack").with(column as u64), &stack, |ui| {
                     let range = if columns == 1 {
-                        0..12
+                        0..NAMES.len()
+                    } else if column + 1 == columns {
+                        column * 4..NAMES.len()
                     } else {
                         column * 4..column * 4 + 4
                     };
@@ -301,8 +305,10 @@ impl Atlas {
                                 };
                                 let view = View {
                                     mode,
+                                    machine: None,
                                     question: (at == 8).then_some(&self.question),
                                     running: matches!(at, 2 | 5 | 11),
+                                    shell_running: false,
                                     closed: at == 11 && self.closed,
                                     pending: 0,
                                     waiting: if at == 7 { &self.waiting } else { &[] },

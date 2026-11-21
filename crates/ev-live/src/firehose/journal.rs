@@ -375,6 +375,9 @@ impl Journal {
                 self.emit_now(out);
             }
             Command::Submit { text, id, mode, .. } => self.submit(id, text, mode, out),
+            Command::Shell { .. } => {
+                return Err("the demonstration cannot run shell commands".into());
+            }
             Command::Configure {
                 provider,
                 model,

@@ -798,8 +798,10 @@ impl Desk {
             .map(|goal| crate::slash::Stand::of(goal, snap.running));
         let view = View {
             mode: composer::Mode::of(planning, stand),
+            machine: Some(&tab.key.machine),
             question: snap.question.as_deref(),
             running: snap.running,
+            shell_running: snap.human_shell_running,
             closed: snap.closed,
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,

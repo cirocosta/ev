@@ -63,6 +63,8 @@ pub enum Command {
         mode: SubmitMode,
         attachments: Vec<ev_protocol::Attachment>,
     },
+    /// Runs a command in the selected session, without a model turn.
+    Shell { id: String, command: String },
     /// Decides the approval that waits.
     Decide {
         approval: String,
@@ -157,6 +159,7 @@ impl Command {
                 self,
                 Self::Planning { .. }
                     | Self::ImplementPlan { .. }
+                    | Self::Shell { .. }
                     | Self::Goal(_)
                     | Self::Interrupt { .. }
             )
@@ -165,7 +168,11 @@ impl Command {
     /// Whether a server `unavailable` may leave a journal write pending
     /// for recovery.
     pub(crate) fn unavailable_is_open(&self) -> bool {
-        self.guarded_title() || matches!(self, Self::Planning { .. } | Self::ImplementPlan { .. })
+        self.guarded_title()
+            || matches!(
+                self,
+                Self::Planning { .. } | Self::ImplementPlan { .. } | Self::Shell { .. }
+            )
     }
 }
 

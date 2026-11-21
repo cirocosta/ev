@@ -4,6 +4,7 @@ mod compact_requests;
 mod credentials;
 mod followers;
 mod groups;
+mod human_shell;
 mod input_retries;
 mod listing;
 mod mcp_turns;

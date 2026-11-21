@@ -98,6 +98,10 @@ async fn send(
             };
             transport.submit(session, &input).await
         }
+        Command::Shell { id, command } => transport
+            .command(session, &Wire::Shell(command::ShellCommand { id, command }))
+            .await
+            .map(drop),
         Command::Decide {
             approval,
             approved,

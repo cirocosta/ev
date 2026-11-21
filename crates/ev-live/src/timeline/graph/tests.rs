@@ -358,6 +358,7 @@ fn long_hints_have_eighty_characters_without_the_chart_prefix() {
         ("subagent", json!({"task": "λ".repeat(100)}), "subagent"),
     ] {
         let tool = ToolCallItem {
+            human_shell: false,
             time: chrono::DateTime::from_timestamp_millis(0)
                 .unwrap()
                 .fixed_offset(),
