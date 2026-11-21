@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// A content search skips a larger file.
 const MAX_SEARCHED: u64 = 4 << 20;
@@ -151,6 +151,26 @@ impl Skipped {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
         text
+    }
+
+    /// Still classify every admitted file after the matches are decided so
+    /// the skipped count describes the same batch.
+    fn read_for_matches(
+        &self,
+        path: &Path,
+        cap: Option<usize>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<(String, usize)>> {
+        if let Some(cap) = cap {
+            return Ok(self.read(path).map(|text| (text, cap)));
+        }
+        if !cancelled.load(Ordering::Acquire) {
+            let _ = self.read(path);
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ToolError("search interrupted".into()));
+        }
+        Ok(None)
     }
 
     fn report(
@@ -341,7 +361,7 @@ pub(crate) fn grep(
             if include.as_ref().is_some_and(|m| !m.matches(&named)) {
                 return Ok(vec![]);
             }
-            let Some(text) = skipped.read(path) else {
+            let Some((text, cap)) = skipped.read_for_matches(path, cap, cancelled)? else {
                 return Ok(vec![]);
             };
             // one pass over the file rules out most of them; files it
@@ -451,7 +471,7 @@ fn collect(
     cancelled: &AtomicBool,
     returns: Returns,
     batch: usize,
-    matching: impl Fn(&str, &Path, usize) -> Result<Vec<Hit>> + Sync,
+    matching: impl Fn(&str, &Path, Option<usize>) -> Result<Vec<Hit>> + Sync,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let limit = if limit == 0 { 200 } else { limit };
     let mut lines: Vec<Hit> = Vec::new();
@@ -466,7 +486,9 @@ fn collect(
     };
     let mut pending: Vec<(String, PathBuf)> = Vec::with_capacity(batch);
     let mut take = |pending: &mut Vec<(String, PathBuf)>| -> Result<bool> {
-        for found in match_all(pending, workers, limit.saturating_add(1), &matching)? {
+        let cap = limit.saturating_add(1);
+        let needed = limit.saturating_sub(lines.len()).saturating_add(1);
+        for found in match_all(pending, workers, cap, needed, &matching)? {
             if !found.is_empty() && lines.len() < limit {
                 facts.files += 1;
             }
@@ -530,22 +552,28 @@ fn match_all(
     files: &[(String, PathBuf)],
     workers: usize,
     cap: usize,
-    matching: &(impl Fn(&str, &Path, usize) -> Result<Vec<Hit>> + Sync),
+    needed: usize,
+    matching: &(impl Fn(&str, &Path, Option<usize>) -> Result<Vec<Hit>> + Sync),
 ) -> Result<Vec<Vec<Hit>>> {
-    if files.len() < 2 || workers == 1 {
+    if files.len() < 2 {
         return files
             .iter()
-            .map(|(relative, path)| matching(relative, path, cap))
+            .map(|(relative, path)| matching(relative, path, Some(cap)))
             .collect();
     }
+    let cutoff = AtomicUsize::new(usize::MAX);
+    if workers == 1 {
+        return match_chunk(files, 0, cap, needed, &cutoff, matching).collect();
+    }
+    let chunk_size = files.len().div_ceil(workers);
     std::thread::scope(|scope| {
+        let cutoff = &cutoff;
         let searching: Vec<_> = files
-            .chunks(files.len().div_ceil(workers))
-            .map(|chunk| {
+            .chunks(chunk_size)
+            .enumerate()
+            .map(|(index, chunk)| {
                 scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|(relative, path)| matching(relative, path, cap))
+                    match_chunk(chunk, index * chunk_size, cap, needed, cutoff, matching)
                         .collect::<Vec<_>>()
                 })
             })
@@ -556,6 +584,35 @@ fn match_all(
             .collect()
     })
 }
+
+fn match_chunk<'a>(
+    files: &'a [(String, PathBuf)],
+    offset: usize,
+    cap: usize,
+    mut needed: usize,
+    cutoff: &'a AtomicUsize,
+    matching: &'a (impl Fn(&str, &Path, Option<usize>) -> Result<Vec<Hit>> + Sync),
+) -> impl Iterator<Item = Result<Vec<Hit>>> + 'a {
+    files
+        .iter()
+        .enumerate()
+        .map(move |(within, (relative, path))| {
+            let index = offset + within;
+            let work = (index < cutoff.load(Ordering::Relaxed)).then_some(cap);
+            let found = matching(relative, path, work)?;
+            if needed > 0 {
+                needed = needed.saturating_sub(found.len());
+                if needed == 0 {
+                    // This chunk and earlier batches prove the limit through
+                    // index. Earlier paths can still displace returned hits;
+                    // later paths can only add to the skipped count.
+                    cutoff.fetch_min(index + 1, Ordering::Relaxed);
+                }
+            }
+            Ok(found)
+        })
+}
+
 /// A missing or unreadable root is an error rather than no matches, naming the
 /// path as given so that a long working directory leaves room for the reason.
 /// An explicit root that is a link is followed; links below it are not.
@@ -678,6 +735,144 @@ fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_earlier_chunk_can_retire_matching_in_a_later_chunk() {
+        use std::sync::{Barrier, Mutex};
+
+        let files: Vec<_> = (0..8)
+            .map(|index| (index.to_string(), PathBuf::new()))
+            .collect();
+        let gate = Barrier::new(2);
+        let seen = Mutex::new([None; 8]);
+        let result = match_all(&files, 2, 5, 3, &|relative, _, cap| {
+            let index: usize = relative.parse().unwrap();
+            seen.lock().unwrap()[index] = Some(cap);
+            if matches!(index, 1 | 4) {
+                // File 1 can only be reached after the first file's proof.
+                // Let one other file be in flight when that proof arrives.
+                gate.wait();
+            }
+            Ok(if index == 0 {
+                (0..3)
+                    .map(|_| Hit {
+                        path: relative.into(),
+                        line: None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            })
+        })
+        .unwrap();
+
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen[0], Some(Some(5)));
+        assert!(
+            seen[1..4]
+                .iter()
+                .chain(&seen[5..])
+                .all(|&cap| cap == Some(None))
+        );
+        assert!(seen[4].is_some());
+        assert_eq!(result[0].len(), 3);
+        assert!(result[1..].iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_later_chunk_proof_does_not_retire_earlier_paths() {
+        let files = [
+            ("earlier".into(), PathBuf::new()),
+            ("later".into(), PathBuf::new()),
+        ];
+        let cutoff = AtomicUsize::new(usize::MAX);
+        let matching = |relative: &str, _: &Path, cap: Option<usize>| {
+            assert_eq!(cap, Some(4));
+            Ok(vec![Hit {
+                path: relative.into(),
+                line: None,
+            }])
+        };
+        match_chunk(&files[1..], 1, 4, 1, &cutoff, &matching)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(cutoff.load(Ordering::Relaxed), 2);
+        match_chunk(&files[..1], 0, 4, 1, &cutoff, &matching)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(cutoff.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn grep_keeps_binary_skip_diagnostics_across_early_exact_and_late_matches() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::write(root.join(".ignore"), "ignored.txt\n").unwrap();
+        fs::write(root.join("a.txt"), "café\r\ncafé\r\n").unwrap();
+        fs::write(root.join("b.txt"), "no match\r\n").unwrap();
+        fs::write(root.join("z.txt"), b"binary\0").unwrap();
+        fs::write(root.join("ignored.txt"), b"binary\0").unwrap();
+        let mut args = GrepArgs {
+            query: r"^café\b".into(),
+            path: String::new(),
+            include: "*.txt".into(),
+            limit: 1,
+        };
+        let cancelled = AtomicBool::new(false);
+
+        let (early, data) = grep(root, &args, &cancelled, Returns::Data).unwrap();
+        let data = data.unwrap();
+        assert_eq!(data["skipped"], 1);
+        assert_eq!(data["limited"], true);
+        assert_eq!(
+            data["matches"],
+            serde_json::json!([{"path":"a.txt","line":1,"text":"café"}])
+        );
+        assert!(
+            early
+                .text
+                .ends_with("[skipped 1 files: over 4 MiB, binary, not UTF-8 or unreadable]")
+        );
+
+        args.limit = 2;
+        let (_, exact) = grep(root, &args, &cancelled, Returns::Data).unwrap();
+        let exact = exact.unwrap();
+        assert_eq!(exact["limited"], false);
+        assert_eq!(exact["skipped"], 1);
+        assert_eq!(
+            exact["matches"],
+            serde_json::json!([
+                {"path":"a.txt","line":1,"text":"café"}, {"path":"a.txt","line":2,"text":"café"}
+            ])
+        );
+
+        fs::write(root.join("b.txt"), "café\r\n").unwrap();
+        let (_, late) = grep(root, &args, &cancelled, Returns::Data).unwrap();
+        let mut late = late.unwrap();
+        assert_eq!(late["limited"], true);
+        late["limited"] = false.into();
+        assert_eq!(late, exact);
+    }
+
+    #[test]
+    fn classify_only_search_still_checks_cancellation() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("binary");
+        fs::write(&path, b"binary\0").unwrap();
+        let skipped = Skipped::default();
+        assert!(
+            skipped
+                .read_for_matches(&path, None, &AtomicBool::new(false))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(skipped.0.load(Ordering::Relaxed), 1);
+        let error = skipped
+            .read_for_matches(&path, None, &AtomicBool::new(true))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "search interrupted");
+        assert_eq!(skipped.0.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn only_a_literal_directory_pattern_names_one() {
