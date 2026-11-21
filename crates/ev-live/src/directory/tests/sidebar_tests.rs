@@ -634,6 +634,72 @@ fn branchy() -> Vec<Summary> {
 }
 
 #[test]
+fn project_filters_keep_folds_and_previews_unless_text_search_opens_them() {
+    for project in [ProjectFilter::Id("p1".into()), ProjectFilter::Unassigned] {
+        let assigned = matches!(project, ProjectFilter::Id(_));
+        let mut listing = branchy();
+        listing[0].project = assigned.then(|| Arc::from("p1"));
+        // The root's project decides membership, not the child's own project.
+        listing[1].project = Some("other".into());
+        listing.push(titled("other", None, "other", "m", "other"));
+        let mut directory = Directory::new();
+        directory.relist(&m(), &listing);
+        directory.relist(
+            &Arc::from("beta"),
+            &[titled(
+                "remote",
+                None,
+                "remote",
+                "beta",
+                if assigned { "p1" } else { "" },
+            )],
+        );
+        let parent = SessionKey::new("m", "p");
+        directory.fold_children(&parent, true);
+        assert!(directory.snapshot().shown.iter().any(|row| row.folded));
+
+        let mut filter = Filter {
+            project,
+            ..Filter::default()
+        };
+        directory.set_filter(filter.clone());
+        assert_eq!(directory.snapshot().matched, 7, "project membership");
+        filter.machine = Some(m());
+        directory.set_filter(filter.clone());
+        let snap = directory.snapshot();
+        assert_eq!(snap.matched, 6, "project and machine membership");
+        assert_eq!(shape(&snap.shown), ["0 p 4"]);
+        assert!(snap.shown.get(0).unwrap().folded);
+
+        directory.fold_children(&parent, false);
+        let preview = ["0 p 4", "1 a 1", "2 g 0", "1 b 0", "1 c 0", "1 more p 1"];
+        assert_eq!(shape(&directory.snapshot().shown), preview);
+        directory.expand_children(&parent, true);
+        assert_eq!(
+            shape(&directory.snapshot().shown).last().unwrap(),
+            "1 less p 1"
+        );
+        directory.expand_children(&parent, false);
+        assert_eq!(shape(&directory.snapshot().shown), preview);
+
+        directory.fold_children(&parent, true);
+        directory.set_filter(Filter::default());
+        assert!(directory.snapshot().shown.iter().any(|row| row.folded));
+        filter.query = "  ".into();
+        directory.set_filter(filter.clone());
+        assert_eq!(shape(&directory.snapshot().shown), ["0 p 4"]);
+        directory.set_filter(Filter {
+            query: "d".into(),
+            ..filter.clone()
+        });
+        assert_eq!(shape(&directory.snapshot().shown), ["0 d 0"]);
+        directory.set_filter(filter);
+        assert_eq!(shape(&directory.snapshot().shown), ["0 p 4"]);
+        assert!(directory.snapshot().shown.get(0).unwrap().folded);
+    }
+}
+
+#[test]
 fn a_folded_parent_shows_no_children_and_says_what_they_hold() {
     let mut directory = Directory::new();
     directory.relist(&m(), &branchy());
