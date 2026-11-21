@@ -23,8 +23,11 @@ final class SessionsModel {
                 s.projectName = projectNames[s.projectID] ?? ""
                 return s
             }
-            sessions = all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" }
-                .sorted { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
+            let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
+            // an unchanged poll leaves the list alone, so nothing redraws.
+            if next != sessions {
+                sessions = next
+            }
             error = nil
         } catch {
             if !(error is CancellationError) {
@@ -32,6 +35,36 @@ final class SessionsModel {
             }
         }
         loaded = true
+    }
+
+    /// While a finger is on the list, rows keep their places and only
+    /// their contents change, so nothing jumps out from under a tap.
+    var holdingOrder = false {
+        didSet {
+            if !holdingOrder, oldValue {
+                sessions = arrange(sessions)
+            }
+        }
+    }
+
+    /// Newest first; while the order is held, known rows keep their
+    /// places and new ones go on top.
+    private func arrange(_ list: [SessionInfo]) -> [SessionInfo] {
+        let newest = list.sorted { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
+        guard holdingOrder else { return newest }
+        let place = Dictionary(uniqueKeysWithValues: sessions.enumerated().map { ($1.id, $0) })
+        let known = newest.filter { place[$0.id] != nil }.sorted { place[$0.id]! < place[$1.id]! }
+        return newest.filter { place[$0.id] == nil } + known
+    }
+
+    var summary: String {
+        let (needs, runs) = (attention.count, running.count)
+        switch (needs, runs) {
+        case (0, 0): return "All quiet"
+        case (0, _): return "\(runs) running"
+        case (_, 0): return "\(needs) need\(needs == 1 ? "s" : "") you"
+        default: return "\(needs) need\(needs == 1 ? "s" : "") you · \(runs) running"
+        }
     }
 
     /// Polls while the list shows; the list route is cheap and has no stream.
@@ -61,6 +94,27 @@ final class SessionsModel {
         var seen = Set<String>()
         return sessions.filter { !$0.general && !$0.cwd.isEmpty && seen.insert($0.cwd).inserted }
             .prefix(8).map { Directory(path: $0.cwd, name: $0.place) }
+    }
+
+    /// Decides the approval the row shows; the server refuses a stale one.
+    func decide(_ s: SessionInfo, approved: Bool) async {
+        guard let approval = s.approval else { return }
+        await run(s, .decide(approval: approval.id, approved: approved))
+    }
+
+    /// Answers a one-query question with one of its options.
+    func answer(_ s: SessionInfo, option: Int) async {
+        guard let question = s.question else { return }
+        await run(s, .answer(question: question.id, answers: [Reply(options: [option])]))
+    }
+
+    private func run(_ s: SessionInfo, _ command: Command) async {
+        do {
+            try await client.commandClaiming(s.id, command)
+            await refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func interrupt(_ s: SessionInfo) async {
@@ -104,8 +158,22 @@ struct SessionsView: View {
                 section("Recent", filtered(model.rest))
             }
             .listStyle(.insetGrouped)
+            .animation(.snappy, value: model.sessions.map(\.id))
+            .onScrollPhaseChange { _, phase in
+                if phase != .idle {
+                    model.holdingOrder = true
+                } else {
+                    // a moment after the list settles, let it reorder.
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        model.holdingOrder = false
+                    }
+                }
+            }
+            .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
             .overlay { emptyState }
             .navigationTitle(app.info?.name.isEmpty == false ? app.info!.name : "Sessions")
+            .navigationSubtitle(model.loaded ? model.summary : "")
             .searchable(text: $search, prompt: "Search sessions")
             .refreshable { await model.refresh() }
             .navigationDestination(for: String.self) { id in
@@ -167,6 +235,7 @@ struct SessionsView: View {
                 ForEach(list) { s in
                     NavigationLink(value: s.id) { SessionRow(session: s) }
                         .contextMenu {
+                            decisions(for: s)
                             if s.status == "running", !s.turn.isEmpty {
                                 Button("Stop turn", systemImage: "stop.circle", role: .destructive) {
                                     Task { await model.interrupt(s) }
@@ -175,6 +244,8 @@ struct SessionsView: View {
                             Button("Copy session ID", systemImage: "doc.on.doc") {
                                 UIPasteboard.general.string = s.id
                             }
+                        } preview: {
+                            SessionPeek(session: s)
                         }
                         .swipeActions(edge: .trailing) {
                             Button("Archive", systemImage: "archivebox", role: .destructive) {
@@ -183,6 +254,26 @@ struct SessionsView: View {
                         }
                 }
             }
+        }
+    }
+
+    /// What a long press can settle without opening the session: an
+    /// approval, or a question with one single-choice query.
+    @ViewBuilder
+    private func decisions(for s: SessionInfo) -> some View {
+        if s.approval != nil {
+            Button("Approve", systemImage: "checkmark") { Task { await model.decide(s, approved: true) } }
+            Button("Deny", systemImage: "xmark", role: .destructive) { Task { await model.decide(s, approved: false) } }
+        } else if let q = s.question, q.questions.count == 1, let query = q.questions.first, !query.multiple {
+            Section(query.question) {
+                ForEach(Array(query.options.enumerated()), id: \.offset) { i, option in
+                    Button(option.recommended ? "\(option.title) (suggested)" : option.title) {
+                        Task { await model.answer(s, option: i) }
+                    }
+                }
+            }
+        } else if s.question != nil {
+            NavigationLink(value: s.id) { Label("Open to answer", systemImage: "questionmark.bubble") }
         }
     }
 
@@ -207,27 +298,27 @@ struct SessionRow: View {
     let session: SessionInfo
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                // a dot only when something happens: idle needs no mark.
-                if session.status == "running" || session.status == "provisioning" || session.needsAttention {
-                    StatusDot(status: session.status)
-                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+        // a fixed status column beside both lines, so text stays aligned
+        // as states change; idle leaves it empty.
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            StatusGlyph(status: session.status)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(session.displayTitle)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    if let date = session.updatedDate {
+                        Text(Self.when(date))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 }
-                Text(session.displayTitle)
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .lineLimit(2)
-                Spacer(minLength: 8)
-                if let date = session.updatedDate {
-                    Text(Self.when(date))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
             }
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
         }
         .padding(.vertical, 2)
     }
@@ -262,31 +353,40 @@ struct SessionRow: View {
     }
 }
 
-struct StatusDot: View {
+/// A session's state by shape as well as color: running pulses, a
+/// raised hand waits for approval, a question mark for an answer.
+struct StatusGlyph: View {
     let status: String
+    @ScaledMetric(relativeTo: .body) private var width = 14.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 9, height: 9)
-            .overlay {
-                if status == "running" {
-                    Circle().stroke(color.opacity(0.5), lineWidth: 2)
-                        .scaleEffect(1.9)
-                        .phaseAnimator([0.0, 1.0]) { view, phase in
-                            view.opacity(1 - phase).scaleEffect(0.6 + phase * 0.6)
-                        } animation: { _ in .easeOut(duration: 1.2) }
-                }
+        Group {
+            switch status {
+            case "running", "provisioning":
+                Image(systemName: "circle.fill")
+                    .font(.system(size: width * 0.55))
+                    .foregroundStyle(.blue)
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
+            case "approval":
+                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+            case "question":
+                Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange)
+            default:
+                Color.clear.frame(height: 1)
             }
-            .accessibilityLabel(status)
+        }
+        .font(.footnote)
+        .frame(width: width)
+        .accessibilityLabel(label)
     }
 
-    private var color: Color {
+    private var label: String {
         switch status {
-        case "running", "provisioning": .blue
-        case "approval", "question": .orange
-        case "closed": .gray
-        default: .green
+        case "running", "provisioning": "Running"
+        case "approval": "Waiting for approval"
+        case "question": "Has a question"
+        default: ""
         }
     }
 }
@@ -383,4 +483,43 @@ struct NewSessionSheet: View {
 struct Directory: Hashable {
     var path: String
     var name: String
+}
+
+/// The long-press preview: what the session waits for, or what it does.
+struct SessionPeek: View {
+    let session: SessionInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                StatusGlyph(status: session.status)
+                Text(session.displayTitle)
+                    .font(.headline)
+                    .lineLimit(2)
+            }
+            if let approval = session.approval {
+                Text("Wants to use \(approval.tool)")
+                    .font(.subheadline.weight(.medium))
+                Text(approval.effect)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(6)
+            } else if let question = session.question {
+                ForEach(Array(question.questions.enumerated()), id: \.offset) { _, query in
+                    Text(inlineMarkdown(query.question))
+                        .font(.subheadline.weight(.medium))
+                    if !query.hint.isEmpty {
+                        Text(query.hint).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Text(session.status == "running" && !session.activity.isEmpty
+                    ? session.activity.sentenceCased : session.place)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(width: 320, alignment: .leading)
+    }
 }

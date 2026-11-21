@@ -167,8 +167,9 @@ struct ConnectionLine: View {
         HStack(spacing: 4) {
             switch model.connection {
             case .live:
-                StatusDot(status: model.state.pendingApproval != nil || model.state.pendingQuestion != nil
-                    ? "approval" : model.state.isRunning ? "running" : "idle")
+                StatusGlyph(status: model.state.pendingQuestion != nil ? "question"
+                    : model.state.pendingApproval != nil ? "approval"
+                    : model.state.isRunning ? "running" : "idle")
                     .scaleEffect(0.7)
                 Text(detail)
             case .connecting:
