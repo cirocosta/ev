@@ -84,6 +84,8 @@ pub const MODELS_TTL: Duration = Duration::from_secs(30);
 /// How many file requests ([`Hub::list_dir`], [`Hub::file_status`]) run
 /// at once.
 pub const FILE_REQUESTS: usize = 8;
+const INTERACTIVE_FILE_RESERVE: usize = 2;
+const BACKGROUND_FILE_REQUESTS: usize = FILE_REQUESTS - INTERACTIVE_FILE_RESERVE;
 
 /// How many file requests wait for one of those to end before the next
 /// is refused.
@@ -407,7 +409,9 @@ struct Inner {
     /// Bounds the file requests that run, and counts those that run or
     /// wait.
     files: tokio::sync::Semaphore,
-    files_waiting: std::sync::atomic::AtomicUsize,
+    background_files: tokio::sync::Semaphore,
+    file_admission: Arc<tokio::sync::Semaphore>,
+    background_file_admission: Arc<tokio::sync::Semaphore>,
     document_images: tokio::sync::Semaphore,
     /// Bounds the uploads that run.
     uploads: tokio::sync::Semaphore,
@@ -477,7 +481,11 @@ impl Hub {
             config,
             follows: Mutex::new(Follows::default()),
             files: tokio::sync::Semaphore::new(FILE_REQUESTS),
-            files_waiting: std::sync::atomic::AtomicUsize::new(0),
+            background_files: tokio::sync::Semaphore::new(BACKGROUND_FILE_REQUESTS),
+            file_admission: Arc::new(tokio::sync::Semaphore::new(FILE_REQUESTS + FILE_WAITING)),
+            background_file_admission: Arc::new(tokio::sync::Semaphore::new(
+                BACKGROUND_FILE_REQUESTS + FILE_WAITING,
+            )),
             document_images: tokio::sync::Semaphore::new(DOCUMENT_IMAGE_LIMIT),
             uploads: tokio::sync::Semaphore::new(UPLOADS),
             models: Mutex::new(FxHashMap::default()),
@@ -1630,8 +1638,8 @@ impl Hub {
     ///
     /// At most [`FILE_REQUESTS`] file requests run at once, and at most
     /// [`FILE_WAITING`] more wait for one to end; past that a request
-    /// fails at once with "too many file requests", so a UI that asks
-    /// for every folder of a big tree cannot flood the server.
+    /// fails at once with "too many file requests". Directory and Git
+    /// status work cannot fill the slots reserved for reads and saves.
     pub fn list_dir(
         &self,
         session: &SessionKey,
@@ -1705,7 +1713,7 @@ impl Hub {
         future: BoxFuture<'static, Result<T, E>>,
         done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
     ) {
-        run_files(&self.inner, future, done);
+        run_files(&self.inner, FileClass::Background, future, done);
     }
 
     /// The path of the file that holds `session`'s journal on its
@@ -1931,25 +1939,46 @@ fn retire(inner: &Inner, old: Retired) {
     inner.garbage.wake.notify_one();
 }
 
-/// Runs a file request under the bound on how many run and wait.
+#[derive(Clone, Copy)]
+enum FileClass {
+    Interactive,
+    Background,
+}
+
+/// Bounds running and queued requests without letting background work crowd out edits.
 fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
     inner: &Arc<Inner>,
+    class: FileClass,
     future: BoxFuture<'static, Result<T, E>>,
     done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
 ) {
-    let inner = Arc::clone(inner);
-    if inner.files_waiting.fetch_add(1, Ordering::AcqRel) >= FILE_WAITING + FILE_REQUESTS {
-        inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
+    let background = matches!(class, FileClass::Background);
+    let admission = (|| {
+        let background_credit = background
+            .then(|| Arc::clone(&inner.background_file_admission).try_acquire_owned())
+            .transpose()?;
+        Ok::<_, tokio::sync::TryAcquireError>((
+            background_credit,
+            Arc::clone(&inner.file_admission).try_acquire_owned()?,
+        ))
+    })();
+    let Ok(admission) = admission else {
         inner.handle.spawn(async move {
             done(Err(RequestError::new("too many file requests").into()));
         });
         return;
-    }
+    };
+    let inner = Arc::clone(inner);
     inner.clone().handle.spawn(async move {
-        let permit = inner.files.acquire().await;
+        // Background waiters must not hold a shared slot while waiting for their own.
+        let background_slot = if background {
+            Some(inner.background_files.acquire().await)
+        } else {
+            None
+        };
+        let slot = inner.files.acquire().await;
         let answer = future.await.map(Arc::new);
-        drop(permit);
-        inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
+        drop((slot, background_slot, admission));
         done(answer);
     });
 }
@@ -1974,7 +2003,7 @@ impl FileRequests {
             .inner
             .source
             .read_file(session.clone(), path.to_owned());
-        run_files(&self.inner, future, done);
+        run_files(&self.inner, FileClass::Interactive, future, done);
     }
 
     /// As [`Hub::save_file`].
@@ -1985,7 +2014,7 @@ impl FileRequests {
         done: impl FnOnce(Result<Arc<FileContent>, SaveError>) + Send + 'static,
     ) {
         let future = self.inner.source.save_file(session.clone(), file);
-        run_files(&self.inner, future, done);
+        run_files(&self.inner, FileClass::Interactive, future, done);
     }
 
     /// As [`Hub::request`] with [`Command::Claim`]: the outcome is read
@@ -2251,7 +2280,7 @@ impl ChangesHub {
             return;
         };
         let future = inner.source.changes(key.clone());
-        run_files(&inner, future, done);
+        run_files(&inner, FileClass::Background, future, done);
     }
 
     /// [`Hub::ask`] of `key`'s follow.
