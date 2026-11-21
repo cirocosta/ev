@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>EV Live Collaboration · Interactive prototype</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0d10;--canvas:#111419;--panel:#171b22;--border:#2a303a;--fg:#eef1f7;--muted:#9ba8ba;--accent:#bfd8cb;--danger:#f99a9d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 system-ui,sans-serif}
+header,footer{max-width:1450px;margin:0 auto;padding:16px 28px;display:flex;gap:15px;align-items:center;flex-wrap:wrap}
+header::after{content:"";flex:1}.identity{font-weight:700;letter-spacing:-.01em;margin-right:10px}.tag{color:var(--muted);font-size:11px}.tabset{display:flex;gap:5px;flex-wrap:wrap}
+button{background:#171b22;color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:7px 11px;font:inherit;cursor:pointer}
+button:hover{background:#242c37}button[aria-current="page"]{background:#25332e;color:#d8eee4;border-color:#426356}button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+main{margin:0 auto;padding:0 22px;max-width:1450px;min-width:0}
+.viewport{border-radius:12px;border:1px solid var(--border);overflow:auto;background:var(--canvas);scrollbar-width:thin;scrollbar-color:#4d5c66 var(--canvas)}
+#stage svg{width:100%;height:auto;display:block;max-height:85svh}
+#stage[data-scene="iphone"] svg{max-width:1260px;margin:auto}
+svg [data-action]{cursor:pointer}svg [data-action]:focus-visible,svg [data-scroll]:focus-visible{outline:none;filter:drop-shadow(0 0 3px #a4f8cf)}
+svg [data-action]:hover{filter:brightness(1.18)}svg [aria-disabled="true"]{cursor:default;opacity:.42;pointer-events:none}
+footer{color:var(--muted);justify-content:space-between;font-size:12px}
+footer > div{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+kbd{padding:1px 5px;border-radius:4px;background:#232930;border:1px solid #343d4b;color:#bdc6d4}
+#toast{position:fixed;z-index:3;right:26px;bottom:22px;max-width:min(32rem,calc(100% - 36px));background:#202923;color:#deeee4;border:1px solid #426356;border-radius:9px;padding:12px 15px;box-shadow:0 12px 40px #000b}
+dialog{max-width:min(450px,calc(100% - 34px));border:1px solid #434a56;border-radius:13px;background:#191e27;color:var(--fg);padding:22px;box-shadow:0 20px 90px #0008}
+dialog::backdrop{background:#07090dbb}dialog h2{font-size:18px;margin:0 0 6px}dialog p{color:var(--muted);margin:0 0 17px}dialog .actions{display:flex;justify-content:flex-end;gap:8px}button.destructive{color:var(--danger);background:#311b23;border-color:#763649}button.commit{background:var(--accent);color:#101814}
+@media(max-width:700px){header,footer{padding:12px}.identity{width:100%}.tabset{gap:4px}main{padding:0 8px}.tabset button{font-size:11px;padding:6px 8px}#stage[data-scene="host"] svg,#stage[data-scene="live"] svg{width:930px;max-height:none}#stage[data-scene="join"] svg,#stage[data-scene="iphone"] svg,#stage[data-scene="recovery"] svg{max-height:none}}
+</style>
+</head>
+<body>
+<header>
+ <div class="identity">EV · Live collaboration <span class="tag">Prototype</span></div>
+ <nav aria-label="Prototype scenes" class="tabset" id="tabs"></nav>
+</header>
+<main>
+ <div class="viewport" id="stage" aria-label="Live collaboration prototype; desktop panes can be scrolled horizontally on a narrow display"></div>
+</main>
+<footer>
+ <div>Local demo · Synthetic session · Zero network requests · Production web target: shadcn/ui</div>
+ <div><span id="hint" hidden><kbd>End</kbd> Follow live · </span><button id="event" hidden>Simulate new event</button><button id="reset">Reset demo</button></div>
+</footer>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog"><h2 id="dialog-title"></h2><p id="dialog-copy"></p><div class="actions"><button id="cancel">Cancel</button><button id="confirm"></button></div></dialog>
+<script>
+const ART=__ART__, LABELS=__LABELS__;
+const by=id=>document.getElementById(id), stage=by("stage"), tabs=by("tabs");
+const link="https://view.ev.example/s/7H4K2";
+const valid=new Set(Object.keys(ART));
+let scene, hostOpen=true, shared=true, viewers=new Set(["sam","riley"]), follow=false, offset=0, fresh=false, phoneNative=false, phoneFollow=false, recovery="showcase", savedFollow=false, savedOffset=0, nonce=0, toastTimer=0, retryTimer=0;
+let dialogAction=null, savedFocus=null;
+const match=matchMedia("(max-width:700px)");
+function say(text) {
+ const el=by("toast"); el.textContent=text;el.hidden=false;
+ clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.hidden=true,3800);
+}
+function route(next) {
+ if(!valid.has(next))next="host";
+ const url=new URL(location.href);url.hash=next;try{history.replaceState(null,"",url)}catch{}
+ scene=next;render();
+}
+function phoneCrop() {
+ const svg=stage.querySelector("svg"); if(!svg)return;
+ let box;
+ if(scene==="join")box=match.matches?"409 95 562 662":"0 0 1380 900";
+ if(scene==="iphone")box=match.matches?(phoneNative?"710 109 431 767":"88 109 431 767"):"0 0 1260 900";
+ if(scene==="recovery")box=match.matches?(recovery==="ended"?"695 190 666 666":"20 190 666 666"):"0 0 1380 900";
+ if(box){const [,,w,h]=box.split(" ");svg.setAttribute("viewBox",box);svg.setAttribute("width",w);svg.setAttribute("height",h)}
+
+}
+function render() {
+ stage.innerHTML=ART[scene];stage.dataset.scene=scene;
+ for(const b of tabs.querySelectorAll("button"))b.setAttribute("aria-current",b.dataset.scene===scene?"page":"false");
+ by("event").hidden=scene!=="live";by("hint").hidden=scene!=="live";
+ if(scene==="host"){
+  stage.querySelector("[data-host-modal]").style.display=hostOpen?"":"none";
+  const count=stage.querySelector("[data-count] text");
+  count.textContent=shared?viewers.size+" watching":"0 watching";
+  for(const row of stage.querySelectorAll("[data-viewer]"))row.style.display=shared&&viewers.has(row.dataset.viewer)?"":"none";
+  if(!shared){
+   stage.querySelector("[data-link-status] text").textContent="Link ended";
+   const group=stage.querySelector("[data-link-status]");group.querySelector("rect").setAttribute("fill","#2a303a");
+   group.querySelector("circle").setAttribute("fill","#8a97a9");group.querySelector("text").setAttribute("fill","#b5bfcd");
+   for(const name of ["copy","end-confirm"]){const a=stage.querySelector(`[data-action="${name}"]`);a.setAttribute("aria-disabled","true");a.removeAttribute("tabindex")}
+  }
+ }
+ if(scene==="live"){
+  const sc=stage.querySelector("[data-scroll]");
+  sc.addEventListener("wheel",e=>{e.preventDefault();scrollBy(e.deltaY)},{passive:false});
+  let y=0;
+  sc.addEventListener("touchstart",e=>{y=e.touches[0].clientY},{passive:true});
+  sc.addEventListener("touchmove",e=>{const ny=e.touches[0].clientY;scrollBy((y-ny)*1.35);y=ny;e.preventDefault()},{passive:false});
+  drawScroll();
+ }
+ if(scene==="recovery"&&recovery!=="showcase"){
+  const other=stage.querySelector(`[data-recovery="${recovery==="ended"?"reconnect":"ended"}"]`);
+  other.style.opacity=".27";other.setAttribute("aria-hidden","true");
+  for(const b of other.querySelectorAll("[data-action]")){b.setAttribute("aria-disabled","true");b.removeAttribute("tabindex")}
+ }
+ if(scene==="join"&&!shared){
+  const chip=stage.querySelector("[data-invite-status]");
+  chip.querySelector("text").textContent="Ended";
+  chip.querySelector("rect").setAttribute("fill","#2a303a");
+  chip.querySelector("circle").setAttribute("fill","#8a97a9");
+  chip.querySelector("text").setAttribute("fill","#b5bfcd");
+  for(const name of ["watch","iphone"]){const b=stage.querySelector(`[data-action="${name}"]`);b.setAttribute("aria-disabled","true");b.removeAttribute("tabindex")}
+ }
+ if(scene==="iphone")drawNative();
+ phoneCrop();
+}
+function drawNative(){
+ const button=stage.querySelector('[data-action="mobile-follow"]');
+ const label=phoneFollow?"Following live":"Follow live";
+ button.querySelector("text").textContent=label;
+ button.setAttribute("aria-label",label);
+ button.setAttribute("aria-pressed",String(phoneFollow));
+ stage.querySelector("[data-native-state] text").textContent=phoneFollow?"Following live":"Live";
+}
+function drawScroll(){
+ if(scene!=="live")return;
+ stage.querySelector("[data-fresh]").style.display=fresh?"":"none";
+ const max=fresh?128:41;
+ if(follow)offset=max;
+ offset=Math.max(0,Math.min(offset,max));
+ stage.querySelector("[data-rail]").setAttribute("transform",`translate(0 ${-offset})`);
+ stage.querySelector("[data-scrollthumb]").setAttribute("transform",`translate(0 ${220*offset/128})`);
+ const fl=stage.querySelector("[data-follow-text]");
+ fl.querySelector("text").textContent=follow?"Following live":fresh?"1 new event":"Follow paused";
+ if(follow){fl.querySelector("rect").setAttribute("fill","#112a24");fl.querySelector("text").setAttribute("fill","#65e7ab")}
+ else{fl.querySelector("rect").setAttribute("fill","#30291e");fl.querySelector("text").setAttribute("fill","#ecc283")}
+ stage.querySelector("[data-event-id] text").textContent=fresh?"#0183":"#0182";
+}
+function scrollBy(d){follow=false;offset+=d;drawScroll()}
+function runFollow(){follow=true;drawScroll();say("Following live. Scroll up to pause without affecting the host.")}
+async function copy() {
+ if(!shared)return;
+ try{await navigator.clipboard.writeText(link);say("Viewer link copied. This is a synthetic URL.");}
+ catch{
+  const el=document.createElement("textarea");el.value=link;el.style.position="fixed";el.style.left="-1200px";
+  document.body.append(el);el.select();
+  let ok=false;try{ok=document.execCommand("copy")}finally{el.remove()}
+  if(ok)say("Viewer link copied. This is a synthetic URL.");
+  else window.prompt("Copy the synthetic viewer URL:",link);
+ }
+}
+function ask(title,copy,label,action,danger=true){
+ savedFocus=document.activeElement;dialogAction=action;
+ by("dialog-title").textContent=title;by("dialog-copy").textContent=copy;
+ by("confirm").textContent=label;by("confirm").className=danger?"destructive":"commit";
+ by("dialog").showModal();by("cancel").focus();
+}
+function goViewer(){if(!shared){recovery="ended";route("recovery");return}route("live");stage.querySelector("[data-scroll]")?.focus({preventScroll:true})}
+function doAction(action){
+ switch(action){
+  case "host-share":hostOpen=true;render();break;
+  case "host-close":hostOpen=false;render();stage.querySelector('[data-action="host-share"]')?.focus();break;
+  case "copy":copy();break;
+  case "remove-riley":
+  case "remove-sam":{
+   const who=action.split("-")[1], name=who[0].toUpperCase()+who.slice(1);
+   ask("Remove "+name+"?","This ends "+name+"’s current viewer connection. Anyone who still has the active invite can attempt to join again; end sharing to revoke the invite for everyone.","Remove viewer",()=>{viewers.delete(who);render();say(name+" was disconnected.")});
+   break;
+  }
+  case "end-confirm":
+   ask("End sharing for everyone?","The invite stops working and connected viewers lose access. The host’s EV session keeps running.","End sharing",()=>{shared=false;viewers.clear();fresh=false;offset=0;follow=false;recovery="ended";route("recovery");say("Sharing ended. The host session is still running.")});
+   break;
+  case "watch":goViewer();break;
+  case "iphone":if(!shared){recovery="ended";route("recovery")}else{phoneNative=false;route("iphone")}break;
+  case "mobile-app":
+   if(!shared){recovery="ended";route("recovery");break}
+   phoneNative=true;phoneCrop();stage.querySelector('[data-action="mobile-follow"]')?.focus();say("Mock app opened with the same read-only share.");break;
+  case "mobile-back":phoneNative=false;phoneCrop();stage.querySelector('[data-action="mobile-app"]')?.focus();break;
+  case "mobile-follow":phoneFollow=!phoneFollow;drawNative();say(phoneFollow?"Following live in the native viewer mock.":"Native follow paused.");break;
+  case "follow":runFollow();break;
+  case "recovery":
+   if(!shared){recovery="ended";route("recovery");break}
+   savedFollow=follow;savedOffset=offset;recovery="reconnect";route("recovery");
+   clearTimeout(retryTimer);retryTimer=setTimeout(()=>{if(scene==="recovery"&&recovery==="reconnect")doAction("retry")},3000);break;
+  case "retry":{
+   clearTimeout(retryTimer);
+   if(!shared||recovery==="ended"){recovery="ended";route("recovery");break}
+   const key=++nonce;say("Re-establishing stream after event #0182…");
+   setTimeout(()=>{if(key!==nonce||!shared||scene!=="recovery")return;fresh=true;follow=savedFollow;offset=savedOffset;goViewer();say(follow?"Connected. Live follow restored.":"Connected. Your scroll position was preserved.");},600);
+   break;
+  }
+  case "leave":route("join");break;
+  case "about":ask("About this prototype","This standalone UI uses invented session data and local transitions only. Production web should use actual shadcn/ui components. The iPhone panels model native app-link handoff; no app or network opens here.","OK",()=>{},false);break;
+ }
+}
+for(const [key,label] of Object.entries(LABELS)){const b=document.createElement("button");b.type="button";b.textContent=label;b.dataset.scene=key;b.addEventListener("click",()=>{if(key==="recovery")recovery="showcase";route(key)});tabs.append(b)}
+stage.addEventListener("click",e=>{const b=e.target.closest("[data-action]");if(b&&b.getAttribute("aria-disabled")!=="true")doAction(b.dataset.action)});
+stage.addEventListener("keydown",e=>{
+ const b=e.target.closest("[data-action]");if(b&&[" ","Enter"].includes(e.key)){e.preventDefault();if(b.getAttribute("aria-disabled")!=="true")doAction(b.dataset.action)}
+ if(scene==="live"&&e.target.closest("[data-scroll]")){const steps={ArrowUp:-35,ArrowDown:35,PageUp:-120,PageDown:120,Home:-1e3};if(e.key in steps){e.preventDefault();scrollBy(steps[e.key])}}
+});
+document.addEventListener("keydown",e=>{if(!by("dialog").open&&scene==="live"&&e.key==="End"){e.preventDefault();runFollow()}if(!by("dialog").open&&scene==="host"&&e.key==="Escape"){hostOpen=false;render()}});
+by("event").onclick=()=>{if(!fresh){fresh=true;drawScroll();say(follow?"One new event arrived.":"One new event arrived. Your scroll position was kept.")}else say("The demo event has already arrived.")};
+by("reset").onclick=()=>{++nonce;clearTimeout(retryTimer);hostOpen=true;shared=true;viewers=new Set(["sam","riley"]);follow=false;offset=0;fresh=false;phoneNative=false;phoneFollow=false;recovery="showcase";savedFollow=false;savedOffset=0;route("host");say("Demo reset.")};
+by("cancel").onclick=()=>by("dialog").close();
+by("confirm").onclick=()=>{const a=dialogAction;by("dialog").close();a?.()};
+by("dialog").addEventListener("close",()=>{dialogAction=null;if(savedFocus?.isConnected)savedFocus.focus();savedFocus=null});
+match.addEventListener("change",phoneCrop);
+window.addEventListener("hashchange",()=>route(location.hash.slice(1)));
+route(location.hash.slice(1));
+</script>
+</body></html>
