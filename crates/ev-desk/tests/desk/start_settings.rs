@@ -162,7 +162,8 @@ fn rig() -> (Rig, Arc<Ledger>) {
 
 fn rig_with(ledger: Ledger) -> (Rig, Arc<Ledger>) {
     let ledger = Arc::new(ledger);
-    let setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    let mut setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    setup.restored.sidebar_open = true;
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 0,
         ..calm()

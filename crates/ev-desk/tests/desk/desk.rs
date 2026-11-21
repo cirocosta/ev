@@ -186,6 +186,15 @@ fn the_approve_button_sends_a_decide_request_and_the_approval_goes() {
 }
 
 #[test]
+fn an_explicitly_collapsed_sidebar_without_persistence_stays_collapsed() {
+    let (mut setup, firehose) = showcase::setup(calm(), 0);
+    setup.persist = None;
+    setup.restored.sidebar_open = false;
+    let mut rig = Rig::with_setup(setup, firehose);
+    assert!(!rig.desk().sidebar_open(), "the caller asked for collapsed");
+}
+
+#[test]
 fn state_saved_is_restored_into_a_new_window() {
     let dir = tempfile::tempdir().expect("dir");
     let records = Records::new(dir.path());
@@ -243,6 +252,44 @@ fn state_saved_is_restored_into_a_new_window() {
         "the fold came back"
     );
     assert_eq!(feed.anchor(), anchor, "and so did the place");
+}
+
+#[test]
+fn saving_a_collapsed_sidebar_restores_it_on_relaunch() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    {
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.layout(333.0, true);
+        persist.flush().expect("save open sidebar");
+    }
+    {
+        let (persist, restored) = Persist::open(records.clone()).expect("open");
+        let (mut setup, firehose) = showcase::setup(calm(), 0);
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        let mut rig = Rig::with_setup(setup, firehose);
+        assert!(rig.desk().sidebar_open(), "start from a saved open sidebar");
+        rig.desk().toggle_sidebar();
+        rig.desk().shutdown();
+    }
+    let text = std::fs::read_to_string(records.layout()).expect("saved layout");
+    let layout: serde_json::Value = serde_json::from_str(&text).expect("layout JSON");
+    assert_eq!(
+        layout["sidebar_open"], false,
+        "false must be saved explicitly"
+    );
+
+    let (persist, restored) = Persist::open(records).expect("reopen");
+    assert!(!restored.sidebar_open);
+    let (mut setup, firehose) = showcase::setup(calm(), 0);
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    let mut rig = Rig::with_setup(setup, firehose);
+    assert!(
+        !rig.desk().sidebar_open(),
+        "the saved collapsed sidebar came back"
+    );
 }
 
 #[test]

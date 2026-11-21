@@ -100,6 +100,7 @@ fn rig() -> (Rig, Later) {
         later: Arc::clone(&later),
     };
     let mut setup = Setup::new(Arc::new(source));
+    setup.restored.sidebar_open = true;
     setup.clock = Arc::new(|| NOW);
     setup.restored.seen =
         Seen::new(chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").expect("a date"));

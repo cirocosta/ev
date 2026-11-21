@@ -96,8 +96,10 @@ pub fn calm() -> Params {
 }
 
 impl Rig {
+    /// The standard showcase fixture, with the sidebar available for gestures.
     pub fn new(params: Params, follows: usize) -> Rig {
-        let (setup, firehose) = showcase::setup(params, follows);
+        let (mut setup, firehose) = showcase::setup(params, follows);
+        setup.restored.sidebar_open = true;
         Self::with_setup(setup, firehose)
     }
 
@@ -107,7 +109,8 @@ impl Rig {
     /// start, the stream stops exactly where its replay ends, whatever the
     /// machine's load.
     pub fn new_paused(params: Params, follows: usize) -> Rig {
-        let (setup, firehose) = showcase::setup(params, follows);
+        let (mut setup, firehose) = showcase::setup(params, follows);
+        setup.restored.sidebar_open = true;
         firehose.pause_live();
         Self::with_setup(setup, firehose)
     }
@@ -140,10 +143,6 @@ impl Rig {
         atlas: Atlas,
         shaper: Arc<dyn Shaper>,
     ) -> Rig {
-        // keep the sidebar visible for gesture fixtures without saved layouts.
-        if setup.persist.is_none() {
-            setup.restored.sidebar_open = true;
-        }
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
         // a store of this window alone: tests of one binary run together
@@ -1412,6 +1411,7 @@ impl Rig {
             upload_refusals_named: Arc::clone(&fixture.upload_refusals_named),
         };
         let mut setup = Setup::new(Arc::new(fixture));
+        setup.restored.sidebar_open = true;
         if let Some(dir) = records {
             let (persist, restored) =
                 ev_desk::persist::Persist::open(ev_desk::record::Records::new(dir)).expect("open");

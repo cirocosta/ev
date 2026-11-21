@@ -41,6 +41,7 @@ fn window(open: Option<&str>) -> Window {
     let later = Arc::clone(&source.later);
     let clock = Arc::new(AtomicI64::new(NOW));
     let mut setup = Setup::new(Arc::new(source));
+    setup.restored.sidebar_open = true;
     let read = Arc::clone(&clock);
     setup.clock = Arc::new(move || read.load(Ordering::SeqCst));
     setup.open = open

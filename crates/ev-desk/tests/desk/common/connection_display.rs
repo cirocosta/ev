@@ -132,6 +132,7 @@ impl Harness {
             _keepalive: updates.clone(),
         };
         let mut setup = Setup::new(Arc::new(source));
+        setup.restored.sidebar_open = true;
         setup.open = vec![SessionKey::new("alpha", ID)];
         setup.clock = Arc::new(|| 1_792_324_800_000);
         let firehose = Arc::new(Firehose::new(Params {

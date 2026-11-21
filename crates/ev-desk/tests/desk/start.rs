@@ -93,7 +93,8 @@ impl Source for Starter {
 
 fn rig() -> (Rig, Arc<Ledger>) {
     let ledger = Arc::new(Ledger::default());
-    let setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
+    let mut setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
+    setup.restored.sidebar_open = true;
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 0,
         ..calm()

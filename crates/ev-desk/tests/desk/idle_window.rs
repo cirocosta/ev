@@ -40,6 +40,7 @@ fn window_of(journal: &str) -> (Rig, Bus) {
     let source = Listed::new(sessions, journal);
     let bus = source.bus();
     let mut setup = Setup::new(Arc::new(source));
+    setup.restored.sidebar_open = true;
     setup.clock = Arc::new(|| NOW);
     setup.terminals = Some(SyntheticTerminals::new());
     setup.open = vec![SessionKey::new("alpha", "fixture")];

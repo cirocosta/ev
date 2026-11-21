@@ -264,6 +264,7 @@ fn unready_window(address: SocketAddr) -> (Rig, Notifications) {
     let mut config = ClientConfig::new("ev-desk-cursor-test");
     config.local = Endpoint::Tcp(address.to_string());
     let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    setup.restored.sidebar_open = true;
     setup.open = vec![ev_live::SessionKey::new("alpha", ID)];
     setup.clock = Arc::new(|| 1_792_324_800_000);
     let firehose = Arc::new(Firehose::new(Params {
