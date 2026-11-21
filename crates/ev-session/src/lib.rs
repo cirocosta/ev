@@ -1957,14 +1957,15 @@ impl Session {
         self.set_meta_if_title(client, change, None).map(drop)
     }
     /// Changes the metadata unless `expected` saw an older edit of a field
-    /// it guards. A change under a recorded request answers that record,
-    /// even after a newer edit, so a retry never writes twice.
+    /// it guards, and answers the log's length with any title receipt. A
+    /// change under a recorded request answers that record's seq and
+    /// receipt, even after a newer edit, so a retry never writes twice.
     pub fn set_meta_if_title(
         &self,
         client: &str,
         mut change: MetaChange,
         expected: Option<&MetaExpect>,
-    ) -> Result<Option<TitleEdit>> {
+    ) -> Result<(u64, Option<TitleEdit>)> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         if !change.request.is_empty() && !ev_protocol::is_lower_hex(&change.request, 32) {
@@ -1973,14 +1974,12 @@ impl Session {
             ));
         }
         if let Some(done) = owner.state.view.meta_requests.get(&change.request) {
-            if (&done.change.title, &done.change.description)
-                != (&change.title, &change.description)
-            {
+            if !done.same_content(&change) {
                 return Err(SessionError::conflict(
                     "meta request identity belongs to different content",
                 ));
             }
-            return Ok(done.title_edit());
+            return Ok((done.seq, done.title_edit.clone()));
         }
         if let Some(expected) = expected {
             let meta = &owner.state.view.meta;
@@ -2034,10 +2033,12 @@ impl Session {
             serde_json::to_value(&change)?,
             AppendClass::Normal,
         )?;
-        Ok((receipt && change.title.is_some()).then(|| TitleEdit {
-            seq: owner.state.last_seq,
-            title: owner.state.view.meta.title.clone(),
-        }))
+        let seq = owner.state.last_seq;
+        let title = owner.state.view.meta.title.clone();
+        Ok((
+            seq,
+            (receipt && change.title.is_some()).then_some(TitleEdit { seq, title }),
+        ))
     }
     pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
         self.discard_for(client, input_id, "discarded by user")

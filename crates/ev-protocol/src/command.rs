@@ -349,7 +349,9 @@ pub struct Accepted {
     /// record the command appended is at or before it, so a follower whose
     /// cursor reaches it has seen them. Commands that append nothing, such
     /// as `control.claim` and `turn.interrupt`, prove nothing more by it: an
-    /// interrupted turn's end is recorded later.
+    /// interrupted turn's end is recorded later. A `meta.change` answers
+    /// its record's seq, also when a repeat of its `request_id` appends
+    /// nothing.
     pub seq: u64,
     /// The recorded result of a `project.move` command; its `request` is
     /// the association as the log records it.

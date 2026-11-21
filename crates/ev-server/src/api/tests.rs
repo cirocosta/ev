@@ -1116,6 +1116,14 @@ async fn meta_revisions_guard_only_the_fields_a_change_supplies() {
         "expect":{"title_revision":seen,"description_revision":0}});
     assert_eq!(save(summary.clone()).await.status(), StatusCode::OK);
     assert_eq!(save(summary).await.status(), StatusCode::CONFLICT);
+    // a title-only update ignores the description's revision.
+    let current = listed().await["meta"]["title_revision"].clone();
+    let title = json!({"type":"meta.change","title":"A",
+        "expect":{"title_revision":current,"description_revision":0}});
+    let title = save(title).await;
+    assert_eq!(title.status(), StatusCode::OK);
+    let title = value(title).await;
+    assert_eq!(listed().await["meta"]["title_revision"], title["seq"]);
     // a combined update with one stale field changes neither.
     let fresh = listed().await["meta"]["description_revision"].clone();
     let combined = json!({"type":"meta.change","title":"C","description":"T",
@@ -1138,14 +1146,18 @@ async fn meta_revisions_guard_only_the_fields_a_change_supplies() {
     let newer = value(save(json!({"type":"meta.change","title":"F"})).await).await;
     let replay = save(guarded).await;
     assert_eq!(replay.status(), StatusCode::OK);
-    let replay = value(replay).await;
-    assert_eq!(replay["title_edit"], first["title_edit"]);
+    assert_eq!(value(replay).await, first);
     let after = listed().await;
     assert_eq!(after["last_seq"], newer["seq"]);
     assert_eq!(after["meta"]["title"]["text"], "F");
     let reused = json!({"type":"meta.change","title":"G","request_id":request_id,
         "expect":{"title_revision":current}});
     assert_eq!(save(reused).await.status(), StatusCode::CONFLICT);
+    // a description-only replay answers its record's seq, its revision.
+    let summary = json!({"type":"meta.change","description":"U","request_id":"d".repeat(32)});
+    let first = value(save(summary.clone()).await).await;
+    save(json!({"type":"meta.change","description":"V"})).await;
+    assert_eq!(value(save(summary).await).await, first);
     app.sessions.shutdown().unwrap();
 }
 

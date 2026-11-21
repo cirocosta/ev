@@ -1,5 +1,5 @@
 mod admission;
-use admission::{check_meta_event, check_settings_event};
+use admission::check_settings_event;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -86,26 +86,28 @@ pub struct State {
     observation_seen: HashMap<String, crate::Observation>,
 }
 
-/// A `meta` record made under a request id, which a repeat answers.
+/// A `meta` record made under a request id, which a repeat answers. It
+/// keeps a digest of the text rather than the text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetaRequest {
     pub seq: u64,
-    pub time: crate::Time,
-    pub change: crate::MetaChange,
+    /// The receipt of the title the record wrote, if it wrote one.
+    pub title_edit: Option<crate::command::TitleEdit>,
+    content: [u8; 32],
 }
 
 impl MetaRequest {
-    /// The receipt of the title it wrote, if it wrote one.
-    pub fn title_edit(&self) -> Option<crate::command::TitleEdit> {
-        let change = &self.change;
-        change
-            .title
-            .as_deref()
-            .map(|text| crate::command::TitleEdit {
-                seq: self.seq,
-                title: crate::event::edited(text, &change.client, self.time),
-            })
+    /// Whether `change` sets what the record set.
+    pub fn same_content(&self, change: &crate::MetaChange) -> bool {
+        self.content == meta_content(change)
     }
+}
+
+fn meta_content(change: &crate::MetaChange) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    let fields = serde_json::to_vec(&(&change.title, &change.description))
+        .expect("metadata is serializable");
+    Sha256::digest(fields).into()
 }
 
 /// Payloads an owner took out of an event, so the fold keeps them without a
@@ -191,23 +193,22 @@ impl State {
     }
 
     fn apply_meta(&mut self, e: &Event) -> Result<(), String> {
-        check_meta_event(e)?;
+        self.check_meta_event(e)?;
         let change = e.meta.as_deref().expect("validated metadata");
         if !change.request.is_empty() {
-            if !valid_id(&change.request) {
-                return Err("meta request needs a lowercase 32-hex id".into());
-            }
-            if self.meta_requests.contains_key(&change.request) {
-                return Err("meta request identity already used".into());
-            }
-            self.meta_requests.insert(
-                change.request.clone(),
-                MetaRequest {
+            let title_edit = change
+                .title
+                .as_deref()
+                .map(|text| crate::command::TitleEdit {
                     seq: e.seq,
-                    time: e.time,
-                    change: change.clone(),
-                },
-            );
+                    title: crate::event::edited(text, &change.client, e.time),
+                });
+            let request = MetaRequest {
+                seq: e.seq,
+                title_edit,
+                content: meta_content(change),
+            };
+            self.meta_requests.insert(change.request.clone(), request);
         }
         self.meta.edit(change, e.seq, e.time);
         Ok(())

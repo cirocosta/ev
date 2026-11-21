@@ -300,8 +300,11 @@ fn meta_revisions_fold_from_record_seqs_and_requests_are_unique() {
     apply(&mut s, "meta", "meta", request.clone());
     assert_eq!(s.view.meta_requests[&"b".repeat(32)].seq, s.last_seq);
     let before = s.clone();
+    // admission refuses what the fold would, so no such line is journaled.
     for change in [request, json!({"title":"F","request":"not-an-id"})] {
-        assert!(s.apply(&event(&s, "meta", "meta", change)).is_err());
+        let raw = event(&s, "meta", "meta", change);
+        assert!(s.prepare(&raw).is_err());
+        assert!(s.apply(&raw).is_err());
         assert_eq!(s, before);
     }
 }

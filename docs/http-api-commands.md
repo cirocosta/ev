@@ -69,7 +69,7 @@ The request body may be at most 2 MiB.
 | `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |
 | `question.answer` | Answer or withdraw a waiting question | Yes, with the same answers |
 | `settings.change` | Switch provider, model, or effort | Same resulting settings; appends a record each time |
-| `meta.change` | Set the title or description | With the same `request_id` and content. Without either: same result, one record each time. With `expect` and a new `title`: a repeat answers `409`, because the title is now the one you set |
+| `meta.change` | Set the title or description | With the same `request_id` and content, a repeat returns the recorded result. Without `request_id` or `expect`: same result, one record each time. With `expect`, no `request_id`, and a new `title`: a repeat answers `409`, because the title is now the one you set |
 | `planning.set` | Turn Plan mode on or off | Yes |
 | `goal.set` | Start a goal | Yes, with the same `id`, objective, and budget |
 | `goal.edit` | Change the goal's objective or budget | Same resulting goal; appends a record each time |
@@ -259,8 +259,10 @@ An accepted guarded title save includes `title_edit.title` with the exact
 custom title version written by that command, or `null` for a reset. Use
 that value as the precondition for a follow-up edit of the same title.
 The receipt's `title_edit.seq` identifies the title's journal record and
-is the title's new revision. A repeat of a recorded `request_id` with the
-same `title` and `description` appends nothing and returns the recorded
+is the title's new revision. A change with `request_id` answers `seq`
+as the seq of its record, which is the new revision of every field it
+sets. A repeat of a recorded `request_id` with the same `title` and
+`description` appends nothing and returns the recorded `seq` and
 receipt, even after a newer edit; with other content it answers `409`.
 After an uncertain response, resend the exact request.
 

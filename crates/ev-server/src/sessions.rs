@@ -107,7 +107,6 @@ pub(crate) fn command(call: &Call) -> Reply {
     let command: Command = serde_json::from_slice(&call.body)
         .map_err(|e| ServerError::invalid(format!("invalid command: {e}")))?;
     let client = call.client.as_str();
-    let mut title_edit = None;
     match command {
         Command::Claim(_) => session.claim(client)?,
         Command::Input(input) => session.submit(client, input.into())?,
@@ -133,7 +132,13 @@ pub(crate) fn command(call: &Call) -> Reply {
                 request: meta.request_id,
                 ..MetaChange::default()
             };
-            title_edit = session.set_meta_if_title(client, change, meta.expect.as_ref())?;
+            let (seq, title_edit) =
+                session.set_meta_if_title(client, change, meta.expect.as_ref())?;
+            return Ok(json_response(Accepted {
+                seq,
+                title_edit,
+                ..Accepted::default()
+            }));
         }
         Command::Planning(planning) => session.planning(client, planning.enabled)?,
         Command::GoalSet(goal) => session.goal(client, goal_change("set", &goal)?)?,
@@ -158,7 +163,6 @@ pub(crate) fn command(call: &Call) -> Reply {
     }
     Ok(json_response(Accepted {
         seq: session.last_seq(),
-        title_edit,
         ..Accepted::default()
     }))
 }
