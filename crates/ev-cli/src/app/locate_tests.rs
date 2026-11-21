@@ -1,0 +1,260 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Shutdown, TcpListener};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use super::*;
+
+const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER: &str = "aaaaaaaabbbbbbbbbbbbbbbbbbbbbbbb";
+const BEFORE: &str = "2026-11-20T00:00:00Z";
+const AFTER: &str = "2026-11-21T00:00:00Z";
+
+fn row(id: &str) -> serde_json::Value {
+    json!({"id":id,"cwd":"/here","status":"idle","updated":BEFORE})
+}
+
+// Each reply names its expected path. A refused connection or unexpected
+// extra request cannot look like a successful fallback.
+type Reply = (String, &'static str, String);
+
+fn script(replies: Vec<Reply>) -> (Client, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        for (path, status, body) in replies {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "missing GET {path}");
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(err) => panic!("accept failed: {err}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim_end(), format!("GET {path} HTTP/1.1"));
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            if status.is_empty() {
+                socket.shutdown(Shutdown::Both).unwrap();
+            } else {
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        }
+    });
+    (
+        Client::new(Endpoint::Tcp(address.to_string()), "test"),
+        worker,
+    )
+}
+
+fn exact(status: &'static str, body: impl ToString) -> Reply {
+    (format!("/v1/sessions/{ID}"), status, body.to_string())
+}
+
+fn list(rows: serde_json::Value) -> Reply {
+    ("/v1/sessions".into(), "200 OK", rows.to_string())
+}
+
+fn locate(replies: Vec<Reply>, remote: &str, reference: &str) -> Result<Located> {
+    let (client, worker) = script(replies);
+    let directory = (reference == "last").then_some("/here");
+    let result = App::locate_from(client, remote, reference, directory);
+    worker.join().unwrap();
+    result
+}
+
+#[test]
+fn exact_uses_one_row_including_closed_child_sessions() {
+    let mut child = row(ID);
+    child["status"] = json!("closed");
+    child["parent"] = json!({"session":OTHER,"call":"call"});
+    for name in ["", "fixture"] {
+        let (_, result, machine) = locate(vec![exact("200 OK", &child)], name, ID).unwrap();
+        assert_eq!(result.id, ID);
+        assert_eq!(result.status, "closed");
+        assert_eq!(result.parent.unwrap().session, OTHER);
+        assert_eq!(machine, name);
+    }
+}
+
+#[test]
+fn exact_404_uses_legacy_catalogue_or_reports_missing() {
+    let old_route = || exact("404 Not Found", json!({"error":"fixture route missing"}));
+    assert_eq!(
+        locate(vec![old_route(), list(json!([row(ID)]))], "fixture", ID)
+            .unwrap()
+            .1
+            .id,
+        ID
+    );
+    let error = locate(vec![old_route(), list(json!([]))], "fixture", ID).unwrap_err();
+    assert_eq!(error.to_string(), format!("no session {ID:?}"));
+}
+
+#[test]
+fn exact_does_not_retry_real_errors_or_accept_mismatched_rows() {
+    for (status, expected) in [
+        ("401 Unauthorized", 401),
+        ("403 Forbidden", 403),
+        ("500 Internal Server Error", 500),
+    ] {
+        let error = locate(
+            vec![exact(
+                status,
+                json!({"code":"fixture_error","error":"real refusal"}),
+            )],
+            "fixture",
+            ID,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Client(ev_client::Error::Refused { status, .. }) if status == expected)
+        );
+        assert_eq!(error.to_string(), "real refusal");
+    }
+    for body in [
+        json!({"code":"invalid","error":"some other invalid request"}),
+        json!({"code":"other","error":"session journal must be a regular file"}),
+        json!({"error":"session journal must be a regular file"}),
+    ] {
+        assert!(matches!(
+            locate(vec![exact("400 Bad Request", body)], "fixture", ID),
+            Err(Error::Client(ev_client::Error::Refused { status: 400, .. }))
+        ));
+    }
+    for body in ["{", r#"{"status":"idle"}"#] {
+        assert!(matches!(
+            locate(vec![exact("200 OK", body)], "fixture", ID),
+            Err(Error::Client(ev_client::Error::Decode(_)))
+        ));
+    }
+    let mismatch = locate(vec![exact("200 OK", row(OTHER))], "fixture", ID).unwrap_err();
+    assert_eq!(
+        mismatch.to_string(),
+        format!("the server returned a different session for {ID:?}")
+    );
+    assert!(matches!(
+        locate(vec![exact("", "")], "fixture", ID),
+        Err(Error::Client(ev_client::Error::Io(_)))
+    ));
+}
+
+#[test]
+fn prefix_and_last_keep_their_catalogue_semantics() {
+    let prefix = &ID[..8];
+    let found = locate(vec![list(json!([row(ID)]))], "fixture", prefix).unwrap();
+    assert_eq!(found.1.id, ID);
+    let ambiguous =
+        locate(vec![list(json!([row(ID), row(OTHER)]))], "fixture", prefix).unwrap_err();
+    assert!(matches!(ambiguous, Error::Usage(_)));
+
+    // Length alone does not qualify a non-canonical ID for the one-row route.
+    let uppercase = ID.to_ascii_uppercase();
+    assert_eq!(
+        locate(vec![list(json!([]))], "fixture", &uppercase)
+            .unwrap_err()
+            .to_string(),
+        format!("no session {uppercase:?}")
+    );
+
+    let mut elsewhere = row(OTHER);
+    elsewhere["cwd"] = json!("/elsewhere");
+    elsewhere["updated"] = json!(AFTER);
+    assert_eq!(
+        locate(vec![list(json!([row(ID), elsewhere]))], "", "last")
+            .unwrap()
+            .1
+            .id,
+        ID
+    );
+}
+
+fn info() -> Reply {
+    (
+        "/v1/info".into(),
+        "200 OK",
+        json!({"api":ev_protocol::API,"name":"local"}).to_string(),
+    )
+}
+
+fn machines(peers: &[(&str, &Client)]) -> Reply {
+    let mut rows = Vec::new();
+    for (name, client) in peers {
+        let Endpoint::Tcp(address) = client.endpoint() else {
+            panic!("fixture must use TCP")
+        };
+        rows.push(json!({"name":name,"url":format!("http://{address}")}));
+    }
+    ("/v1/machines".into(), "200 OK", json!(rows).to_string())
+}
+
+#[test]
+fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
+    // When local has the ID, it does not even ask for other machines.
+    assert_eq!(
+        locate(vec![exact("200 OK", row(ID))], "", ID).unwrap().2,
+        ""
+    );
+    let missing = || {
+        exact(
+            "404 Not Found",
+            json!({"code":"not_found","error":"no session"}),
+        )
+    };
+    let non_journal = exact(
+        "400 Bad Request",
+        json!({"code":"invalid","error":"session journal must be a regular file"}),
+    );
+    assert_eq!(
+        locate(vec![non_journal.clone(), list(json!([]))], "fixture", ID)
+            .unwrap_err()
+            .to_string(),
+        format!("no session {ID:?}")
+    );
+    for absent in [missing(), non_journal] {
+        let (peer, worker) = script(vec![list(json!([row(ID)]))]);
+        let (client, local) = script(vec![
+            absent,
+            list(json!([])),
+            info(),
+            machines(&[("peer", &peer)]),
+        ]);
+        let (client, found, machine) = App::locate_from(client, "", ID, None).unwrap();
+        local.join().unwrap();
+        worker.join().unwrap();
+        assert_eq!(client.endpoint(), peer.endpoint());
+        assert_eq!(found.id, ID);
+        assert_eq!(machine, "peer");
+    }
+
+    let (a, wait_a) = script(vec![list(json!([row(ID)]))]);
+    let (b, wait_b) = script(vec![list(json!([row(OTHER)]))]);
+    let (client, local) = script(vec![
+        list(json!([])),
+        info(),
+        machines(&[("a", &a), ("b", &b)]),
+    ]);
+    let prefix = &ID[..8];
+    let error = App::locate_from(client, "", prefix, None).unwrap_err();
+    local.join().unwrap();
+    wait_a.join().unwrap();
+    wait_b.join().unwrap();
+    assert_eq!(
+        error.to_string(),
+        format!("session prefix {prefix:?} is ambiguous across machines")
+    );
+}
