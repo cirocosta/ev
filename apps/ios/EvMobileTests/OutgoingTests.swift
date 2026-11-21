@@ -1,0 +1,89 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+/// Stands in for the server's command route: records each submission and
+/// holds its receipt until the test releases or fails it.
+@MainActor
+final class Receipts {
+    private(set) var posted: [String] = []
+    private var waiting: [String: CheckedContinuation<Void, Error>] = [:]
+
+    func submit(_ command: Command) async throws {
+        guard case let .submit(id, _, _, _, _) = command else { return }
+        posted.append(id)
+        try await withCheckedThrowingContinuation { waiting[id] = $0 }
+    }
+
+    func deliver(_ id: String) {
+        waiting.removeValue(forKey: id)?.resume()
+    }
+
+    func lose(_ id: String) {
+        waiting.removeValue(forKey: id)?.resume(throwing: URLError(.networkConnectionLost))
+    }
+
+    /// Lets the model's send tasks run until `count` submissions arrived.
+    func settle(posts count: Int) async {
+        while posted.count < count {
+            await Task.yield()
+        }
+    }
+}
+
+@MainActor
+func session(_ receipts: Receipts) -> SessionModel {
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
+    return SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+}
+
+func recordedInput(_ id: String, seq: UInt64) throws -> EvClient.StreamElement {
+    let line = #"{"seq":\#(seq),"time":"2026-11-21T20:00:00Z","type":"input","#
+        + #""input":{"id":"\#(id)","text":"same text","mode":"queue"}}"#
+    return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+}
+
+@MainActor
+func userRows(_ model: SessionModel) -> [String] {
+    model.blocks.compactMap {
+        if case let .item(item) = $0, case let .user(user) = item.kind {
+            user.input.id
+        } else {
+            nil
+        }
+    }
+}
+
+/// The journal owns acceptance: a recorded input settles its send even
+/// when the receipt is lost, in either order, and nothing is resent.
+@MainActor
+@Test(arguments: [true, false])
+func recordedInputSettlesALostReceipt(recordFirst: Bool) async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 2)
+    let (a, b) = (receipts.posted[0], receipts.posted[1])
+    #expect(a != b, "two intentional sends keep two identities")
+
+    if recordFirst {
+        try model.receive(recordedInput(a, seq: 2))
+        receipts.lose(a)
+    } else {
+        receipts.lose(a)
+        await Task.yield()
+        try model.receive(recordedInput(a, seq: 2))
+    }
+    await Task.yield()
+    // a replay after a reconnect repeats the record.
+    try model.receive(recordedInput(a, seq: 2))
+
+    #expect(userRows(model) == [a])
+    #expect(model.outgoing.map(\.id) == [b])
+    #expect(model.outgoing.first?.failure == nil)
+    #expect(receipts.posted.filter { $0 == a }.count == 1)
+    receipts.deliver(b)
+}

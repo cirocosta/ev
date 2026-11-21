@@ -40,6 +40,7 @@ targets:
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: ev connects to your ev server on the local network.
     scheme:
       testTargets:
+        - EvMobileTests
         - EvMobileUITests
     info:
       path: EvMobile/Info.plist
@@ -49,6 +50,21 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
+  # model tests that run in the app without a server.
+  EvMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: EvMobileTests
+    dependencies:
+      - target: EvMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile.tests
+        GENERATE_INFOPLIST_FILE: YES
+        # the app's product is ev.app, not the target's name.
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/ev.app/ev
+        BUNDLE_LOADER: $(TEST_HOST)
   # drives the app against a live server; see EvMobileUITests/FlowTests.swift.
   EvMobileUITests:
     type: bundle.ui-testing
