@@ -974,7 +974,14 @@ impl Desk {
                     );
                     return;
                 }
-                let text = start.message.text().trim().to_owned();
+                // The composer only treats a literal first character of `!`
+                // as shell mode. Do not turn an indented message into one.
+                let draft = start.message.text();
+                let text = if draft.trim_start().starts_with('!') {
+                    draft.to_owned()
+                } else {
+                    draft.trim().to_owned()
+                };
                 let home = start.kind == Kind::Home;
                 self.start = None;
                 self.panes.focus(origin);
