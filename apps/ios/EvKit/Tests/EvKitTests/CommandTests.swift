@@ -18,6 +18,9 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     #expect(try json(.submit(id: "a", text: "hi", mode: .queue)) == [
         "type": .string("input.submit"), "id": .string("a"), "text": .string("hi"), "mode": .string("queue"),
     ])
+    #expect(try json(.submit(id: "a", text: "hi", mode: .steer, turn: "t1"))["turn"] == .string("t1"))
+    // only steering names a turn; the server refuses it with queue.
+    #expect(try json(.submit(id: "a", text: "hi", mode: .queue, turn: "t1"))["turn"] == nil)
     #expect(try json(.interrupt(turn: "t1")) == ["type": .string("turn.interrupt"), "expect": .object(["turn": .string("t1")])])
     #expect(try json(.interrupt(turn: nil)) == ["type": .string("turn.interrupt")])
     #expect(try json(.decide(approval: "ap", approved: false)) == [
