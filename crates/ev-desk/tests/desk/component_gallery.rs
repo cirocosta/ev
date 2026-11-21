@@ -318,7 +318,7 @@ fn specimen_widget_identity_survives_stacking_columns() {
 #[test]
 fn clicking_a_model_choice_returns_typing_to_its_composer() {
     let (mut rig, bus) = gallery();
-    rig.click_label("gpt-6.1-terra");
+    rig.click_label("codex / gpt-6.1-terra");
     rig.type_text("Draft after choosing a model");
     rig.enter(false);
     assert_in_specimen(
@@ -358,7 +358,7 @@ fn a_choice_routes_text_queued_before_its_release_frame_to_its_own_composer() {
     rig.click(field.x + field.w / 2.0, field.y + field.h / 2.0);
     rig.type_text("Previous draft");
     let point = rig
-        .center_of("gpt-6.1-terra")
+        .center_of("codex / gpt-6.1-terra")
         .expect("choice in another composer");
     for kind in [PointerKind::Down, PointerKind::Up] {
         rig.send(Event::Pointer(Pointer {
@@ -438,9 +438,9 @@ fn staged_settings_distinguish_duplicate_provider_models_and_effort() {
         "Next message uses codex / gpt-6.1-sol / low.",
     );
     rig.click_label("Choices");
-    assert!(rig.rect_of("gpt-6.1-terra").is_some());
+    assert!(rig.rect_of("codex / gpt-6.1-terra").is_some());
     rig.click_label("Reset");
-    assert!(rig.rect_of("gpt-6.1-terra").is_some());
+    assert!(rig.rect_of("codex / gpt-6.1-terra").is_some());
     assert_rests(&mut rig, "restored settings choices");
     assert_eq!(bus.sent(), []);
 }

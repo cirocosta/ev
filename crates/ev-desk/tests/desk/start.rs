@@ -165,21 +165,26 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
 #[test]
 fn a_refusal_shows_its_words_and_a_retry_asks_again_under_the_same_id() {
     let (mut rig, ledger) = rig();
-    ledger
-        .refusals
-        .lock()
-        .expect("refusals")
-        .push_back("the disk is full".into());
+    let why = format!(
+        "{}Free space on the server and retry.",
+        "The provider could not prepare the workspace. ".repeat(12)
+    );
+    let failure = format!("Could not start the session: {why}");
+    ledger.refusals.lock().expect("refusals").push_back(why);
+    rig.resize(640.0, 800.0);
     rig.type_text("hello");
+    let before = rig.rect_of("New session message").expect("draft");
     rig.enter(false);
     rig.settle("the refusal is the page's state", |desk| {
-        desk.start_failure() == Some("Could not start the session: the disk is full")
+        desk.start_failure() == Some(failure.as_str())
     });
-    // the frame that took the refusal drew its words
     rig.pump();
+    let failed = rig.rect_of("New session message").expect("retained draft");
+    assert_eq!(before, failed, "wrapped feedback moved the field");
+    let (_, y, _, height) = rig.rect_of(&failure).expect("full recovery message");
     assert!(
-        rig.center_of("Could not start the session: the disk is full")
-            .is_some()
+        height > 30.0 && y + height <= failed.1,
+        "wrapped above the input"
     );
     rig.click_label("Retry");
     rig.settle("the session opens", |desk| desk.active_key().is_some());

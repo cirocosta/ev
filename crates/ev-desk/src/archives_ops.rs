@@ -20,7 +20,7 @@ use ev_live::{
 use ev_ui::{PaintCx, Ui};
 use std::fmt::Write as _;
 
-use crate::app::Desk;
+use crate::app::{Desk, NoticeHost};
 use crate::archives::{BOX, BOX_LEFT, Banner, Deletion, Library, Running, Stage};
 use crate::chrome::archives::{self, Out};
 use crate::icons::Icon;
@@ -772,7 +772,7 @@ impl Desk {
             deletion_ends(page, title, detail, failed);
         } else {
             // the page was put away meanwhile: the toast says it
-            self.notify(format!("{title}: {detail}"));
+            self.notify_at(NoticeHost::Window, format!("{title}: {detail}"));
         }
     }
 
@@ -798,8 +798,9 @@ impl Desk {
         };
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         let asked = key.clone();
+        let host = self.notice_host();
         self.wiring.hub().archive_session(key, mode, move |report| {
-            inbox.push(Mail::Archived(asked, report), &waker);
+            inbox.push(Mail::Archived(host, asked, report), &waker);
         });
         self.notify(format!("Archiving {}...", key.id));
     }
@@ -832,7 +833,7 @@ impl Desk {
 
     /// How an archive ended: the sessions it closed leave their tabs, and
     /// a step that stopped says why in the old viewer's words.
-    pub(crate) fn archived(&mut self, key: &SessionKey, report: &ArchiveReport) {
+    pub(crate) fn archived(&mut self, host: NoticeHost, key: &SessionKey, report: &ArchiveReport) {
         self.again = true;
         let page = self.archives.take();
         let mut held = 0;
@@ -857,32 +858,38 @@ impl Desk {
             if held > 0 {
                 note.push_str(": its tab stays open, it holds an unsent message");
             }
-            self.notify(note);
+            self.notify_at(host, note);
             return;
         };
         match error {
             ArchiveError::NotController => {
                 self.archive_armed = Some(key.clone());
-                self.notify(CONTROL.to_owned());
+                self.notify_at(host, CONTROL.to_owned());
             }
             ArchiveError::WorkspaceDirty(_) => {
                 // the session is closed and its workspace is kept: the
                 // library shows the record with its cleanup pending
-                self.notify(error.to_string());
+                self.notify_at(host, error.to_string());
                 self.open_archives();
             }
             ArchiveError::Uncertain(_) => {
                 // the server may have acted: not "could not"
-                self.notify(format!(
-                    "Archiving {} may or may not have finished: {error}",
-                    crate::archives::short(&stopped.id)
-                ));
+                self.notify_at(
+                    host,
+                    format!(
+                        "Archiving {} may or may not have finished: {error}",
+                        crate::archives::short(&stopped.id)
+                    ),
+                );
             }
             ArchiveError::Refused { .. } | ArchiveError::Failed(_) => {
-                self.notify(format!(
-                    "Could not archive {}: {error}",
-                    crate::archives::short(&stopped.id)
-                ));
+                self.notify_at(
+                    host,
+                    format!(
+                        "Could not archive {}: {error}",
+                        crate::archives::short(&stopped.id)
+                    ),
+                );
             }
         }
     }

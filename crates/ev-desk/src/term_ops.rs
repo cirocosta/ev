@@ -207,7 +207,7 @@ impl Desk {
         }
         let changed = self.views.sync_terms();
         for (id, why) in changed.uncertain {
-            self.notify(format!(
+            self.notify_at(crate::app::NoticeHost::Window, format!(
                 "Terminal close uncertain: {id}: {why}; the tab was restored in the background. Close it again to retry."
             ));
         }

@@ -184,7 +184,7 @@ pub struct Desk {
     pub(crate) pictures: Arc<Pictures>,
     pub(crate) config: Config,
     pub(crate) inbox: Arc<Inbox>,
-    pub(crate) shell_copy_reply: Option<(ev_ui::ClipboardRequest, Result<String, String>)>,
+    pub(crate) shell_copy_reply: Option<(ev_ui::ClipboardRequest, crate::wiring::ShellCopy)>,
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
@@ -413,6 +413,7 @@ pub struct Desk {
     /// A line the status bar shows for a few seconds: what a click could
     /// not do yet.
     pub(crate) notice: Option<Notice>,
+    pub(crate) notice_presented: bool,
     /// The image the preview over the window shows.
     pub(crate) preview: Option<(crate::preview::Preview, Option<crate::pane_ops::Origin>)>,
     /// Where the last frame declared the preview and where it drew it.
@@ -557,18 +558,27 @@ impl Desk {
         self.pictures.store().stats().pending
     }
 
-    /// The notice the status bar shows, if there is one.
+    /// The current transient notice, if there is one.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_ref().map(|n| n.text.as_str())
     }
 }
 
-/// How long a notice stays in the status bar.
+/// How long a transient notice stays visible.
 pub(crate) const NOTICE_FOR: Duration = Duration::from_secs(6);
 
-/// A line of the status bar that goes away by itself.
+/// The surface that initiated a transient notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeHost {
+    Home,
+    Resource(crate::panes::Resource),
+    Window,
+}
+
+/// A timed notice follows its original resource across focus changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
+    pub(crate) host: NoticeHost,
     pub(crate) text: String,
     /// When it goes; set when the first frame shows it.
     pub(crate) until: Option<Time>,
@@ -808,6 +818,7 @@ impl Desk {
             #[cfg(feature = "probe")]
             md_gate: crate::md_preview::Gate::default(),
             notice: None,
+            notice_presented: false,
             preview: None,
             preview_frame: crate::preview::Placed::default(),
             palette: None,
@@ -1220,7 +1231,15 @@ impl Desk {
                 details.memory.show_scope(hub, &scope);
                 details.memory.set_uses(&tab.data.facts().facts.memory);
                 details.memory.sync();
-                memory_notices.extend(details.memory.take_answers());
+                for notice in details.memory.take_answers() {
+                    let host = self
+                        .views
+                        .find_details(&tab.key)
+                        .map_or(NoticeHost::Window, |serial| {
+                            NoticeHost::Resource(crate::panes::Resource::View(serial))
+                        });
+                    memory_notices.push((host, notice));
+                }
                 details.poll_calls(hub, &tab.key, &self.cx.waker, true);
                 if let Some(id) = details.take_jump() {
                     jump = Some((tab.key.clone(), id));
@@ -1239,8 +1258,8 @@ impl Desk {
             self.pending_jump = Some((key.clone(), row));
             self.open_session(&key);
         }
-        for notice in memory_notices {
-            self.notify(notice);
+        for (host, notice) in memory_notices {
+            self.notify_at(host, notice);
         }
         self.sync_watches();
         self.sync_terminals();

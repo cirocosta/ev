@@ -117,19 +117,8 @@ impl Desk {
         self.workbench.content = self.panes.widths(width, &mut self.workbench.widths);
         self.workbench.overflow =
             self.panes.panes().len() > 1 && self.workbench.content > width + 0.01;
-        if self
-            .notice
-            .as_ref()
-            .and_then(|notice| notice.until)
-            .is_some_and(|until| ui.now() >= until)
-        {
-            self.notice = None;
-        }
-        let status = self.notice.is_some() || self.meter.line(ui, self.woke).is_some();
-        let height = (snap(ui.input().size.h)
-            - if status { height::STATUS } else { 0.0 }
-            - if self.workbench.overflow { GUTTER } else { 0.0 })
-        .max(0.0);
+        let height =
+            (snap(ui.input().size.h) - if self.workbench.overflow { GUTTER } else { 0.0 }).max(0.0);
         self.workbench.viewport = Rect::new(left, 0.0, width, height);
         ui.absolute_scope(SCOPE, |ui| {
             let mut offset = self

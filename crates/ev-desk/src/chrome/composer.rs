@@ -1602,9 +1602,15 @@ pub fn show(
                 });
             }
             if let Some(error) = &composer.error {
-                ui.container(Id::new("error-box"), &line, |ui| {
-                    ui.label(Id::new("error"), error, &failed, true);
-                });
+                ui.scroll(
+                    Id::new("error-box"),
+                    &Style::column()
+                        .padding(notice)
+                        .size(Sizing::GROW, Sizing::fit(0.0, ui.input().size.h * 0.25)),
+                    |ui| {
+                        ui.label(Id::new("error"), error, &failed, true);
+                    },
+                );
             }
             if composer.confirm.is_some() {
                 let prompt = composer.takeover_prompt();
@@ -1613,9 +1619,15 @@ pub fn show(
                 });
             }
             if let Some(text) = &composer.notice {
-                ui.container(Id::new("notice-box"), &line, |ui| {
-                    ui.label(Id::new("notice"), text, &informs, true);
-                });
+                ui.scroll(
+                    Id::new("notice-box"),
+                    &Style::column()
+                        .padding(notice)
+                        .size(Sizing::GROW, Sizing::fit(0.0, ui.input().size.h * 0.25)),
+                    |ui| {
+                        ui.label(Id::new("notice"), text, &informs, true);
+                    },
+                );
             }
             if view.pending > 0 && composer.sending() {
                 ui.container(Id::new("sending-box"), &line, |ui| {
@@ -1676,6 +1688,17 @@ pub fn show(
                 }
                 out.redraw |= taken.moved != 0 || taken.clear;
                 composer.refresh_slash(view.stand);
+                if let Some(detail) = composer
+                    .slash
+                    .items
+                    .as_ref()
+                    .and_then(|items| items.get(composer.slash.at))
+                {
+                    ui.container(Id::new("command-detail"), &line, |ui| {
+                        ui.label(Id::new("detail"), &detail.detail, &informs, true);
+                    });
+                }
+
                 if let Some(at) = chips(ui, styles, composer, marks) {
                     if let Some(key) = keyboard_pick.take() {
                         ui.events().nth(key).expect("slash key").consume();
@@ -1772,16 +1795,6 @@ pub fn show(
                 }
             }
             out.edit = asked.edit;
-            if let Some(detail) = composer
-                .slash
-                .items
-                .as_ref()
-                .and_then(|items| items.get(composer.slash.at))
-            {
-                ui.container(Id::new("command-detail"), &line, |ui| {
-                    ui.label(Id::new("detail"), &detail.detail, &informs, true);
-                });
-            }
         });
     });
     out

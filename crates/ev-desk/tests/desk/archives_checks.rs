@@ -140,6 +140,68 @@ fn an_archive_whose_answer_was_lost_is_not_told_as_failed() {
 }
 
 #[test]
+fn delayed_archive_failure_stays_above_the_invoking_panes_composer() {
+    use ev_host::{Key, Modifiers, code};
+    use ev_live::{ArchiveError, SessionKey};
+
+    let (mut rig, world) = rig(vec![
+        session("left", "Left", SessionStatus::Idle, 900),
+        session("right", "Right", SessionStatus::Idle, 800),
+    ]);
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    let left = SessionKey::new("alpha", "left");
+    let right = SessionKey::new("alpha", "right");
+    rig.resize(1440.0, 800.0);
+    rig.desk().open_session(&left);
+    rig.nudge();
+    rig.desk().open_session(&right);
+    rig.nudge();
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+
+    world.hold_requests(true);
+    world.fail_archive(
+        "right",
+        ArchiveError::Uncertain("upstream timed out".into()),
+    );
+    rig.desk().archive(&right);
+    rig.desk().open_session(&left);
+    rig.nudge();
+    world.hold_requests(false);
+    rig.settle("archive reply", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("upstream timed out"))
+    });
+    rig.nudge();
+    let desk = rig.desk();
+    assert_eq!(desk.tabs().active_tab().unwrap().key, left);
+    let field = desk
+        .tabs()
+        .get(desk.tabs().find(&right).unwrap())
+        .unwrap()
+        .data
+        .composer
+        .field_id
+        .unwrap();
+    let notice = desk.notice().unwrap().to_owned();
+    let (x, y, _, h) = rig.rect_of(&notice).expect("archive failure");
+    let field = rig
+        .script
+        .handler()
+        .geometry()
+        .rect(field)
+        .expect("right composer");
+    assert!(
+        x >= field.x && x < field.x + field.w && y + h <= field.y + 0.01,
+        "archive failure at {x},{y} must be above its own field {field:?}"
+    );
+}
+
+#[test]
 fn a_message_typed_after_the_dialog_opened_is_asked_about_before_the_delete() {
     let (mut rig, world) = three();
     rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());

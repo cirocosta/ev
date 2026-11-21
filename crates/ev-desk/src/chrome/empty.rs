@@ -74,9 +74,7 @@ pub struct Out {
 
 /// What Home shows besides its box.
 pub(crate) struct HomeFacts<'a> {
-    /// The window's height, for where the heading sits.
-    pub height: f32,
-    /// The mentions taken, as chips in the box.
+    /// The mentions taken, as chips above the box.
     pub mentions: &'a [Mention],
     /// Where the session will run.
     pub line: &'a mentions::Line,
@@ -84,9 +82,11 @@ pub(crate) struct HomeFacts<'a> {
     pub picker: Option<mentions::PickerView<'a>>,
     /// Why a mention or a start was refused.
     pub notice: Option<&'a str>,
+    /// A timed notice belonging to this page.
+    pub timed_notice: Option<&'a str>,
     /// A session being made of the page, or one that failed.
     pub prep: Option<HomePrep<'a>>,
-    /// The line under the box shows: not while it would say something
+    /// The line above the box shows: not while it would say something
     /// other than where the session that is being made runs.
     pub show_line: bool,
     /// The mentions and the settings cannot change.
@@ -108,7 +108,7 @@ pub(crate) struct HomePrep<'a> {
     pub retry: bool,
 }
 
-/// The line under the box shares the control row, at its left, when the
+/// The line above the box shares the control row, at its left, when the
 /// row has room for it beside the pickers and Start: one line to read
 /// instead of two. Without the room it takes a row of its own under it.
 const LINE_IN_ROW: bool = true;
@@ -134,7 +134,7 @@ pub(crate) struct HomeOut {
     pub retry: Option<usize>,
     /// The remove control of a chip.
     pub remove: Option<usize>,
-    /// A word of the line under the box: change that part.
+    /// A word of the line above the box: change that part.
     pub change: Option<Kind>,
     /// What the model, effort and permission pickers picked.
     pub pick: picker::Out,
@@ -147,27 +147,8 @@ pub(crate) struct HomeOut {
 /// The placeholder of Home's box.
 pub const PLACEHOLDER: &str = "Send a message. Type @ to add context";
 
-/// Where Home's column starts under the strip: the old page's place (a
-/// fifth of the window's height, at most 180 from the window's top, 28
-/// in a window under 650), snapped to the 16-point grid so the page
-/// keeps its calm place and its spacing stays on the scale (144 under
-/// the strip in a window 900 tall).
-pub fn home_top(height: f32) -> f32 {
-    let top = if height < 650.0 {
-        28.0
-    } else {
-        (height * 0.20).min(180.0)
-    };
-    let under = (top - height::STRIP).max(0.0);
-    (under / space::S16).round() * space::S16
-}
-
-/// The new-session page, under the strip's 36 points: the heading, the
-/// box (the composer's field, with the taken mentions as chips before the
-/// text), the control row (the pickers and Start), the line that says
-/// where the session runs, and the mention picker. `focus` puts the
-/// keyboard in the box; `pickers` are the open picker and the one the
-/// keyboard goes to.
+/// The message field is the last row of Home. The session context, controls
+/// and feedback share the space above it, scrolling if they exceed its height.
 // the parts of one page, in order
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn home(
@@ -187,67 +168,84 @@ pub(crate) fn home(
     let page = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
         .fill(background)
-        .align(Align::Start, Align::Center);
+        .align(Align::End, Align::Center);
     ui.container(Id::new("home"), &page, |ui| {
         let column = Style::column()
             .size(
                 Sizing::grow_between(0.0, scale::READING_MEASURE + 2.0 * scale::READING_INSET),
-                Sizing::FIT,
+                Sizing::GROW,
             )
             .padding(Edges {
                 left: scale::READING_INSET,
                 right: scale::READING_INSET,
-                top: home_top(facts.height),
-                bottom: 0.0,
+                top: metrics::TOP,
+                bottom: metrics::BOTTOM,
             })
-            .gap(space::S8);
+            .gap(space::S8)
+            .align(Align::End, Align::Start);
         ui.container(Id::new("column"), &column, |ui| {
-            let heading = TextStyle {
-                font: styles.fonts.bold,
-                size: Type::DISPLAY.size,
-                line_height: Type::DISPLAY.line,
-                ..styles.body
-            };
-            // the heading's text on the box's text edge, 16 above the box
-            let gap = Style::row()
+            let auxiliary = Style::column()
                 .size(Sizing::GROW, Sizing::FIT)
-                .padding(Edges {
-                    left: space::S12,
-                    right: space::S12,
-                    top: 0.0,
-                    bottom: space::S8,
-                })
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("heading-box"), &gap, |ui| {
-                ui.label(
-                    Id::new("heading"),
-                    "What would you like to do?",
-                    &heading,
-                    false,
-                );
+                .gap(space::S8);
+            ui.scroll(Id::new("context"), &auxiliary, |ui| {
+                let heading = TextStyle {
+                    font: styles.fonts.bold,
+                    size: Type::DISPLAY.size,
+                    line_height: Type::DISPLAY.line,
+                    ..styles.body
+                };
+                // the heading's text on the box's text edge, 16 above the box
+                let gap = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .padding(Edges {
+                        left: space::S12,
+                        right: space::S12,
+                        top: 0.0,
+                        bottom: space::S8,
+                    })
+                    .align(Align::Start, Align::Center);
+                ui.container(Id::new("heading-box"), &gap, |ui| {
+                    ui.label(
+                        Id::new("heading"),
+                        "What would you like to do?",
+                        &heading,
+                        false,
+                    );
+                });
+                let in_row = control_row(ui, styles, facts, picks, pickers, marks, &mut out);
+                if facts.show_line && !in_row {
+                    out.change = mentions::line(ui, styles, facts.line, true, !facts.locked);
+                }
+                if let Some(prep) = &facts.prep {
+                    prep_line(ui, styles, prep);
+                }
+                for (id, text, ink) in [
+                    ("notice-box", facts.notice, &styles.error),
+                    ("timed-notice", facts.timed_notice, &styles.small),
+                ] {
+                    if let Some(text) = text {
+                        let row = Style::row()
+                            .size(Sizing::GROW, Sizing::FIT)
+                            .padding(Edges::xy(space::S12, 0.0));
+                        ui.container(Id::new(id), &row, |ui| {
+                            ui.label(Id::new("notice"), text, ink, true);
+                        });
+                    }
+                }
+                out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
+                if !facts.mentions.is_empty() {
+                    let chips = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S4);
+                    ui.scroll(Id::new("mentions"), &chips, |ui| {
+                        out.remove = mentions::chips(ui, styles, facts.mentions, marks);
+                    });
+                }
             });
-            out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
-            message_box(ui, styles, facts, message, focus, marks, &mut out);
+            message_box(ui, facts, message, focus, &mut out);
             if let Some(view) = &facts.picker {
                 let picked = mentions::picker(ui, styles, Id::new("message"), view);
                 out.clicked = picked.clicked;
                 out.dismissed = picked.dismissed;
                 out.retry = picked.retry;
-            }
-            let in_row = control_row(ui, styles, facts, picks, pickers, marks, &mut out);
-            if facts.show_line && !in_row {
-                out.change = mentions::line(ui, styles, facts.line, true, !facts.locked);
-            }
-            if let Some(prep) = &facts.prep {
-                prep_line(ui, styles, prep);
-            }
-            if let Some(notice) = facts.notice {
-                let at = Style::row()
-                    .size(Sizing::GROW, Sizing::FIT)
-                    .padding(Edges::xy(space::S12, 0.0));
-                ui.container(Id::new("notice-box"), &at, |ui| {
-                    ui.label(Id::new("notice"), notice, &styles.error, true);
-                });
             }
         });
     });
@@ -265,7 +263,7 @@ struct RowWidths {
     layout: Fit,
 }
 
-/// How the controls under the box are laid out, widest first.
+/// How the controls above the box are laid out, widest first.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 enum Fit {
     /// The line, the pickers and Start on one row.
@@ -316,7 +314,7 @@ fn fit(room: f32, widths: &RowWidths, line: Option<f32>) -> Fit {
     }
 }
 
-/// The row under the box: the line that says where the session runs at
+/// The row above the box: the line that says where the session runs at
 /// its left when there is room, the model, effort and permission pickers,
 /// then Start, the one primary action, with its right edge on the box's
 /// right text edge. As the window narrows the line takes a row of its own
@@ -448,7 +446,7 @@ fn control_row(
     in_row || (layout != Fit::OneRow && facts.show_line)
 }
 
-/// Under the box while a session is being made: where, in the second
+/// Above the box while a session is being made: where, in the second
 /// tone; once it failed, what failed (Start, reading Retry, asks again).
 fn prep_line(ui: &mut Ui, styles: &Styles, prep: &HomePrep) {
     let row = Style::row()
@@ -461,16 +459,12 @@ fn prep_line(ui: &mut Ui, styles: &Styles, prep: &HomePrep) {
     });
 }
 
-/// The box: the composer's field (its edge, radius, padding and caret),
-/// drawn by a row that holds the chips and then the text, so that the
-/// chips sit in the box. The row draws the field's edge, focused or not.
+/// The first message, with the same field styling as an open conversation.
 fn message_box(
     ui: &mut Ui,
-    styles: &Styles,
     facts: &HomeFacts,
     message: &mut TextFieldState,
     focus: &mut bool,
-    marks: &mut Vec<Mark>,
     out: &mut HomeOut,
 ) {
     let field = composer::field_style(ui);
@@ -493,7 +487,6 @@ fn message_box(
         style = style.border(width, paint);
     }
     ui.group(id, Role::Group, "New session message", &style, |ui| {
-        out.remove = mentions::chips(ui, styles, facts.mentions, marks);
         if ui.focus_requests_allowed() && std::mem::take(focus) {
             ui.focus(Id::new("message-field"));
         }

@@ -219,8 +219,13 @@ fn with_no_turn_running_enter_and_cmd_enter_both_start_a_turn() {
 #[test]
 fn escape_stops_a_running_turn_and_otherwise_returns_to_the_feed() {
     let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    let before = rig.composer_rect();
+    bus.stall_stops(true);
     rig.cmd('l', code::L);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.until_shown("Stopping…");
+    assert_eq!(rig.composer_rect(), before, "while stopping");
+    bus.stall_stops(false);
     settle_sent(&mut rig, &bus, 1);
     assert!(matches!(bus.sent()[0], Command::Interrupt { .. }));
     // with no turn running Escape moves the keyboard to the feed: typing
@@ -499,6 +504,7 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
             .is_some_and(|f| f.composer.other_controller().is_some())
     });
     assert!(rig.center_of("Control retained by a terminal").is_some());
+    let before = rig.composer_rect();
     type_and_send(&mut rig, "take it");
     // the first Enter only asks
     assert!(rig.desk().feed().expect("feed").composer.confirming());
@@ -510,6 +516,7 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
         )
         .is_some()
     );
+    assert_eq!(rig.composer_rect(), before, "during takeover confirmation");
     std::thread::sleep(std::time::Duration::from_millis(30));
     assert_eq!(bus.sent(), []);
     rig.enter(false);
@@ -896,6 +903,7 @@ fn queue_input(id: &str, text: &str, mode: &str) -> String {
 #[test]
 fn queued_inputs_show_as_lines_and_remove_discards_one_and_the_line_stays_until_the_event() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let before = rig.composer_rect();
     bus.append(&queue_input("q1", "write the docs", "queue"));
     rig.settle("the queued line", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().pending.len() == 1)
@@ -903,6 +911,7 @@ fn queued_inputs_show_as_lines_and_remove_discards_one_and_the_line_stays_until_
     rig.pump();
     assert!(rig.center_of("Queued").is_some(), "the label");
     assert!(rig.center_of("write the docs").is_some(), "the text");
+    assert_eq!(rig.composer_rect(), before, "with queued input");
     rig.click_label("Remove pending input");
     settle_sent(&mut rig, &bus, 1);
     assert_eq!(bus.sent(), [Command::Discard { input: "q1".into() }]);
@@ -925,6 +934,7 @@ fn queued_inputs_show_as_lines_and_remove_discards_one_and_the_line_stays_until_
     });
     rig.pump();
     assert!(rig.center_of("write the docs").is_none());
+    assert_eq!(rig.composer_rect(), before, "after discarding");
 }
 
 #[test]

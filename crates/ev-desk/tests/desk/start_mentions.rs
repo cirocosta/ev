@@ -343,13 +343,20 @@ fn backspace_at_the_start_of_the_box_removes_a_chip_as_one_unit() {
 #[test]
 fn a_second_project_is_refused_in_the_old_words_and_the_prompt_stays() {
     let (mut rig, ledger) = rig();
+    let field = rig.rect_of("New session message").expect("Home field");
     rig.type_text("@res");
+    let (_, y, _, h) = rig.rect_of("Research").expect("project result");
+    assert!(y + h <= field.1, "picker opens above the field");
     rig.enter(false);
     rig.type_text("go @web");
     rig.enter(false);
     assert_eq!(rig.desk().start_notice(), Some(ONE_PROJECT));
     rig.pump();
-    assert!(rig.center_of(ONE_PROJECT).is_some(), "the refusal is drawn");
+    assert_eq!(rig.rect_of("New session message"), Some(field));
+    for name in ["Remove context", ONE_PROJECT] {
+        let (_, y, _, h) = rig.rect_of(name).expect("context or its refusal");
+        assert!(y + h <= field.1, "{name} above the field");
+    }
     assert_eq!(rig.desk().start_mentions(), ["Research"]);
     assert!(
         created(&ledger).is_empty(),

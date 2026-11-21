@@ -431,6 +431,28 @@ impl Ui<'_> {
         self.core.close();
     }
 
+    /// A visual overlay whose background lets clicks and scrolling reach
+    /// the surface beneath it. Declared controls still take their own input.
+    pub fn floating_decoration(
+        &mut self,
+        id: Id,
+        anchor: Anchor,
+        style: &Style,
+        children: impl FnOnce(&mut Ui),
+    ) {
+        let mut spec = Self::spec(
+            id,
+            Role::None,
+            flag::PASS_POINTER | flag::PASS_WHEEL,
+            style,
+            "",
+        );
+        spec.anchor = Some(anchor);
+        self.core.open(&spec);
+        children(self);
+        self.core.close();
+    }
+
     /// Like [`Ui::floating`], and clipped to the rectangle of `clip_to`
     /// (a node declared in the same scope, this frame or the one on
     /// screen): the float cannot draw outside it and takes no input

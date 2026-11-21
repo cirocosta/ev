@@ -538,6 +538,27 @@ fn a_float_blocks_what_lies_below_even_where_it_is_empty() {
 }
 
 #[test]
+fn a_diagnostic_overlay_passes_clicks_to_the_button_it_covers() {
+    let log: Log = Rc::default();
+    let sink = log.clone();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        sink.borrow_mut().clear();
+        let r = ui.clickable(A, Role::Button, "a", &size(100.0, 40.0), |_, _| {});
+        sink.borrow_mut().push(r);
+        ui.floating_decoration(
+            MENU,
+            Anchor::Point(ev_draw::geom::Point::new(0.0, 0.0)),
+            &size(100.0, 40.0),
+            |_| {},
+        );
+    });
+    rig.send(pointer_down(50.0, 20.0));
+    rig.send(pointer_up(50.0, 20.0));
+    rig.settle();
+    assert!(last(&log, A).clicked);
+}
+
+#[test]
 fn a_clipped_node_is_not_hit_outside_its_clip() {
     let log: Log = Rc::default();
     let sink = log.clone();

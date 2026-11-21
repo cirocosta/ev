@@ -100,7 +100,7 @@ pub(crate) struct Start {
     /// A word of the line asked to change its kind: the query whose `@`
     /// is at this offset replaces that kind's mention.
     pub replacing: Option<(usize, MentionKind)>,
-    /// The line under the box, and what it was made from.
+    /// The line above the box, and what it was made from.
     pub line: Line,
     made: Option<LineKey>,
     /// Why Home did not take a mention.
@@ -160,7 +160,7 @@ struct PickerKey {
     projects: u64,
 }
 
-/// What the line under the box is made from.
+/// What the line above the box is made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LineKey {
     rev: u64,
@@ -333,7 +333,7 @@ impl Desk {
         Some((rows, picker.at))
     }
 
-    /// What Home's line under the box says: machine, project, place.
+    /// What Home's line above the box says: machine, project, place.
     pub fn start_line(&self) -> Option<[&str; 3]> {
         let line = &self.start.as_ref()?.line;
         Some([&line.machine, &line.project, &line.place])
@@ -585,7 +585,7 @@ impl Desk {
         self.begin(machine, create, status);
     }
 
-    /// Makes the line under Home's box again when what it says changed.
+    /// Makes the line above Home's box again when what it says changed.
     fn refresh_line(&self, start: &mut Start) {
         let (machines, projects) = (self.dir_taken, self.projects_taken);
         let same = start.made.as_ref().is_some_and(|k| {
@@ -748,7 +748,7 @@ impl Desk {
         }
     }
 
-    /// A word of the line under the box: a query for its kind at the end
+    /// A word of the line above the box: a query for its kind at the end
     /// of the box, whose pick replaces that kind's mention.
     fn change_mention(start: &mut Start, kind: MentionKind) {
         let text = start.message.text();
@@ -962,7 +962,8 @@ impl Desk {
                 let origin = prep.origin;
                 if self.panes.pane(origin).is_none() {
                     self.close_start();
-                    self.notify(
+                    self.notify_at(
+                        crate::app::NoticeHost::Window,
                         "Session created. Its pane closed; your message is kept on Home."
                             .to_owned(),
                     );
@@ -1035,7 +1036,6 @@ impl Desk {
                 picked: &start.permission,
                 default: permissions,
             }),
-            below: true,
             // inert while the server prepares the session they went into
             disabled: locked,
             truncate: false,
@@ -1061,9 +1061,15 @@ impl Desk {
         } else {
             &no_images
         };
+        let timed_notice = self
+            .notice
+            .as_ref()
+            .filter(|n| n.host == crate::app::NoticeHost::Home)
+            .map(|n| n.text.as_str());
+        self.notice_presented |= timed_notice.is_some();
         let facts = empty::HomeFacts {
             images,
-            height: ui.input().size.h,
+            timed_notice,
             mentions: &start.mentions,
             line: &start.line,
             picker,

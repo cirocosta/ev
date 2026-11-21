@@ -420,7 +420,10 @@ fn a_newer_copy_suppresses_a_shell_error_in_the_same_frame() {
     rig.cmd('a', code::A);
 
     inbox.push(
-        Mail::ShellCopy(request, Err("stale shell reply".into())),
+        Mail::ShellCopy(
+            request,
+            Err((ev_desk::app::NoticeHost::Window, "stale shell reply".into())),
+        ),
         &rig.script.host().waker(),
     );
     rig.cmd('c', code::C);

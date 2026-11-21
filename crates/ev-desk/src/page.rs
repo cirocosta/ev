@@ -10,8 +10,6 @@
 //! |           | |                                            |
 //! |           | |   [ Message                   Deny Approve ] |
 //! +-----------+-+--------------------------------------------+
-//! | machines   5,000 sessions                          trace |
-//! +----------------------------------------------------------+
 //! ```
 //!
 //! The grip `g` resizes the sidebar. The feed of an inactive tab is not
@@ -120,16 +118,6 @@ impl Desk {
         self.draft_frames += 1;
         let column = Style::column().grow();
         ui.container(Id::new("root"), &column, |ui| {
-            let body = Style::row().grow();
-            ui.container(Id::new("body"), &body, |ui| {
-                if self.sidebar_open {
-                    self.sidebar_column(ui);
-                }
-                self.main_column(ui);
-            });
-            // the old window has no status bar: only a trace or a notice
-            // (what a click could not do) shows one
-            let trace = self.meter.line(ui, self.woke);
             let now = ui.frame_time().now;
             if let Some(notice) = &mut self.notice {
                 match notice.until {
@@ -142,7 +130,20 @@ impl Desk {
                     Some(_) => {}
                 }
             }
-            let notice = self.notice.as_ref().map(|n| n.text.as_str());
+            self.notice_presented = false;
+            let body = Style::row().grow();
+            ui.container(Id::new("body"), &body, |ui| {
+                if self.sidebar_open {
+                    self.sidebar_column(ui);
+                }
+                self.main_column(ui);
+            });
+            let trace = self.meter.line(ui, self.woke);
+            let notice = self
+                .notice
+                .as_ref()
+                .filter(|_| !self.notice_presented)
+                .map(|n| n.text.as_str());
             if trace.is_some() || notice.is_some() {
                 let text = StatusText {
                     total: &self.texts.status_total,
@@ -815,6 +816,14 @@ impl Desk {
         let serial = tab.serial;
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
+            if let Some(n) = self
+                .notice
+                .as_ref()
+                .filter(|n| n.host == crate::app::NoticeHost::Resource(Resource::Session(serial)))
+            {
+                crate::chrome::statusbar::composer_notice(ui, n.text.as_str(), styles);
+                self.notice_presented = true;
+            }
             out = show(ui, styles, composer, &view, marks);
         });
         // a picker that opened asks for its lists in this frame
