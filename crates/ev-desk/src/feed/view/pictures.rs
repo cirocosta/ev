@@ -122,6 +122,26 @@ impl FeedTab {
         self.list.inline().contains(&id)
     }
 
+    pub(crate) fn ready_svg_hit(
+        &self,
+        hit: &ev_ui::surface::SurfaceHit,
+        store: &ev_draw::image::ImageStore,
+    ) -> Option<ev_draw::image::ImageKey> {
+        use crate::feed::hit::Hit;
+        let surface = self.view.surface();
+        if self.list.sources().contains(&hit.id) || !surface.hit_is_current(hit) {
+            return None;
+        }
+        let row = surface.shown_rows().find(|row| row.id == hit.id)?;
+        let chunk = row.chunk?;
+        if chunk.hit(hit.local) != Some(Hit::ExpandSvg.id()) {
+            return None;
+        }
+        // a ready SVG fence contributes one picture to its row.
+        let [draw] = chunk.images() else { return None };
+        matches!(store.peek(draw.key), ev_draw::image::ImageState::Ready(_)).then_some(draw.key)
+    }
+
     /// Switches the diagram at `index` between its drawing and its source.
     pub fn toggle_source(&mut self, index: usize) {
         let Some(row) = self.list.rows().get(index) else {

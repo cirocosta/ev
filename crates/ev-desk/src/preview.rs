@@ -34,6 +34,9 @@ use crate::pane_ops::Origin;
 use crate::pictures::PreviewRaster;
 use crate::theme::slots;
 
+mod svg;
+use svg::PreviewSvg;
+
 /// The picture the preview shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
@@ -60,6 +63,10 @@ const SCRIM: Rgba = Rgba::new(0, 0, 0, 184);
 /// two to a point, shrunk to fit, never enlarged.
 fn fitted(pixels: (u32, u32), window: (f32, f32), backing: f32) -> (f32, f32) {
     let (w, h) = pixel_points(pixels, backing.max(2.0));
+    fit_points((w, h), window)
+}
+
+fn fit_points((w, h): (f32, f32), window: (f32, f32)) -> (f32, f32) {
     let room = (
         (window.0 - AROUND.0).max(1.0),
         (window.1 - AROUND.1).max(1.0),
@@ -112,10 +119,15 @@ fn minimap(picture: Rect, clip: Rect, image: Rect) -> Option<(Rect, Rect)> {
     Some((map, region))
 }
 
+enum Content {
+    Raster(PreviewRaster),
+    Svg(PreviewSvg),
+}
+
 /// The preview in the last frame: what was declared, and what was drawn.
 #[derive(Default)]
 pub(crate) struct Placed {
-    raster: Option<PreviewRaster>,
+    content: Option<Content>,
     image_generation: u64,
     backing: f32,
     /// The modal whose paint can show the picture.
@@ -157,22 +169,28 @@ impl Placed {
         if self.caption_size != Some((width, height)) {
             self.caption_size = Some((width, height));
             self.caption.clear();
-            let _ = write!(
-                self.caption,
-                "{} · {width}×{height} · {}",
-                preview.name,
-                fmt::bytes(preview.size)
-            );
+            if matches!(self.content, Some(Content::Svg(_))) {
+                let _ = write!(
+                    self.caption,
+                    "{} · {}",
+                    preview.name,
+                    fmt::bytes(preview.size)
+                );
+            } else {
+                let _ = write!(
+                    self.caption,
+                    "{} · {width}×{height} · {}",
+                    preview.name,
+                    fmt::bytes(preview.size)
+                );
+            }
         }
     }
 
-    fn resize(&mut self, fit: Size, source: Option<(u32, u32)>, backing: f32) {
+    fn resize(&mut self, fit: Size, source: Option<(f32, f32)>) {
         self.viewport.resize(fit, fit);
         // use the long axis for density to avoid division by a tiny short side.
-        self.actual_zoom = source.map(|pixels| {
-            let (w, h) = pixel_points(pixels, backing);
-            (w.max(h) / fit.w.max(fit.h)).max(1.0)
-        });
+        self.actual_zoom = source.map(|(w, h)| (w.max(h) / fit.w.max(fit.h)).max(1.0));
         if self.actual {
             self.zoom(Zoom::Actual);
         } else if self.viewport.zoom > self.max_zoom() {
@@ -271,10 +289,44 @@ impl Desk {
         raster: PreviewRaster,
     ) {
         self.preview_frame = Placed {
-            raster: Some(raster),
+            content: Some(Content::Raster(raster)),
             ..Placed::default()
         };
         self.preview = Some((preview, origin));
+        self.again = true;
+    }
+
+    pub(crate) fn open_svg_preview(
+        &mut self,
+        session: SessionKey,
+        source: Arc<str>,
+        fallback: ImageKey,
+    ) {
+        if self.canvas.is_some() || self.expansion.blocked() {
+            return;
+        }
+        let size = source.len() as u64;
+        let Some(svg) = PreviewSvg::open(self.pictures.store(), source, fallback) else {
+            return;
+        };
+        if !self.begin_preview_modal() {
+            return;
+        }
+        self.preview_frame = Placed {
+            content: Some(Content::Svg(svg)),
+            ..Placed::default()
+        };
+        self.preview = Some((
+            Preview {
+                session,
+                blob: Arc::from(""),
+                name: Arc::from("SVG"),
+                size,
+                width: 0,
+                height: 0,
+            },
+            None,
+        ));
         self.again = true;
     }
 
@@ -289,7 +341,7 @@ impl Desk {
     }
 
     pub(crate) fn retire_attachment_raster(&mut self) {
-        if let Some(raster) = self.preview_frame.raster.take() {
+        if let Some(Content::Raster(raster)) = self.preview_frame.content.take() {
             raster.remove(self.pictures.store());
         }
     }
@@ -336,7 +388,7 @@ impl Desk {
                 && surface.hit_is_current(&hit)
                 && matches!(
                     hit.hit.and_then(crate::feed::hit::Hit::decode),
-                    Some(crate::feed::hit::Hit::Preview(_))
+                    Some(crate::feed::hit::Hit::Preview(_) | crate::feed::hit::Hit::ExpandSvg)
                 ))
             .then_some((index, hit))
         }) else {
@@ -461,10 +513,10 @@ impl Desk {
 
     /// The store key for the currently open image's overview.
     pub fn preview_overview_key(&self) -> Option<ev_draw::image::ImageKey> {
-        self.preview_frame
-            .raster
-            .as_ref()
-            .map(|raster| raster.overview)
+        Some(match self.preview_frame.content.as_ref()? {
+            Content::Raster(raster) => raster.overview,
+            Content::Svg(svg) => svg.key(),
+        })
     }
 
     pub(crate) fn preview_texture_ready(&self) -> bool {
@@ -504,11 +556,24 @@ impl Desk {
         let dimensions = source
             .or((preview.width > 0 && preview.height > 0)
                 .then_some((preview.width, preview.height)));
-        let (w, h) = fitted(dimensions.unwrap_or((640, 400)), window, backing);
+        let is_svg = matches!(self.preview_frame.content, Some(Content::Svg(_)));
+        let logical = match &self.preview_frame.content {
+            Some(Content::Svg(svg)) => svg.logical_size(),
+            _ => None,
+        };
+        let (w, h) = logical.map_or_else(
+            || fitted(dimensions.unwrap_or((640, 400)), window, backing),
+            |logical| fit_points(logical, window),
+        );
         let mut placed = std::mem::take(&mut self.preview_frame);
         placed.backing = backing;
         placed.update_caption(&preview, dimensions.unwrap_or_default());
-        placed.resize(Size::new(w, h), source, backing);
+        let actual = if is_svg {
+            logical
+        } else {
+            source.map(|px| pixel_points(px, backing))
+        };
+        placed.resize(Size::new(w, h), actual);
         placed.apply_controls(clicked);
         let failed = match self.pictures.store().peek(key) {
             ImageState::Failed(reason) => Some(reason),
@@ -612,6 +677,13 @@ impl Desk {
         let caption = ui.theme().caption;
         ui.container(Id::new("zoom"), &style, |ui| {
             for ((action, label), id) in Zoom::CONTROLS.into_iter().zip(&mut placed.controls) {
+                let label = if matches!(action, Zoom::Actual)
+                    && matches!(placed.content, Some(Content::Svg(_)))
+                {
+                    "100%"
+                } else {
+                    label
+                };
                 *id = if matches!(action, Zoom::Actual) && placed.actual_zoom.is_none() {
                     None
                 } else {
@@ -644,17 +716,20 @@ impl Desk {
         else {
             return;
         };
-        let Some(raster) = self.preview_frame.raster.as_ref() else {
+        let Some(content) = &mut self.preview_frame.content else {
             return;
         };
-        let (key, fallback) = (raster.overview, raster.fallback);
+        let (key, fallback, radius) = match content {
+            Content::Raster(raster) => (raster.overview, raster.fallback, 10.0),
+            Content::Svg(svg) => (svg.key(), svg.fallback, 0.0),
+        };
         let clip = picture.intersect(clip);
         self.preview_frame.picture = Some(picture);
         self.preview_frame.clip = Some(clip);
         let mut draw = self.preview_frame.viewport.image(
             ImageDraw::new(Rect::new(0.0, 0.0, picture.w, picture.h), key)
                 .fallback(fallback)
-                .radius(10.0),
+                .radius(radius),
         );
         draw.rect = draw.rect.translate(picture.x, picture.y);
         self.preview_frame.drawn = Some((panel, draw.rect));
@@ -665,14 +740,22 @@ impl Desk {
         // replace rather than overlay: translucent source pixels must only
         // blend once. The renderer can still use the overview during upload.
         let store = self.pictures.store();
-        if let Some((width, height)) = store.size(key)
+        let image = draw.rect;
+        if let Content::Svg(svg) = content {
+            if let Some(detail) = svg.detail(
+                store,
+                &mut self.svg_detail_admission,
+                image,
+                clip,
+                self.preview_frame.backing,
+            ) {
+                draw = detail;
+            }
+        } else if let Content::Raster(raster) = content
+            && let Some((width, height)) = store.size(key)
             && (draw.rect.w * self.preview_frame.backing > width as f32 + 0.5
                 || draw.rect.h * self.preview_frame.backing > height as f32 + 0.5)
-            && let Some(detail) = self
-                .preview_frame
-                .raster
-                .as_mut()
-                .and_then(|r| r.detail(store))
+            && let Some(detail) = raster.detail(store)
         {
             draw = ImageDraw {
                 key: detail,
@@ -686,7 +769,7 @@ impl Desk {
         }
         frame.image(draw, slot);
         if self.preview_frame.viewport.zoom > 1.0
-            && let Some((map, region)) = minimap(picture, clip, draw.rect)
+            && let Some((map, region)) = minimap(picture, clip, image)
         {
             frame.layer();
             frame.mid(Instance::quad(map, SCRIM.into()), slot);

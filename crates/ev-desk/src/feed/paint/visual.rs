@@ -78,7 +78,7 @@ pub fn estimate_svg(b: &TextBlock, width: f32) -> f32 {
 }
 
 /// The panel, its label and its switch.
-fn chrome(c: &mut Canvas, rect: Rect, label: &str, switch: Option<&str>, edge: u8) {
+fn chrome(c: &mut Canvas, rect: Rect, label: &str, switch: Option<&str>, edge: u8) -> f32 {
     let st = c.st;
     c.framed(rect, slots::CODE_BG, edge, 10.0);
     c.label(
@@ -101,7 +101,9 @@ fn chrome(c: &mut Canvas, rect: Rect, label: &str, switch: Option<&str>, edge: u
             HEADER,
         );
         c.hit(hit, Hit::Source);
+        return hit.x;
     }
+    rect.x + rect.w
 }
 
 /// The literal prefix the panel displays and makes selectable.
@@ -420,8 +422,15 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
         ..ImageStyle::default()
     };
     let placed = place_image_with(c.cx.builder, rect, key, c.pictures.store(), &style);
-    if matches!(placed, Placed::Pending { .. }) {
-        c.pictures.note_pending_svg(&registration, c.session, row);
+    if matches!(placed, Placed::Pending { .. }) || (!c.document && matches!(placed, Placed::Ready))
+    {
+        // after the first ready notification, keep a failure watch for reloads.
+        c.pictures.note_pending_svg(
+            &registration,
+            c.session,
+            row,
+            !c.document && matches!(placed, Placed::Pending { .. }),
+        );
     }
     // the failed source panel also keeps the result for the life of its row
     c.cx.builder.keep_image(registration);
@@ -429,12 +438,20 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
         return TOP + source_panel(c, b, "svg", (x, top, w), Some(&format!("svg: {reason}")));
     }
     let height = HEADER + display.1 + PAD;
-    chrome(
+    let switch = chrome(
         c,
         Rect::new(x, top, w, height),
         "svg",
         Some("Source"),
         slot::BORDER,
     );
+    if !c.document && matches!(placed, Placed::Ready) {
+        let right = switch - 8.0;
+        let width = c.label_right("Expand", tint(c.st.small, slots::LINK), right, top + 4.0);
+        c.hit(
+            Rect::new(right - width - 6.0, top, width + 12.0, HEADER),
+            Hit::ExpandSvg,
+        );
+    }
     TOP + height
 }

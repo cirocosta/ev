@@ -60,11 +60,27 @@ impl Prepared {
         &self.tree
     }
 
+    /// The integer canvas dimensions at this exact tree scale, if admissible.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked against MAX_SIDE
+    pub fn region_canvas(&self, scale: f32) -> Option<(u32, u32)> {
+        if !scale.is_finite() || scale <= 0. {
+            return None;
+        }
+        let side = |side| {
+            let pixels = (f64::from(side) * f64::from(scale)).ceil();
+            (1. ..=f64::from(MAX_SIDE))
+                .contains(&pixels)
+                .then_some(pixels as u32)
+        };
+        let tree = self.tree.size();
+        let (w, h) = (side(tree.width())?, side(tree.height())?);
+        (w * h <= MAX_PIXELS).then_some((w, h))
+    }
+
     /// Renders an in-bounds crop on the uniformly scaled pixel grid.
     /// `origin` and `size` are integer pixels after applying `scale` to the
     /// tree. The whole canvas (rounded up) must fit the raster limits even
     /// for a tiny crop. The layer-buffer budget is checked before rendering.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked against MAX_SIDE
     pub fn render_region(
         &self,
         scale: f32,
@@ -75,19 +91,9 @@ impl Prepared {
         if !scale.is_finite() || scale <= 0. {
             return Err("SVG region scale must be positive and finite".into());
         }
-        let scaled_side = |side| {
-            let pixels = (f64::from(side) * f64::from(scale)).ceil();
-            if !(1. ..=f64::from(MAX_SIDE)).contains(&pixels) {
-                return None;
-            }
-            Some(pixels as u32)
-        };
-        let too_large = "SVG region full canvas exceeds the raster limits";
-        let width = scaled_side(tree.size().width()).ok_or(too_large)?;
-        let height = scaled_side(tree.size().height()).ok_or(too_large)?;
-        if width * height > MAX_PIXELS {
-            return Err(too_large.into());
-        }
+        let (width, height) = self
+            .region_canvas(scale)
+            .ok_or("SVG region full canvas exceeds the raster limits")?;
         let (x, y) = origin;
         let (w, h) = size;
         if w == 0
