@@ -73,6 +73,38 @@ fn queued_isolated_cannot_capture_recreated_normal_loader() {
     queued_reuse(Class::Isolated, Class::Normal);
 }
 
+#[test]
+fn removed_decoder_skips_texture_creation() {
+    let store = ImageStore::with_threads(Budgets::default(), 1);
+    let uploads = Arc::new(Uploads::default());
+    store.attach_textures(uploads.clone());
+    let (decoding, mut release, entered) = Pause::new();
+    let a = store
+        .register_scoped(key(1), None, move |cx| {
+            decoding.wait();
+            pixels(cx)
+        })
+        .unwrap();
+    store.demand(a.key());
+    entered.recv_timeout(WAIT).unwrap();
+    drop(a);
+    assert!(!store.contains(key(1)));
+    release.open();
+    assert!(store.wait_idle(WAIT));
+    assert_eq!(
+        uploads.workers.lock().len(),
+        0,
+        "removed A reached the factory"
+    );
+    assert!(!store.contains(key(1)));
+
+    let b = store.register_scoped(key(2), None, pixels).unwrap();
+    store.demand(b.key());
+    assert!(store.wait_idle(WAIT));
+    assert!(matches!(store.peek(b.key()), ImageState::Ready(_)));
+    assert_eq!(uploads.workers.lock().len(), 1);
+}
+
 #[derive(Clone, Copy)]
 enum Outcome {
     Success,
