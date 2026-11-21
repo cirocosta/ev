@@ -268,7 +268,7 @@ struct NewSessionSheet: View {
     let created: (String) -> Void
 
     @State private var cwd = ""
-    @State private var permissions = "ask"
+    @State private var permissions = "full-access"
     @State private var working = false
     @State private var error: String?
 
@@ -301,14 +301,14 @@ struct NewSessionSheet: View {
                     }
                 }
                 Section {
+                    // full access is how sessions normally run; the others
+                    // stay one tap away for the rare session that needs them.
                     Picker("Permissions", selection: $permissions) {
-                        Text("Ask").tag("ask")
                         Text("Full access").tag("full-access")
+                        Text("Ask before acting").tag("ask")
                         Text("Read only").tag("read-only")
                     }
-                    .pickerStyle(.segmented)
-                } footer: {
-                    Text("Ask stops for your approval before commands and edits. The mode is fixed for the session.")
+                    .pickerStyle(.menu)
                 }
                 if let error {
                     Text(error).foregroundStyle(.red)
