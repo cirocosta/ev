@@ -8,107 +8,124 @@ public struct ToolPresentation: Sendable, Equatable {
     public var symbol: String
 
     public init(_ tool: ToolItem) {
-        let call = tool.call
-        let arg = { (k: String) in call.arguments[k]?.string ?? "" }
-        var words: (attempt: String, active: String, done: String)
-        switch call.name {
-        case "shell":
-            switch arg("action") {
-            case "poll": words = ("check command", "Checking command", "Checked command")
-            case "stop": words = ("stop command", "Stopping command", "Stopped command")
-            case "list": words = ("list commands", "Listing commands", "Listed commands")
-            default: words = ("run", "Running", "Ran")
-            }
-            subject = arg("command")
-            symbol = "terminal"
-        case "read_file":
-            words = ("read", "Reading", "Read")
-            subject = arg("path")
-            symbol = "doc.text"
-        case "write_file":
-            words = ("write", "Writing", "Wrote")
-            subject = arg("path")
-            symbol = "square.and.pencil"
-        case "edit_file":
-            words = ("edit", "Editing", "Edited")
-            subject = arg("path")
-            symbol = "pencil.line"
-        case "glob_files":
-            words = ("list files", "Listing files", "Listed files")
-            subject = arg("pattern")
-            symbol = "folder"
-        case "grep_files":
-            words = ("search", "Searching", "Searched")
-            subject = arg("query").isEmpty ? arg("pattern") : arg("query")
-            symbol = "magnifyingglass"
-        case "codemode":
-            words = ("run program", "Running program", "Ran program")
-            subject = ""
-            symbol = "curlybraces"
-        case "plan":
-            words = ("update plan", "Updating plan", "Updated plan")
-            subject = arg("title")
-            symbol = "checklist"
-        case "subagent":
-            words = arg("task").isEmpty
-                ? ("wait for", "Waiting for", "Waited for")
-                : ("schedule agent", "Scheduling agent", "Scheduled agent")
-            subject = arg("task").isEmpty ? arg("machine") : arg("task")
-            symbol = "person.2"
-        case "memory":
-            words = ("use memory", "Using memory", "Used memory")
-            if arg("action") == "add" {
-                words = ("remember", "Remembering", "Remembered")
-            }
-            if arg("action") == "search" {
-                words = ("search memory", "Searching memory", "Searched memory")
-            }
-            subject = arg("text").isEmpty ? arg("query") : arg("text")
-            symbol = "brain"
-        case "browser":
-            words = ("browse", "Browsing", "Browsed")
-            subject = arg("url")
-            symbol = "globe"
-        case "skill":
-            words = ("load skill", "Loading skill", "Loaded skill")
-            subject = arg("name")
-            symbol = "book"
-        case let name where name.hasPrefix("session_"):
-            words = ("use sessions", "Using sessions", "Used sessions")
-            subject = ""
-            symbol = "rectangle.stack"
-        case let name where name.hasPrefix("mcp__"):
-            words = ("call", "Calling", "Called")
-            subject = name.split(separator: "_").last.map(String.init) ?? name
-            symbol = "puzzlepiece.extension"
-        default:
-            words = ("use \(call.name)", "Using \(call.name)", "Used \(call.name)")
-            subject = ""
-            symbol = "wrench.and.screwdriver"
+        let kind = Kind(tool.call)
+        symbol = kind.symbol
+        subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        verb = Self.verb(tool, kind.words)
+    }
+
+    /// The infinitive, active, and completed wording of a call.
+    struct Words {
+        var attempt: String
+        var active: String
+        var done: String
+
+        init(_ attempt: String, _ active: String, _ done: String) {
+            self.attempt = attempt
+            self.active = active
+            self.done = done
         }
-        if tool.awaitsDecision {
-            verb = "Wants to \(words.attempt)"
-        } else if tool.approved == false {
-            verb = "Denied: \(words.attempt)"
-        } else if tool.skipped {
-            verb = "Skipped \(words.active.lowercased())"
-        } else if tool.failed || tool.interrupted {
-            verb = "Attempted to \(words.attempt)"
-        } else if tool.result != nil {
-            verb = words.done
-            // a shell run proves it ran only with an exit code; a command
-            // still running when the tool returned went to the background.
-            if call.name == "shell", ["", "run"].contains(arg("action")) {
-                if tool.isBackground {
-                    verb = "Started"
-                } else if tool.exitCode == nil {
-                    verb = "Requested command"
+    }
+
+    /// What a call is, from its tool name and arguments.
+    struct Kind {
+        var words: Words
+        var subject = ""
+        var symbol = "wrench.and.screwdriver"
+
+        // one case per tool reads as a table; splitting it would scatter it.
+        // swiftlint:disable:next function_body_length
+        init(_ call: ToolCall) {
+            let arg = { (key: String) in call.arguments[key]?.string ?? "" }
+            switch call.name {
+            case "shell":
+                words = switch arg("action") {
+                case "poll": Words("check command", "Checking command", "Checked command")
+                case "stop": Words("stop command", "Stopping command", "Stopped command")
+                case "list": Words("list commands", "Listing commands", "Listed commands")
+                default: Words("run", "Running", "Ran")
                 }
+                subject = arg("command")
+                symbol = "terminal"
+            case "read_file":
+                words = Words("read", "Reading", "Read")
+                (subject, symbol) = (arg("path"), "doc.text")
+            case "write_file":
+                words = Words("write", "Writing", "Wrote")
+                (subject, symbol) = (arg("path"), "square.and.pencil")
+            case "edit_file":
+                words = Words("edit", "Editing", "Edited")
+                (subject, symbol) = (arg("path"), "pencil.line")
+            case "glob_files":
+                words = Words("list files", "Listing files", "Listed files")
+                (subject, symbol) = (arg("pattern"), "folder")
+            case "grep_files":
+                words = Words("search", "Searching", "Searched")
+                (subject, symbol) = (arg("query").isEmpty ? arg("pattern") : arg("query"), "magnifyingglass")
+            case "codemode":
+                words = Words("run program", "Running program", "Ran program")
+                symbol = "curlybraces"
+            case "plan":
+                words = Words("update plan", "Updating plan", "Updated plan")
+                (subject, symbol) = (arg("title"), "checklist")
+            case "subagent":
+                let waits = arg("task").isEmpty
+                words = waits
+                    ? Words("wait for", "Waiting for", "Waited for")
+                    : Words("schedule agent", "Scheduling agent", "Scheduled agent")
+                (subject, symbol) = (waits ? arg("machine") : arg("task"), "person.2")
+            case "memory":
+                words = switch arg("action") {
+                case "add": Words("remember", "Remembering", "Remembered")
+                case "search": Words("search memory", "Searching memory", "Searched memory")
+                default: Words("use memory", "Using memory", "Used memory")
+                }
+                (subject, symbol) = (arg("text").isEmpty ? arg("query") : arg("text"), "brain")
+            case "browser":
+                words = Words("browse", "Browsing", "Browsed")
+                (subject, symbol) = (arg("url"), "globe")
+            case "skill":
+                words = Words("load skill", "Loading skill", "Loaded skill")
+                (subject, symbol) = (arg("name"), "book")
+            case let name where name.hasPrefix("session_"):
+                words = Words("use sessions", "Using sessions", "Used sessions")
+                symbol = "rectangle.stack"
+            case let name where name.hasPrefix("mcp__"):
+                words = Words("call", "Calling", "Called")
+                (subject, symbol) = (name.split(separator: "_").last.map(String.init) ?? name, "puzzlepiece.extension")
+            default:
+                words = Words("use \(call.name)", "Using \(call.name)", "Used \(call.name)")
             }
-        } else {
-            verb = words.active
         }
-        subject = subject.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+    }
+
+    /// The verb for the call's state, claiming no more than it shows.
+    private static func verb(_ tool: ToolItem, _ words: Words) -> String {
+        if tool.awaitsDecision {
+            return "Wants to \(words.attempt)"
+        }
+        if tool.approved == false {
+            return "Denied: \(words.attempt)"
+        }
+        if tool.skipped {
+            return "Skipped \(words.active.lowercased())"
+        }
+        if tool.failed || tool.interrupted {
+            return "Attempted to \(words.attempt)"
+        }
+        guard tool.result != nil else { return words.active }
+        // a shell run proves it ran only with an exit code; a command still
+        // running when the tool returned went to the background.
+        let action = tool.call.arguments["action"]?.string ?? ""
+        if tool.call.name == "shell", ["", "run"].contains(action) {
+            if tool.isBackground {
+                return "Started"
+            }
+            if tool.exitCode == nil {
+                return "Requested command"
+            }
+        }
+        return words.done
     }
 }
 
@@ -194,27 +211,39 @@ public extension Transcript {
 /// files".
 public enum ToolSummary {
     public static func describe(_ tools: [ToolItem]) -> String {
-        var counts: [(String, String, Int)] = []
-        func add(_ singular: String, _ plural: String) {
-            if let i = counts.firstIndex(where: { $0.0 == singular }) {
-                counts[i].2 += 1
+        var tallies: [Tally] = []
+        for tool in tools {
+            let phrase = Tally.phrase(for: tool.call.name)
+            if let i = tallies.firstIndex(where: { $0.one == phrase.one }) {
+                tallies[i].count += 1
             } else {
-                counts.append((singular, plural, 1))
+                tallies.append(phrase)
             }
         }
-        for t in tools {
-            switch t.call.name {
-            case "shell": add("ran a command", "ran %d commands")
-            case "read_file": add("read a file", "read %d files")
-            case "write_file", "edit_file": add("edited a file", "edited %d files")
-            case "grep_files", "glob_files": add("searched once", "searched %d times")
-            case "plan": add("updated the plan", "updated the plan")
-            case "subagent": add("used an agent", "used %d agents")
-            default: add("used a tool", "used %d tools")
+        return tallies.map(\.text).joined(separator: ", ").sentenceCased
+    }
+
+    /// How many calls of one kind ran, and how to say it.
+    struct Tally {
+        var one: String
+        var many: String
+        var count = 1
+
+        var text: String {
+            count == 1 ? one : String(format: many, count)
+        }
+
+        static func phrase(for tool: String) -> Tally {
+            switch tool {
+            case "shell": Tally(one: "ran a command", many: "ran %d commands")
+            case "read_file": Tally(one: "read a file", many: "read %d files")
+            case "write_file", "edit_file": Tally(one: "edited a file", many: "edited %d files")
+            case "grep_files", "glob_files": Tally(one: "searched once", many: "searched %d times")
+            case "plan": Tally(one: "updated the plan", many: "updated the plan")
+            case "subagent": Tally(one: "used an agent", many: "used %d agents")
+            default: Tally(one: "used a tool", many: "used %d tools")
             }
         }
-        let parts = counts.map { $0.2 == 1 ? $0.0 : String(format: $0.1, $0.2) }
-        return parts.joined(separator: ", ").sentenceCased
     }
 }
 

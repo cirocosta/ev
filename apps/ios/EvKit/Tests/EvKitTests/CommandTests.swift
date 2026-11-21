@@ -21,12 +21,18 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     #expect(try json(.submit(id: "a", text: "hi", mode: .steer, turn: "t1"))["turn"] == .string("t1"))
     // only steering names a turn; the server refuses it with queue.
     #expect(try json(.submit(id: "a", text: "hi", mode: .queue, turn: "t1"))["turn"] == nil)
-    #expect(try json(.interrupt(turn: "t1")) == ["type": .string("turn.interrupt"), "expect": .object(["turn": .string("t1")])])
+    #expect(try json(.interrupt(turn: "t1")) == [
+        "type": .string("turn.interrupt"),
+        "expect": .object(["turn": .string("t1")]),
+    ])
     #expect(try json(.interrupt(turn: nil)) == ["type": .string("turn.interrupt")])
     #expect(try json(.decide(approval: "ap", approved: false)) == [
         "type": .string("approval.decide"), "approval": .string("ap"), "approved": .bool(false),
     ])
-    #expect(try json(.answer(question: "q1", answers: [Reply(options: [0]), Reply(options: [0, 2], text: "keep it small")])) == [
+    #expect(try json(.answer(
+        question: "q1",
+        answers: [Reply(options: [0]), Reply(options: [0, 2], text: "keep it small")]
+    )) == [
         "type": .string("question.answer"), "question": .string("q1"),
         "answers": .array([
             .object(["options": .array([.number(0)])]),

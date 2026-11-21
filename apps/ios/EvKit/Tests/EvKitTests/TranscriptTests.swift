@@ -107,11 +107,26 @@ func fold(_ name: String) throws -> Transcript {
     }
     var t = Transcript()
     try t.apply(line(#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
-    try t.apply(line(#"{"seq":2,"time":"2026-10-18T18:00:01Z","type":"input","input":{"id":"i1","text":"next","mode":"queue"}}"#))
+    try t
+        .apply(
+            line(
+                #"{"seq":2,"time":"2026-10-18T18:00:01Z","type":"input","#
+                    + #""input":{"id":"i1","text":"next","mode":"queue"}}"#
+            )
+        )
     #expect(t.queued.map(\.id) == ["i1"])
-    try t.apply(line(#"{"seq":3,"time":"2026-10-18T18:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#))
+    try t
+        .apply(
+            line(#"{"seq":3,"time":"2026-10-18T18:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)
+        )
     try t.apply(line(#"{"seq":4,"time":"2026-10-18T18:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#))
-    try t.apply(line(#"{"seq":5,"time":"2026-10-18T18:00:04Z","type":"message","message":{"role":"user","text":"next","input":"i1"}}"#))
+    try t
+        .apply(
+            line(
+                #"{"seq":5,"time":"2026-10-18T18:00:04Z","type":"message","#
+                    + #""message":{"role":"user","text":"next","input":"i1"}}"#
+            )
+        )
     #expect(t.queued.isEmpty)
     #expect(t.isRunning)
 }
@@ -134,7 +149,13 @@ func fold(_ name: String) throws -> Transcript {
 }
 
 @Test func liveFrameSetsTextAndController() throws {
-    let e = try JSONDecoder().decode(Event.self, from: Data(#"{"time":"2026-10-18T18:00:00Z","type":"live","live":{"controller":"ev-1","status":{"activity":"responding"},"text":"partial"}}"#.utf8))
+    let e = try JSONDecoder().decode(
+        Event.self,
+        from: Data((
+            #"{"time":"2026-10-18T18:00:00Z","type":"live","#
+                + #""live":{"controller":"ev-1","status":{"activity":"responding"},"text":"partial"}}"#
+        ).utf8)
+    )
     var t = Transcript()
     t.apply(e)
     #expect(t.controller == "ev-1")
@@ -150,7 +171,10 @@ func fold(_ name: String) throws -> Transcript {
 
 @Test func shellVerbsClaimOnlyWhatTheResultShows() throws {
     func tool(_ result: String?) throws -> ToolItem {
-        let call = try JSONDecoder().decode(ToolCall.self, from: Data(#"{"id":"c","name":"shell","arguments":{"command":"sleep 120"}}"#.utf8))
+        let call = try JSONDecoder().decode(
+            ToolCall.self,
+            from: Data(#"{"id":"c","name":"shell","arguments":{"command":"sleep 120"}}"#.utf8)
+        )
         var t = ToolItem(call: call)
         t.result = result
         return t

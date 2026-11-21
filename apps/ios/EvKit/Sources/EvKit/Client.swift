@@ -27,7 +27,11 @@ public struct EvError: Error, LocalizedError, Sendable {
     }
 
     public static func incompatible(_ api: Int) -> EvError {
-        EvError(status: 0, code: "incompatible", message: "the server speaks API \(api); this app speaks \(evAPIVersion)")
+        EvError(
+            status: 0,
+            code: "incompatible",
+            message: "the server speaks API \(api); this app speaks \(evAPIVersion)"
+        )
     }
 }
 
@@ -66,7 +70,13 @@ public final class EvClient: Sendable {
 
     // MARK: requests
 
-    func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil, contentType: String = "application/json") -> URLRequest {
+    func request(
+        _ path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        contentType: String = "application/json"
+    ) -> URLRequest {
         var components = URLComponents(url: endpoint.baseURL, resolvingAgainstBaseURL: false)!
         components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + path
         if !query.isEmpty {
@@ -96,7 +106,11 @@ public final class EvClient: Sendable {
         guard (200 ..< 300).contains(http.statusCode) else {
             struct Body: Decodable { var error: String?; var code: String? }
             let body = try? JSONDecoder().decode(Body.self, from: data)
-            throw EvError(status: http.statusCode, code: body?.code ?? "", message: body?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+            throw EvError(
+                status: http.statusCode,
+                code: body?.code ?? "",
+                message: body?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            )
         }
     }
 
@@ -123,7 +137,12 @@ public final class EvClient: Sendable {
     }
 
     /// Creates a session in `cwd` on the server's machine.
-    public func createSession(id: String = EvID.make(), cwd: String, permissions: String? = nil, model: String? = nil) async throws -> SessionInfo {
+    public func createSession(
+        id: String = EvID.make(),
+        cwd: String,
+        permissions: String? = nil,
+        model: String? = nil
+    ) async throws -> SessionInfo {
         var body: [String: String] = ["id": id, "cwd": cwd]
         if let permissions, !permissions.isEmpty {
             body["permissions"] = permissions
@@ -159,7 +178,10 @@ public final class EvClient: Sendable {
 
     /// Uploads an image for `input.submit`.
     public func uploadBlob(_ session: String, data: Data, mime: String, name: String) async throws -> Attachment {
-        var a = try await send(request("/v1/sessions/\(session)/blobs", method: "POST", body: data, contentType: mime), as: Attachment.self)
+        var a = try await send(
+            request("/v1/sessions/\(session)/blobs", method: "POST", body: data, contentType: mime),
+            as: Attachment.self
+        )
         a.name = name
         return a
     }
@@ -179,10 +201,9 @@ public final class EvClient: Sendable {
     public func follow(_ session: String, after: UInt64 = 0) -> AsyncStream<StreamElement> {
         AsyncStream { continuation in
             let task = Task {
-                var cursor = after
+                var position = Position(cursor: after)
                 var wait = 0.2 ... 0.4
                 var attempt = 0
-                var undecodable = 0
                 while !Task.isCancelled {
                     if attempt > 0 {
                         continuation.yield(.disconnected)
@@ -191,44 +212,19 @@ public final class EvClient: Sendable {
                     }
                     attempt += 1
                     do {
-                        var r = request("/v1/sessions/\(session)/events", query: [URLQueryItem(name: "after", value: String(cursor))])
-                        // keep the stream unbuffered: gzip would hold lines back.
-                        r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-                        r.timeoutInterval = 45
-                        let (bytes, response) = try await streams.bytes(for: r)
-                        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                            var data = Data()
-                            for try await b in bytes {
-                                data.append(b)
-                            }
-                            try Self.check(response, data)
+                        try await stream(session, from: &position) {
+                            wait = 0.2 ... 0.4
+                            continuation.yield($0)
                         }
-                        continuation.yield(.connected)
-                        wait = 0.2 ... 0.4
-                        for try await line in bytes.lines {
-                            guard !line.isEmpty else { continue }
-                            // an unreadable line may be a record: stop here
-                            // rather than let the next record's seq skip it.
-                            // unknown types still decode, as .other.
-                            guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else {
-                                undecodable += 1
-                                throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
-                            }
-                            undecodable = 0
-                            if event.seq > 0 {
-                                cursor = max(cursor, event.seq)
-                            }
-                            continuation.yield(.event(event))
-                        }
-                    } catch let e as EvError where e.code == "undecodable" && undecodable >= 3 {
+                    } catch let e as EvError where e.code == "undecodable" && position.undecodable >= 3 {
                         // the same line again after reconnecting: report it
                         // instead of following a feed with a hole in it.
                         continuation.yield(.failed(e))
                         break
                     } catch let e as EvError where e.code == "cursor" {
-                        cursor = 0
+                        position.cursor = 0
                         continuation.yield(.reset)
-                    } catch let e as EvError where e.status == 401 || e.status == 403 || e.status == 404 {
+                    } catch let e as EvError where [401, 403, 404].contains(e.status) {
                         continuation.yield(.failed(e))
                         break
                     } catch {
@@ -240,6 +236,51 @@ public final class EvClient: Sendable {
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Where a follower stands: the last record it holds, and how many
+    /// times in a row the next line could not be read.
+    struct Position {
+        var cursor: UInt64
+        var undecodable = 0
+    }
+
+    /// Reads one connection of the event stream, yielding what arrives
+    /// and advancing `position`, until it ends or fails.
+    private func stream(
+        _ session: String,
+        from position: inout Position,
+        yield: (StreamElement) -> Void
+    ) async throws {
+        var r = request(
+            "/v1/sessions/\(session)/events",
+            query: [URLQueryItem(name: "after", value: String(position.cursor))]
+        )
+        // keep the stream unbuffered: gzip would hold lines back.
+        r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        r.timeoutInterval = 45
+        let (bytes, response) = try await streams.bytes(for: r)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            var data = Data()
+            for try await b in bytes {
+                data.append(b)
+            }
+            try Self.check(response, data)
+        }
+        yield(.connected)
+        for try await line in bytes.lines where !line.isEmpty {
+            // an unreadable line may be a record: stop here rather than let
+            // the next record's seq skip it. unknown types decode as .other.
+            guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else {
+                position.undecodable += 1
+                throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
+            }
+            position.undecodable = 0
+            if event.seq > 0 {
+                position.cursor = max(position.cursor, event.seq)
+            }
+            yield(.event(event))
         }
     }
 
