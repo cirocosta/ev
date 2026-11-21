@@ -172,3 +172,7 @@
   .network-alert .retry { grid-column:2; grid-row:auto; justify-self:start; }
 }
 @media (max-width:365px){ .activity-bar { padding-inline:11px; } .follow-button kbd { display:none; } .metadata { gap:5px 8px; } }
+.copy-excerpt { display:inline-flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:4px; flex:none; }
+.copy-excerpt-button { height:24px; padding:0 7px; min-width:54px; font-size:11px; color:var(--muted-foreground); }
+.copy-unavailable { width:100%; color:var(--warn); text-align:right; }
+@media (max-width:720px){ .copy-excerpt { margin-left:auto; } }

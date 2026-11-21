@@ -58,6 +58,17 @@ test('compiled React guest flow: cursor, follow, resume, and terminal end', asyn
     assert.match(document.querySelector('pre').textContent, /cargo test --release -p ev-desk md_preview/)
     assert.match(document.querySelector('pre .added').textContent, /compatible_build/)
 
+    const copied = []
+    Object.defineProperty(window.navigator, 'clipboard', { configurable:true,
+      value:{writeText:async value => { copied.push(value) }} })
+    document.querySelector('[aria-label="Copy diff"]').click()
+    await until(() => document.querySelector('[aria-label="Copy diff"]').textContent === 'Copied', 'diff copy confirmation')
+    assert.deepEqual(copied, ['crates/ev-desk/src/md_preview/adopt.rs\n- || asked.geometry != geometry\n+ || !asked.geometry.compatible_build(geometry)'])
+    Object.defineProperty(window.navigator, 'clipboard', { configurable:true,
+      value:{writeText:async () => { throw new Error('clipboard not available') }} })
+    document.querySelector('[aria-label="Copy terminal excerpt"]').click()
+    await until(() => content().includes('Select text to copy'), 'clipboard failure preserves manual copy')
+
     const viewport = document.querySelector('.feed-scroll')
     Object.defineProperties(viewport, {scrollHeight:{get:() => 1100}, clientHeight:{get:() => 400}})
     viewport.scrollTop = 180

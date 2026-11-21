@@ -2,6 +2,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, Braces, Check, CircleAlert, CircleDot
 import { memo, useMemo, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { Badge } from './ui/badge.tsx'
 import { Button } from './ui/button.tsx'
+import { CopyExcerpt } from './CopyExcerpt.tsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.tsx'
 import { Alert, AlertDescription, AlertTitle } from './ui/alert.tsx'
 import { appendDemo, beginDemo, beginResume, finishResume, finishShare, loadEarlier, maxFixtureUpdates, session, streamText } from './demo.ts'
@@ -127,7 +128,7 @@ function RenderText({text}: {text: string}) {
     const lines = fence[2].split('\n')
     const label = diff ? lines.shift() : 'Release probe'
     return <div className="code-pane" key={index}>
-      <div className="code-caption">{diff ? <Braces aria-hidden="true"/> : <Terminal aria-hidden="true"/>}<span>{label}</span><span className="excerpt">{diff ? 'DIFF' : 'TERMINAL EXCERPT'}</span></div>
+      <div className="code-caption">{diff ? <Braces aria-hidden="true"/> : <Terminal aria-hidden="true"/>}<span>{label}</span><span className="excerpt">{diff ? 'DIFF' : 'TERMINAL EXCERPT'}</span><CopyExcerpt text={fence[2]} kind={diff ? 'diff' : 'terminal'}/></div>
       <pre tabIndex={0} aria-label={diff ? 'Read-only diff excerpt' : 'Read-only terminal excerpt'}>{lines.map((line, i) =>
         <span key={i} className={diff ? line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : undefined : undefined}>{line}{i + 1 < lines.length ? '\n' : ''}</span>
       )}</pre>
