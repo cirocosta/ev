@@ -693,28 +693,45 @@ fn ended(what: &str) -> Error {
     ))
 }
 
-/// Appends `chunk` to `pending`, the unfinished line of a stream, and
-/// calls `each` with every line now complete, newline included; the
-/// rest stays in `pending` for the next chunk. A break ends the stream,
-/// leaving `pending` of no further use. Lines are borrowed, and the
-/// buffer shifts once per chunk rather than once per line.
+/// The most one line of a watch stream may hold before its newline: a
+/// notification snapshot of every notification is one line.
+const MAX_STREAM_LINE: usize = 16 << 20;
+
+/// Appends `chunk` to `pending`, the unfinished line of the `what`
+/// stream, and calls `each` with every line now complete, newline
+/// included; the rest stays in `pending` for the next chunk. A line
+/// longer than [`MAX_STREAM_LINE`], whole or unfinished, is an error
+/// before any of it is delivered. After a break `pending` holds the
+/// unread rest, whole lines too, so the caller stops reading. Lines are
+/// borrowed, and the buffer shifts once per chunk rather than per line.
 fn split_lines<T>(
     pending: &mut Vec<u8>,
     chunk: &[u8],
+    what: &str,
     mut each: impl FnMut(&[u8]) -> ControlFlow<T>,
-) -> ControlFlow<T> {
+) -> Result<ControlFlow<T>, Error> {
+    let too_large = || Error::Decode(format!("{what} line too large"));
     // `pending` holds no newline, so only the new bytes need a scan.
     let mut scan = pending.len();
     pending.extend_from_slice(chunk);
     let mut start = 0;
-    while let Some(at) = pending[scan..].iter().position(|b| *b == b'\n') {
-        let end = scan + at + 1;
-        each(&pending[start..end])?;
-        start = end;
-        scan = end;
+    let mut flow = ControlFlow::Continue(());
+    while flow.is_continue()
+        && let Some(at) = pending[scan..].iter().position(|b| *b == b'\n')
+    {
+        let newline = scan + at;
+        if newline - start > MAX_STREAM_LINE {
+            return Err(too_large());
+        }
+        flow = each(&pending[start..=newline]);
+        start = newline + 1;
+        scan = start;
     }
     pending.drain(..start);
-    ControlFlow::Continue(())
+    if flow.is_continue() && pending.len() > MAX_STREAM_LINE {
+        return Err(too_large());
+    }
+    Ok(flow)
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {

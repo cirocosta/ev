@@ -9,10 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::raw_follow::{network_error, timeout_error};
 use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, Transport, ended, refusal, split_lines};
 
-/// The most one line of the stream may hold: a snapshot of every
-/// notification is one line.
-const MAX_LINE: usize = 16 << 20;
-
 /// One notification, in the slot of a session or machine that it fills.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Notification {
@@ -228,7 +224,7 @@ impl Transport {
             let Some(chunk) = chunk else {
                 return Err(ended("notification stream"));
             };
-            let flow = split_lines(&mut pending, &chunk, |line| {
+            let flow = split_lines(&mut pending, &chunk, "notification", |line| {
                 let line = String::from_utf8_lossy(line);
                 if line.trim().is_empty() {
                     return ControlFlow::Continue(());
@@ -238,12 +234,9 @@ impl Transport {
                     Ok(None) => ControlFlow::Continue(()),
                     Err(err) => ControlFlow::Break(Err(err)),
                 }
-            });
+            })?;
             if let ControlFlow::Break(done) = flow {
                 return done;
-            }
-            if pending.len() > MAX_LINE {
-                return Err(Error::Decode("notification line too large".into()));
             }
         }
     }

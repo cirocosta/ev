@@ -1666,11 +1666,11 @@ fn split_lines_yields_the_same_lines_however_the_chunks_cut_them() {
     let split = |chunks: &[&[u8]]| {
         let (mut pending, mut lines) = (Vec::new(), Vec::new());
         for chunk in chunks {
-            let flow = split_lines::<()>(&mut pending, chunk, |line| {
+            let flow = split_lines::<()>(&mut pending, chunk, "test", |line| {
                 lines.push(line.to_vec());
                 ControlFlow::Continue(())
             });
-            assert!(flow.is_continue());
+            assert!(flow.unwrap().is_continue());
         }
         (lines, pending)
     };
@@ -1685,11 +1685,53 @@ fn split_lines_yields_the_same_lines_however_the_chunks_cut_them() {
     let bytes: Vec<&[u8]> = body.chunks(1).collect();
     assert_eq!(split(&bytes), want);
 
-    // a break stops at its line.
-    let mut seen = 0;
-    let flow = split_lines(&mut b"on".to_vec(), b"e\ntwo\n", |line| {
+    // a break stops at its line and leaves the unread rest.
+    let (mut pending, mut seen) = (b"on".to_vec(), 0);
+    let flow = split_lines(&mut pending, b"e\ntwo\n", "test", |line| {
         seen += 1;
         ControlFlow::Break(line.to_vec())
     });
-    assert_eq!((flow, seen), (ControlFlow::Break(b"one\n".to_vec()), 1));
+    assert_eq!(flow.unwrap(), ControlFlow::Break(b"one\n".to_vec()));
+    assert_eq!((seen, pending), (1, b"two\n".to_vec()));
+}
+
+#[test]
+fn split_lines_bounds_a_line_whole_or_in_pieces() {
+    // `content` bytes and a newline, whole in one chunk or in pieces
+    // with the newline last and alone; the cap is on the bytes before
+    // the newline however they arrive.
+    let deliver = |content: usize, whole: bool| {
+        let mut line = vec![b'x'; content];
+        line.push(b'\n');
+        let chunks: Vec<&[u8]> = if whole {
+            vec![&line]
+        } else {
+            let mut pieces: Vec<&[u8]> = line[..content].chunks(content / 3 + 1).collect();
+            pieces.push(b"\n");
+            pieces
+        };
+        let (mut pending, mut seen) = (Vec::new(), 0);
+        for chunk in chunks {
+            let flow = split_lines::<()>(&mut pending, chunk, "test", |line| {
+                seen = line.len();
+                ControlFlow::Continue(())
+            })?;
+            assert!(flow.is_continue());
+        }
+        Ok::<_, Error>(seen)
+    };
+    let too_large = |error: Option<Error>| matches!(error, Some(Error::Decode(m)) if m == "test line too large");
+    for whole in [true, false] {
+        assert_eq!(
+            deliver(MAX_STREAM_LINE, whole).unwrap(),
+            MAX_STREAM_LINE + 1
+        );
+        assert!(too_large(deliver(MAX_STREAM_LINE + 1, whole).err()));
+    }
+    // an unfinished line fails as soon as it is over the cap.
+    let mut pending = Vec::new();
+    let mut unfinished =
+        |len| split_lines::<()>(&mut pending, &vec![b'x'; len], "test", |_| unreachable!());
+    assert!(unfinished(MAX_STREAM_LINE).unwrap().is_continue());
+    assert!(too_large(unfinished(1).err()));
 }

@@ -198,7 +198,8 @@ impl Transport {
     /// ends, as [`Client::watch_memory`] does: the same route, and a
     /// version with `seq` 0 for the `ready` frame that ends the replay
     /// and for the keep-alives. The head must come within the usual
-    /// timeout and a line within the stream's silence limit (45 s).
+    /// timeout and a line within the stream's silence limit (45 s); a
+    /// line over 16 MiB fails the watch.
     pub async fn watch_memory(
         &self,
         after: u64,
@@ -224,12 +225,16 @@ impl Transport {
             let Some(chunk) = chunk else {
                 return Err(ended("memory watch"));
             };
-            let flow = split_lines(&mut pending, &chunk, |line| {
-                match serde_json::from_slice::<Version>(line) {
-                    Ok(version) => handle(version),
-                    Err(_) => ControlFlow::Continue(()),
-                }
-            });
+            let flow =
+                split_lines(
+                    &mut pending,
+                    &chunk,
+                    "memory",
+                    |line| match serde_json::from_slice::<Version>(line) {
+                        Ok(version) => handle(version),
+                        Err(_) => ControlFlow::Continue(()),
+                    },
+                )?;
             if flow.is_break() {
                 return Ok(());
             }
@@ -368,5 +373,25 @@ mod tests {
         assert_eq!(got, want.map(|(seq, id)| (seq, id.to_string())));
         assert_eq!(ended.to_string(), "the memory watch ended");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_line_over_the_cap_fails_the_watch() {
+        use crate::scripted::{chunked, serve};
+        // 16 MiB and one byte with no newline, in 1 MiB chunks.
+        let piece = "x".repeat(1 << 20);
+        let mut parts = vec![piece.as_str(); 16];
+        parts.push("x");
+        let (transport, _seen, server) = serve(vec![chunked(&parts)]).await;
+        let error = transport
+            .watch_memory(0, |_| ControlFlow::Continue(()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Decode(m) if m == "memory line too large"),
+            "{error}"
+        );
+        // the client hangs up mid-body, which the server may see as an error.
+        server.abort();
     }
 }
