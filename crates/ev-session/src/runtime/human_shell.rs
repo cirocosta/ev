@@ -39,19 +39,25 @@ impl Session {
             self.repair_storage(&mut owner)?;
         }
         if let Some(seq) = owner.state.view.input_source(&shell.id) {
-            let recorded = usize::try_from(seq - 1)
-                .ok()
-                .and_then(|index| owner.journal.records(index).next())
-                .unwrap_or_default();
-            return if text(&recorded["input"], "from") == ev_protocol::INPUT_FROM_HUMAN_SHELL
-                && text(&recorded["input"], "text") == shell.command
+            let index = usize::try_from(seq - 1).unwrap_or(usize::MAX);
+            let mut records = owner.journal.records(index);
+            let receipt = records.next().unwrap_or_default();
+            if text(&receipt["input"], "from") != ev_protocol::INPUT_FROM_HUMAN_SHELL
+                || text(&receipt["input"], "text") != shell.command
             {
-                Ok(())
-            } else {
-                Err(SessionError::conflict(
+                return Err(SessionError::conflict(
                     "this input id already names a different request",
-                ))
-            };
+                ));
+            }
+            // the worker cannot start until the entire opening is written
+            let call_id = format!("human-shell-{}", shell.id);
+            if !records.nth(2).is_some_and(|event| {
+                let message = &event["message"];
+                message["human_shell"] == true && message["tool_calls"][0]["id"] == call_id
+            }) {
+                return Err(SessionError::conflict(ev_protocol::HUMAN_SHELL_UNSTARTED));
+            }
+            return Ok(());
         }
         Self::check_human_shell_ready(&owner)?;
         let id = shell.id;
