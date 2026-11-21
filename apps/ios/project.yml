@@ -38,6 +38,9 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: ev connects to your ev server on the local network.
+    scheme:
+      testTargets:
+        - EvMobileUITests
     info:
       path: EvMobile/Info.plist
       properties:
@@ -46,3 +49,16 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
+  # drives the app against a live server; see EvMobileUITests/FlowTests.swift.
+  EvMobileUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: EvMobileUITests
+    dependencies:
+      - target: EvMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: EvMobile
