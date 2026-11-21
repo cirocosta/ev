@@ -119,6 +119,12 @@ impl Desk {
     /// for the open session.
     #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash_at(&mut self, tab_index: usize, command: Command, value: Option<&str>) {
+        if command == Command::Fork {
+            if let Some(tab) = self.tabs.get_mut(tab_index) {
+                tab.data.composer.set_box("/fork");
+            }
+            return;
+        }
         if command == Command::Draw {
             if !self.begin_canvas(tab_index)
                 && let Some(tab) = self.tabs.get_mut(tab_index)

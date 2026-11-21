@@ -236,7 +236,7 @@ pub struct Choices<'a> {
 pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     let rest = text.strip_prefix('/')?;
     // fork prompts may span lines and must never fall through as chat
-    if let Some(arg) = after(rest, "fork") {
+    if let Some(arg) = fork_prompt(text) {
         return Some(vec![fork_suggestion(arg)]);
     }
     // goal objectives may span lines; they must never fall through as chat
@@ -302,6 +302,15 @@ fn after<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
 pub(crate) fn rename_title(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("/rename")?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// A fork is exact: a bare command or a literal space followed by its prompt.
+pub(crate) fn fork_prompt(text: &str) -> Option<&str> {
+    if text == "/fork" {
+        Some("")
+    } else {
+        text.strip_prefix("/fork ").map(str::trim)
+    }
 }
 
 /// Commands that can be typed fully before the first chip frame.
@@ -398,8 +407,8 @@ fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
 /// Opens the fork composer; an initial prompt is optional.
 fn fork_suggestion(arg: &str) -> Suggestion {
     Suggestion::new(
-        "Compose fork",
-        "Open the fork composer; conversation and files stay available",
+        "Create fork",
+        "Continue from the latest recorded message. Files stay shared.",
         if arg.is_empty() {
             Pick::Run(Command::Fork)
         } else {
@@ -580,6 +589,6 @@ mod tests {
             labels("/plan implement goal", None),
             labels("/plan implement", None)
         );
-        assert_eq!(labels("/fork do it\nnow", None).unwrap(), ["Compose fork"]);
+        assert_eq!(labels("/fork do it\nnow", None).unwrap(), ["Create fork"]);
     }
 }

@@ -80,6 +80,7 @@ pub mod slots {
     pub const PLANNING: u8 = 56;
     /// A goal's teal (`144c5067:crates/ev-view-ui/src/theme.rs:231`).
     pub const GOAL: u8 = 57;
+    pub const FORK: u8 = 58;
     /// The ink button's fill under the pointer: the ink a step toward the
     /// background.
     pub const INK_HOVER: u8 = 43;
@@ -173,6 +174,8 @@ pub mod role {
     pub const MODE_PLAN: u8 = slots::PLANNING;
     /// A goal's mode, likewise teal for now.
     pub const MODE_GOAL: u8 = slots::GOAL;
+    /// A local fork draft, not a session mode.
+    pub const MODE_FORK: u8 = slots::FORK;
 }
 
 /// `(slot, dark rgba, light rgba)` for the window and its controls.
@@ -211,6 +214,7 @@ const COLORS: &[(u8, u32, u32)] = &[
     // modes and shadow
     (slots::PLANNING, 0xb39d_dbff, 0x7050_a0ff),
     (slots::GOAL, 0x5ed6_c0ff, 0x0f76_6eff),
+    (slots::FORK, 0xf0ae_67ff, 0xa24a_05ff),
     (slots::SHADOW, 0x0000_0073, 0x0000_0024),
 ];
 

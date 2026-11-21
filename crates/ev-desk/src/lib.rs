@@ -44,6 +44,7 @@ mod feed_pan_ops;
 pub mod file_doc;
 pub mod file_tabs;
 mod files_ops;
+mod fork_ops;
 mod history;
 mod home_ops;
 pub mod icons;

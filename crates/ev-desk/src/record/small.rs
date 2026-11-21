@@ -106,6 +106,12 @@ pub struct ForkIntent {
     pub input: Option<String>,
     /// The first message.
     pub prompt: String,
+    /// Exact composer text, including the command, for matching a restored draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    /// The server confirmed creation before the first input was attempted.
+    #[serde(default)]
+    pub created: bool,
     /// Attachments of the first message, as the protocol shapes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Value>,
@@ -136,6 +142,8 @@ impl ForkIntent {
             target: target.to_owned(),
             input: input.map(str::to_owned),
             prompt: prompt.to_owned(),
+            draft: None,
+            created: false,
             attachments: Vec::new(),
             extra: BTreeMap::new(),
         }

@@ -542,7 +542,19 @@ pub fn digit(n: u8) -> (char, u16) {
 /// live: the rows of a hand-made transcript, for tests that need a
 /// link, a subagent or a question the firehose does not write. It records
 /// the commands it is sent, and refuses the next ones when asked.
+type ForkAnswer = Result<ev_live::Forked, ev_live::RequestError>;
+pub type ForkCalls = Arc<
+    std::sync::Mutex<
+        Vec<(
+            SessionKey,
+            ev_live::ForkRequest,
+            Option<tokio::sync::oneshot::Sender<ForkAnswer>>,
+        )>,
+    >,
+>;
+
 pub struct Fixture {
+    pub forks: ForkCalls,
     pub events: Vec<ev_protocol::Event>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
     /// How many commands reached the source, held ones included.
@@ -627,6 +639,7 @@ impl Fixture {
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("an event"))
                 .collect(),
+            forks: Arc::default(),
             commands: Arc::default(),
             entered: Arc::default(),
             refusals: Arc::default(),
@@ -652,6 +665,19 @@ impl Fixture {
 }
 
 impl ev_live::Source for Fixture {
+    fn fork(
+        &self,
+        source: SessionKey,
+        request: ev_live::ForkRequest,
+    ) -> ev_live::BoxFuture<'static, ForkAnswer> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.forks.lock().unwrap().push((source, request, Some(tx)));
+        Box::pin(async {
+            rx.await
+                .unwrap_or_else(|_| Err(ev_live::RequestError::new("no fixture answer")))
+        })
+    }
+
     fn git_review(
         &self,
         _machine: Arc<str>,
@@ -1018,6 +1044,7 @@ pub fn models() -> ev_live::Models {
 
 /// The handles of a fixture's recorded commands and refusals.
 pub struct Bus {
+    pub forks: ForkCalls,
     pub hold: Arc<std::sync::atomic::AtomicBool>,
     pub stall: Arc<std::sync::atomic::AtomicBool>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
@@ -1330,6 +1357,18 @@ impl Rig {
         )
     }
 
+    pub fn with_fork_records(journal: &str, dir: &std::path::Path) -> (Rig, Bus) {
+        Self::build_in(
+            journal,
+            "another-terminal",
+            &[],
+            ev_desk::keys::Keys::defaults(),
+            None,
+            Some(dir),
+            Arc::new(FixedShaper),
+        )
+    }
+
     /// Like `with_records`, with shells from `source`.
     pub fn with_records_and_terminals(
         journal: &str,
@@ -1388,6 +1427,7 @@ impl Rig {
         }
         controller.clone_into(&mut fixture.controller);
         let bus = Bus {
+            forks: Arc::clone(&fixture.forks),
             hold: Arc::clone(&fixture.hold),
             stall: Arc::clone(&fixture.stall),
             commands: Arc::clone(&fixture.commands),

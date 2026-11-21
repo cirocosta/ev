@@ -60,7 +60,7 @@ compaction.
 | --- | --- | --- | --- | --- | --- |
 | The field's label and accent show where Enter goes: Message by default | [Composer: Modes](../ev-view/composer.md#modes) | Missing | None | None | |
 | Search, Answering question and Adding a comment use their own field; the message draft stays and returns | [Composer: Modes](../ev-view/composer.md#modes) | Missing | None | None | |
-| Fork, Plan, Goal and Goal paused change the label and accent | [Composer: Modes](../ev-view/composer.md#modes) | Missing | None | None | |
+| Fork, Plan, Goal and Goal paused change the label and accent | [Composer: Modes](../ev-view/composer.md#modes) | Implemented (`ev-desk/src/chrome/composer.rs`) | `ev-desk/tests/desk/fork_composer.rs`, `composer_mode_footer.rs` | None | Fork is a local accent and does not change the origin's session modes. |
 | Inspect and stage the next model and effort | [Composer: Model and effort](../ev-view/composer.md#model-and-effort) | Implemented through `/model` and `/effort` | `composer::a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once` | Native input-only composer | Choices are confirmed above the field; no permanent model/effort row. |
 | Models retain their provider identity | [Composer: Model and effort](../ev-view/composer.md#model-and-effort) | Implemented through provider-qualified slash choices | `slash::duplicate_model_names_keep_the_actual_provider_when_switching` | None | Duplicate model names remain distinct and Configure precedes Submit. |
 | Effort levels are minimal, low, medium, high; the `claude` adapter offers low, medium, high | [Composer: Model and effort](../ev-view/composer.md#model-and-effort) | Missing | None | None | |

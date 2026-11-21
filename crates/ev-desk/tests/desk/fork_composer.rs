@@ -1,0 +1,302 @@
+use crate::common::{Bus, Rig, png};
+use ev_desk::chrome::attach::State;
+use ev_desk::keys::{Action, PaneAction};
+use ev_desk::panes::Resource;
+use ev_desk::record::{Drafts, ForkIntent, Records};
+use ev_host::code;
+use ev_live::{ForkRequest, Forked, RequestError, SessionKey};
+
+const JOURNAL: &str = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl");
+
+fn rig(dir: &std::path::Path) -> (Rig, Bus) {
+    let idle = JOURNAL.lines().take(10).collect::<Vec<_>>().join("\n");
+    let (mut rig, bus) = Rig::with_fork_records(&idle, dir);
+    rig.settle("recorded cut", |desk| {
+        desk.feed().is_some_and(|f| f.facts().fork_seq().is_some())
+    });
+    rig.cmd('l', code::L);
+    (rig, bus)
+}
+
+fn called(rig: &mut Rig, bus: &Bus, index: usize) -> ForkRequest {
+    rig.settle("fork request arrived", |_| {
+        bus.forks.lock().unwrap().len() > index
+    });
+    bus.forks.lock().unwrap()[index].1.clone()
+}
+
+fn confirm(bus: &Bus, index: usize, first_input: Result<(), RequestError>) -> SessionKey {
+    let mut calls = bus.forks.lock().unwrap();
+    let (source, request, tx) = &mut calls[index];
+    let target = SessionKey::new(&source.machine, &request.target);
+    tx.take()
+        .unwrap()
+        .send(Ok(Forked {
+            target: target.clone(),
+            first_input,
+        }))
+        .unwrap();
+    target
+}
+
+fn submit(rig: &mut Rig, text: &str) {
+    rig.type_text(text);
+    rig.enter(false);
+}
+
+#[test]
+fn exact_fork_labels_the_box_and_sends_an_idle_request_at_the_latest_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let initial = rig.desk().feed().unwrap().facts().fork_seq().unwrap();
+    rig.type_text("/fork");
+    rig.nudge();
+    let mode = ev_desk::theme::role::MODE_FORK;
+    let mode_ink = ev_draw::color::Paint::indexed(mode);
+    let painted = |rig: &Rig| {
+        crate::common::ink::glyphs_in(rig, ev_draw::geom::Rect::new(0., 0., 2000., 2000.))
+            .contains(&mode_ink)
+    };
+    assert!(painted(&rig));
+    rig.cmd('a', code::A);
+    rig.type_text("/forked");
+    rig.nudge();
+    assert!(!painted(&rig));
+    rig.cmd('a', code::A);
+    rig.type_text("/fork");
+    bus.append(r#"{"seq":11,"time":"2026-10-18T10:01:00Z","type":"message","message":{"role":"assistant","text":"new answer"}}"#);
+    rig.settle("new recorded cut", |desk| {
+        desk.feed()
+            .unwrap()
+            .facts()
+            .fork_seq()
+            .is_some_and(|seq| seq > initial)
+    });
+    let cut = rig.desk().feed().unwrap().facts().fork_seq().unwrap();
+    let source = rig.desk().active_key().unwrap().clone();
+    rig.enter(false);
+    let request = called(&mut rig, &bus, 0);
+    assert_eq!(bus.forks.lock().unwrap()[0].0, source);
+    assert_eq!(request.seq, cut);
+    assert!(request.input.is_none());
+    let records = Records::new(dir.path()).fork_intents();
+    assert!(records.join(format!("{}.json", request.target)).is_file());
+    let target = confirm(&bus, 0, Ok(()));
+    rig.settle("right pane and cleared source draft", |desk| {
+        desk.tabs().find(&target).is_some() && desk.feed().unwrap().composer.field.text().is_empty()
+    });
+    assert_eq!(rig.desk().active_key(), Some(&source));
+    let desk = rig.desk();
+    let resource = Resource::Session(
+        desk.tabs()
+            .get(desk.tabs().find(&target).unwrap())
+            .unwrap()
+            .serial,
+    );
+    assert_eq!(desk.panes().panes()[1].selected(), Some(resource));
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let source = rig.desk().active_key().unwrap().clone();
+    let right = SessionKey::new("alpha", "right-draft");
+    rig.desk().open_session(&right);
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.desk().focus_composer();
+    rig.nudge();
+    rig.type_text("keep right ");
+    rig.desk().open_session(&source);
+    rig.nudge();
+    rig.cmd('l', code::L);
+    assert_eq!(rig.desk().active_key(), Some(&source));
+    let raw = png(32, 16);
+    let attachment = ev_protocol::Attachment {
+        reference: "a".repeat(64),
+        name: "Screenshot 1".into(),
+        mime: "image/png".into(),
+        size: raw.len() as u64,
+        width: 32,
+        height: 16,
+    };
+    rig.desk()
+        .stage_chips(&[(&attachment.name, State::Ready(attachment.clone()), false)]);
+    bus.set_blob_for(source.clone(), &attachment.reference, raw.clone());
+    submit(&mut rig, "/fork");
+    let create = called(&mut rig, &bus, 0);
+    assert!(create.input.is_none());
+    let records = Records::new(dir.path()).fork_intents();
+    assert_eq!(
+        std::fs::read(records.join(&create.target).join("0.blob")).unwrap(),
+        raw
+    );
+    rig.type_text(" a later edit");
+    rig.desk().open_session(&right);
+    rig.desk().focus_composer();
+    rig.nudge();
+    let target = confirm(&bus, 0, Ok(()));
+    let first = called(&mut rig, &bus, 1);
+    assert!(first.created);
+    assert_eq!(first.target, create.target);
+    let input = first.input.as_ref().unwrap();
+    assert!(input.text.is_empty());
+    assert_eq!(input.images[0].attachment, attachment);
+    assert_eq!(&*input.images[0].bytes, raw.as_slice());
+    let saved = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
+    assert!(saved.created);
+    assert_eq!(saved.input.as_deref(), Some(input.id.as_str()));
+    assert_eq!(rig.desk().active_key(), Some(&right));
+    assert!(rig.desk().tabs().find(&target).is_some());
+    rig.type_text("typing");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "keep right typing"
+    );
+    confirm(&bus, 1, Err(RequestError::Uncertain("lost reply".into())));
+    rig.desk().open_session(&source);
+    rig.nudge();
+    rig.click_label("Retry saved fork input");
+    let retry = called(&mut rig, &bus, 2);
+    assert_eq!(first, retry);
+    let placement = |rig: &mut Rig| {
+        let desk = rig.desk();
+        let serial = desk
+            .tabs()
+            .get(desk.tabs().find(&target).unwrap())
+            .unwrap()
+            .serial;
+        desk.panes().placement(Resource::Session(serial)).unwrap()
+    };
+    let placed = placement(&mut rig);
+    confirm(&bus, 2, Ok(()));
+    rig.settle("retry settled", |desk| {
+        desk.feed().unwrap().composer.attach.is_empty()
+    });
+    assert_eq!(placement(&mut rig), placed);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "/fork a later edit"
+    );
+    assert_eq!(bus.forks.lock().unwrap().len(), 3);
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn an_enter_followed_by_a_replacement_fork_paste_cannot_send_to_the_source() {
+    use ev_host::{Event, Key, KeyEvent, KeyState, TextEvent, Time};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    rig.type_text("ordinary draft");
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    rig.send(Event::Text(
+        TextEvent::CommitReplacing {
+            text: "/fork private prompt".into(),
+            range: (0, 14),
+        },
+        Time::default(),
+    ));
+    rig.pump();
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "/fork private prompt"
+    );
+    // The source is controlled by another client, so an erroneous ordinary send
+    // would at least arm a takeover.
+    assert!(!rig.desk().feed().unwrap().composer.confirming());
+    assert!(bus.sent().is_empty());
+    assert!(bus.forks.lock().unwrap().is_empty());
+}
+
+#[test]
+fn restart_does_not_send_until_the_origin_retries_the_saved_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut before, bus) = rig(dir.path());
+    submit(&mut before, "/fork original prompt");
+    let create = called(&mut before, &bus, 0);
+    bus.forks.lock().unwrap()[0]
+        .2
+        .take()
+        .unwrap()
+        .send(Err(RequestError::Uncertain(
+            "lost creation response".into(),
+        )))
+        .unwrap();
+    before.settle("creation uncertainty", |desk| {
+        desk.feed()
+            .unwrap()
+            .composer
+            .notice()
+            .is_some_and(|text| text.contains("creation was not confirmed"))
+    });
+    let records = Records::new(dir.path()).fork_intents();
+    let frozen = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
+    drop(before);
+
+    let (mut after, bus) = rig(dir.path());
+    assert_eq!(
+        after.desk().feed().unwrap().composer.field.text(),
+        "/fork original prompt"
+    );
+    let retry_label = "Retry saved fork";
+    // The outbox read is asynchronous, so wait for the actual button.
+    let mut shown = false;
+    for _ in 0..100 {
+        after.nudge();
+        shown = after
+            .script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.label() == retry_label);
+        if shown {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(shown);
+    assert!(bus.forks.lock().unwrap().is_empty());
+    after.click_label(retry_label);
+    assert_eq!(called(&mut after, &bus, 0), create);
+    confirm(&bus, 0, Ok(()));
+    let submit = called(&mut after, &bus, 1);
+    let input = submit.input.unwrap();
+    assert!(submit.created);
+    assert_eq!(input.text, "original prompt");
+    assert_eq!(Some(input.id), frozen.input);
+    confirm(&bus, 1, Ok(()));
+    after.settle("matching restored draft cleared", |desk| {
+        desk.feed().unwrap().composer.field.text().is_empty()
+    });
+}
+
+#[test]
+fn unsent_review_comments_block_forking_without_consuming_the_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let source = rig.desk().active_key().unwrap().clone();
+    let reviews = Records::new(dir.path()).reviews();
+    std::fs::create_dir_all(&reviews).unwrap();
+    std::fs::write(
+        Drafts::path(&reviews, &source.machine, &source.id),
+        br#"{"comments":[{"text":"not sent"}]}"#,
+    )
+    .unwrap();
+    submit(&mut rig, "/fork alternative");
+    rig.settle("review refusal", |desk| {
+        desk.feed()
+            .unwrap()
+            .composer
+            .notice()
+            .is_some_and(|text| text.contains("Remove review comments"))
+    });
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "/fork alternative"
+    );
+    assert!(bus.forks.lock().unwrap().is_empty());
+    assert!(bus.sent().is_empty());
+}
