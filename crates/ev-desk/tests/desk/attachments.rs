@@ -667,7 +667,7 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
 fn preview_owns_commands_before_first_frame_and_through_dismissal() {
     use ev_desk::keys::Action;
     use ev_host::{Command, KeyEvent, KeyState, Scroll, ScrollPhase, ScrollUnit, TextEvent};
-    let (mut rig, _bus) = Rig::with_bus(&journal());
+    let (mut rig, bus) = Rig::with_bus(&journal());
     let sidebar = rig.desk().sidebar_open();
     let (thumbnail, anchor) = {
         let surface = rig.desk().feed().unwrap().view().surface();
@@ -712,8 +712,12 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
     );
     let before = reads(&mut rig);
     rig.send(commit("確定"));
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Left)));
     rig.script.host_mut().clipboard = Some(" pasted".into());
     rig.send(paste());
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Backspace)));
+    rig.send(commit("!"));
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Enter)));
     rig.script.host_mut().clipboard = None;
     rig.script.host_mut().clipboard_image = Some(png(8, 8));
     rig.send(paste());
@@ -730,8 +734,9 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
     assert_eq!(rig.desk().sidebar_open(), sidebar, "opening owns commands");
     rig.pump();
     let composer = &rig.desk().feed().unwrap().composer;
-    assert_eq!(composer.field.text(), "確定 pasted");
+    assert_eq!(composer.field.text(), "確 paste!定");
     assert!(composer.field.composition().is_none());
+    assert!(bus.sent().is_empty(), "opening must not replay Enter");
     assert_eq!(composer.attach.chips().len(), 1);
     let (_, picture) = rig
         .desk()
