@@ -16,9 +16,13 @@ struct SessionView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(model.transcript.items) { item in
-                        FeedRow(item: item, model: model)
-                            .id(item.id)
+                    ForEach(model.transcript.blocks) { block in
+                        switch block {
+                        case let .item(item):
+                            FeedRow(item: item, model: model)
+                        case let .tools(_, tools):
+                            ToolGroupRow(tools: tools)
+                        }
                     }
                     LiveTail(model: model)
                         .id("tail")
