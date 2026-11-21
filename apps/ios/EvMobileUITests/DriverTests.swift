@@ -6,6 +6,7 @@ import XCTest
 /// in order and writes `out/<n>.txt`. Ops:
 ///
 ///     send TEXT      type into the composer and tap Send
+///     type TEXT      type into the composer without sending
 ///     approve, deny  decide the waiting call
 ///     tap LABEL      tap the first button whose label contains LABEL
 ///     press LABEL    long-press the first element whose label contains
@@ -61,6 +62,7 @@ final class DriverTests: XCTestCase {
     private func run(_ app: XCUIApplication, _ op: String, _ arg: String, _ root: URL) -> String {
         switch op {
         case "send": send(app, arg)
+        case "type": compose(app, arg)
         case "approve": decide(app, "Approve")
         case "deny": decide(app, "Deny")
         case "tap", "option":
@@ -85,6 +87,14 @@ final class DriverTests: XCTestCase {
 
     private func label(_ text: String) -> NSPredicate {
         NSPredicate(format: "label CONTAINS %@", text)
+    }
+
+    private func compose(_ app: XCUIApplication, _ text: String) -> String {
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        guard composer.waitForExistence(timeout: 10) else { return "error: no composer\n" }
+        composer.tap()
+        composer.typeText(text)
+        return "typed\n"
     }
 
     private func send(_ app: XCUIApplication, _ text: String) -> String {
