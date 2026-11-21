@@ -827,6 +827,45 @@ fn an_interrupted_compaction_request_lets_queued_input_run_next() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn use_model(session: &Session, model: &str) {
+    let change = Change {
+        model: model.into(),
+        ..Change::default()
+    };
+    session.configure("client", change).unwrap();
+}
+
+/// Revises the fact `id` to `text`, or forgets it without one.
+fn correct_memory(session: &Arc<Session>, id: &str, text: Option<&str>) {
+    let change = text.map_or(json!({"forgotten":true}), |text| json!({"text":text}));
+    let changed = session.memory_change("client", id, change).unwrap();
+    match text {
+        Some(text) => assert_eq!(changed["text"], text),
+        None => assert_eq!(changed["forgotten"], true),
+    }
+    let facts = session.memory_facts(false);
+    let fact = facts.iter().find(|f| f.id == id);
+    assert_eq!(fact.map(|f| f.text.as_str()), text);
+}
+
+/// Where each checkpoint model's conversation starts, and whether the
+/// recall that model a's conversation retains still holds the fact `id`.
+fn checkpoint_starts(session: &Session, id: &str) -> (usize, usize, bool) {
+    let owner = lock(&session.inner);
+    let a = owner
+        .state
+        .conversation_start("codex", "checkpoint-model-a");
+    let b = owner
+        .state
+        .conversation_start("codex", "checkpoint-model-b");
+    let has = owner.state.memory_records(a).any(|message| {
+        message.value()["memory"]["facts"]
+            .as_array()
+            .is_some_and(|facts| facts.iter().any(|fact| text(fact, "id") == id))
+    });
+    (a, b, has)
+}
+
 #[test]
 fn switching_checkpoint_model_preserves_memory_corrections() {
     use ev_store::memory::Store;
@@ -849,15 +888,7 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
         ));
         let manager = Manager::open(config).unwrap();
         let session = inherited_volume(&manager, &new_id());
-        session
-            .configure(
-                "client",
-                Change {
-                    model: "checkpoint-model-a".into(),
-                    ..Change::default()
-                },
-            )
-            .unwrap();
+        use_model(&session, "checkpoint-model-a");
         let old = session
             .memory_add(
                 "client",
@@ -883,53 +914,14 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
         assert_eq!(count(&session, "compact"), 1);
         let compact_input = last()["input"].to_string();
         assert!(compact_input.contains(MARKER), "{compact_input}");
-        let (a_start, b_start, old_is_in_retained_recall) = {
-            let owner = lock(&session.inner);
-            let a = owner
-                .state
-                .conversation_start("codex", "checkpoint-model-a");
-            let b = owner
-                .state
-                .conversation_start("codex", "checkpoint-model-b");
-            let has_old = owner.state.memory_records(a).any(|message| {
-                message.value()["memory"]["facts"]
-                    .as_array()
-                    .is_some_and(|facts| facts.iter().any(|fact| text(fact, "id") == old_id))
-            });
-            (a, b, has_old)
-        };
+        let (a_start, b_start, old_is_in_retained_recall) = checkpoint_starts(&session, old_id);
         assert!(a_start > 0);
         assert_eq!(b_start, 0);
         assert_eq!(old_is_in_retained_recall, !fills_fresh_budget);
 
-        if update {
-            let revised = session
-                .memory_change("client", old_id, json!({"text":UPDATED}))
-                .unwrap();
-            assert_eq!(revised["text"], UPDATED);
-            assert!(
-                session
-                    .memory_facts(false)
-                    .iter()
-                    .any(|f| f.id == old_id && f.text == UPDATED)
-            );
-        } else {
-            let forgotten = session
-                .memory_change("client", old_id, json!({"forgotten":true}))
-                .unwrap();
-            assert_eq!(forgotten["forgotten"], true);
-            assert!(!session.memory_facts(false).iter().any(|f| f.id == old_id));
-        }
+        correct_memory(&session, old_id, update.then_some(UPDATED));
         if switch {
-            session
-                .configure(
-                    "client",
-                    Change {
-                        model: "checkpoint-model-b".into(),
-                        ..Change::default()
-                    },
-                )
-                .unwrap();
+            use_model(&session, "checkpoint-model-b");
         }
         let next_turn = if compact_again {
             session.submit("client", compact_request()).unwrap();
