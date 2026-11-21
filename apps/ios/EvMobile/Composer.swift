@@ -1,0 +1,208 @@
+import EvKit
+import ImageIO
+import PhotosUI
+import SwiftUI
+
+struct Composer: View {
+    let model: SessionModel
+    @Binding var draft: String
+    @FocusState private var focused: Bool
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var attachments: [Attachment] = []
+    @State private var uploading = false
+    @State private var sent = 0
+    @State private var stops = 0
+
+    var body: some View {
+        let running = model.state.isRunning
+        VStack(alignment: .leading, spacing: 8) {
+            if !attachments.isEmpty || uploading {
+                HStack {
+                    ForEach(attachments, id: \.ref) { a in
+                        Label(a.name.isEmpty ? "image" : a.name, systemImage: "photo")
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.quaternary, in: .capsule)
+                    }
+                    if uploading {
+                        ProgressView().controlSize(.small)
+                    }
+                    Spacer()
+                    Button("Clear", systemImage: "xmark.circle.fill") { attachments = [] }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6)
+            }
+            GlassEffectContainer(spacing: 10) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    PhotosPicker(
+                        selection: $photos,
+                        maxSelectionCount: max(1, 8 - attachments.count),
+                        matching: .images
+                    ) {
+                        Image(systemName: "plus")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .disabled(uploading || attachments.count >= 8)
+                    .accessibilityLabel("Attach images")
+
+                    TextField(running ? "Steer or queue a message" : "Message", text: $draft, axis: .vertical)
+                        .lineLimit(1 ... 6)
+                        .focused($focused)
+                        .accessibilityIdentifier("composer")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 44)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+
+                    if running, draft.isEmpty, attachments.isEmpty {
+                        Button {
+                            stops += 1
+                            Task { await model.interrupt() }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.body.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                        }
+                        .glassEffect(.regular.tint(.red).interactive(), in: .circle)
+                        .accessibilityLabel("Stop")
+                        .transition(.scale.combined(with: .opacity))
+                    } else {
+                        sendButton(running: running)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+            }
+            .animation(.snappy, value: running)
+            .animation(.snappy, value: draft.isEmpty)
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: sent)
+        // stopping is consequential, so it feels heavier than sending.
+        .sensoryFeedback(.impact(weight: .heavy), trigger: stops)
+        .onChange(of: photos) { _, items in
+            guard !items.isEmpty else { return }
+            Task { await upload(items) }
+        }
+    }
+
+    @ViewBuilder
+    private func sendButton(running: Bool) -> some View {
+        let label = Image(systemName: "arrow.up")
+            .font(.body.weight(.bold))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+        if running {
+            // during a turn, a tap steers; a long press offers the queue.
+            Menu {
+                Button("Steer now", systemImage: "arrow.uturn.right") { submit(.steer) }
+                Button("Queue for after this turn", systemImage: "text.badge.plus") { submit(.queue) }
+            } label: {
+                label
+            } primaryAction: {
+                submit(.steer)
+            }
+            .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
+            // images still uploading would miss this message.
+            .disabled(uploading)
+            .accessibilityLabel("Send")
+        } else {
+            let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+            Button { submit(.queue) } label: { label }
+                .glassEffect(.regular.tint(empty ? .gray.opacity(0.5) : .accentColor).interactive(), in: .circle)
+                .disabled(empty || uploading)
+                .accessibilityLabel("Send")
+        }
+    }
+
+    private func submit(_ mode: Command.InputMode) {
+        let text = draft
+        let images = attachments
+        draft = ""
+        attachments = []
+        sent += 1
+        model.send(text, mode: mode, attachments: images)
+    }
+
+    private func upload(_ items: [PhotosPickerItem]) async {
+        guard !uploading else { return }
+        uploading = true
+        defer {
+            uploading = false
+            photos = []
+        }
+        // the server takes eight images per message, across the draft.
+        for (i, item) in items.prefix(max(0, 8 - attachments.count)).enumerated() {
+            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+            let (bytes, mime) = Self.normalize(data)
+            if let a = await model.upload(bytes, mime: mime, name: "photo-\(i + 1)") {
+                attachments.append(a)
+            }
+        }
+    }
+
+    /// The server takes PNG, JPEG, or GIF; photos are often HEIC.
+    static func normalize(_ data: Data) -> (Data, String) {
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
+            return (data, "image/png")
+        }
+        if data.starts(with: [0xFF, 0xD8]) {
+            return (data, "image/jpeg")
+        }
+        if data.starts(with: [0x47, 0x49, 0x46]) {
+            return (data, "image/gif")
+        }
+        // decode straight to at most 4096 pixels a side, well inside the
+        // server's 8192 limit; drawing through UIKit would size in points
+        // and triple a photo's pixels on a 3x screen.
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 4096,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return (data, "application/octet-stream") }
+        let resized = UIImage(cgImage: cgImage)
+        return (resized.jpegData(compressionQuality: 0.85) ?? data, "image/jpeg")
+    }
+}
+
+/// A message the server did not acknowledge: retry keeps its input id,
+/// so a send that did land is not run twice.
+struct UnsentRow: View {
+    let item: SessionModel.Outgoing
+    let retry: () -> Void
+    let edit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Not sent")
+                    .font(.footnote.weight(.semibold))
+                Text(item.text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button("Edit", action: edit)
+                .buttonStyle(.borderless)
+            Button("Retry", action: retry)
+                .buttonStyle(.borderless)
+                .fontWeight(.semibold)
+        }
+        .font(.footnote)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Not sent: \(item.text)")
+    }
+}
