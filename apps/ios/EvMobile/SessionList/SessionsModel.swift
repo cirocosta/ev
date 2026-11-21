@@ -16,9 +16,15 @@ struct Machine: Identifiable {
     }
 
     /// The tailnet name, else the address.
+    /// The tailnet name, else a name the address carries in its fragment
+    /// (`http://127.0.0.1:17448#toronto-ev-7c9m`, as `fleet tunnel` writes
+    /// for machines behind a tunnel), else the host.
     var name: String {
         if let info, !info.name.isEmpty {
             return info.name
+        }
+        if let label = client.endpoint.baseURL.fragment(), !label.isEmpty {
+            return label
         }
         return client.endpoint.baseURL.host() ?? client.endpoint.baseURL.absoluteString
     }

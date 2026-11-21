@@ -79,6 +79,8 @@ public final class EvClient: Sendable {
     ) -> URLRequest {
         var components = URLComponents(url: endpoint.baseURL, resolvingAgainstBaseURL: false)!
         components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + path
+        // a fragment names the machine for people; it is no part of a request.
+        components.fragment = nil
         if !query.isEmpty {
             components.queryItems = query
         }
