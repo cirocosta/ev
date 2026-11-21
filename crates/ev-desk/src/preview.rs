@@ -15,13 +15,14 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageKey, ImageState};
 use ev_draw::instance::Instance;
-use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase as Phase, ScrollUnit};
+use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase as Phase, ScrollUnit, Time};
 use ev_live::SessionKey;
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
@@ -58,6 +59,8 @@ const PANEL_MIN: f32 = 620.0;
 const AROUND: (f32, f32) = (96.0, 152.0);
 /// The scrim over the window.
 const SCRIM: Rgba = Rgba::new(0, 0, 0, 184);
+// wheel packets may have no end phase; allow a quiet interval for inertia too.
+const SVG_SETTLE: Duration = Duration::from_millis(120);
 
 /// The size the picture shows at in a window of `window`: its pixels at
 /// two to a point, shrunk to fit, never enlarged.
@@ -147,6 +150,7 @@ pub(crate) struct Placed {
     viewport: Viewport,
     pinch_picture: bool,
     scroll_picture: Option<bool>,
+    svg_settle_at: Option<Time>,
     /// The rectangles the panel and the picture were drawn in.
     pub drawn: Option<(Rect, Rect)>,
 }
@@ -434,7 +438,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn preview_gesture(&mut self, event: &Event) -> bool {
+    pub(crate) fn preview_gesture(&mut self, event: &Event, now: Time) -> bool {
         let frame = &mut self.preview_frame;
         if matches!(event, Event::Focus(false)) {
             frame.pinch_picture = false;
@@ -444,6 +448,7 @@ impl Desk {
             return false;
         };
         let before = frame.viewport;
+        let mut picture_gesture = false;
         match event {
             Event::Magnify(m) => {
                 let point = Point::new(m.position.0, m.position.1);
@@ -453,6 +458,7 @@ impl Desk {
                     _ => frame.pinch_picture = false,
                 }
                 if frame.pinch_picture {
+                    picture_gesture = true;
                     frame.viewport.magnify_bounded(
                         m.amount,
                         Point::new(point.x - picture.x, point.y - picture.y),
@@ -498,6 +504,7 @@ impl Desk {
                     _ => *frame.scroll_picture.get_or_insert(inside),
                 };
                 if picture {
+                    picture_gesture = true;
                     let unit = if s.unit == ScrollUnit::Lines {
                         24.0
                     } else {
@@ -508,7 +515,14 @@ impl Desk {
             }
             _ => {}
         }
-        frame.viewport != before
+        let moved = frame.viewport != before;
+        if picture_gesture
+            && matches!(frame.content, Some(Content::Svg(_)))
+            && (moved || frame.svg_settle_at.is_some_and(|at| now < at))
+        {
+            frame.svg_settle_at = Some(now + SVG_SETTLE);
+        }
+        moved
     }
 
     /// The store key for the currently open image's overview.
@@ -744,6 +758,17 @@ impl Desk {
         if clip.is_empty() {
             return;
         }
+        let gesturing = self.preview_frame.svg_settle_at.is_some_and(|at| {
+            if cx.now() < at {
+                cx.request_frame_at(at);
+                true
+            } else {
+                false
+            }
+        });
+        if !gesturing {
+            self.preview_frame.svg_settle_at = None;
+        }
         let frame = cx.frame();
         let slot = frame.slot(Slot::new(Point::default(), clip, 1.0));
         // the thumbnail stands in until the full picture is ready, and
@@ -759,6 +784,7 @@ impl Desk {
                 image,
                 clip,
                 self.preview_frame.backing,
+                gesturing,
             ) {
                 draw = detail;
             }

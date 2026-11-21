@@ -73,21 +73,27 @@ impl PreviewSvg {
         image: Rect,
         clip: Rect,
         backing: f32,
+        gesturing: bool,
     ) -> Option<ImageDraw> {
         let svg = self.prepared.get()?.as_ref().ok()?;
         let tree = svg.tree_size();
         let overview = store.size(self.key())?;
         let visible = image.intersect(clip);
         let wanted = Crop::for_view(svg, image, visible, backing, overview);
-        if self
-            .detail
-            .as_ref()
-            .is_some_and(|detail| Some(detail.crop) != wanted)
-        {
-            self.detail = None;
-        }
-        if self.rejected != wanted {
-            self.rejected = None;
+        // use the overview when the retained crop no longer covers this pose.
+        // leave its registration alone until motion settles.
+        let same_crop = self.detail.as_ref().is_some_and(|d| Some(d.crop) == wanted);
+        if gesturing {
+            if !same_crop {
+                return None;
+            }
+        } else {
+            if !same_crop {
+                self.detail = None;
+            }
+            if self.rejected != wanted {
+                self.rejected = None;
+            }
         }
         let crop = wanted?;
         if self.detail.is_none() && self.rejected.is_none() && admission.upgrade().is_none() {
@@ -134,7 +140,7 @@ impl PreviewSvg {
             detail.ready = true;
             Some(crop.draw(tree, image, visible, key))
         } else {
-            if detail.ready && !detail.retried {
+            if !gesturing && detail.ready && !detail.retried {
                 detail.retried = true;
                 store.demand(key);
             }

@@ -84,13 +84,34 @@ fn where_it_was() -> String {
     })
 }
 
-#[test]
-fn a_warm_svg_crop_pose_frame_allocates_nothing() {
+#[derive(Default)]
+struct TextureUploads(std::sync::atomic::AtomicUsize);
+
+impl ev_draw::image::TextureFactory for TextureUploads {
+    fn create(
+        &self,
+        _: &ev_draw::image::Pixels,
+    ) -> Result<Box<dyn std::any::Any + Send + Sync>, String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Box::new(()))
+    }
+}
+
+fn warm_svg_preview() -> (Rig, std::sync::Arc<TextureUploads>) {
     use ev_desk::feed::hit::Hit;
-    use ev_host::{Scroll, ScrollUnit};
+    use ev_draw::image::ImageStore;
+    use std::sync::Arc;
 
     let answer = "```svg\n<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24'/></svg>\n```";
-    let mut rig = Rig::with_journal(&common::journal(&[("draw", answer)]));
+    let store = ImageStore::new();
+    let textures = Arc::new(TextureUploads::default());
+    store.attach_textures(textures.clone());
+    let mut setup = ev_desk::app::Setup::new(Arc::new(common::Fixture::parse(&common::journal(
+        &[("draw", answer)],
+    ))));
+    setup.open = vec![ev_live::SessionKey::new("alpha", "fixture")];
+    setup.images = Some(store);
+    let mut rig = Rig::with_setup(setup, Arc::new(ev_live::Firehose::new(calm())));
     let expand = |desk: &mut ev_desk::app::Desk| {
         desk.feed()?.view().surface().shown_rows().find_map(|row| {
             let hit = row.chunk?.hit_rect(Hit::ExpandSvg.id())?;
@@ -115,6 +136,17 @@ fn a_warm_svg_crop_pose_frame_allocates_nothing() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     rig.nudge();
+    (rig, textures)
+}
+
+#[test]
+fn a_warm_svg_crop_pose_frame_allocates_nothing() {
+    use ev_host::{Scroll, ScrollPhase, ScrollUnit};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let (mut rig, textures) = warm_svg_preview();
+    let uploads = || textures.0.load(Ordering::Relaxed);
     let image = rig.desk().preview_drawn().unwrap().1;
     let center = (image.x + image.w / 2.0, image.y + image.h / 2.0);
     let window = rig.window;
@@ -133,6 +165,88 @@ fn a_warm_svg_crop_pose_frame_allocates_nothing() {
         assert_eq!(count, 0, "{}", where_it_was());
     }
     assert_eq!(rig.images.stats().loads, before);
+
+    let before = rig.images.stats();
+    let before_uploads = uploads();
+    let mut previous = image;
+    let mut frames = [(0, 0, 0, 0); 6];
+    // Keep only the worker between frames idle, not the gesture. This
+    // distinguishes deferral from a worker merely being too busy to keep up.
+    for (delta, sample) in [5.0, 5.0, 5.0, -7.0, -7.0, -7.0]
+        .into_iter()
+        .zip(&mut frames)
+    {
+        rig.script.advance(Duration::from_millis(20));
+        let start = rig.images.stats();
+        let start_uploads = uploads();
+        rig.send(Event::Scroll(
+            Scroll::new((delta, 0.0), ScrollUnit::Pixels).with_position(center),
+        ));
+        let mut drew = false;
+        let count = allocations(|| drew = rig.script.frame(window));
+        assert!(drew);
+        let current = rig.desk().preview_drawn().unwrap().1;
+        assert!((current.x - previous.x).abs() >= 4.0);
+        previous = current;
+        assert!(rig.images.wait_idle(std::time::Duration::from_secs(5)));
+        let end = rig.images.stats();
+        *sample = (
+            count,
+            end.loads - start.loads,
+            uploads() - start_uploads,
+            end.entries,
+        );
+    }
+    eprintln!("active SVG pan frames (allocations, loads, uploads, entries): {frames:?}");
+    let first_allocation = where_it_was();
+
+    // Let the host's timer drive refinement; no synthetic redraw or new input.
+    rig.script.advance(std::time::Duration::from_millis(250));
+    rig.pump();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(5)));
+    rig.pump();
+    let settled = rig.images.stats();
+    let settled_uploads = uploads();
+    let settled_pose = rig.desk().preview_drawn().unwrap().1;
+    eprintln!(
+        "settled SVG pan (loads, uploads): {:?}",
+        (
+            settled.loads - before.loads,
+            settled_uploads - before_uploads
+        )
+    );
+
+    // Close during a fresh sequence. A pending settle must not register
+    // or upload another crop after dismissing the preview.
+    rig.send(Event::Scroll(Scroll {
+        phase: ScrollPhase::Began,
+        ..Scroll::new((12.0, 0.0), ScrollUnit::Pixels).with_position(center)
+    }));
+    assert!(rig.script.frame(window));
+    assert!(rig.images.wait_idle(Duration::from_secs(5)));
+    rig.click_label("Close");
+    rig.script.advance(std::time::Duration::from_millis(250));
+    rig.pump();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(5)));
+    rig.pump();
+    let closed = rig.images.stats();
+    eprintln!(
+        "closed SVG pan (loads, uploads, entries): {:?}",
+        (
+            closed.loads - settled.loads,
+            uploads() - settled_uploads,
+            closed.entries
+        )
+    );
+    assert_eq!(frames, [(0, 0, 0, before.entries); 6], "{first_allocation}");
+    assert_eq!(settled.loads, before.loads + 1);
+    assert_eq!(settled_uploads, before_uploads + 1);
+    assert_eq!(settled.ready, before.ready);
+    assert_eq!(settled_pose, previous);
+    assert_eq!(closed.loads, settled.loads);
+    assert_eq!(uploads(), settled_uploads);
+    assert_eq!(closed.entries + 2, settled.entries);
+    assert!(rig.desk().preview_drawn().is_none());
 }
 
 #[test]

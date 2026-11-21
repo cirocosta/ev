@@ -3427,13 +3427,16 @@ impl Script for Auto {
                     && self.late.is_none()
                     && let Some((_, picture)) = desk.preview_drawn()
                     && desk.preview_texture_ready()
-                    && desk.preview_gesture(&ev_host::Event::Magnify(ev_host::Magnify {
-                        phase: ev_host::ScrollPhase::Began,
-                        ..ev_host::Magnify::new(
-                            1.0,
-                            (picture.x + picture.w * 0.35, picture.y + picture.h * 0.42),
-                        )
-                    }))
+                    && desk.preview_gesture(
+                        &ev_host::Event::Magnify(ev_host::Magnify {
+                            phase: ev_host::ScrollPhase::Began,
+                            ..ev_host::Magnify::new(
+                                1.0,
+                                (picture.x + picture.w * 0.35, picture.y + picture.h * 0.42),
+                            )
+                        }),
+                        ui.now(),
+                    )
                 {
                     self.late = posed;
                 }
