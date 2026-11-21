@@ -393,6 +393,18 @@ pub(super) async fn fork(
     }
     let target = SessionKey::new(&source.machine, &request.target);
     let created = request.created;
+    if let Some(input) = &request.input
+        && let Err(error) = input.validate()
+    {
+        return if created {
+            Ok(Forked {
+                target,
+                first_input: Err(error),
+            })
+        } else {
+            Err(error)
+        };
+    }
     let work = async {
         // The blocking client supplies the exact-cut fork and one-shot input APIs.
         let client = client_of(&inner, &source.machine).await?;
@@ -433,13 +445,6 @@ fn fork_input(
     input: ForkInput,
 ) -> Result<(), RequestError> {
     const TIMEOUT: Duration = Duration::from_secs(15);
-    if !ev_protocol::peer::valid_session(&input.id)
-        || input.images.len() > 8
-        || input.text.len() > ev_protocol::MAX_INPUT_TEXT
-        || (input.text.trim().is_empty() && input.images.is_empty())
-    {
-        return Err(RequestError::new("invalid first input for the fork"));
-    }
     let mut attachments = Vec::with_capacity(input.images.len());
     for image in input.images {
         let frozen = image.attachment;

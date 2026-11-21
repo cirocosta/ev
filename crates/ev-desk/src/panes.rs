@@ -357,13 +357,16 @@ impl Arrangement {
     }
 
     /// Opens a new resource to the right without replacing the keyboard target.
-    /// An already open resource stays where it is; a vanished origin falls
+    /// An already open resource stays where it is; a closed source falls
     /// back to a background tab in the command pane.
-    pub(crate) fn open_fork(&mut self, origin: PaneId, resource: Resource) {
+    pub(crate) fn open_fork(&mut self, source: Option<Resource>, resource: Resource) {
         if self.placement(resource).is_some() {
             return;
         }
-        let target = if let Some(at) = self.index(origin) {
+        let target = if let Some(at) = source
+            .and_then(|source| self.placement(source))
+            .and_then(|pane| self.index(pane))
+        {
             if let Some(pane) = self.panes.get(at + 1) {
                 pane.id
             } else {
@@ -552,22 +555,22 @@ mod tests {
         let left = panes.command();
         let [source, first, second, third, fallback] = [1, 2, 3, 4, 5].map(Resource::Session);
         panes.open(left, source);
-        panes.open_fork(left, first);
+        panes.open_fork(Some(source), first);
         let right = panes.placement(first).unwrap();
         assert_eq!(panes.panes()[1].id(), right);
         assert_eq!(panes.command(), left);
         assert_eq!(panes.pane(left).unwrap().selected(), Some(source));
-        panes.open_fork(left, second);
+        panes.open_fork(Some(source), second);
         assert_eq!(panes.pane(right).unwrap().selected(), Some(second));
         panes.focus(right);
-        panes.open_fork(left, third);
+        panes.open_fork(Some(source), third);
         assert_eq!(panes.pane(right).unwrap().tabs(), [first, second, third]);
         assert_eq!(panes.pane(right).unwrap().selected(), Some(second));
         assert_eq!(panes.command(), right);
-        panes.open_fork(right, first);
+        panes.open_fork(Some(second), first);
         assert_eq!(panes.panes().len(), 2, "retry does not move an open fork");
         panes.remove(source);
-        panes.open_fork(left, fallback);
+        panes.open_fork(None, fallback);
         assert_eq!(panes.placement(fallback), Some(right));
         assert_eq!(panes.pane(right).unwrap().selected(), Some(second));
     }

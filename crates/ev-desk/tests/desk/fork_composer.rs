@@ -186,6 +186,123 @@ fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigatio
 }
 
 #[test]
+fn fork_placement_follows_a_moved_source_or_opens_in_the_background_if_closed() {
+    for close_source in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, bus) = rig(dir.path());
+        let source = rig.desk().active_key().unwrap().clone();
+        let keyboard = SessionKey::new("alpha", "keyboard-target");
+        rig.desk().open_session(&keyboard);
+        rig.nudge();
+        rig.desk().open_session(&source);
+        rig.nudge();
+        rig.cmd('l', code::L);
+        submit(&mut rig, "/fork");
+        called(&mut rig, &bus, 0);
+
+        let old_pane = rig.desk().panes().command();
+        let index = rig.desk().tabs().find(&source).unwrap();
+        if close_source {
+            rig.desk().close_tab(index);
+        } else {
+            rig.desk().run(Action::Pane(PaneAction::Beside));
+        }
+        rig.desk().open_session(&keyboard);
+        rig.nudge();
+        rig.cmd('l', code::L);
+        rig.type_text("keep ");
+        assert_eq!(rig.desk().panes().command(), old_pane);
+        let target = confirm(&bus, 0, Ok(()));
+        rig.settle("fork opened", |desk| desk.tabs().find(&target).is_some());
+        let desk = rig.desk();
+        let resource = |key| {
+            Resource::Session(
+                desk.tabs()
+                    .get(desk.tabs().find(key).unwrap())
+                    .unwrap()
+                    .serial,
+            )
+        };
+        let panes = desk.panes();
+        assert_eq!(panes.command(), old_pane);
+        assert_eq!(panes.panes()[0].selected(), Some(resource(&keyboard)));
+        if close_source {
+            assert_eq!(panes.panes().len(), 1);
+            assert_eq!(panes.placement(resource(&target)), Some(old_pane));
+        } else {
+            assert_eq!(
+                panes.placement(resource(&source)),
+                Some(panes.panes()[1].id())
+            );
+            assert_eq!(
+                panes.panes().len(),
+                3,
+                "fork belongs to the right of the moved source"
+            );
+            assert_eq!(panes.panes()[2].selected(), Some(resource(&target)));
+        }
+        rig.type_text("typing");
+        assert_eq!(rig.desk().active_key(), Some(&keyboard));
+        assert_eq!(
+            rig.desk().feed().unwrap().composer.field.text(),
+            "keep typing"
+        );
+    }
+}
+
+#[test]
+fn invalid_saved_first_input_never_dispatches_and_preserves_a_confirmed_target() {
+    for created in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut before, _) = rig(dir.path());
+        let source = before.desk().active_key().unwrap().clone();
+        drop(before);
+        let records = Records::new(dir.path()).fork_intents();
+        let target = ev_client::new_input_id();
+        let input = ev_client::new_input_id();
+        let mut intent =
+            ForkIntent::new(&source.machine, &source.id, 9, &target, Some(&input), "   ");
+        intent.created = created;
+        intent.save(&records).unwrap();
+        let target = SessionKey::new(&source.machine, &target);
+        let (mut after, bus) = rig(dir.path());
+        let label = if created {
+            "Retry saved fork input"
+        } else {
+            "Retry saved fork"
+        };
+        after.until_shown(label);
+        after.click_label(label);
+        after.settle("validation or dispatch", |desk| {
+            !bus.forks.lock().unwrap().is_empty()
+                || desk
+                    .feed()
+                    .unwrap()
+                    .composer
+                    .notice()
+                    .is_some_and(|text| text.contains("invalid first input"))
+        });
+        assert!(
+            bus.forks.lock().unwrap().is_empty(),
+            "invalid saved input dispatched for created={created}"
+        );
+        let desk = after.desk();
+        assert_eq!(desk.tabs().find(&target).is_some(), created);
+        assert_eq!(desk.active_key(), Some(&source));
+        assert_eq!(
+            desk.feed()
+                .unwrap()
+                .composer
+                .notice()
+                .unwrap()
+                .contains("Fork created"),
+            created
+        );
+        assert!(intent.path(&records).is_file());
+    }
+}
+
+#[test]
 fn an_enter_followed_by_a_replacement_fork_paste_cannot_send_to_the_source() {
     use ev_host::{Event, Key, KeyEvent, KeyState, TextEvent, Time};
     let dir = tempfile::tempdir().unwrap();

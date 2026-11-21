@@ -338,6 +338,51 @@ fn fork_reports_uncertain_first_input_and_retries_once_with_the_frozen_identity(
     assert_eq!(inputs[0]["attachments"][1]["name"], "a.png");
 }
 
+#[test]
+fn invalid_fork_input_posts_nothing_even_when_the_target_is_already_confirmed() {
+    let server = FakeServer::start("alpha");
+    let rig = rig(config(&server));
+    let source = key("alpha", &id(1));
+    let target = id(2);
+    server.set_route(
+        "POST",
+        &format!("/v1/sessions/{}/forks", source.id),
+        200,
+        session(&target, "fork", "idle", "2026-10-18T12:00:00Z"),
+    );
+    for (input_id, text) in [
+        (id(3), "   ".to_owned()),
+        (id(3), "x".repeat(ev_protocol::MAX_INPUT_TEXT + 1)),
+        ("bad input id".into(), "valid text".into()),
+    ] {
+        for created in [false, true] {
+            let request = ForkRequest {
+                target: target.clone(),
+                seq: 12,
+                created,
+                input: Some(ForkInput {
+                    id: input_id.clone(),
+                    text: text.clone(),
+                    images: vec![],
+                }),
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            rig.hub
+                .fork(&source, request, move |answer| tx.send(answer).unwrap());
+            let result = rx.recv_timeout(WAIT).unwrap();
+            assert!(server.seen_where("POST", "/v1/sessions/").is_empty());
+            let error = RequestError::new("invalid first input for the fork");
+            if created {
+                let forked = result.unwrap();
+                assert_eq!(forked.target, key("alpha", &target));
+                assert_eq!(forked.first_input, Err(error));
+            } else {
+                assert_eq!(result, Err(error));
+            }
+        }
+    }
+}
+
 // ---- follows ----
 
 #[test]
