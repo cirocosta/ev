@@ -20,6 +20,7 @@ import XCTest
 ///     state          the session-state value
 ///     shot NAME      save a screenshot as NAME.png
 ///     quit           end the test
+@MainActor
 final class DriverTests: XCTestCase {
     func testDrive() throws {
         let env = ProcessInfo.processInfo.environment
@@ -59,89 +60,104 @@ final class DriverTests: XCTestCase {
 
     private func run(_ app: XCUIApplication, _ op: String, _ arg: String, _ root: URL) -> String {
         switch op {
-        case "send":
-            let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
-            guard composer.waitForExistence(timeout: 10) else { return "error: no composer\n" }
-            composer.tap()
-            composer.typeText(arg)
-            app.buttons["Send"].firstMatch.tap()
-            return "sent\n"
-        case "approve", "deny":
-            let button = app.buttons[op == "approve" ? "Approve" : "Deny"]
-            for _ in 0 ..< 5 where button.exists && !button.isHittable {
-                app.swipeUp()
+        case "send": send(app, arg)
+        case "approve": decide(app, "Approve")
+        case "deny": decide(app, "Deny")
+        case "tap", "option": tap(app.buttons.containing(label(arg)).firstMatch, arg)
+        case "press": press(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
+        case "back": tap(app.navigationBars.buttons.firstMatch, "back")
+        case "field": type(app, arg)
+        case "swipe": swipe(app, arg)
+        case "wait": wait(app, for: arg)
+        case "texts": texts(app)
+        case "state": state(app) + "\n"
+        case "shot": shot(arg, in: root)
+        case "quit": "bye\n"
+        default: "error: unknown op \(op)\n"
+        }
+    }
+
+    private func label(_ text: String) -> NSPredicate {
+        NSPredicate(format: "label CONTAINS %@", text)
+    }
+
+    private func send(_ app: XCUIApplication, _ text: String) -> String {
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        guard composer.waitForExistence(timeout: 10) else { return "error: no composer\n" }
+        composer.tap()
+        composer.typeText(text)
+        app.buttons["Send"].firstMatch.tap()
+        return "sent\n"
+    }
+
+    private func decide(_ app: XCUIApplication, _ title: String) -> String {
+        let button = app.buttons[title]
+        for _ in 0 ..< 5 where button.exists && !button.isHittable {
+            app.swipeUp()
+        }
+        guard button.exists else { return "error: no \(title) button\n" }
+        button.tap()
+        return "done\n"
+    }
+
+    private func tap(_ element: XCUIElement, _ name: String) -> String {
+        guard element.waitForExistence(timeout: 10) else { return "error: no \(name)\n" }
+        element.tap()
+        return "tapped\n"
+    }
+
+    private func press(_ element: XCUIElement, _ name: String) -> String {
+        guard element.waitForExistence(timeout: 10) else { return "error: nothing labelled \(name)\n" }
+        element.press(forDuration: 1.0)
+        return "pressed\n"
+    }
+
+    private func type(_ app: XCUIApplication, _ text: String) -> String {
+        let field = app.textFields.firstMatch
+        guard field.waitForExistence(timeout: 10) else { return "error: no field\n" }
+        if app.buttons["Clear directory"].exists {
+            app.buttons["Clear directory"].tap()
+        }
+        field.tap()
+        field.typeText(text)
+        return "typed\n"
+    }
+
+    private func swipe(_ app: XCUIApplication, _ direction: String) -> String {
+        if direction == "down" {
+            app.swipeDown()
+        } else {
+            app.swipeUp()
+        }
+        return "swiped\n"
+    }
+
+    private func wait(_ app: XCUIApplication, for states: String) -> String {
+        let wanted = states.split(separator: "|").map(String.init)
+        let until = Date().addingTimeInterval(600)
+        var current = state(app)
+        while Date() < until {
+            current = state(app)
+            if wanted.contains(where: { current.hasPrefix($0) }) {
+                return current + "\n"
             }
-            guard button.exists else { return "error: nothing to \(op)\n" }
-            button.tap()
-            return "\(op)d\n"
-        case "tap":
-            let match = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", arg)).firstMatch
-            guard match.waitForExistence(timeout: 10) else { return "error: no button \(arg)\n" }
-            match.tap()
-            return "tapped\n"
-        case "press":
-            let match = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", arg)).firstMatch
-            guard match.waitForExistence(timeout: 10) else { return "error: nothing labelled \(arg)\n" }
-            match.press(forDuration: 1.0)
-            return "pressed\n"
-        case "back":
-            let back = app.navigationBars.buttons.firstMatch
-            guard back.exists else { return "error: no back button\n" }
-            back.tap()
-            return "back\n"
-        case "option":
-            let match = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", arg)).firstMatch
-            guard match.waitForExistence(timeout: 10) else { return "error: no option \(arg)\n" }
-            match.tap()
-            return "chosen\n"
-        case "field":
-            let field = app.textFields.firstMatch
-            guard field.waitForExistence(timeout: 10) else { return "error: no field\n" }
-            if app.buttons["Clear directory"].exists {
-                app.buttons["Clear directory"].tap()
-            }
-            field.tap()
-            field.typeText(arg)
-            return "typed\n"
-        case "swipe":
-            if arg == "down" {
-                app.swipeDown()
-            } else {
-                app.swipeUp()
-            }
-            return "swiped\n"
-        case "wait":
-            let wanted = arg.split(separator: "|").map(String.init)
-            let until = Date().addingTimeInterval(600)
-            var st = state(app)
-            while Date() < until {
-                st = state(app)
-                if wanted.contains(where: { st.hasPrefix($0) }) {
-                    return st + "\n"
-                }
-                sleep(1)
-            }
-            return "timeout: \(st)\n"
-        case "texts":
-            let labels = app.staticTexts.allElementsBoundByIndex.compactMap { e -> String? in
-                e.label.isEmpty ? nil : e.label
-            }
-            return labels.joined(separator: "\n") + "\n"
-        case "state":
-            return state(app) + "\n"
-        case "shot":
-            let png = XCUIScreen.main.screenshot().pngRepresentation
-            let path = root.appendingPathComponent("\(arg.isEmpty ? "shot" : arg).png")
-            do {
-                try png.write(to: path)
-                return path.path + "\n"
-            } catch {
-                return "error: \(error)\n"
-            }
-        case "quit":
-            return "bye\n"
-        default:
-            return "error: unknown op \(op)\n"
+            sleep(1)
+        }
+        return "timeout: \(current)\n"
+    }
+
+    private func texts(_ app: XCUIApplication) -> String {
+        let labels = app.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }
+        return labels.joined(separator: "\n") + "\n"
+    }
+
+    private func shot(_ name: String, in root: URL) -> String {
+        let path = root.appendingPathComponent("\(name.isEmpty ? "shot" : name).png")
+        do {
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: path)
+            return path.path + "\n"
+        } catch {
+            return "error: \(error)\n"
         }
     }
 

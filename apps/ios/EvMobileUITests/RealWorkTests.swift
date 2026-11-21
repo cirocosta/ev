@@ -5,6 +5,7 @@ import XCTest
 /// answer a question, and stop a turn. Runs only with
 /// `TEST_RUNNER_EV_REAL_DIR` set to an empty scratch directory on the
 /// server's machine, because the model writes and runs code there.
+@MainActor
 final class RealWorkTests: XCTestCase {
     var app: XCUIApplication!
     var shots = 0
@@ -17,8 +18,14 @@ final class RealWorkTests: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
         app.launch()
+        createSession(in: dir)
+        writeAndRun()
+        answerQuestion()
+        stopRunningCommand()
+    }
 
-        // 1. a new session from the sheet.
+    /// A new session from the sheet.
+    private func createSession(in dir: String) {
         let new = app.buttons["New session"]
         XCTAssertTrue(new.waitForExistence(timeout: 20))
         new.tap()
@@ -31,14 +38,24 @@ final class RealWorkTests: XCTestCase {
         cwd.typeText(dir)
         snap("1-new-session")
         app.buttons["Create"].tap()
+    }
 
-        // 2. real work, approving each call from the feed.
-        send("Create fizzbuzz.py that prints FizzBuzz for 1 to 15, run it with python3, and show me the output in a code block. Keep it short.")
+    /// Real work, approving each call from the feed.
+    private func writeAndRun() {
+        send("""
+        Create fizzbuzz.py that prints FizzBuzz for 1 to 15, run it with python3, \
+        and show me the output in a code block. Keep it short.
+        """)
         approveUntilTurnEnds(turns: 1)
         snap("2-fizzbuzz")
+    }
 
-        // 3. a question, answered in the sheet.
-        send("Use the ask tool to ask me which language to port fizzbuzz.py to, offering Go, Rust and Swift. Then port it to my choice, compile and run it, and show the output.")
+    /// A question, answered in the sheet.
+    private func answerQuestion() {
+        send("""
+        Use the ask tool to ask me which language to port fizzbuzz.py to, offering Go, Rust and Swift. \
+        Then port it to my choice, compile and run it, and show the output.
+        """)
         let answer = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Answer'")).firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 180), "no question arrived")
         snap("3-question-banner")
@@ -50,8 +67,10 @@ final class RealWorkTests: XCTestCase {
         app.navigationBars.buttons["Send"].tap()
         approveUntilTurnEnds(turns: 2)
         snap("5-port")
+    }
 
-        // 4. stop a running command.
+    /// Stop a command while it runs.
+    private func stopRunningCommand() {
         send("Run `sleep 120` in the shell and wait for it to finish.")
         XCTAssertTrue(waitState { $0.hasPrefix("approval") }, "the sleep was not put to approval")
         approveVisible()
@@ -61,7 +80,10 @@ final class RealWorkTests: XCTestCase {
         snap("6-running-sleep")
         app.buttons["Stop"].tap()
         XCTAssertTrue(waitState { $0 == "idle 3" }, "the turn did not end; state \(state)")
-        XCTAssertTrue(app.staticTexts["Interrupted"].waitForExistence(timeout: 10), "the turn did not end as interrupted")
+        XCTAssertTrue(
+            app.staticTexts["Interrupted"].waitForExistence(timeout: 10),
+            "the turn did not end as interrupted"
+        )
         snap("7-interrupted")
     }
 

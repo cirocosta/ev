@@ -8,6 +8,7 @@ import XCTest
 ///
 /// The test skips without them. It spends model tokens: it approves one
 /// tool call and sends one short follow-up.
+@MainActor
 final class FlowTests: XCTestCase {
     func testApproveThenFollowUp() throws {
         let env = ProcessInfo.processInfo.environment

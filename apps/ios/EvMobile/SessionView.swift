@@ -78,7 +78,10 @@ struct SessionView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if model.caughtUp, let q = model.state.pendingQuestion {
-                    AttentionBanner(text: q.questions.first?.question ?? "The model has a question", symbol: "questionmark.bubble.fill") {
+                    AttentionBanner(
+                        text: q.questions.first?.question ?? "The model has a question",
+                        symbol: "questionmark.bubble.fill"
+                    ) {
                         answering = q
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -257,7 +260,11 @@ struct Composer: View {
             }
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
-                    PhotosPicker(selection: $photos, maxSelectionCount: max(1, 8 - attachments.count), matching: .images) {
+                    PhotosPicker(
+                        selection: $photos,
+                        maxSelectionCount: max(1, 8 - attachments.count),
+                        matching: .images
+                    ) {
                         Image(systemName: "plus")
                             .font(.body.weight(.semibold))
                             .frame(width: 44, height: 44)
@@ -393,8 +400,14 @@ struct SessionMenu: View {
             if let info = model.info {
                 Section {
                     Label(info.cwd, systemImage: "folder")
-                    Label([info.provider, info.model, info.effort].filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "cpu")
-                    Label(info.permissions.isEmpty ? "permissions unknown" : info.permissions, systemImage: "lock.shield")
+                    Label(
+                        [info.provider, info.model, info.effort].filter { !$0.isEmpty }.joined(separator: " · "),
+                        systemImage: "cpu"
+                    )
+                    Label(
+                        info.permissions.isEmpty ? "permissions unknown" : info.permissions,
+                        systemImage: "lock.shield"
+                    )
                     if !info.controller.isEmpty {
                         Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
                     }
@@ -490,7 +503,10 @@ struct QuestionSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") {
                         let replies = question.questions.indices.map {
-                            Reply(options: chosen[$0].sorted(), text: notes[$0].trimmingCharacters(in: .whitespacesAndNewlines))
+                            Reply(
+                                options: chosen[$0].sorted(),
+                                text: notes[$0].trimmingCharacters(in: .whitespacesAndNewlines)
+                            )
                         }
                         submit { await model.answer(question, replies: replies) }
                     }
@@ -517,7 +533,8 @@ struct QuestionSheet: View {
     }
 
     private var answeredAll: Bool {
-        question.questions.indices.allSatisfy { !chosen[$0].isEmpty || !notes[$0].trimmingCharacters(in: .whitespaces).isEmpty }
+        question.questions.indices
+            .allSatisfy { !chosen[$0].isEmpty || !notes[$0].trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
     private func toggle(_ i: Int, _ j: Int, multiple: Bool) {

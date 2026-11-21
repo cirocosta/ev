@@ -128,7 +128,11 @@ struct SessionsView: View {
                 }
             }
             .sheet(isPresented: $creating) {
-                NewSessionSheet(client: model.client, directories: model.recentDirectories, home: app.info?.host?.dir ?? "") { id in
+                NewSessionSheet(
+                    client: model.client,
+                    directories: model.recentDirectories,
+                    home: app.info?.host?.dir ?? ""
+                ) { id in
                     creating = false
                     Task {
                         await model.refresh()
@@ -151,7 +155,9 @@ struct SessionsView: View {
     private func filtered(_ list: [SessionInfo]) -> [SessionInfo] {
         let q = search.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return list }
-        return list.filter { $0.displayTitle.localizedCaseInsensitiveContains(q) || $0.cwd.localizedCaseInsensitiveContains(q) }
+        return list
+            .filter { $0.displayTitle.localizedCaseInsensitiveContains(q) || $0.cwd.localizedCaseInsensitiveContains(q)
+            }
     }
 
     @ViewBuilder
