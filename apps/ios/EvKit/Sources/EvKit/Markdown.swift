@@ -37,7 +37,7 @@ public enum MarkdownBlock: Equatable, Sendable {
     }
 
     /// NSCache is thread-safe and evicts under memory pressure.
-    nonisolated(unsafe) private static let cache: NSCache<NSString, Parsed> = {
+    private nonisolated(unsafe) static let cache: NSCache<NSString, Parsed> = {
         let cache = NSCache<NSString, Parsed>()
         cache.totalCostLimit = 8 << 20
         return cache
