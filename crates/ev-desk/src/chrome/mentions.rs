@@ -1,22 +1,6 @@
-//! What Home draws of its mentions (`crate::mention`): the chips inside
-//! the box, the line under it that says where the session will run, and
+//! Home’s context line above the message box and
 //! the picker that floats above the box while it holds an `@` query.
 //!
-//! ```text
-//!  What would you like to do?
-//!  ┌──────────────────────────────────────────────┐
-//!  │ (Research ×) fix the flaky test @mach        │
-//!  └──────────────────────────────────────────────┘
-//!  ┌ alpha                              Machine ┐
-//!  │ beta                               Machine │
-//!  └────────────────────────────────────────────┘
-//!  Runs on alpha · Research · Own folder
-//! ```
-//!
-//! The keyboard stays in the box: Up and Down move the picker's row,
-//! Return and Tab take it, Escape closes the picker and keeps the text
-//! (`keys`). The row the keyboard is on is a fill, not a ring.
-
 use std::sync::Arc;
 
 use ev_draw::color::Paint;
@@ -26,8 +10,9 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
 use super::controls::{self, Button};
 use crate::chrome::popup::Popup;
+use crate::directory_picker;
 use crate::icons::{self, Icon, Mark};
-use crate::mention::{Entry, Kind, LOADING, Mention, NO_MATCH};
+use crate::mention::{Entry, Kind, LOADING, NO_MATCH};
 use crate::theme::{Styles, height, icon, radius, role, space};
 
 /// The picker's width: room for a project's name and what the row is.
@@ -45,6 +30,7 @@ pub struct Line {
     pub place: String,
     /// The machine can be changed: there is more than one.
     pub machines: bool,
+    pub remove: [Option<usize>; 3],
     /// How wide the line is with nothing cut, for the control row to
     /// tell whether it fits beside the pickers.
     pub width: f32,
@@ -68,13 +54,17 @@ impl Line {
             .iter()
             .map(|p| width(p) + 2.0 * space::S8)
             .sum::<f32>()
-            + 2.0 * width("\u{b7}");
+            + 2.0 * width("\u{b7}")
+            + self.remove.iter().flatten().count() as f32 * height::INLINE;
     }
 }
 
 /// What the picker shows.
+#[derive(Clone, Copy)]
 pub struct PickerView<'a> {
     pub entries: &'a [Entry],
+    pub(crate) directory: Option<directory_picker::View<'a>>,
+    pub(crate) target: u64,
     /// The row the keyboard is on.
     pub at: usize,
     /// A machine's projects are being asked for.
@@ -103,7 +93,15 @@ pub struct Keys {
 /// picker (while `picking`) or to the chips (Backspace at the start, with
 /// `chips` taken), before the box sees them: a taken key neither sends
 /// nor moves focus. Escape is seen by the box all the same.
-pub fn keys(ui: &Ui, field: Id, picking: bool, at_start: bool, chips: bool) -> Keys {
+pub fn keys(
+    ui: &Ui,
+    field: Id,
+    view: Option<&PickerView<'_>>,
+    at_start: bool,
+    chips: bool,
+) -> Keys {
+    let picking = view.is_some();
+    let directory = view.and_then(|view| view.directory);
     let mut keys = Keys::default();
     for e in ui.events() {
         if e.consumed() || e.target != Some(field) {
@@ -122,7 +120,8 @@ pub fn keys(ui: &Ui, field: Id, picking: bool, at_start: bool, chips: bool) -> K
         match key.key {
             Key::Up if picking => keys.moved -= 1,
             Key::Down if picking => keys.moved += 1,
-            Key::Enter | Key::Tab if picking => keys.take = true,
+            Key::Enter if picking => keys.take = true,
+            Key::Tab if picking && directory.is_none() => keys.take = true,
             Key::Escape if picking => keys.dismiss = true,
             Key::Backspace if at_start && chips => keys.pop = true,
             _ => continue,
@@ -132,67 +131,23 @@ pub fn keys(ui: &Ui, field: Id, picking: bool, at_start: bool, chips: bool) -> K
     keys
 }
 
-/// The chips of the taken mentions, above the message field;
-/// returns the one whose remove control was clicked.
-pub fn chips(
-    ui: &mut Ui,
-    styles: &Styles,
-    mentions: &[Mention],
-    marks: &mut Vec<Mark>,
-) -> Option<usize> {
-    let mut removed = None;
-    let label = TextStyle {
-        paint: Paint::indexed(role::TEXT),
-        ..styles.small
-    };
-    for (at, mention) in mentions.iter().enumerate() {
-        // a pill: half its height for corners, the label 8 in from its
-        // left, the remove control flush on its right
-        let chip = Style::row()
-            .size(
-                Sizing::fit(0.0, PICKER_WIDTH / 2.0),
-                Sizing::Fixed(height::INLINE),
-            )
-            .padding(Edges {
-                left: space::S8,
-                right: 0.0,
-                top: 0.0,
-                bottom: 0.0,
-            })
-            .radius(height::INLINE / 2.0)
-            .fill(Paint::indexed(role::FILL_2))
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("chip").with(at as u64), &chip, |ui| {
-            ui.label_truncated(Id::new("l"), mention.label(), &label);
-            let x = Style::row()
-                .size(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE))
-                .radius(height::INLINE / 2.0)
-                .align(Align::Center, Align::Center);
-            let r = ui.clickable(
-                Id::new("remove"),
-                Role::Button,
-                "Remove context",
-                &x,
-                |ui, _| {
-                    icons::declare(ui, marks, Id::new("i"), Icon::X, icon::SMALL, role::TEXT_2);
-                },
-            );
-            if r.clicked() {
-                removed = Some(at);
-            }
-        });
-    }
-    removed
-}
-
 /// The line above the box: where the session runs, its project and its
 /// directory, each a quiet control that opens the picker for its kind
 /// (none while `live` is off). Its text lands on the box's text edge:
 /// on a row of its own (`own_row`) it starts `S4` in and each control
 /// pads its label by `S8`; in a row that already starts `S4` in, it fits
 /// its words.
-pub fn line(ui: &mut Ui, styles: &Styles, words: &Line, own_row: bool, live: bool) -> Option<Kind> {
+pub fn line(
+    ui: &mut Ui,
+    styles: &Styles,
+    words: &Line,
+    own_row: bool,
+    live: bool,
+    marks: &mut Vec<Mark>,
+) -> (Option<Kind>, Option<usize>) {
+    let allow_remove = live;
     let mut asked = None;
+    let mut removed = None;
     let row = if own_row {
         Style::row()
             .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
@@ -241,9 +196,39 @@ pub fn line(ui: &mut Ui, styles: &Styles, words: &Line, own_row: bool, live: boo
             if quiet(ui, styles, id, (name, text), live) {
                 asked = Some(kind);
             }
+            if let Some(at) = words.remove[n] {
+                let remove = Id::new("remove").with(n as u64);
+                let name = ["Remove machine", "Remove project", "Remove directory"][n];
+                let x = Style::row()
+                    .size(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE))
+                    .radius(radius::CONTROL)
+                    .align(Align::Center, Align::Center);
+                if live || kind == Kind::Machine && !words.machines && allow_remove {
+                    let shown = [ui.scoped(id), ui.scoped(remove)]
+                        .into_iter()
+                        .any(|id| ui.hovered() == Some(id) || ui.focused() == Some(id));
+                    let response = ui.clickable(remove, Role::Button, name, &x, |ui, _| {
+                        if shown {
+                            icons::declare(
+                                ui,
+                                marks,
+                                Id::new("i"),
+                                Icon::X,
+                                icon::SMALL,
+                                role::TEXT_2,
+                            );
+                        }
+                    });
+                    if response.clicked() {
+                        removed = Some(at);
+                    }
+                } else {
+                    ui.spacer(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE));
+                }
+            }
         }
     });
-    asked
+    (asked, removed)
 }
 
 /// A word of the line: the second text tone, a `fill_1` under the pointer.
@@ -313,31 +298,105 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
         ..styles.label
     };
     ui.floating(float, at, &panel, |ui| {
-        for (n, entry) in view.entries.iter().enumerate() {
-            let style = popup.row(n == view.at);
-            let text = if entry.refused.is_some() {
-                &refused
+        let rows = view.directory.map_or(view.entries.len(), |dir| dir.len());
+        if let Some(dir) = view.directory {
+            let title = if dir.recent.is_empty() {
+                dir.query.parent
             } else {
-                &styles.ui
+                "Recent directories"
             };
-            let r = ui.clickable(
-                Id::new("row").with(n as u64),
-                Role::MenuItem,
-                &entry.label,
-                &style,
-                |ui, _| {
-                    let words = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .align(Align::Start, Align::Center);
-                    ui.container(Id::new("words"), &words, |ui| {
-                        ui.label_truncated(Id::new("l"), &entry.label, text);
-                    });
-                    ui.label(Id::new("d"), entry.detail, &kind, false);
-                },
-            );
+            caption(ui, Id::new("folder"), title, &kind);
+        }
+        for n in 0..rows {
+            let (label, detail, dim) = if let Some(dir) = view.directory {
+                let detail = if n < dir.recent.len() {
+                    "Recent"
+                } else if dir.name(n).is_some() {
+                    "Folder"
+                } else {
+                    "Use this path"
+                };
+                if n == dir.recent.len() && n > 0 {
+                    caption(ui, Id::new("start-folder"), dir.query.parent, &kind);
+                }
+                (dir.label(n), detail, false)
+            } else {
+                let entry = &view.entries[n];
+                (entry.label.as_str(), entry.detail, entry.refused.is_some())
+            };
+            let style = popup.row(n == view.at);
+            let text = if dim { &refused } else { &styles.ui };
+            let id = if let Some(dir) = view.directory {
+                let category = if n < dir.recent.len() {
+                    "recent"
+                } else if dir.name(n).is_some() {
+                    "folder"
+                } else {
+                    "typed"
+                };
+                let group = Id::within(
+                    Id::new(category).with(view.target),
+                    Id::new(dir.query.parent),
+                );
+                Id::within(group, Id::new(label))
+            } else {
+                Id::new("row").with(n as u64)
+            };
+            let r = ui.clickable(id, Role::MenuItem, label, &style, |ui, _| {
+                let words = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .align(Align::Start, Align::Center);
+                ui.container(Id::new("words"), &words, |ui| {
+                    if let Some(dir) = view.directory.filter(|dir| dir.name(n).is_some()) {
+                        let mut marks = std::array::from_fn(|_| 0..0);
+                        let matched = directory_picker::marked(label, dir.query.prefix, &mut marks);
+                        let lead = TextStyle {
+                            paint: ui.theme().accent,
+                            ..*text
+                        };
+                        ui.label_marked(Id::new("l"), label, text, matched, &lead);
+                    } else {
+                        ui.label_truncated(Id::new("l"), label, text);
+                    }
+                });
+                ui.label(Id::new("d"), detail, &kind, false);
+            });
             if r.clicked() {
                 out.clicked = Some(n);
             }
+        }
+        if let Some(dir) = view.directory {
+            if let Some(note) = dir.note {
+                if dir.failed {
+                    ui.container(
+                        Id::new("folder-error"),
+                        &Style::row().align(Align::Start, Align::Center),
+                        |ui| {
+                            caption(ui, Id::new("note"), note, &kind);
+                            let link = Button {
+                                flush: true,
+                                ..Button::new(controls::Kind::Link, "Retry")
+                            };
+                            if controls::button(ui, styles, None, Id::new("retry"), link) {
+                                out.retry = Some(0);
+                            }
+                        },
+                    );
+                } else {
+                    caption(ui, Id::new("note"), note, &kind);
+                }
+            }
+            if dir.completion().is_some() {
+                caption(
+                    ui,
+                    Id::new("hint"),
+                    "Tab complete   ·   → open   ·   Enter use",
+                    &kind,
+                );
+            } else if dir.len() > 1 {
+                caption(ui, Id::new("hint"), "→ open   ·   Enter use", &kind);
+            }
+            return;
         }
         // a failed catalog says so in the last rows, under any matches:
         // its projects may be missing from them. with nothing listed at
@@ -368,6 +427,15 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
         ui.request_frame();
     }
     out
+}
+
+fn caption(ui: &mut Ui, id: Id, text: &str, ink: &TextStyle) {
+    let popup = Popup::MENU;
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(popup.row))
+        .padding(Edges::xy(popup.inset, 0.0))
+        .align(Align::Start, Align::Center);
+    ui.container(id, &style, |ui| ui.label_truncated(Id::new("l"), text, ink));
 }
 
 /// One `text_3` line per machine whose catalog could not be listed, each

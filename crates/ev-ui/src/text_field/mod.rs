@@ -77,7 +77,9 @@ use std::time::Duration;
 use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::text::{Affinity, Shaper, TextStyle};
-use ev_host::{Button, Cursor, Event, KeyEvent, KeyState, PointerKind, ScrollUnit, Time};
+use ev_host::{
+    Button, Cursor, Event, KeyEvent, KeyState, PointerKind, ScrollUnit, TextEvent, Time,
+};
 
 use crate::core::Spec;
 use crate::id::Id;
@@ -628,7 +630,7 @@ impl Ui<'_> {
         )
     }
 
-    /// A field with a command at one key press in [`Ui::events`]. Earlier
+    /// A field with a command at one key press or text commit in [`Ui::events`]. Earlier
     /// edits are visible to `on_key`. If it handles the press, later edits
     /// continue on the field it leaves behind.
     pub fn text_field_with_key(
@@ -706,19 +708,24 @@ impl Ui<'_> {
                     .as_deref()
                     .or_else(|| self.clipboard_sample_at(e.order)),
             };
+            if key.as_ref().is_some_and(|(index, _)| *index == at)
+                && keyboard
+                && !e.consumed()
+                && (matches!(&e.event, Event::Key(k) if k.state == KeyState::Down)
+                    || matches!(&e.event, Event::Text(TextEvent::Commit(_), _)))
+                && let Some((_, on_key)) = key.take()
+                && on_key(state)
+            {
+                e.consume();
+                if let Event::Key(k) = &e.event {
+                    unpress(&mut self.core.input.keys, k);
+                }
+                continue;
+            }
             match &e.event {
                 Event::Key(k) if k.state == KeyState::Down && keyboard => {
                     // Escape in a modal is the toolkit's too: both see it
                     let fresh = !e.consumed();
-                    if fresh
-                        && key.as_ref().is_some_and(|(index, _)| *index == at)
-                        && let Some((_, on_key)) = key.take()
-                        && on_key(state)
-                    {
-                        e.consume();
-                        unpress(&mut self.core.input.keys, k);
-                        continue;
-                    }
                     if (fresh || k.key == ev_host::Key::Escape)
                         && let Some(cmd) = keys::resolve(k, rules)
                     {
@@ -1184,6 +1191,19 @@ impl TextFieldState {
     /// a soft wrap.
     fn caret_rect(&self) -> Rect {
         self.layout.caret(self.buf.head, self.affinity)
+    }
+
+    /// The unselected caret in a multiline field, relative to the text
+    /// viewport and with the field's scrolling applied. Hidden during IME
+    /// composition, when a visual suggestion could cover the marked text.
+    #[must_use]
+    pub fn multiline_caret(&self) -> Option<Rect> {
+        if self.composition.is_some() || self.buf.anchor != self.buf.head {
+            return None;
+        }
+        let mut caret = self.caret_rect();
+        caret.y -= self.scroll;
+        Some(caret)
     }
 
     /// Scrolls the least that shows the caret, in a viewport of `room`

@@ -135,6 +135,7 @@ pub enum Mail {
     /// The server's answer to a request to start a session: the request's
     /// id, the session or why not.
     Created(String, Result<SessionKey, String>),
+    HomeDirectories(u64, crate::directory_picker::Reply),
     /// The git status of the names of a folder.
     Status(Asked, String, Result<Arc<ev_live::DirectoryStatus>, String>),
     /// A server's answer to a request of the notification inbox.

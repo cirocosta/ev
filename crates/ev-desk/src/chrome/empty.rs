@@ -13,13 +13,15 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
+use ev_host::{Event, Key, KeyState, TextEvent};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 
 use super::controls::{Button, Kind as ButtonKind, button};
 use super::picker::{self, Which};
 use super::{composer, mentions, metrics};
+use crate::directory_picker::{self, Browser, Query, Rows};
 use crate::icons::{self, Icon, Mark};
-use crate::mention::{Kind, Mention};
+use crate::mention::{self, Kind, Mention};
 use crate::theme::{Styles, Type, height, scale, slots, space};
 
 /// What the page needs to know.
@@ -80,6 +82,7 @@ pub(crate) struct HomeFacts<'a> {
     pub line: &'a mentions::Line,
     /// The picker, while the box holds an `@` query.
     pub picker: Option<mentions::PickerView<'a>>,
+    pub(crate) directories: Option<(&'a Browser, &'a str, u64)>,
     /// Why a mention or a start was refused.
     pub notice: Option<&'a str>,
     /// A timed notice belonging to this page.
@@ -118,6 +121,7 @@ const LINE_IN_ROW: bool = true;
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 pub(crate) struct HomeOut {
+    pub(crate) ranked: Option<Rows>,
     /// A message was sent from the box.
     pub submitted: bool,
     /// Escape in the box, not taken by the picker.
@@ -214,7 +218,8 @@ pub(crate) fn home(
                 });
                 let in_row = control_row(ui, styles, facts, picks, pickers, marks, &mut out);
                 if facts.show_line && !in_row {
-                    out.change = mentions::line(ui, styles, facts.line, true, !facts.locked);
+                    (out.change, out.remove) =
+                        mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
                 }
                 if let Some(prep) = &facts.prep {
                     prep_line(ui, styles, prep);
@@ -233,17 +238,36 @@ pub(crate) fn home(
                     }
                 }
                 out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
-                if !facts.mentions.is_empty() {
-                    let chips = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S4);
-                    ui.scroll(Id::new("mentions"), &chips, |ui| {
-                        out.remove = mentions::chips(ui, styles, facts.mentions, marks);
-                    });
-                }
             });
             message_box(ui, facts, message, focus, &mut out);
-            if let Some(view) = &facts.picker {
-                let picked = mentions::picker(ui, styles, Id::new("message"), view);
-                out.clicked = picked.clicked;
+            let painted = if out.changed
+                && !out.keys.dismiss
+                && message.composition().is_none()
+                && let Some((browser, machine, target)) = facts.directories
+                && let Some(query) = directory_query(message)
+            {
+                let rows = out.ranked.insert(browser.rank(machine, query));
+                Some(mentions::PickerView {
+                    directory: Some(browser.view(machine, query, rows)),
+                    target,
+                    entries: &[],
+                    at: 0,
+                    loading: false,
+                    failed: &[],
+                    listed: false,
+                })
+            } else {
+                facts.picker.filter(|view| {
+                    view.directory.is_none() || (!out.changed && message.composition().is_none())
+                })
+            };
+            if let Some(view) = painted {
+                let picked = mentions::picker(ui, styles, Id::new("message"), &view);
+                // clicks are interpreted against the rows that preceded this
+                // frame's field edits.
+                out.clicked = picked
+                    .clicked
+                    .filter(|_| !out.changed || view.directory.is_none());
                 out.dismissed = picked.dismissed;
                 out.retry = picked.retry;
             }
@@ -359,7 +383,7 @@ fn control_row(
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .gap(metrics::CONTROLS_GAP);
-    let mut change = None;
+    let mut context = (None, None);
     ui.container(Id::new("controls"), &column, |ui| {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -374,7 +398,7 @@ fn control_row(
             .align(Align::Start, Align::Center);
         ui.container(Id::new("row"), &row, |ui| {
             if in_row {
-                change = mentions::line(ui, styles, facts.line, false, !facts.locked);
+                context = mentions::line(ui, styles, facts.line, false, !facts.locked, marks);
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             }
             let fit = if matches!(layout, Fit::Stacked { pickers: true }) {
@@ -414,14 +438,14 @@ fn control_row(
                     })
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("second"), &second, |ui| {
-                    change = mentions::line(ui, styles, facts.line, false, !facts.locked);
+                    context = mentions::line(ui, styles, facts.line, false, !facts.locked, marks);
                     ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                     out.start = start(ui, styles, marks, spec, &mut measured);
                 });
             }
             Fit::Stacked { .. } => {
                 if facts.show_line {
-                    change = mentions::line(ui, styles, facts.line, true, !facts.locked);
+                    context = mentions::line(ui, styles, facts.line, true, !facts.locked, marks);
                 }
                 let last = Style::row()
                     .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
@@ -432,9 +456,7 @@ fn control_row(
             }
         }
     });
-    if change.is_some() {
-        out.change = change;
-    }
+    (out.change, out.remove) = context;
     let kept = ui.state::<RowWidths>(Id::new("row-widths"));
     let moved = (kept.pickers, kept.start) != (measured.pickers, measured.start);
     (kept.pickers, kept.start) = (measured.pickers, measured.start);
@@ -457,6 +479,95 @@ fn prep_line(ui: &mut Ui, styles: &Styles, prep: &HomePrep) {
         None => ui.label(Id::new("status"), prep.status, &styles.small, true),
         Some(why) => ui.label(Id::new("failed"), why, &styles.error, true),
     });
+}
+
+fn directory_query(message: &TextFieldState) -> Option<Query<'_>> {
+    let (range, typed) = mention::query(message.text(), message.selection())?;
+    if message.text()[range.end..]
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace())
+    {
+        return None;
+    }
+    Query::new(typed.strip_prefix("dir:")?)
+}
+
+enum Navigate {
+    Complete,
+    Open,
+    Parent,
+}
+
+fn directory_key(ui: &Ui, field: Id, view: mentions::PickerView<'_>) -> Option<(usize, Navigate)> {
+    let dir = view.directory?;
+    let opens = dir.name(view.at).is_some_and(directory_picker::token_name);
+    ui.events().enumerate().find_map(|(at, e)| {
+        if e.consumed() || e.target != Some(field) {
+            return None;
+        }
+        let command = match &e.event {
+            Event::Key(k)
+                if k.state == KeyState::Down && k.modifiers == ev_host::Modifiers::NONE =>
+            {
+                match k.key {
+                    Key::Tab if dir.completion().is_some() => Navigate::Complete,
+                    Key::Right if opens => Navigate::Open,
+                    Key::Left if dir.query.prefix.is_empty() && dir.query.up().is_some() => {
+                        Navigate::Parent
+                    }
+                    _ if opens
+                        && !dir.query.prefix.is_empty()
+                        && k.text.as_deref() == Some("/") =>
+                    {
+                        Navigate::Open
+                    }
+                    _ => return None,
+                }
+            }
+            Event::Text(TextEvent::Commit(text), _)
+                if text == "/" && opens && !dir.query.prefix.is_empty() =>
+            {
+                Navigate::Open
+            }
+            _ => return None,
+        };
+        Some((at, command))
+    })
+}
+
+fn navigate_directory(
+    message: &mut TextFieldState,
+    browser: &Browser,
+    machine: &str,
+    view: mentions::PickerView<'_>,
+    command: Navigate,
+) -> bool {
+    let Some(dir) = view.directory else {
+        return false;
+    };
+    if message.composition().is_some()
+        || directory_query(message).is_none_or(|query| query.path != dir.query.path)
+        || !browser.is_current(machine, dir.query.parent)
+    {
+        return false;
+    }
+    let path = match command {
+        Navigate::Complete => dir
+            .completion()
+            .map(|name| format!("@dir:{}{name}", dir.query.parent)),
+        Navigate::Open => dir
+            .name(view.at)
+            .map(|name| format!("@dir:{}{name}/", dir.query.parent)),
+        Navigate::Parent => dir.query.up().map(|parent| format!("@dir:{parent}")),
+    };
+    let Some(path) = path else { return false };
+    let Some((range, _)) = mention::query(message.text(), message.selection()) else {
+        return false;
+    };
+    message.select(range.start, range.end);
+    message.insert(&path);
+    true
 }
 
 /// The first message, with the same field styling as an open conversation.
@@ -494,7 +605,7 @@ fn message_box(
         out.keys = mentions::keys(
             ui,
             full,
-            facts.picker.is_some(),
+            facts.picker.as_ref(),
             at_start,
             !facts.mentions.is_empty(),
         );
@@ -508,11 +619,56 @@ fn message_box(
         inner.focus_border = Some((0.0, Paint::indexed(slots::FAINT)));
         // while the picker shows a row, Tab takes it instead of moving
         // focus; with none, Tab moves on (to a failed catalog's Retry)
-        inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| !p.entries.is_empty());
+        inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| {
+            p.directory.is_some_and(|dir| dir.completion().is_some()) || !p.entries.is_empty()
+        });
         if !facts.locked {
             ui.accept_pasted_image(full);
         }
-        let response = ui.text_field(Id::new("message-field"), message, PLACEHOLDER, &inner);
+        let id = Id::new("message-field");
+        let response = if let Some((browser, machine, _)) = facts.directories
+            && let Some(view) = facts.picker
+            && let Some((at, command)) = directory_key(ui, full, view)
+        {
+            ui.text_field_with_key(id, message, PLACEHOLDER, &inner, at, |message| {
+                navigate_directory(message, browser, machine, view, command)
+            })
+        } else {
+            ui.text_field(id, message, PLACEHOLDER, &inner)
+        };
+        if response.focused
+            && !response.changed
+            && message.selection().1 == message.text().len()
+            && let Some(dir) = facts.picker.as_ref().and_then(|p| p.directory)
+            && let Some(suffix) = dir
+                .completion()
+                .and_then(|name| name.strip_prefix(dir.query.prefix))
+            && let Some(caret) = message.multiline_caret()
+            && let Some(viewport) = ui.rect(Id::new("message-field"))
+            && caret.x < viewport.w
+            && caret.y >= 0.0
+            && caret.y + caret.h <= viewport.h + 0.5
+        {
+            let ink = TextStyle {
+                paint: Paint::indexed(slots::FAINT),
+                ..inner.text
+            };
+            let from = Anchor::Inside {
+                id: Id::new("message-field"),
+                x: Align::Start,
+                y: Align::Start,
+                offset: ev_draw::geom::Point::new(caret.x + 1.0, caret.y),
+            };
+            let region = Style::row()
+                .size(
+                    Sizing::Fixed((viewport.w - caret.x - 1.0).max(0.0)),
+                    Sizing::Fixed(caret.h),
+                )
+                .clip();
+            ui.floating_decoration(Id::new("directory-completion"), from, &region, |ui| {
+                ui.label(Id::new("suffix"), suffix, &ink, false);
+            });
+        }
         out.pasted = ui.take_pasted_image();
         out.submitted =
             response.submitted && (!message.text().trim().is_empty() || !facts.images.is_empty());
