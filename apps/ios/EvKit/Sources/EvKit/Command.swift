@@ -5,7 +5,9 @@ import Foundation
 /// so each case encodes exactly the fields it sets.
 public enum Command: Encodable, Sendable {
     case claimControl
-    case submit(id: String, text: String, mode: InputMode, attachments: [Attachment] = [])
+    /// `turn` names the running turn a steering input is for; the server
+    /// refuses it with `409` once that turn has ended.
+    case submit(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil)
     case discard(input: String)
     case interrupt(turn: String?)
     case decide(approval: String, approved: Bool, reason: String? = nil)
@@ -36,11 +38,14 @@ public enum Command: Encodable, Sendable {
         switch self {
         case .claimControl:
             try c.encode("control.claim", forKey: .type)
-        case let .submit(id, text, mode, attachments):
+        case let .submit(id, text, mode, attachments, turn):
             try c.encode("input.submit", forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(text, forKey: .text)
             try c.encode(mode, forKey: .mode)
+            if mode == .steer, let turn, !turn.isEmpty {
+                try c.encode(turn, forKey: .turn)
+            }
             if !attachments.isEmpty {
                 // the server fills in every field but the name.
                 try c.encode(attachments.map { SentAttachment(ref: $0.ref, name: $0.name) }, forKey: .attachments)

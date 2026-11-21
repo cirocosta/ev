@@ -15,6 +15,13 @@ final class SessionModel {
     /// Set by the first `live` frame, which the server sends after the
     /// replay of the log: the feed then holds the whole session.
     private(set) var replayed = false
+    /// The stream has replayed what it missed since it last connected;
+    /// before that, a waiting approval may already be decided.
+    private(set) var caughtUp = false
+    /// The last submission the server may not have recorded, kept so a
+    /// retry of the same message reuses its id and cannot run twice.
+    private var unconfirmed: (id: String, text: String, mode: Command.InputMode, refs: [String])?
+    private var infoRefresh: Task<Void, Never>?
     var error: String?
 
     enum Connection: Equatable {
@@ -36,32 +43,47 @@ final class SessionModel {
         for await element in client.follow(id, after: transcript.cursor) {
             switch element {
             case .connected:
-                connection = .live
+                // the stream is open, but live only once it has caught up.
+                break
             case .disconnected:
                 connection = .reconnecting
+                caughtUp = false
             case .reset:
                 transcript = Transcript()
+                caughtUp = false
             case let .event(e):
                 let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
                 transcript.apply(e)
-                if case .live = e.payload, !replayed {
+                switch e.payload {
+                case .live:
                     replayed = true
+                    caughtUp = true
+                    connection = .live
+                case .turnEnd, .settings:
+                    scheduleInfoRefresh()
+                default:
+                    break
                 }
                 let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
-                if let now, now != waiting {
+                if caughtUp, let now, now != waiting {
                     attentionTick += 1
-                }
-                if case .turnEnd = e.payload {
-                    await refreshInfo()
-                }
-                if case .settings = e.payload {
-                    await refreshInfo()
                 }
             case let .failed(e):
                 connection = .failed(e.localizedDescription)
             }
         }
         _ = await entry
+    }
+
+    /// Refreshes the entry once for a burst of records, off the event
+    /// loop, so a replay never waits on a request per record.
+    private func scheduleInfoRefresh() {
+        guard infoRefresh == nil else { return }
+        infoRefresh = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            await refreshInfo()
+            infoRefresh = nil
+        }
     }
 
     func refreshInfo() async {
@@ -80,7 +102,26 @@ final class SessionModel {
     func send(_ text: String, mode: Command.InputMode, attachments: [Attachment] = []) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return false }
-        return await run(.submit(id: EvID.make(), text: trimmed, mode: mode, attachments: attachments))
+        let refs = attachments.map(\.ref)
+        // the same message after a failure keeps its id: if the server did
+        // record it, the repeat answers 200 without a second input.
+        let id = unconfirmed.flatMap { $0.text == trimmed && $0.mode == mode && $0.refs == refs ? $0.id : nil } ?? EvID.make()
+        unconfirmed = (id, trimmed, mode, refs)
+        let turn = mode == .steer ? transcript.runningTurn : nil
+        do {
+            try await client.commandClaiming(self.id, .submit(id: id, text: trimmed, mode: mode, attachments: attachments, turn: turn))
+        } catch let e as EvError where e.code == "conflict" && turn != nil {
+            // the turn we steered ended first; the message still belongs to
+            // the session, so it waits for the next turn instead.
+            unconfirmed = nil
+            return await send(text, mode: .queue, attachments: attachments)
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+        unconfirmed = nil
+        error = nil
+        return true
     }
 
     func interrupt() async {
