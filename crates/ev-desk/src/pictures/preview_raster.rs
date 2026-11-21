@@ -1,14 +1,15 @@
 //! One oriented backing and one visible crop per open raster preview.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 
 use ev_draw::geom::Rect;
 use ev_draw::image::{ImageDraw, ImageKey, ImageStore, Pixels};
+use ev_live::{RequestError, SessionKey};
 use ev_raster::decode;
 use parking_lot::Mutex;
 
-use super::pixels_of;
+use super::{BlobReply, Fetch, pixels_of, wait_for_blob};
 
 const MAX_BACKING_BYTES: u64 = 32 << 20;
 const MAX_BACKING_SIDE: u32 = 4096;
@@ -26,9 +27,39 @@ pub(crate) struct PreviewRaster {
     pub(crate) fallback: ImageKey,
     detail: ImageKey,
     backing: Arc<Backing>,
+    fetch_reply: Weak<mpsc::Sender<BlobReply>>,
 }
 
 impl PreviewRaster {
+    pub(super) fn open_attachment(
+        store: &ImageStore,
+        fallback: ImageKey,
+        fetch: Fetch,
+        session: SessionKey,
+        reference: String,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let tx = Arc::new(tx);
+        let fetch_reply = Arc::downgrade(&tx);
+        let pending = Mutex::new(Some((tx, rx)));
+        let mut preview = Self::open(store, fallback, move || {
+            let (tx, rx) = pending
+                .lock()
+                .take()
+                .ok_or("Preview fetch already started")?;
+            fetch(
+                &session,
+                &reference,
+                Box::new(move |reply| {
+                    let _ = tx.send(reply);
+                }),
+            );
+            wait_for_blob(&rx)
+        });
+        preview.fetch_reply = fetch_reply;
+        preview
+    }
+
     pub(super) fn open(
         store: &ImageStore,
         fallback: ImageKey,
@@ -77,6 +108,7 @@ impl PreviewRaster {
             fallback,
             detail,
             backing,
+            fetch_reply: Weak::new(),
         }
     }
 
@@ -116,6 +148,16 @@ impl PreviewRaster {
     pub(crate) fn remove(self, store: &ImageStore) {
         store.remove(self.overview);
         store.remove(self.detail);
+    }
+}
+
+impl Drop for PreviewRaster {
+    fn drop(&mut self) {
+        // Wake the isolated worker even if the Hub's GET is still held.
+        // Keep only a weak sender so Hub shutdown still disconnects the wait.
+        if let Some(reply) = self.fetch_reply.upgrade() {
+            let _ = reply.send(Err(RequestError::new("Preview was dismissed")));
+        }
     }
 }
 

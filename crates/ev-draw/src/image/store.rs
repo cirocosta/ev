@@ -979,9 +979,25 @@ impl ImageStore {
     }
 
     /// Forgets `key`, freeing what it holds (frames in flight keep their
-    /// handles). A key that failed can be requested again after this.
+    /// handles). Pending isolated work relinquishes its queue slot. A key
+    /// that failed can be requested again after this.
     pub fn remove(&self, key: ImageKey) {
-        let removed = self.shared().table.write().remove(key);
+        let shared = self.shared();
+        let mut table = shared.table.write();
+        let removed = table.remove(key);
+        if let Some(entry) = &removed
+            && entry.class == Class::Isolated
+            && entry.kind == Kind::Loading
+        {
+            // Serialize removal with admission; a popped job is still
+            // fenced by its incarnation when it runs or publishes.
+            let mut queue = shared.queue.lock();
+            queue.isolated.retain(|job| job.key != key);
+            if queue.running == 0 && queue.jobs.is_empty() && queue.isolated.is_empty() {
+                shared.idle.notify_all();
+            }
+        }
+        drop(table);
         drop(removed);
     }
 
