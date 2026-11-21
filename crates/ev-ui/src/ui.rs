@@ -81,10 +81,26 @@ impl Ui<'_> {
     /// removed, so later declarations cannot act on them. Lifecycle delivery
     /// and actual/requested focus are preserved; nested scopes share ownership.
     pub fn without_input(&mut self, build: impl FnOnce(&mut Ui)) {
+        self.without_input_preserving_press(&[], build);
+    }
+
+    /// Like [`Ui::without_input`], but keep a press already owned by one of
+    /// the listed overlay controls, which will be declared outside this scope.
+    pub fn without_input_preserving_press(
+        &mut self,
+        controls: &[Option<Id>],
+        build: impl FnOnce(&mut Ui),
+    ) {
         let mut events = std::mem::take(&mut self.core.events);
         let mut keys = std::mem::take(&mut self.core.input.keys);
         let suppressed = std::mem::replace(&mut self.core.input_suppressed, true);
-        if !suppressed {
+        if !suppressed
+            && !self
+                .core
+                .inter
+                .pressed
+                .is_some_and(|id| controls.contains(&Some(id)))
+        {
             self.core.cancel_press();
         }
         events.retain(|event| {

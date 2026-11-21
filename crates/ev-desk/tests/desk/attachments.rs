@@ -188,6 +188,138 @@ fn has_overlay(rig: &Rig, rect: Rect) -> bool {
 }
 
 #[test]
+fn preview_zoom_anchors_and_pan_clamps_until_fit() {
+    use ev_host::{Magnify, Scroll, ScrollPhase, ScrollUnit};
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        bus.set_blob(reference, png(640, 480));
+    }
+    // settle unrelated thumbnail loads before taking the store-wide counter.
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        settle_ready(&mut rig, reference, Variant::Thumb);
+    }
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    rig.pump();
+    let (panel, fit) = rig.desk().preview_drawn().expect("fit picture");
+    let at = (fit.x + fit.w / 4.0, fit.y + fit.h / 3.0);
+    let loads = rig.images.stats().loads;
+    for (amount, scale) in [(1.0, 2.0), (-0.5, 1.0), (1.0, 2.0)] {
+        rig.send(Event::Magnify(Magnify::new(amount, at)));
+        rig.pump();
+        let (still, draw) = rig.desk().preview_drawn().expect("zoom picture");
+        assert_eq!(still, panel);
+        assert_eq!((draw.w, draw.h), (fit.w * scale, fit.h * scale));
+        assert!((draw.x + draw.w / 4.0 - at.0).abs() < 0.01);
+        assert!((draw.y + draw.h / 3.0 - at.1).abs() < 0.01);
+    }
+    for (phase, delta, pos) in [
+        (ScrollPhase::Began, (0.0, 0.0), at),
+        (ScrollPhase::Ended, (0.0, 0.0), at),
+        (ScrollPhase::Momentum, (9999.0, -9999.0), (4.0, 4.0)),
+    ] {
+        rig.send(Event::Scroll(Scroll {
+            phase,
+            ..Scroll::new(delta, ScrollUnit::Pixels).with_position(pos)
+        }));
+    }
+    rig.pump();
+    let (_, draw) = rig.desk().preview_drawn().expect("panned picture");
+    assert_eq!(draw.x, fit.x);
+    assert_eq!(draw.y + draw.h, fit.y + fit.h);
+    let button = rig.center_of("Fit").expect("Fit button");
+    pointer(&mut rig, PointerKind::Down, (button.x, button.y));
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -10.0), ScrollUnit::Pixels)
+            .with_position(at)
+            .with_phase(ScrollPhase::Momentum),
+    ));
+    rig.pump();
+    pointer(&mut rig, PointerKind::Up, (button.x, button.y));
+    assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
+    assert_eq!(rig.images.stats().loads, loads);
+}
+
+#[test]
+fn preview_owns_commands_before_first_frame_and_through_dismissal() {
+    use ev_desk::keys::Action;
+    use ev_host::{Command, KeyEvent, KeyState, Scroll, ScrollPhase, ScrollUnit, TextEvent};
+    let (mut rig, _bus) = Rig::with_bus(&journal());
+    let sidebar = rig.desk().sidebar_open();
+    let (thumbnail, anchor) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let point = surface
+            .shown_rows()
+            .find_map(|row| {
+                let hit = row.chunk?.hit_rect(Hit::Preview(0).id())?;
+                Some((
+                    row.rect.x + hit.x + hit.w / 2.0,
+                    row.rect.y + hit.y + hit.h / 2.0,
+                ))
+            })
+            .expect("presented thumbnail");
+        (point, surface.anchor())
+    };
+    pointer(&mut rig, PointerKind::Down, thumbnail);
+    assert!(rig.desk().preview().is_none(), "opening waits for release");
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Up, thumbnail)));
+    rig.send(Event::Text(
+        TextEvent::Commit("must not reach composer".into()),
+        ev_host::Time::default(),
+    ));
+    let command = || Command::Menu(Action::ToggleSidebar.menu_id());
+    rig.script.command(command());
+    assert_eq!(rig.desk().sidebar_open(), sidebar, "opening owns commands");
+    rig.pump();
+    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    let (_, picture) = rig
+        .desk()
+        .preview_drawn()
+        .expect("preview after real click");
+    let at = (picture.x + picture.w / 2.0, picture.y + picture.h / 2.0);
+    rig.send(Event::Scroll(
+        Scroll::new((-10.0, -20.0), ScrollUnit::Pixels)
+            .with_position(at)
+            .with_phase(ScrollPhase::Began),
+    ));
+    pointer(&mut rig, PointerKind::Down, at);
+    rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
+    rig.script.command(command());
+    rig.pump();
+    assert!(rig.desk().preview().is_none());
+    // the next frame alone must not release a press made on the preview.
+    rig.script.command(command());
+    assert_eq!(
+        rig.desk().sidebar_open(),
+        sidebar,
+        "dismissal owns commands"
+    );
+    pointer(&mut rig, PointerKind::Up, at);
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, 900.0), ScrollUnit::Pixels)
+            .with_position(thumbnail)
+            .with_phase(ScrollPhase::Momentum),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().feed().unwrap().view().surface().anchor(), anchor);
+    rig.script.command(command());
+    assert_ne!(rig.desk().sidebar_open(), sidebar, "ownership released");
+}
+
+#[test]
+fn annotate_hands_off_to_the_photo_canvas() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    bus.set_blob(SHOT1, png(640, 480));
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    rig.click_label("Annotate");
+    assert!(rig.desk().preview().is_none());
+    assert!(rig.rect_of("Drawing surface").is_some());
+}
+
+#[test]
 fn preview_surfaces_absorb_clicks_without_hover_or_press_overlays() {
     let (mut rig, bus) = Rig::with_bus(&journal());
     for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
@@ -261,6 +393,15 @@ fn clicking_a_thumbnail_opens_the_preview_and_escape_a_click_outside_or_close_di
     assert_eq!(rig.desk().preview().map(|p| &*p.name), Some("Screenshot 2"));
     rig.click_label("Close");
     assert!(rig.desk().preview().is_none());
+    // and the focusable backdrop also responds to keyboard activation.
+    click_hit(&mut rig, first, Hit::Preview(0));
+    rig.pump();
+    rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert!(
+        rig.desk().preview().is_none(),
+        "keyboard dismissed the scrim"
+    );
     // and a click on the scrim, outside the panel
     click_hit(&mut rig, first, Hit::Preview(0));
     rig.pump();

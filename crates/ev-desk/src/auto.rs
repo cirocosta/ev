@@ -726,8 +726,8 @@ enum Pose {
     ShellOpen,
     /// The surface open with its original observations open too.
     ShellOriginals,
-    /// The image preview over the window, on the first thumbnail.
-    Preview,
+    /// The image preview over the window, on the first thumbnail; true pinches in.
+    Preview(bool),
     /// The `n`th Mermaid diagram of the answer, as a drawing.
     Diagram(usize),
     /// The same diagram showing its source.
@@ -1009,8 +1009,15 @@ static SHOTS: &[Shot] = &[
     shot("35-shell-originals-dark", SHELL, true, Pose::ShellOriginals),
     shot("36-attachments-light", ATTACHMENTS, false, Pose::Top),
     shot("37-attachments-dark", ATTACHMENTS, true, Pose::Top),
-    shot("38-preview-dark", ATTACHMENTS, true, Pose::Preview),
-    shot("39-preview-light", ATTACHMENTS, false, Pose::Preview),
+    shot("38-preview-dark", ATTACHMENTS, true, Pose::Preview(false)),
+    shot("39-preview-light", ATTACHMENTS, false, Pose::Preview(false)),
+    shot("preview-zoom-dark", ATTACHMENTS, true, Pose::Preview(true)),
+    shot(
+        "preview-zoom-light",
+        ATTACHMENTS,
+        false,
+        Pose::Preview(true),
+    ),
     shot("40-diagram-light", DIAGRAMS, false, Pose::Diagram(0)),
     shot("41-diagram-dark", DIAGRAMS, true, Pose::Diagram(0)),
     shot(
@@ -2896,7 +2903,7 @@ impl Auto {
                 }
             }
             Pose::ShellOpen | Pose::ShellOriginals => Self::open_shell(desk, pose),
-            Pose::Preview => {
+            Pose::Preview(_) => {
                 let item = desk.feed().and_then(|feed| {
                     let key = feed.key();
                     feed.snapshot().rows.iter().find_map(|r| match &*r.body {
@@ -3416,7 +3423,23 @@ impl Script for Auto {
                     recovery::finish(desk);
                     self.late = posed;
                 }
+                if matches!(shot.pose, Pose::Preview(true))
+                    && self.late.is_none()
+                    && let Some((_, picture)) = desk.preview_drawn()
+                    && desk.preview_texture_ready()
+                    && desk.preview_gesture(&ev_host::Event::Magnify(ev_host::Magnify::new(
+                        1.0,
+                        (picture.x + picture.w * 0.35, picture.y + picture.h * 0.42),
+                    )))
+                {
+                    self.late = posed;
+                }
                 let read = match shot.pose {
+                    Pose::Preview(zoom) => {
+                        desk.preview_texture_ready()
+                            && desk.preview_drawn().is_some()
+                            && (!zoom || self.late.is_some_and(|at| posed > Some(at)))
+                    }
                     Pose::SettingsKey(_)
                     | Pose::Memory(_)
                     | Pose::MachineMemory(_)
