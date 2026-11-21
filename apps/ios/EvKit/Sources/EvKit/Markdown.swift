@@ -17,6 +17,32 @@ public enum MarkdownBlock: Equatable, Sendable {
         public var depth: Int
     }
 
+    /// The blocks of `source`, parsed once per text: a feed redraws a
+    /// message far more often than the message changes.
+    public static func cached(_ source: String) -> [MarkdownBlock] {
+        let key = source as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.blocks
+        }
+        let blocks = parse(source)
+        cache.setObject(Parsed(blocks), forKey: key, cost: source.utf8.count)
+        return blocks
+    }
+
+    private final class Parsed {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) {
+            self.blocks = blocks
+        }
+    }
+
+    /// NSCache is thread-safe and evicts under memory pressure.
+    nonisolated(unsafe) private static let cache: NSCache<NSString, Parsed> = {
+        let cache = NSCache<NSString, Parsed>()
+        cache.totalCostLimit = 8 << 20
+        return cache
+    }()
+
     public static func parse(_ source: String) -> [MarkdownBlock] {
         var parser = MarkdownParser()
         for line in source.components(separatedBy: "\n") {

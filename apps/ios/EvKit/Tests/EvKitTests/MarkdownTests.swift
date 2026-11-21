@@ -42,3 +42,9 @@ import Testing
 @Test func hashWithoutSpaceIsText() {
     #expect(MarkdownBlock.parse("#1254 is a PR") == [.paragraph("#1254 is a PR")])
 }
+
+@Test func cachedParseMatchesParse() {
+    let text = "# A\n\n- b\n- c"
+    #expect(MarkdownBlock.cached(text) == MarkdownBlock.parse(text))
+    #expect(MarkdownBlock.cached(text) == MarkdownBlock.parse(text))
+}
