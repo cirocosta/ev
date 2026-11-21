@@ -34,6 +34,10 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// The name of `projectID`, which the session list fills in from
     /// `GET /v1/projects`.
     public var projectName = ""
+    /// The server that runs the session and its machine's name, which a
+    /// list over several servers fills in.
+    public var server: URL?
+    public var machine = ""
 
     public struct Meta: Decodable, Hashable, Sendable {
         public var title: String?

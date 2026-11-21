@@ -1,0 +1,107 @@
+import EvKit
+import SwiftUI
+
+/// The top of the app, as Mail's Mailboxes: every machine's sessions
+/// together, then each machine on its own, then a way to add one.
+struct MachinesList: View {
+    @Environment(AppModel.self) private var app
+    let model: SessionsModel
+    @State private var adding = false
+
+    var body: some View {
+        List {
+            Section {
+                NavigationLink(value: Route.sessions(nil)) {
+                    LabeledContent {
+                        if !model.attention.isEmpty {
+                            Text("\(model.attention.count)").foregroundStyle(Theme.waiting)
+                        }
+                    } label: {
+                        Label("All Sessions", systemImage: "tray.full")
+                    }
+                }
+                .listRowBackground(Theme.raised)
+            }
+            Section {
+                ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, machine in
+                    NavigationLink(value: Route.sessions(machine.id)) {
+                        MachineCard(machine: machine, name: model.label(i))
+                    }
+                    .listRowBackground(Theme.raised)
+                    .swipeActions {
+                        Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                            app.remove(machine.id)
+                        }
+                    }
+                }
+                Button("Add Machine", systemImage: "plus") { adding = true }
+                    .listRowBackground(Theme.raised)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("Machines")
+        .sheet(isPresented: $adding) {
+            ConnectView { adding = false }
+        }
+    }
+}
+
+struct MachineCard: View {
+    let machine: Machine
+    let name: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(name).font(.body.weight(.medium))
+                Spacer()
+                reachability.font(.subheadline)
+            }
+            Text(detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if let host = machine.info?.host, host.cpus > 0 {
+                HStack(spacing: 12) {
+                    stat("CPU", host.cpuPressure)
+                    stat("Memory", host.memoryUsed)
+                    stat("Disk", host.diskUsed)
+                }
+                .font(.footnote)
+                .monospacedDigit()
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var reachability: some View {
+        if machine.error != nil {
+            // say since when, rather than show stale rows as if current.
+            Text(machine.lastSeen.map { "Unreachable since \($0.formatted(date: .omitted, time: .shortened))" }
+                ?? "Unreachable")
+                .foregroundStyle(Theme.failed)
+        } else if machine.lastSeen != nil {
+            Text("Online").foregroundStyle(.secondary)
+        }
+    }
+
+    private var detail: String {
+        let sessions = switch (machine.waiting, machine.running) {
+        case (0, 0): "Quiet"
+        case let (0, r): "\(r) running"
+        case let (w, 0): "\(w) need you"
+        case let (w, r): "\(w) need you · \(r) running"
+        }
+        guard let host = machine.info?.host, host.cpus > 0 else { return sessions }
+        return "\(sessions) · \(host.cpus) cores"
+    }
+
+    /// A share in plain text, tinted only when it runs high.
+    private func stat(_ label: String, _ value: Double) -> some View {
+        Text("\(label) \(value, format: .percent.precision(.fractionLength(0)))")
+            .foregroundStyle(value > 0.9 ? AnyShapeStyle(Theme.failed) : value > 0.75
+                ? AnyShapeStyle(Theme.waiting) : AnyShapeStyle(.secondary))
+    }
+}
