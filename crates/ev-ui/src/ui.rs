@@ -699,10 +699,14 @@ impl Ui<'_> {
         if self.core.focus_requests_suppressed || self.core.input_suppressed {
             return;
         }
-        let Some(from) = self
+        let to = self.core.scoped(id);
+        let mut events = self
             .core
             .events
-            .get(trigger)
+            .iter_mut()
+            .filter(|event| event.is_public());
+        let Some(from) = events
+            .nth(trigger)
             .filter(|event| event.consumed() && matches!(event.event, Event::Key(_)))
             .and_then(|event| event.target)
         else {
@@ -711,9 +715,8 @@ impl Ui<'_> {
         if self.core.inter.focus != Some(from) {
             return;
         }
-        let to = self.core.scoped(id);
-        let end = through.map_or(self.core.events.len(), |last| last.saturating_add(1));
-        for event in self.core.events.iter_mut().take(end).skip(trigger + 1) {
+        let count = through.map_or(usize::MAX, |last| last.saturating_sub(trigger));
+        for event in events.take(count) {
             if event.target == Some(from)
                 && !event.consumed()
                 && matches!(
@@ -871,10 +874,7 @@ impl Ui<'_> {
     /// [`UiEvent::consume`]; the application gets the rest in
     /// `App::event` after the build, except pointer moves.
     pub fn events(&self) -> impl Iterator<Item = &UiEvent> {
-        let events = self.core.events.iter();
-        #[cfg(feature = "async-pointer-scene")]
-        let events = events.filter(|event| event.selection_scene.is_none());
-        events
+        self.core.events.iter().filter(|event| event.is_public())
     }
 
     /// When the frame started, in the host's timebase.

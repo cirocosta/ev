@@ -57,6 +57,17 @@ pub struct UiEvent {
 }
 
 impl UiEvent {
+    pub(crate) fn is_public(&self) -> bool {
+        #[cfg(feature = "async-pointer-scene")]
+        {
+            self.selection_scene.is_none()
+        }
+        #[cfg(not(feature = "async-pointer-scene"))]
+        {
+            true
+        }
+    }
+
     /// The primary press owner when this pointer event was routed, including
     /// the owner just released by an Up event. Other events have no owner.
     pub fn press_owner(&self) -> Option<Id> {
