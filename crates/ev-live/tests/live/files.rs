@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use ev_live::{
     Batch, BoxFuture, ClientConfig, ClientSource, Config, DirectoryListing, DirectoryStatus,
-    DirectoryUpdate, FILE_REQUESTS, FILE_WAITING, Hub, RequestError, SessionKey, Source, Wakes,
+    DirectoryUpdate, FILE_REQUESTS, FILE_WAITING, FileContent, FileReadError, Hub, RequestError,
+    SaveError, SessionKey, Source, Wakes,
 };
 use fake_server::FakeServer;
 use serde_json::json;
@@ -198,6 +199,70 @@ impl Source for Gated {
             })
         })
     }
+
+    fn read_file(
+        &self,
+        _: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<FileContent, FileReadError>> {
+        Box::pin(async move { Ok(file(&path, "working text")) })
+    }
+
+    fn save_file(
+        &self,
+        _: SessionKey,
+        mut file: FileContent,
+    ) -> BoxFuture<'static, Result<FileContent, SaveError>> {
+        file.version = "saved".into();
+        Box::pin(async move { Ok(file) })
+    }
+}
+
+fn file(path: &str, content: &str) -> FileContent {
+    FileContent {
+        path: path.into(),
+        content: content.into(),
+        version: "opened".into(),
+        git_head: None,
+    }
+}
+
+#[test]
+fn interactive_requests_progress_while_background_is_full() {
+    let source = Gated::new();
+    let open = Arc::clone(&source.open);
+    let hub = Hub::new(Arc::new(source), Wakes::new(|| {}), Config::default());
+    let key = SessionKey::new("m", "s");
+    let (rejected, full) = mpsc::channel();
+    for n in 0..=FILE_REQUESTS + FILE_WAITING {
+        let rejected = rejected.clone();
+        hub.list_dir(&key, &format!("d{n}"), move |answer| {
+            if let Err(error) = answer {
+                rejected.send(error).unwrap();
+            }
+        });
+    }
+    assert_eq!(
+        full.recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .to_string(),
+        "too many file requests"
+    );
+    let (read, opened) = mpsc::channel();
+    let (save, saved) = mpsc::channel();
+    hub.read_file(&key, "read", move |answer| read.send(answer).unwrap());
+    hub.file_requests()
+        .save_file(&key, file("save", "draft"), move |answer| {
+            save.send(answer).unwrap();
+        });
+    let read = opened.recv_timeout(Duration::from_secs(10));
+    let save = saved.recv_timeout(Duration::from_secs(10));
+    open.add_permits(FILE_REQUESTS + FILE_WAITING);
+    assert_eq!(read.unwrap().unwrap().content, "working text");
+    let save = save.unwrap().unwrap();
+    assert_eq!(save.content, "draft");
+    assert_eq!(save.version, "saved");
+    hub.shutdown();
 }
 
 #[test]
@@ -219,30 +284,32 @@ fn file_requests_run_a_few_at_a_time_and_wait_in_a_bounded_line() {
             let _ = tx.send((n, answer));
         });
     }
-    // the ones past the line fail at once, with words.
+    // Directory work leaves two execution and admission slots for reads/saves.
+    let background = FILE_REQUESTS - 2;
+    let accepted = background + FILE_WAITING;
     let mut refused = Vec::new();
-    for _ in 0..10 {
+    for _ in accepted..total {
         let (n, answer) = rx.recv_timeout(Duration::from_secs(10)).expect("a refusal");
         let error = answer.unwrap_err();
         assert_eq!(error.to_string(), "too many file requests");
         refused.push(n);
     }
-    assert!(refused.iter().all(|n| *n >= FILE_REQUESTS + FILE_WAITING));
+    assert!(refused.iter().all(|n| *n >= accepted));
     wait_for("the first ones to run", || {
-        running.load(Ordering::SeqCst) == FILE_REQUESTS
+        running.load(Ordering::SeqCst) == background
     });
     // the rest wait their turn.
-    assert_eq!(asked.lock().unwrap().len(), FILE_REQUESTS);
+    assert_eq!(asked.lock().unwrap().len(), background);
     open.add_permits(total);
     let mut answered = 0;
-    while answered < FILE_REQUESTS + FILE_WAITING {
+    while answered < accepted {
         let (_, answer) = rx.recv_timeout(Duration::from_secs(10)).expect("an answer");
         answer.expect("a listing");
         answered += 1;
     }
     assert_eq!(
         most.load(Ordering::SeqCst),
-        FILE_REQUESTS,
+        background,
         "never more at once"
     );
     // the line is empty again: a new request runs.
