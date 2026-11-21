@@ -1235,3 +1235,55 @@ fn approve_each(session: &Session, done: &AtomicBool) {
         owner = session.changed.wait_timeout(owner, RECHECK).unwrap().0;
     }
 }
+
+/// Human saves of a 1 MB file that alternate between two versions, each
+/// journaling its added and removed line counts.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_file_save() {
+    use std::fmt::Write as _;
+    perf::header("Session::save_file of a 1 MB file, from the request to its journal sync");
+    let root = perf::scratch("file-save");
+    let manager = Manager::open(config(&root)).unwrap();
+    let session = create(&manager, &root, 1);
+    let cwd = root.to_str().unwrap();
+    // 4080 lines of 257 bytes; from line 1350, `changed` lines differ and
+    // `cut` lines go, all but the middle one.
+    let file = |changed: usize, cut: usize| {
+        let mut text = String::new();
+        for i in 0..4080_usize {
+            let at = i.wrapping_sub(1350);
+            if at < cut && at != cut / 2 {
+                continue;
+            }
+            let state = if at < changed { 'A' } else { 'B' };
+            let _ = writeln!(text, "{i:05}{state} {:249}", "");
+        }
+        text
+    };
+    for (case, changed, cut) in [
+        ("one line", 1, 0),
+        ("500-line rewrite", 500, 0),
+        ("700-line rewrite", 700, 0),
+        ("1100 lines cut to 1", 0, 1100),
+    ] {
+        let versions = [file(0, 0), file(changed, cut)];
+        fs::write(root.join("note.txt"), &versions[0]).unwrap();
+        let mut save = read_file(cwd, "note.txt").unwrap();
+        let mut saved = 0;
+        let samples = perf::repeat(4, 20, Duration::from_secs(2), || {
+            saved += 1;
+            save["content"] = json!(versions[saved % 2]);
+            let request = save.clone();
+            let timer = Timer::start();
+            let reply = session.save_file("perf", request).unwrap();
+            let sample = timer.stop();
+            save["version"] = reply["version"].clone();
+            sample
+        });
+        perf::report("file.save", case, 1, versions[0].len() as u64, &samples);
+    }
+    drop(session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
