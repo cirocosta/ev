@@ -356,6 +356,28 @@ impl Arrangement {
         Some(target)
     }
 
+    /// Opens a new resource to the right without replacing the keyboard target.
+    /// An already open resource stays where it is; a vanished origin falls
+    /// back to a background tab in the command pane.
+    pub(crate) fn open_fork(&mut self, origin: PaneId, resource: Resource) {
+        if self.placement(resource).is_some() {
+            return;
+        }
+        let target = if let Some(at) = self.index(origin) {
+            if let Some(pane) = self.panes.get(at + 1) {
+                pane.id
+            } else {
+                self.insert(at + 1, DEFAULT_WIDTH)
+            }
+        } else {
+            self.command
+        };
+        self.insert_after(target, resource, None);
+        if target != self.command {
+            self.select_in(target, resource);
+        }
+    }
+
     /// Places at a new left/right edge, halving both width preferences. The
     /// layout caller freezes rendered widths as preferences before a drop.
     pub fn split(&mut self, origin: PaneId, resource: Resource, side: Direction) -> Option<PaneId> {
@@ -523,6 +545,32 @@ impl Arrangement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fork_opens_on_the_right_without_replacing_the_keyboard_target() {
+        let mut panes = Arrangement::default();
+        let left = panes.command();
+        let [source, first, second, third, fallback] = [1, 2, 3, 4, 5].map(Resource::Session);
+        panes.open(left, source);
+        panes.open_fork(left, first);
+        let right = panes.placement(first).unwrap();
+        assert_eq!(panes.panes()[1].id(), right);
+        assert_eq!(panes.command(), left);
+        assert_eq!(panes.pane(left).unwrap().selected(), Some(source));
+        panes.open_fork(left, second);
+        assert_eq!(panes.pane(right).unwrap().selected(), Some(second));
+        panes.focus(right);
+        panes.open_fork(left, third);
+        assert_eq!(panes.pane(right).unwrap().tabs(), [first, second, third]);
+        assert_eq!(panes.pane(right).unwrap().selected(), Some(second));
+        assert_eq!(panes.command(), right);
+        panes.open_fork(right, first);
+        assert_eq!(panes.panes().len(), 2, "retry does not move an open fork");
+        panes.remove(source);
+        panes.open_fork(left, fallback);
+        assert_eq!(panes.placement(fallback), Some(right));
+        assert_eq!(panes.pane(right).unwrap().selected(), Some(second));
+    }
 
     #[test]
     fn moves_merge_and_swap_preserve_owners_and_independent_selections() {
