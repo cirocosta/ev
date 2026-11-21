@@ -48,7 +48,7 @@ fn submit(rig: &mut Rig, text: &str) {
 fn exact_fork_labels_the_box_and_sends_an_idle_request_at_the_latest_cut() {
     let dir = tempfile::tempdir().unwrap();
     let (mut rig, bus) = rig(dir.path());
-    let initial = rig.desk().feed().unwrap().facts().fork_seq().unwrap();
+    assert_eq!(rig.desk().feed().unwrap().facts().fork_seq(), Some(9));
     rig.type_text("/fork");
     rig.nudge();
     let mode = ev_desk::theme::role::MODE_FORK;
@@ -64,15 +64,17 @@ fn exact_fork_labels_the_box_and_sends_an_idle_request_at_the_latest_cut() {
     assert!(!painted(&rig));
     rig.cmd('a', code::A);
     rig.type_text("/fork");
-    bus.append(r#"{"seq":11,"time":"2026-10-18T10:01:00Z","type":"message","message":{"role":"assistant","text":"new answer"}}"#);
+    let next_turn = JOURNAL
+        .lines()
+        .skip(10)
+        .take(7)
+        .collect::<Vec<_>>()
+        .join("\n");
+    bus.append(&next_turn);
+    let cut = 16;
     rig.settle("new recorded cut", |desk| {
-        desk.feed()
-            .unwrap()
-            .facts()
-            .fork_seq()
-            .is_some_and(|seq| seq > initial)
+        desk.feed().unwrap().facts().fork_seq() == Some(cut)
     });
-    let cut = rig.desk().feed().unwrap().facts().fork_seq().unwrap();
     let source = rig.desk().active_key().unwrap().clone();
     rig.enter(false);
     let request = called(&mut rig, &bus, 0);
