@@ -109,6 +109,8 @@ impl Protocol<'_> {
             name: input["tool_name"].as_str().unwrap_or_default().into(),
             arguments: input["tool_input"].clone(),
         };
+        // any hook means claude code asked ev, so a later error is not a rejection.
+        self.seen.insert(format!("hook:{}", call.id));
         let valid = request["callback_id"] == "ev-before-tool"
             && input["hook_event_name"] == "PreToolUse"
             && !call.id.is_empty()
@@ -303,11 +305,10 @@ impl Protocol<'_> {
                 // claude code rejects some input before PreToolUse, such as an
                 // edit whose old_string is missing. ending the turn would hide
                 // that error and the model repeats the call; an undecided
-                // success still fails closed.
+                // success or a result after any hook still fails closed.
                 let rejected = failed
                     && self.proposed.contains_key(call_id)
-                    && !self.approved.contains_key(call_id)
-                    && !self.denied.contains_key(call_id);
+                    && !self.seen.contains(&format!("hook:{call_id}"));
                 if !authorized && !rejected {
                     return Err(Error::Protocol(
                         "Claude returned an unapproved tool result".into(),
@@ -323,6 +324,9 @@ impl Protocol<'_> {
                     str::to_owned,
                 );
                 if rejected {
+                    // a late hook for this call is denied without asking the host.
+                    self.denied
+                        .insert(call_id.into(), self.proposed[call_id].clone());
                     // an error does not prove the tool never ran, so say who decided.
                     text = format!("ev never authorized this call; Claude Code reported: {text}");
                 }
@@ -588,12 +592,25 @@ mod tests {
         // claude code validates edit input before PreToolUse, so no hook arrives.
         let edit = json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"Edit","input":{"file_path":"/w/a.rs","old_string":"        .child(","new_string":"x"}}]}});
         let error = "<tool_use_error>String to replace not found in file.\nString:         .child(</tool_use_error>";
-        let (host, _) = run(vec![
+        let mut late_hook = hook();
+        late_hook["request"]["input"]["tool_name"] = json!("Edit");
+        late_hook["request"]["input"]["tool_input"] =
+            edit["message"]["content"][0]["input"].clone();
+        let result = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":error,"is_error":true}]}});
+        let (host, writer) = run(vec![
             edit,
-            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":error,"is_error":true}]}}),
+            result.clone(),
+            result,
+            late_hook,
             json!({"type":"assistant","message":{"id":"next","content":[{"type":"text","text":"retrying"}]}}),
         ]);
+        // the late hook is denied without asking the host.
         assert_eq!(host.approvals, 0);
+        let reply: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(
+            reply["response"]["response"]["hookSpecificOutput"]["permissionDecision"],
+            "deny"
+        );
         assert_eq!(host.failures, vec![false, true, false]);
         assert_eq!(
             host.messages[1].text,
@@ -613,9 +630,17 @@ mod tests {
         }
         let mut changed_hook = hook();
         changed_hook["request"]["input"]["tool_input"] = json!({"changed":true});
-        let (host, reply, _) = try_run(vec![proposal(), changed_hook.clone()], false);
+        let (host, reply, result) = try_run(
+            vec![proposal(), changed_hook.clone(), tool_result(true)],
+            false,
+        );
         assert_eq!(host.approvals, 0);
         assert!(String::from_utf8(reply).unwrap().contains("deny"));
+        // the hook arrived, so the error result is not a claude code rejection.
+        assert!(
+            matches!(&result, Err(Error::Protocol(m)) if m == "Claude returned an unapproved tool result"),
+            "{result:?}"
+        );
         assert!(try_run(vec![hook(), changed_hook], false).2.is_err());
     }
     #[test]
