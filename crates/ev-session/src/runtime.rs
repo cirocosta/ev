@@ -778,7 +778,7 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let query = self.recall_query();
-            if let Err(error) = self.recall(&query, false) {
+            if let Err(error) = self.recall(&settings.provider, effective_model, &query, false) {
                 return (usage, Some(error.to_string()));
             }
             let (mut request, mut record_end) = self.request_snapshot(
@@ -801,7 +801,7 @@ impl Session {
                 if let Err(error) = self.prepare_context(cancel) {
                     return (usage, Some(error.to_string()));
                 }
-                if let Err(error) = self.recall(&query, true) {
+                if let Err(error) = self.recall(&settings.provider, effective_model, &query, true) {
                     return (usage, Some(error.to_string()));
                 }
                 (request, record_end) = self.request_snapshot(
@@ -974,7 +974,7 @@ impl Session {
         if let Err(error) = self.prepare_context(cancel) {
             return (usage, Some(error.to_string()));
         }
-        if let Err(error) = self.recall(&self.recall_query(), true) {
+        if let Err(error) = self.recall(connection, model, &self.recall_query(), true) {
             return (usage, Some(error.to_string()));
         }
         (usage, None)
