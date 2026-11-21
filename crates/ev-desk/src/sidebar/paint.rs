@@ -193,6 +193,20 @@ impl SidebarPrepare {
         if row.fold != Fold::None {
             let left = age_left - GAP - columns.fold;
             room = (left - GAP - x).max(0.0);
+            if let Some(cue) = row.failure_cue() {
+                // Reserve the whole cue before clipping the title. On a
+                // deeply nested row it can use otherwise empty indent space.
+                let cue_style = dimmed(
+                    TextStyle {
+                        paint: Paint::indexed(role::TEXT_2),
+                        ..meta
+                    },
+                    offline,
+                );
+                let cue_left = left - GAP - self.width_of(cx, &cue, cue_style);
+                self.text(cx, &cue, cue_style, Point::new(cue_left, caption_top));
+                room = (cue_left - GAP - x).max(0.0);
+            }
             // the control's hit area covers the row's height and a bleed
             // beside it
             cx.builder.hit(

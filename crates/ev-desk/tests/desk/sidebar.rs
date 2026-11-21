@@ -404,10 +404,16 @@ fn children_nest_three_deep_with_a_view_more_row_that_the_keyboard_opens() {
     for n in 1..=5 {
         sessions.push(child_of("p", &format!("k{n}"), SEPTEMBER - n));
     }
-    let (mut rig, _later) = rig(vec![listing("alpha", sessions)]);
+    sessions.push(failed_child("k4", "grandchild"));
+    let (mut rig, later) = rig(vec![listing("alpha", sessions)]);
     assert_eq!(
         ids(&mut rig),
         ["p@0", "k1@1", "k2@1", "k3@1", "View more (2)"]
+    );
+    assert!(
+        sidebar_ink(&mut rig, 0)
+            .iter()
+            .any(|(text, _)| text == "1 child failed")
     );
     // Down to the "View more" row and Enter: the hub shows the rest
     rig.desk().sidebar().focus();
@@ -417,17 +423,191 @@ fn children_nest_three_deep_with_a_view_more_row_that_the_keyboard_opens() {
     }
     assert_eq!(rig.desk().sidebar().cursor(), Some(4));
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
-    rig.settle("the rest of the children", |desk| desk.sidebar().len() == 7);
+    rig.settle("the rest of the children", |desk| desk.sidebar().len() == 8);
     assert_eq!(
         ids(&mut rig),
-        ["p@0", "k1@1", "k2@1", "k3@1", "k4@1", "k5@1", "View less"]
+        [
+            "p@0",
+            "k1@1",
+            "k2@1",
+            "k3@1",
+            "k4@1",
+            "grandchild@2",
+            "k5@1",
+            "View less"
+        ]
     );
     assert_eq!(rig.desk().active_key(), None, "it opened no session");
+    assert_eq!(mark_of(&mut rig, "grandchild"), Mark::Failed);
+    assert!(
+        !sidebar_ink(&mut rig, 0)
+            .iter()
+            .any(|(text, _)| text.contains("failed"))
+    );
+    let mut retried = failed_child("k4", "grandchild");
+    retried.last_turn.as_mut().expect("turn").end = ev_live::TurnEnd::Done;
+    retried.updated_ms += 1;
+    upsert(&later, retried);
+    rig.settle("successful retry", |desk| {
+        desk.sidebar()
+            .row(5)
+            .is_some_and(|row| row.mark() == Mark::Quiet)
+    });
     // and the same row folds them again
-    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
-    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    for _ in 0..3 {
+        rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    }
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     rig.settle("the preview again", |desk| desk.sidebar().len() == 5);
+}
+
+fn failed_child(parent: &str, id: &str) -> Summary {
+    let mut child = child_of(parent, id, SEPTEMBER - 10);
+    child.last_turn = Some(ev_live::LastTurn {
+        time_ms: child.updated_ms,
+        end: ev_live::TurnEnd::Failed,
+        error: None,
+    });
+    child
+}
+
+fn sidebar_ink(rig: &mut Rig, index: usize) -> Vec<(String, Option<u8>)> {
+    rig.desk()
+        .sidebar()
+        .view()
+        .surface()
+        .shown_rows()
+        .find(|row| row.index == index)
+        .and_then(|row| row.chunk)
+        .expect("prepared sidebar row")
+        .texts()
+        .iter()
+        .map(|text| {
+            let glyphs = text.shaped.glyphs();
+            let ink = glyphs
+                .first()
+                .and_then(|g| match text.shaped.style(g.run).paint {
+                    ev_draw::color::Paint::Indexed { index, .. } => Some(index.0),
+                    ev_draw::color::Paint::Literal(_) => None,
+                });
+            (
+                glyphs
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.glyph))
+                    .collect(),
+                ink,
+            )
+        })
+        .collect()
+}
+
+fn click_fold(rig: &mut Rig) {
+    let row = rig
+        .desk()
+        .sidebar()
+        .view()
+        .surface()
+        .shown_rows()
+        .next()
+        .expect("parent");
+    let hit = row
+        .chunk
+        .expect("prepared parent")
+        .hit_rect(ev_desk::sidebar::FOLD)
+        .expect("fold control");
+    let (x, y) = (
+        row.rect.x + hit.x + hit.w / 2.0,
+        row.rect.y + hit.y + hit.h / 2.0,
+    );
+    rig.click(x, y);
+}
+
+#[test]
+fn a_folded_failure_is_muted_and_only_the_revealed_child_is_red() {
+    let mut parent = summary("alpha", "p", SessionStatus::Idle, 0);
+    parent.last_turn = Some(ev_live::LastTurn {
+        time_ms: 0,
+        end: ev_live::TurnEnd::Done,
+        error: None,
+    });
+    let (mut rig, _) = rig(vec![listing(
+        "alpha",
+        vec![parent, failed_child("p", "bad")],
+    )]);
+    rig.desk().set_sidebar_width(200.0);
+    rig.nudge();
+    click_fold(&mut rig);
+    rig.settle("folded", |desk| desk.sidebar().len() == 1);
+    let danger = Some(ev_desk::theme::role::DANGER);
+    let painted = sidebar_ink(&mut rig, 0);
+    assert!(painted.iter().all(|(_, ink)| *ink != danger), "{painted:?}");
+    assert_eq!(mark_of(&mut rig, "p"), Mark::Quiet);
+    assert!(
+        painted.contains(&(
+            "1 child failed".to_owned(),
+            Some(ev_desk::theme::role::TEXT_2)
+        )),
+        "{painted:?}"
+    );
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    let geometry = rig.script.handler().geometry();
+    assert!(geometry.iter().any(
+        |node| node.role() == ev_ui::Role::List && node.label() == "title of p: 1 child failed"
+    ));
+    click_fold(&mut rig);
+    rig.settle("unfolded", |desk| desk.sidebar().len() == 2);
+    assert!(
+        !sidebar_ink(&mut rig, 0)
+            .iter()
+            .any(|(text, _)| text.contains("failed"))
+    );
+    assert!(sidebar_ink(&mut rig, 1).contains(&("Failed".to_owned(), danger)));
+}
+
+#[test]
+fn a_hidden_retry_invalidates_the_parent_chunk_without_changing_its_id() {
+    use ev_ui::surface::Row;
+    let parent = summary("alpha", "p", SessionStatus::Idle, SEPTEMBER);
+    let mut ask = child_of("p", "ask", SEPTEMBER - 1);
+    ask.status = SessionStatus::Approval;
+    let mut failed = failed_child("p", "bad");
+    let (mut rig, later) = rig(vec![listing("alpha", vec![parent, ask, failed.clone()])]);
+    click_fold(&mut rig);
+    rig.settle("folded", |desk| desk.sidebar().len() == 1);
+    // folding focuses the list, which holds branch projection in place
+    rig.send(Event::Focus(false));
+    rig.pump();
+    let before = rig.desk().sidebar().row(0).expect("parent");
+    let old_paint = sidebar_ink(&mut rig, 0);
+    assert!(
+        old_paint.iter().any(|(text, _)| text == "1 child failed"),
+        "{old_paint:?}"
+    );
+    assert_eq!(before.mark(), Mark::Approval);
+    failed.last_turn.as_mut().expect("turn").end = ev_live::TurnEnd::Done;
+    failed.updated_ms += 1;
+    let generation = rig.desk().sidebar().snapshot().generation;
+    upsert(&later, failed);
+    rig.settle("retry published", |desk| {
+        desk.sidebar().snapshot().generation > generation
+    });
+    let after = rig.desk().sidebar().row(0).expect("parent");
+    assert_eq!(after.id(), before.id());
+    assert_eq!(after.hidden.count, before.hidden.count);
+    assert_eq!(after.hidden.strongest, before.hidden.strongest);
+    assert_eq!(after.mark(), Mark::Approval);
+    assert_ne!(after.rev(), before.rev());
+    let painted = sidebar_ink(&mut rig, 0);
+    assert!(
+        painted.iter().any(|(text, _)| text == "Approval"),
+        "{painted:?}"
+    );
+    assert!(
+        !painted.iter().any(|(text, _)| text.contains("failed")),
+        "{painted:?}"
+    );
 }
 
 #[test]

@@ -250,8 +250,24 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
 
     /// Like [`SurfaceView::declare`], with the node's size.
     pub fn declare_sized(&mut self, ui: &mut Ui, width: Sizing, height: Sizing) -> ViewResponse {
+        self.declare_with_label(ui, width, height, "")
+    }
+
+    /// Declares the list with a label for its current keyboard target.
+    pub fn declare_labeled(&mut self, ui: &mut Ui, label: &str) -> ViewResponse {
+        self.declare_with_label(ui, Sizing::GROW, Sizing::GROW, label)
+    }
+
+    fn declare_with_label(
+        &mut self,
+        ui: &mut Ui,
+        width: Sizing,
+        height: Sizing,
+        label: &str,
+    ) -> ViewResponse {
         self.full = ui.scoped(self.id);
-        let response = ui.reserve_with(self.id, Role::List, width, height, crate::NO_RING);
+        let response =
+            ui.reserve_labeled(self.id, Role::List, width, height, crate::NO_RING, label);
         self.read_input(ui, response, true)
     }
 
