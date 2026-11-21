@@ -7,70 +7,73 @@ struct SessionView: View {
     @State private var draft = ""
     @State private var answering: Question?
     @State private var atBottom = true
+    @State private var position = ScrollPosition(edge: .bottom)
 
     init(client: EvClient, id: String, initial: SessionInfo?) {
         _model = State(initialValue: SessionModel(client: client, id: id, info: initial))
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(model.transcript.blocks) { block in
-                        switch block {
-                        case let .item(item):
-                            FeedRow(item: item, model: model)
-                        case let .tools(_, tools):
-                            ToolGroupRow(tools: tools)
-                        }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                ForEach(model.transcript.blocks) { block in
+                    switch block {
+                    case let .item(item):
+                        FeedRow(item: item, model: model)
+                    case let .tools(_, tools):
+                        ToolGroupRow(tools: tools)
                     }
-                    LiveTail(model: model)
-                        .id("tail")
-                    Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+                LiveTail(model: model)
             }
-            .defaultScrollAnchor(.bottom)
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            .onScrollGeometryChange(for: Bool.self) { g in
-                // within a short reach of the end counts as following along.
-                g.visibleRect.maxY >= g.contentSize.height - 60
-            } action: { _, near in
-                atBottom = near
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: model.replayed) {
-                // a long replay outgrows the bottom anchor; land on the end.
-                Task { @MainActor in proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .onChange(of: model.transcript.items.count) {
-                if atBottom {
-                    withAnimation(.smooth) { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-            }
-            .onChange(of: model.transcript.streamed.text) {
-                if atBottom {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !atBottom {
-                    Button {
-                        withAnimation(.smooth) { proxy.scrollTo("bottom", anchor: .bottom) }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.body.weight(.semibold))
-                            .padding(12)
-                    }
-                    .buttonStyle(.glass)
-                    .clipShape(.circle)
-                    .padding(16)
-                    .transition(.scale.combined(with: .opacity))
-                }
-            }
-            .animation(.smooth, value: atBottom)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .onScrollGeometryChange(for: Bool.self) { g in
+            // within a short reach of the end counts as following along.
+            g.visibleRect.maxY >= g.contentSize.height - 60
+        } action: { _, near in
+            atBottom = near
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: model.replayed) {
+            // lazy rows settle their heights over a few layout passes after
+            // a long replay; follow the end until they have.
+            Task { @MainActor in
+                for _ in 0 ..< 4 {
+                    position.scrollTo(edge: .bottom)
+                    try? await Task.sleep(for: .milliseconds(120))
+                }
+            }
+        }
+        .onChange(of: model.transcript.items.count) {
+            if atBottom {
+                withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
+            }
+        }
+        .onChange(of: model.transcript.streamed.text) {
+            if atBottom {
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !atBottom, model.replayed {
+                Button("Scroll to the end", systemImage: "arrow.down") {
+                    withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
+                }
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .padding(16)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.smooth, value: atBottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
                 if model.caughtUp, let q = model.transcript.pendingQuestion {
