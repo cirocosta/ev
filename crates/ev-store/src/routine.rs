@@ -5,7 +5,7 @@ use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
     path::PathBuf,
     sync::{Mutex, MutexGuard},
@@ -22,9 +22,12 @@ pub struct RunResult {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
+/// How many of one routine's latest written targets `changes` recalls.
+const RECALLED: usize = 256;
 struct Results {
     cache: HashMap<(String, String), Option<RunResult>>,
-    version: u64,
+    /// By routine: how many results were written, and the latest targets.
+    writes: HashMap<String, (u64, VecDeque<String>)>,
 }
 pub struct Store {
     directory: PathBuf,
@@ -36,7 +39,7 @@ impl Store {
             directory: directory.into(),
             inner: Mutex::new(Results {
                 cache: HashMap::new(),
-                version: 0,
+                writes: HashMap::new(),
             }),
         }
     }
@@ -109,15 +112,38 @@ impl Store {
         )?;
         let mut inner = self.lock()?;
         fs::replace(&path, &bytes)?;
+        let (count, latest) = inner.writes.entry(result.routine.clone()).or_default();
+        *count += 1;
+        if latest.len() == RECALLED {
+            latest.pop_front();
+        }
+        latest.push_back(result.target.clone());
         inner.cache.insert(
             (result.routine.clone(), result.target.clone()),
             Some(result),
         );
-        inner.version += 1;
         Ok(())
     }
-    pub fn version(&self) -> Result<u64> {
-        Ok(self.lock()?.version)
+    /// How many results of `routine` were written, and the targets of
+    /// those written after `since` such a count. `None` when there is no
+    /// count to compare, or its targets are no longer recalled: whatever
+    /// was derived from the results then must be derived again.
+    pub fn changes(
+        &self,
+        routine: &str,
+        since: Option<u64>,
+    ) -> Result<(u64, Option<HashSet<String>>)> {
+        let inner = self.lock()?;
+        let none = VecDeque::new();
+        let (count, latest) = inner
+            .writes
+            .get(routine)
+            .map_or((0, &none), |(count, latest)| (*count, latest));
+        let changed = since.and_then(|since| {
+            let after = usize::try_from(count.checked_sub(since)?).ok()?;
+            (after <= latest.len()).then(|| latest.iter().rev().take(after).cloned().collect())
+        });
+        Ok((count, changed))
     }
 }
 fn component(component: &str) -> bool {
