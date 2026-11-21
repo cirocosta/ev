@@ -318,7 +318,7 @@ impl Session {
             Some(outcome) => Ok(delegation_result(
                 child,
                 &outcome.status,
-                &ev_tools::cap_at(&outcome.text, REPORT_CAP),
+                &format!("its turn ended before the stop reached it; {DELIVERY}"),
             )),
             None => Ok(delegation_result(child, "interrupted", how)),
         };
@@ -379,10 +379,10 @@ impl Session {
             Err(error) => Err(error),
         }
     }
-    /// Interrupt the turn of `child`'s task. Its end withdraws a stop
-    /// request it did not read. A local child's task outcome instead, with
-    /// nothing interrupted, when that turn already ended: a later turn is
-    /// not the task's to stop.
+    /// Interrupt the turn of `child`'s task, or withdraw the task while
+    /// it waits queued. Its end withdraws a stop request it did not read.
+    /// A local child's task outcome instead, with nothing interrupted, when
+    /// that turn already ended: a later turn is not the task's to stop.
     fn interrupt_child(
         &self,
         machine: &str,
@@ -396,12 +396,23 @@ impl Session {
                 .map(|()| None);
         }
         let session = self.manager()?.get(child)?;
-        let task = child_task(&session, child);
-        if task.outcome.is_some() {
-            return Ok(task.outcome);
+        let mut task = child_task(&session, child);
+        let input = derive(&format!("{child}/task"));
+        let queued = task.turn.is_none()
+            && task.outcome.is_none()
+            && lock(&session.inner).state.seen(&input);
+        if queued {
+            // a discard of input delivered meanwhile succeeds, and its turn
+            // is interrupted below.
+            session.discard("parent", &input)?;
+            task = child_task(&session, child);
         }
-        // a task that never started has no turn, and any the child runs is
-        // not the task's.
+        if task.outcome.is_some() {
+            // the discard just recorded is this stop's interrupt.
+            return Ok(task.outcome.filter(|_| !queued));
+        }
+        // a task never submitted has no turn, and any the child runs is not
+        // the task's.
         let Some(turn) = task.turn else {
             return Ok(None);
         };
@@ -692,9 +703,9 @@ fn wait_result<'a>(
 /// end.
 fn child_task(child: &Session, id: &str) -> task::Task {
     let mut task = task::Task::new(derive(&format!("{id}/task")));
-    // decoded after the child's lock: it may wait to sync a record.
-    let (end, lines) = task.unobserved(lock(&child.inner).journal.lines());
-    task.follow(end, &lines);
+    // read the lines under the child's lock and decode them after it.
+    let lines = lock(&child.inner).journal.lines().to_vec();
+    task.follow(lines.len(), &lines);
     task
 }
 pub(crate) fn derive(value: &str) -> String {

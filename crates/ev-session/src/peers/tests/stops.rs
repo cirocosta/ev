@@ -339,7 +339,9 @@ fn a_stop_the_parent_sees_late_leaves_a_later_turn_alone() {
         );
         assert_eq!(
             result.text,
-            format!("subagent {id}: {report}; status done"),
+            format!(
+                "subagent {id}: its turn ended before the stop reached it; results are delivered automatically at a safe turn boundary; status done"
+            ),
             "{mode}"
         );
         assert_eq!(json!(result.facts)["subagent"]["status"], "done");
@@ -357,6 +359,48 @@ fn a_stop_the_parent_sees_late_leaves_a_later_turn_alone() {
         release(&worker);
         wait(|| turn_ends(&child) == ["done", "done"]);
     }
+}
+
+#[test]
+fn a_stop_withdraws_a_task_still_queued_behind_another_turn() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("stopper", &new_id(), None);
+    let child = fixture.child(&parent, "busy", "busy");
+    let id = id_of(&child);
+    let busy = fixture.script("busy");
+    hold(&busy);
+    child.submit("client", input("other work")).unwrap();
+    wait(|| busy.requests().len() == 1);
+    let task = crate::delegation::derive(&format!("{id}/task"));
+    child
+        .submit(
+            "parent",
+            Input {
+                id: task.clone(),
+                text: "task".into(),
+                mode: "queue".into(),
+                from: ev_protocol::INPUT_FROM_PARENT.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let other = lock(&child.inner).cancel.clone().unwrap();
+    let result = delegate(&parent, "stop", stop(&id));
+    assert_eq!(
+        result.text,
+        format!("subagent {id}: stop requested; status interrupted")
+    );
+    assert!(
+        !other.load(Ordering::Acquire),
+        "stop cancelled another turn"
+    );
+    assert!(recorded(&child, |e| e["discard"]["input"] == task).is_some());
+    assert_eq!(request(&child), None);
+    release(&busy);
+    idle_after_turns(&child, 1);
+    assert_eq!(turn_ends(&child), ["done"]);
+    assert_eq!(kinds(&child, "turn.start").len(), 1);
+    assert_eq!(busy.requests().len(), 1);
 }
 
 #[test]
