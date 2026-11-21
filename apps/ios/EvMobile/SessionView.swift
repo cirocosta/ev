@@ -127,19 +127,24 @@ struct LiveTail: View {
         if !t.streamed.isEmpty {
             MarkdownText(source: t.streamed.text + " ▍")
                 .transition(.opacity)
-        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !toolRuns {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
                 Text(t.activity.isEmpty ? "Working" : t.activity.sentenceCased)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                     .contentTransition(.opacity)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .glassEffect(.regular, in: .capsule)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
             .transition(.opacity)
         }
+    }
+
+    /// A running tool already shows progress on its own line.
+    private var toolRuns: Bool {
+        if case let .tool(tool)? = model.transcript.items.last?.kind {
+            return tool.isRunning && !tool.isBackground
+        }
+        return false
     }
 }
 
