@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use ev_desk::app::{Desk, Setup};
 use ev_draw::geom::Point;
 use ev_draw::image::ImageKey;
-use ev_host::{Key, KeyEvent, KeyState};
+use ev_host::{Command, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind};
 use ev_live::{
     Batch, BoxFuture, DocumentImageRequest, FileContent, FileReadError, RequestError, SessionKey,
     Source,
@@ -234,6 +234,67 @@ fn a_workspace_image_retries_from_the_presented_row() {
         *requests.lock().unwrap(),
         [expected.clone(), expected, beta]
     );
+}
+
+#[test]
+fn a_ready_workspace_image_opens_the_shared_zoom_viewer_without_another_read() {
+    let request = DocumentImageRequest {
+        session: SessionKey::new("beta", "fixture"),
+        ..alpha_request("img/scene.png")
+    };
+    let (mut rig, requests) = image_rig(
+        &request,
+        "![Workspace scene](../img/scene.png)\n\n![External](https://example.invalid/image.png)"
+            .into(),
+        Vec::new(),
+    );
+    open_preview(&mut rig, &request);
+    let inline = image(&mut rig, (100.0, 40.0), 2);
+    let point = {
+        let surface = rig.desk().shown_preview().unwrap().view.surface();
+        surface
+            .shown_rows()
+            .find_map(|row| {
+                let image = row
+                    .chunk?
+                    .images()
+                    .iter()
+                    .find(|image| image.key == inline)?;
+                Some(Point::new(
+                    row.rect.x + image.rect.x + image.rect.w / 2.0,
+                    row.rect.y + image.rect.y + image.rect.h / 2.0,
+                ))
+            })
+            .expect("visible workspace image")
+    };
+    let at = (point.x, point.y);
+    let sidebar = rig.desk().sidebar_open();
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Down, at)));
+    let key = rig
+        .desk()
+        .preview_overview_key()
+        .expect("shared viewer opened");
+    assert_ne!(key, inline);
+    // A command queued before the first modal frame must not reach the underlay.
+    rig.script.command(Command::Menu(
+        ev_desk::keys::Action::ToggleSidebar.menu_id(),
+    ));
+    assert_eq!(rig.desk().sidebar_open(), sidebar);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Up, at)));
+    assert_eq!(&*rig.desk().preview().unwrap().name, "Workspace scene");
+    let images = rig.images.clone();
+    rig.settle("viewer draws the workspace image", |desk| {
+        desk.preview_drawn().is_some() && images.resolve(key).is_some()
+    });
+    assert_eq!(images.source_size(key), Some((100, 40)));
+    let fit = rig.desk().preview_drawn().unwrap().1;
+    rig.key(Key::char('='), Modifiers::META, 0);
+    assert!(rig.desk().preview_drawn().unwrap().1.w > fit.w);
+    rig.key(Key::Escape, Modifiers::NONE, 0);
+    assert!(rig.desk().preview().is_none());
+    assert!(!images.contains(key), "the modal retires its own overview");
+    assert_eq!(drawn(rig.desk(), (100.0, 40.0)), Some(inline));
+    assert_eq!(&*requests.lock().unwrap(), &[request]);
 }
 
 #[test]

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
-use ev_draw::image::{ImageDraw, ImageState};
+use ev_draw::image::{ImageDraw, ImageKey, ImageState};
 use ev_draw::instance::Instance;
 use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase as Phase, ScrollUnit};
 use ev_live::SessionKey;
@@ -31,7 +31,7 @@ use crate::chrome::popup::Popup;
 use crate::feed::paint::fmt;
 use crate::md_preview::expanded::viewport::Viewport;
 use crate::pane_ops::Origin;
-use crate::pictures::{AttachmentRaster, Variant};
+use crate::pictures::PreviewRaster;
 use crate::theme::slots;
 
 /// The picture the preview shows.
@@ -39,7 +39,7 @@ use crate::theme::slots;
 pub struct Preview {
     /// The session that owns the blob.
     pub session: SessionKey,
-    /// The blob reference of the image.
+    /// The attachment's blob reference, empty for a workspace image.
     pub blob: Arc<str>,
     pub name: Arc<str>,
     pub size: u64,
@@ -115,7 +115,7 @@ fn minimap(picture: Rect, clip: Rect, image: Rect) -> Option<(Rect, Rect)> {
 /// The preview in the last frame: what was declared, and what was drawn.
 #[derive(Default)]
 pub(crate) struct Placed {
-    raster: Option<AttachmentRaster>,
+    raster: Option<PreviewRaster>,
     image_generation: u64,
     backing: f32,
     /// The modal whose paint can show the picture.
@@ -230,11 +230,48 @@ impl Desk {
         if self.canvas.is_some() || !self.begin_preview_modal() {
             return;
         }
+        let raster = self
+            .pictures
+            .open_attachment(&preview.session, &preview.blob);
+        self.install_image_preview(preview, origin, raster);
+    }
+
+    pub(crate) fn open_workspace_preview(
+        &mut self,
+        key: ImageKey,
+        session: SessionKey,
+        name: Arc<str>,
+    ) -> bool {
+        if self.canvas.is_some() || self.expansion.blocked() {
+            return false;
+        }
+        let Some((raster, size)) = self.pictures.open_document_image(key) else {
+            return false;
+        };
+        if !self.begin_preview_modal() {
+            raster.remove(self.pictures.store());
+            return false;
+        }
+        let preview = Preview {
+            session,
+            blob: Arc::from(""),
+            name,
+            size,
+            width: 0,
+            height: 0,
+        };
+        self.install_image_preview(preview, None, raster);
+        true
+    }
+
+    fn install_image_preview(
+        &mut self,
+        preview: Preview,
+        origin: Option<Origin>,
+        raster: PreviewRaster,
+    ) {
         self.preview_frame = Placed {
-            raster: Some(
-                self.pictures
-                    .open_attachment(&preview.session, &preview.blob),
-            ),
+            raster: Some(raster),
             ..Placed::default()
         };
         self.preview = Some((preview, origin));
@@ -422,7 +459,7 @@ impl Desk {
         frame.viewport != before
     }
 
-    /// The store key for the currently open attachment's overview.
+    /// The store key for the currently open image's overview.
     pub fn preview_overview_key(&self) -> Option<ev_draw::image::ImageKey> {
         self.preview_frame
             .raster
@@ -599,9 +636,6 @@ impl Desk {
         if self.preview_frame.float != Some(float) {
             return;
         }
-        let Some(preview) = self.preview() else {
-            return;
-        };
         let Some((panel, image_node)) = self.preview_frame.nodes else {
             return;
         };
@@ -610,16 +644,16 @@ impl Desk {
         else {
             return;
         };
-        let Some(key) = self.preview_overview_key() else {
+        let Some(raster) = self.preview_frame.raster.as_ref() else {
             return;
         };
-        let thumb = crate::pictures::Pictures::key(&preview.blob, Variant::Thumb);
+        let (key, fallback) = (raster.overview, raster.fallback);
         let clip = picture.intersect(clip);
         self.preview_frame.picture = Some(picture);
         self.preview_frame.clip = Some(clip);
         let mut draw = self.preview_frame.viewport.image(
             ImageDraw::new(Rect::new(0.0, 0.0, picture.w, picture.h), key)
-                .fallback(thumb)
+                .fallback(fallback)
                 .radius(10.0),
         );
         draw.rect = draw.rect.translate(picture.x, picture.y);
@@ -645,7 +679,7 @@ impl Desk {
                 fallback: if matches!(store.peek(key), ImageState::Ready(_)) {
                     key
                 } else {
-                    thumb
+                    fallback
                 },
                 ..draw
             };

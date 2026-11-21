@@ -303,15 +303,26 @@ impl Desk {
         let Some(hit) = surface.hit(Point::new(pointer.position.0, pointer.position.1)) else {
             return;
         };
-        if !surface.hit_is_current(&hit)
-            || !hit.present
-            || hit.hit != Some(crate::feed::hit::EXPAND)
-            || preview.list().feed().sources().contains(&hit.id)
-        {
+        if !hit.present || !surface.hit_is_current(&hit) {
             return;
         }
-        let serial = tab.serial;
-        if self.open_ready_expansion(serial, hit.id) {
+        let opened = match hit.hit {
+            Some(crate::md_preview::images::OPEN_IMAGE) => {
+                let Some((key, name)) = preview.ready_image(hit.index, hit.id) else {
+                    return;
+                };
+                let session = tab.session.clone();
+                self.open_workspace_preview(key, session, name)
+            }
+            Some(crate::feed::hit::EXPAND)
+                if !preview.list().feed().sources().contains(&hit.id) =>
+            {
+                let serial = tab.serial;
+                self.open_ready_expansion(serial, hit.id)
+            }
+            _ => false,
+        };
+        if opened {
             self.expansion.release = true;
             cx.handled();
             cx.request_frame();
