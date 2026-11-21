@@ -11,7 +11,7 @@ let package = Package(
         .target(name: "EvKit"),
         .testTarget(
             name: "EvKitTests",
-            dependencies: ["EvKit"],
+            dependencies: ["EvKit"]
         ),
-    ],
+    ]
 )

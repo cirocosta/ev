@@ -96,65 +96,77 @@ public struct Transcript: Sendable {
         }
         streamed.apply(e)
         switch e.payload {
-        case let .session(s):
-            cwd = s.cwd
-        case let .input(input):
-            // queued until a user message delivers it or a discard drops it,
-            // even when no turn runs: two inputs can arrive before one does.
-            let state = UserItem.State.queued
-            inputIndex[input.id] = items.count
-            append(e, id: "input-\(input.id)", .user(UserItem(input: input, state: state)))
-        case let .discard(d):
-            if let i = inputIndex[d.input], case var .user(u) = items[i].kind {
-                u.state = .discarded(d.reason)
-                items[i].kind = .user(u)
-            }
-        case let .turnStart(t):
-            runningTurn = t.id
-        case let .message(m):
-            message(e, m)
-        case let .approval(a):
-            pendingApproval = a
-            updateTool(a.callID, e, placeholder: a.tool) { $0.approval = a }
-        case let .decision(d):
-            if pendingApproval?.id == d.approval {
-                pendingApproval = nil
-            }
-            if let (i, found) = toolFor(approval: d.approval) {
-                var tool = found
-                tool.approved = d.approved
-                tool.decisionReason = d.reason
-                items[i].kind = .tool(tool)
-            }
-        case let .question(q):
-            pendingQuestion = q
-            questionIndex[q.id] = items.count
-            append(e, id: "question-\(q.id)", .question(QuestionItem(question: q)))
-        case let .answer(a):
-            if pendingQuestion?.id == a.question {
-                pendingQuestion = nil
-            }
-            if let i = questionIndex[a.question], case var .question(q) = items[i].kind {
-                q.answer = a
-                items[i].kind = .question(q)
-            }
-        case let .turnEnd(t):
-            runningTurn = nil
-            endedTurns += 1
-            pendingApproval = nil
-            pendingQuestion = nil
-            activity = ""
-            append(e, id: "end-\(e.seq)", .turnEnd(t))
-        case let .live(l):
-            activity = l.status.activity
-            controller = l.controller
-        case let .status(s):
-            activity = s.activity
-        case let .control(c):
-            controller = c.client
-        case .settings, .text, .ping, .other:
-            break
+        case let .session(s): cwd = s.cwd
+        case let .input(input): queue(e, input)
+        case let .discard(d): discard(d)
+        case let .turnStart(t): runningTurn = t.id
+        case let .message(m): message(e, m)
+        case let .approval(a): wait(e, a)
+        case let .decision(d): decide(d)
+        case let .question(q): ask(e, q)
+        case let .answer(a): answer(a)
+        case let .turnEnd(t): endTurn(e, t)
+        case let .live(l): (activity, controller) = (l.status.activity, l.controller)
+        case let .status(s): activity = s.activity
+        case let .control(c): controller = c.client
+        case .settings, .text, .ping, .other: break
         }
+    }
+
+    private mutating func queue(_ e: Event, _ input: Input) {
+        // queued until a user message delivers it or a discard drops it,
+        // even when no turn runs: two inputs can arrive before one does.
+        inputIndex[input.id] = items.count
+        append(e, id: "input-\(input.id)", .user(UserItem(input: input, state: .queued)))
+    }
+
+    private mutating func discard(_ d: Discard) {
+        if let i = inputIndex[d.input], case var .user(u) = items[i].kind {
+            u.state = .discarded(d.reason)
+            items[i].kind = .user(u)
+        }
+    }
+
+    private mutating func wait(_ e: Event, _ a: Approval) {
+        pendingApproval = a
+        updateTool(a.callID, e, placeholder: a.tool) { $0.approval = a }
+    }
+
+    private mutating func decide(_ d: Decision) {
+        if pendingApproval?.id == d.approval {
+            pendingApproval = nil
+        }
+        if let (i, found) = toolFor(approval: d.approval) {
+            var tool = found
+            tool.approved = d.approved
+            tool.decisionReason = d.reason
+            items[i].kind = .tool(tool)
+        }
+    }
+
+    private mutating func ask(_ e: Event, _ q: Question) {
+        pendingQuestion = q
+        questionIndex[q.id] = items.count
+        append(e, id: "question-\(q.id)", .question(QuestionItem(question: q)))
+    }
+
+    private mutating func answer(_ a: Answer) {
+        if pendingQuestion?.id == a.question {
+            pendingQuestion = nil
+        }
+        if let i = questionIndex[a.question], case var .question(q) = items[i].kind {
+            q.answer = a
+            items[i].kind = .question(q)
+        }
+    }
+
+    private mutating func endTurn(_ e: Event, _ t: TurnEnd) {
+        runningTurn = nil
+        endedTurns += 1
+        pendingApproval = nil
+        pendingQuestion = nil
+        activity = ""
+        append(e, id: "end-\(e.seq)", .turnEnd(t))
     }
 
     private mutating func message(_ e: Event, _ m: Message) {
@@ -188,7 +200,12 @@ public struct Transcript: Sendable {
         }
     }
 
-    private mutating func updateTool(_ callID: String, _ e: Event, placeholder: String?, _ change: (inout ToolItem) -> Void) {
+    private mutating func updateTool(
+        _ callID: String,
+        _ e: Event,
+        placeholder: String?,
+        _ change: (inout ToolItem) -> Void
+    ) {
         if let i = toolIndex[callID], case var .tool(tool) = items[i].kind {
             change(&tool)
             items[i].kind = .tool(tool)
@@ -235,6 +252,9 @@ public struct Streamed: Sendable {
     public init() {}
 
     public var text: String {
+        // lossy on purpose: a half-written character shows as a
+        // replacement mark for a moment instead of hiding the whole text.
+        // swiftlint:disable:next optional_data_string_conversion
         String(decoding: bytes, as: UTF8.self)
     }
 

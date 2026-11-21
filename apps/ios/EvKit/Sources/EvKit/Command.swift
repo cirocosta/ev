@@ -43,13 +43,12 @@ public enum Command: Encodable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(text, forKey: .text)
             try c.encode(mode, forKey: .mode)
-            if mode == .steer, let turn, !turn.isEmpty {
-                try c.encode(turn, forKey: .turn)
-            }
-            if !attachments.isEmpty {
-                // the server fills in every field but the name.
-                try c.encode(attachments.map { SentAttachment(ref: $0.ref, name: $0.name) }, forKey: .attachments)
-            }
+            try c.encodeUnlessEmpty(mode == .steer ? turn : nil, forKey: .turn)
+            // the server fills in every field but the name.
+            try c.encodeUnlessEmpty(
+                attachments.map { SentAttachment(ref: $0.ref, name: $0.name) },
+                forKey: .attachments
+            )
         case let .discard(input):
             try c.encode("input.discard", forKey: .type)
             try c.encode(input, forKey: .input)
@@ -62,29 +61,17 @@ public enum Command: Encodable, Sendable {
             try c.encode("approval.decide", forKey: .type)
             try c.encode(approval, forKey: .approval)
             try c.encode(approved, forKey: .approved)
-            if let reason, !reason.isEmpty {
-                try c.encode(reason, forKey: .reason)
-            }
+            try c.encodeUnlessEmpty(reason, forKey: .reason)
         case let .answer(question, answers, reason):
             try c.encode("question.answer", forKey: .type)
             try c.encode(question, forKey: .question)
-            if !answers.isEmpty {
-                try c.encode(answers, forKey: .answers)
-            }
-            if let reason, !reason.isEmpty {
-                try c.encode(reason, forKey: .reason)
-            }
+            try c.encodeUnlessEmpty(answers, forKey: .answers)
+            try c.encodeUnlessEmpty(reason, forKey: .reason)
         case let .changeSettings(provider, model, effort):
             try c.encode("settings.change", forKey: .type)
-            if let provider {
-                try c.encode(provider, forKey: .provider)
-            }
-            if let model {
-                try c.encode(model, forKey: .model)
-            }
-            if let effort {
-                try c.encode(effort, forKey: .effort)
-            }
+            try c.encodeIfPresent(provider, forKey: .provider)
+            try c.encodeIfPresent(model, forKey: .model)
+            try c.encodeIfPresent(effort, forKey: .effort)
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
@@ -97,5 +84,21 @@ public enum EvID {
     public static func make() -> String {
         var g = SystemRandomNumberGenerator()
         return (0 ..< 16).map { _ in String(format: "%02x", UInt8.random(in: 0 ... 255, using: &g)) }.joined()
+    }
+}
+
+extension KeyedEncodingContainer {
+    /// The server reads an absent field as empty and refuses some empty
+    /// ones, so empty values stay off the wire.
+    mutating func encodeUnlessEmpty(_ value: String?, forKey key: Key) throws {
+        if let value, !value.isEmpty {
+            try encode(value, forKey: key)
+        }
+    }
+
+    mutating func encodeUnlessEmpty(_ value: [some Encodable], forKey key: Key) throws {
+        if !value.isEmpty {
+            try encode(value, forKey: key)
+        }
     }
 }

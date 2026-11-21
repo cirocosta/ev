@@ -137,7 +137,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         return general ? "Chat" : URL(fileURLWithPath: cwd).lastPathComponent
     }
 
-
     public var needsAttention: Bool {
         status == "approval" || status == "question"
     }
