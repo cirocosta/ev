@@ -183,17 +183,53 @@ impl App {
                 "session ID is empty; give an ID, a unique prefix, or last".into(),
             ));
         }
-        let client = self.connect(args.get("remote"))?;
+        let remote = args.get("remote");
+        let client = self.connect(remote)?;
         let cwd = if reference == "last" {
             self.cwd(&client, args)?
         } else {
             String::new()
         };
-        let directory = (!cwd.is_empty()).then_some(cwd.as_str());
-        if let Some(session) = crate::selection::select(client.list()?, reference, directory)? {
-            return Ok((client, session, args.get("remote").to_owned()));
+        Self::locate_from(
+            client,
+            remote,
+            reference,
+            (!cwd.is_empty()).then_some(cwd.as_str()),
+        )
+    }
+
+    fn locate_from(
+        client: Client,
+        remote: &str,
+        reference: &str,
+        directory: Option<&str>,
+    ) -> Result<Located> {
+        if ev_protocol::peer::valid_session(reference) {
+            match client.session(reference) {
+                Ok(session) if session.id == reference => {
+                    return Ok((client, session, remote.to_owned()));
+                }
+                Ok(_) => {
+                    return Err(Error::Message(format!(
+                        "the server returned a different session for {reference:?}"
+                    )));
+                }
+                // A missing row can also mean an older server without this route.
+                Err(ev_client::Error::Refused { status: 404, .. }) => {}
+                // The catalogue skips non-journals (such as a directory or
+                // symlink at this ID) that the one-row route refuses.
+                Err(ev_client::Error::Refused {
+                    status: 400,
+                    code,
+                    text,
+                }) if code == "invalid" && text == "session journal must be a regular file" => {}
+                Err(error) => return Err(error.into()),
+            }
         }
-        if args.get("remote").is_empty() && reference != "last" {
+        if let Some(session) = crate::selection::select(client.list()?, reference, directory)? {
+            return Ok((client, session, remote.to_owned()));
+        }
+        if remote.is_empty() && reference != "last" {
             let servers: Vec<_> = ev_client::discover(&client)?
                 .into_iter()
                 .filter(|server| !server.local)
@@ -1700,3 +1736,6 @@ mod turn_tests {
         assert_eq!(delivered_input(&event(TYPE_TURN_END, &Value::Null)), "");
     }
 }
+
+#[cfg(test)]
+mod locate_tests;

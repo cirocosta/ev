@@ -2615,6 +2615,11 @@ fn fixture_server(
 /// as idle and never answers a command; it reports each one it holds.
 fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
     let (listener, info, sessions) = fixture_server(root, session);
+    let exact = format!("GET /v1/sessions/{session} ");
+    let row = serde_json::from_str::<Vec<Value>>(&sessions)
+        .unwrap()
+        .remove(0)
+        .to_string();
     let (held, commands) = mpsc::channel();
     std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -2625,6 +2630,8 @@ fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
             reader.read_line(&mut request).unwrap();
             let body = if request.starts_with("GET /v1/info ") {
                 &info
+            } else if request.starts_with(&exact) {
+                &row
             } else if request.starts_with("GET /v1/sessions ") {
                 &sessions
             } else {
@@ -3271,6 +3278,7 @@ fn show_only_reads_the_events() {
         *asked.lock().unwrap(),
         [
             "GET /v1/info".to_owned(),
+            format!("GET /v1/sessions/{id}"), // 404 on this older fixture
             "GET /v1/sessions".to_owned(),
             format!("GET /v1/sessions/{id}/events?after=0"),
         ]
