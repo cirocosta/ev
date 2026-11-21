@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ev_live::{DirectoryListing, DirectoryStatus, SessionKey};
 
 use crate::app::Desk;
-use crate::chrome::files::Out;
+use crate::chrome::files::{Listed, Out};
 use crate::wiring::{Asked, Mail};
 
 impl Desk {
@@ -44,7 +44,7 @@ impl Desk {
             paths = tree.visible();
         }
         for path in paths {
-            self.list_folder(key, &path);
+            self.ask_folder(key, &path, refresh);
         }
         if let Some(path) = out.file.take() {
             self.open_workspace_file_as_in(origin, key, root, &path, 0, false);
@@ -53,8 +53,23 @@ impl Desk {
 
     /// Asks for one folder's listing.
     pub(crate) fn list_folder(&mut self, key: &SessionKey, path: &str) {
+        self.ask_folder(key, path, false);
+    }
+
+    pub(crate) fn refresh_folder(&mut self, key: &SessionKey, path: &str) {
+        self.ask_folder(key, path, true);
+    }
+
+    fn ask_folder(&mut self, key: &SessionKey, path: &str, refresh: bool) {
+        let Some(ticket) = self
+            .files
+            .entry(key.clone())
+            .or_default()
+            .ask(path, refresh)
+        else {
+            return;
+        };
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let ticket = self.files.entry(key.clone()).or_default().ask(path);
         let (reply, at) = (
             Asked {
                 key: key.clone(),
@@ -79,9 +94,10 @@ impl Desk {
         let Some(tree) = self.files.get_mut(key) else {
             return;
         };
-        // a newer request of the folder is on its way: its answer counts
-        if !tree.listed(path, asked.ticket, answer) {
-            return;
+        match tree.listed(path, asked.ticket, answer) {
+            Listed::Stale => return,
+            Listed::Refresh => return self.list_folder(key, path),
+            Listed::Applied => {}
         }
         if tree.wants_status(path) {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());

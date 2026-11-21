@@ -710,3 +710,99 @@ fn the_keyboard_is_in_the_tree_with_a_cursor_row_that_return_opens() {
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     assert_eq!(bus.file_calls()[0].0, "b.txt");
 }
+
+#[test]
+fn a_fresh_folder_opens_while_repeated_refreshes_coalesce() {
+    for superseded in [
+        Ok(&["obsolete.txt"][..]),
+        Err("superseded transport timeout"),
+    ] {
+        let (mut rig, bus) = listed(&["fresh/", "good.txt"]);
+        let first = rig.desk().listings_consumed();
+        let serial = rig.desk().views().iter().next().unwrap().serial;
+        let show_again = |rig: &mut Rig| {
+            rig.desk().activate_tab(0);
+            rig.pump();
+            rig.desk().show_view(serial);
+            rig.nudge();
+        };
+        show_again(&mut rig);
+        rig.settle("background root reaches the transport", |_| {
+            bus.dir_polled.lock().unwrap().len() == 2
+        });
+        for _ in 0..6 {
+            show_again(&mut rig);
+        }
+        assert_eq!(bus.dir_calls(), ["", ""], "one outstanding root request");
+
+        click(&mut rig, "fresh");
+        rig.settle(
+            "fresh directory reaches the transport while root is held",
+            |_| {
+                bus.dir_polled
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, path)| path == "fresh")
+            },
+        );
+        assert_eq!(bus.dir_calls(), ["", "", "fresh"]);
+        bus.answer_dir(2, Ok(&["current.txt"]));
+        rig.settle("fresh child rendered before releasing the root", |desk| {
+            desk.listings_consumed() == first + 1
+        });
+        assert!(tree_node(&rig, "current.txt").is_some());
+
+        bus.answer_dir(1, superseded);
+        rig.settle("only one replacement root reaches the transport", |_| {
+            bus.dir_polled.lock().unwrap().len() == 4
+        });
+        assert_eq!(bus.dir_calls(), ["", "", "fresh", ""]);
+        assert!(tree_node(&rig, "good.txt").is_some());
+        assert!(tree_node(&rig, "obsolete.txt").is_none());
+        assert!(tree_node(&rig, "superseded transport timeout").is_none());
+        bus.answer_dir(3, Ok(&["fresh/", "latest.txt"]));
+        rig.settle("latest root rendered", |desk| {
+            desk.listings_consumed() == first + 3
+        });
+        assert!(tree_node(&rig, "latest.txt").is_some());
+        assert!(tree_node(&rig, "current.txt").is_some());
+        assert_eq!(bus.dir_calls().len(), 4);
+    }
+}
+
+#[test]
+fn the_same_folder_path_on_another_machine_does_not_join_a_held_refresh() {
+    let (mut rig, bus) = listed(&["alpha.txt"]);
+    let alpha = rig.desk().active_key().unwrap().clone();
+    let alpha_tree = rig.desk().views().shown.unwrap();
+    rig.desk().activate_tab(0);
+    rig.pump();
+    rig.desk().show_view(alpha_tree);
+    rig.nudge();
+    rig.settle("alpha has a held root refresh", |_| {
+        bus.dir_polled.lock().unwrap().len() == 2
+    });
+    // Keep the same session ID, root path and relative request; only the machine differs.
+    let beta = ev_live::SessionKey::new("beta", &alpha.id);
+    rig.desk().open_session(&beta);
+    rig.nudge();
+    assert_eq!(rig.desk().active_key(), Some(&beta));
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.settle("beta independently reaches its transport", |_| {
+        bus.dir_polled
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(session, path)| session == &beta && path.is_empty())
+    });
+    assert_eq!(bus.dir_calls(), ["", "", ""]);
+    assert_ne!(rig.desk().views().shown, Some(alpha_tree));
+    bus.answer_dir(2, Ok(&["beta.txt"]));
+    rig.settle("beta accepted while alpha remains held", |desk| {
+        desk.listings_consumed() == 2
+    });
+    assert!(tree_node(&rig, "beta.txt").is_some());
+    assert!(tree_node(&rig, "alpha.txt").is_none());
+}
