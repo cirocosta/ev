@@ -251,3 +251,38 @@ func fold(_ name: String) throws -> Transcript {
     #expect((first.seconds ?? 0) > 0)
     #expect(first.editedFiles == 0)
 }
+
+@Test func onlyConfirmedEditsCount() throws {
+    func line(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    let call = { (id: String) in
+        #"{"seq":0,"time":"2026-10-18T18:00:01Z","type":"message","message":{"role":"assistant","tool_calls":"#
+            + #"[{"id":"\#(id)","name":"edit_file","arguments":{"path":"x"}}]}}"#
+    }
+    let result = { (id: String, extra: String) in
+        #"{"seq":0,"time":"2026-10-18T18:00:02Z","type":"message","message":{"role":"tool","tool_call_id":"\#(id)","#
+            + #""text":"ok"\#(extra)}}"#
+    }
+    var lines = [#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#]
+    lines += [call("denied"), result("denied", #","failed":true"#)]
+    lines += [call("failed"), result("failed", #","failed":true,"facts":{"edit":{"path":"x"}}"#)]
+    lines += [call("a"), result("a", #","facts":{"edit":{"path":"x"}}"#)]
+    lines += [call("b"), result("b", #","facts":{"edit":{"path":"x"}}"#)]
+    lines.append(#"{"seq":0,"time":"2026-10-18T18:00:09Z","type":"turn.end","turn_end":{"id":"t","status":"done"}}"#)
+    var t = Transcript()
+    for (i, text) in lines.enumerated() {
+        var e = try line(text)
+        e.seq = UInt64(i + 1)
+        t.apply(e)
+    }
+    let summary = try #require(t.items.compactMap {
+        if case let .turnEnd(s) = $0.kind {
+            s
+        } else {
+            nil
+        }
+    }.first)
+    // one denied, one failed, two successful edits of the same file.
+    #expect(summary.editedFiles == 1)
+}
