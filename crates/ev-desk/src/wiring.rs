@@ -92,6 +92,8 @@ pub type ShellCopy = Result<String, (NoticeHost, String)>;
 /// What waits for the UI thread besides slots.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mail {
+    /// Fork outbox progress, independent of which pane is visible.
+    Fork(crate::fork_ops::Event),
     /// A bounded per-tab control channel has an event for the window.
     #[cfg(feature = "native-browser")]
     BrowserWake,

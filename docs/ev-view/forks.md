@@ -16,6 +16,39 @@ origin's working directory, so a file change made by either session is
 seen by both. A fork is not a snapshot, a branch, or a separate
 checkout.**
 
+## In ev-desk
+
+Type `/fork` or `/fork <prompt>` in an open session's composer. The
+border changes color and **Fork · Files stay shared** appears above the
+field. Remove `/fork` to return to ordinary composing. Typing the command
+does not change the origin's Plan or Goal state.
+
+Press Enter once to fork from the latest recorded user or assistant
+message that the viewer knows about at submission. The origin keeps
+running under its existing controller. Bare `/fork` creates an idle
+session unless you attach images. Images alone start a first turn in the
+fork. Wait for pending uploads, retry or remove failed images, and remove
+unsent review comments before submitting. If there is no eligible recorded
+message yet, the viewer keeps your draft and sends nothing.
+
+The fork opens in the pane immediately to the right of the origin pane.
+The viewer adds a pane if needed. Keyboard focus stays where it is. If
+you already moved focus into the right pane, the new tab opens in the
+background. If the origin pane closed, the fork opens as a background tab
+in the current pane. Retrying does not move an already open fork.
+
+If the viewer cannot confirm creation, reopen the origin tab and click
+**Retry saved fork**. If creation succeeded but the first input was not
+confirmed, the target tab is available and the origin offers **Retry
+saved fork input**. The buttons also appear after restarting the viewer.
+Retry uses the saved cut, IDs, prompt, and exact image bytes; edits in the
+composer are not sent by retry. Nothing retries on its own. The pending
+records and staged bytes live in `view-fork-intents/` under the viewer's
+state directory.
+
+The instructions below describe the older ev-view interface. In ev-desk,
+message-row forking and the Recovery Drafts panel are not built.
+
 ## What is copied and what is shared
 
 The server builds the fork's journal (the append-only record of a
@@ -186,6 +219,8 @@ or removed a request, a retry reports that it is no longer pending.
 
 ## For contributors
 
+- [fork_ops.rs](../../crates/ev-desk/src/fork_ops.rs): the ev-desk
+  outbox, creation checkpoint, explicit retry and pane placement.
 - [lifecycle.rs](../../crates/ev-session/src/lifecycle.rs): `Manager::fork`
   with `fork_events` (which events are copied), `finish_fork` (closing
   open work), and `rewrite_fork_header` (what the new session's header

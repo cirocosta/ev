@@ -255,6 +255,10 @@ pub struct Persist {
 }
 
 impl Persist {
+    pub(crate) fn fork_directory(&self) -> std::path::PathBuf {
+        self.records.fork_intents()
+    }
+
     /// Reads the records of `records` and starts the writer.
     pub fn open(records: Records) -> std::io::Result<(Self, Restored)> {
         Self::open_inner(

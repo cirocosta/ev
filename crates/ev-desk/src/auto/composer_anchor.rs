@@ -78,6 +78,17 @@ fn capture(width: u16, dark: bool, directory: &Path) {
     assert_eq!(field(&window), before);
     window.save(directory, &format!("{name}-after"));
 
+    window
+        .desk()
+        .feed()
+        .unwrap()
+        .composer
+        .field
+        .set_text("/fork Compare the approaches");
+    window.draw();
+    assert!(shows(&window, "Fork · Files stay shared"));
+    window.save(directory, &format!("{name}-fork"));
+
     let home = format!("home-{width}-{}", if dark { "dark" } else { "light" });
     let draft = "Review the current project.";
     let failure = "The provider refused this session. Reconnect in Settings and retry.";

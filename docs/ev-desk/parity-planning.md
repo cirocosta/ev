@@ -9,11 +9,10 @@ What exists: `ev-live` sends `Command::Planning` and
 would be refused (`planning_busy`); the composer runs `/plan`, shows the
 Plan line, tints the box and names the mode in its footer; the feed draws
 mode changes as rules (`NoteKind::Mode`); the row model draws notes for
-forks, mail and compaction, and the fork-intent record is written and
-read (`ev-desk/src/record/small.rs`). No fork request is sent, and the
-Fork mode and the Recovery Drafts panel do not exist. The server rules
-(limits, refusals) are unchanged; each row below is about the viewer
-showing them.
+forks, mail and compaction. The [fork composer](../ev-view/forks.md#in-ev-desk)
+sends a fork on the first Enter and recovers saved requests from the
+origin's composer. Message-row forking and the Recovery Drafts panel
+are not built. Server limits and refusals are unchanged.
 
 ## Plan mode and goals
 
@@ -73,11 +72,11 @@ showing them.
 | The fork's title starts "Fork of" and the origin's title; later renames do not propagate | [Forks: What is copied and what is shared](../ev-view/forks.md#what-is-copied-and-what-is-shared) | Missing | None | None | |
 | A fork has no parent and no children; goal and Plan state, notes and voice records are not copied | [Forks: What is copied and what is shared](../ev-view/forks.md#what-is-copied-and-what-is-shared) | Missing | None | None | Server behavior |
 | Work cut mid-way closes in the copy only: a call with no result fails with `Historical call interrupted at fork; its outcome is unknown. Source side effects are not owned by this session.`; an open turn is `interrupted`; queued inputs are dropped | [Forks: What is copied and what is shared](../ev-view/forks.md#what-is-copied-and-what-is-shared) | Model only (`NoteRow`, `ToolState::Interrupted`) | None | None | The copy is built by the server |
-| `/fork [prompt]` enters Fork mode; the fork point is the last message at that moment; the placeholder reads "Optional first prompt for the fork" | [Forks: With a first prompt](../ev-view/forks.md#with-a-first-prompt) | Missing | None | None | |
-| Enter or "Create fork" creates the fork, copies the images, and sends the prompt as the first message; with no prompt and no images the fork stays idle | [Forks: With a first prompt](../ev-view/forks.md#with-a-first-prompt) | Missing | None | None | |
+| `/fork [prompt]` gives the composer a distinct accent and says files stay shared | [Forks](../ev-view/forks.md#in-ev-desk) | Implemented | `ev-desk/tests/desk/fork_composer.rs` | Native light and dark at 640 and 1200 points | Captures the cut at submission, not while typing. |
+| Enter or "Create fork" creates the fork, copies the images, and sends the prompt as the first message; with no prompt and no images the fork stays idle | [Forks](../ev-view/forks.md#in-ev-desk) | Implemented | `ev-desk/tests/desk/fork_composer.rs` | None | One Enter submits. Images without text still start a turn in the target. |
 | Unsent review comments block it: `Remove review comments before forking. They remain with this session.`; a prompt is at most 1 MiB; images must have uploaded; `Nothing to fork from yet` | [Forks: With a first prompt](../ev-view/forks.md#with-a-first-prompt) | Missing | None | None | |
 | Esc or the close mark leaves Fork mode and keeps the text as a draft; "Stop source" still stops the origin's turn | [Forks: With a first prompt](../ev-view/forks.md#with-a-first-prompt) | Missing | None | None | |
-| A fork from a message opens in the column right of an open origin (adding one) or as a tab; a `/fork` fork opens in the origin's context dock or as a tab; focus does not move | [Forks: Where the fork opens](../ev-view/forks.md#where-the-fork-opens) | Missing | None | None | The old docs never describe the "context dock" |
+| `/fork` opens to the right of the source pane, without moving keyboard focus | [Forks](../ev-view/forks.md#in-ev-desk) | Implemented (`panes.rs` `open_fork`) | `ev-desk/tests/desk/fork_composer.rs`, `panes.rs` | None | Background tab if the right pane owns focus or the source pane has closed. |
 | Refusal: `pick a recorded message of this session to fork from` | [Forks: When the server refuses](../ev-view/forks.md#when-the-server-refuses) | Missing | None | None | |
 | Refusal: `fork workspace is unavailable; retain the archived history instead` | [Forks: When the server refuses](../ev-view/forks.md#when-the-server-refuses) | Missing | None | None | |
 | Refusal: `a pod session's files live in its pod; close it, then fork it` | [Forks: When the server refuses](../ev-view/forks.md#when-the-server-refuses) | Missing | None | None | |
@@ -88,10 +87,10 @@ showing them.
 | The fork's session bar has a fork icon ("Forked conversation: open the original. Both use the same files.") that opens the origin at the same message | [Forks: Follow a fork back to its origin](../ev-view/forks.md#follow-a-fork-back-to-its-origin) | Missing | None | None | |
 | The links are notes in each journal, not messages to the model, and keep the titles from fork time | [Forks: Follow a fork back to its origin](../ev-view/forks.md#follow-a-fork-back-to-its-origin) | Model only | None | None | |
 | A fork is a top-level session in the sidebar | [Forks: Follow a fork back to its origin](../ev-view/forks.md#follow-a-fork-back-to-its-origin) | Model only (no parent) | None | None | |
-| The viewer picks the new session's ID before sending, saves the pending request to disk first, and reuses the ID on a retry | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Implemented (`ev-desk/src/record/small.rs`) | unit: `small.rs` `fork_intents_save_durably_load_and_remove` | None | The record only; no request is sent |
+| The viewer picks the new session's ID before sending, saves the pending request to disk first, and reuses the ID on a retry | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Implemented (`ev-desk/src/record/small.rs`) | unit: `small.rs` `fork_intents_save_durably_load_and_remove` | None | Staged bytes and the creation checkpoint are saved before first input. |
 | A pending fork request is validated before it is written | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Implemented | unit: `small.rs` `fork_intents_validate` | None | |
 | Retrying a message fork: click the same fork icon again | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Missing | None | None | |
-| In Fork mode the button reads "Retry saved fork" and resends the original prompt and images; later edits stay as a draft; "Open target session" opens the fork that may exist | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Missing | None | None | |
+| Retry resends the original prompt and images; later edits stay as a draft | [Forks](../ev-view/forks.md#in-ev-desk) | Implemented | `ev-desk/tests/desk/fork_composer.rs` | None | The origin offers "Retry saved fork" or "Retry saved fork input". A confirmed target opens even when the first input is not confirmed. |
 | The composer lists "Resume saved fork:" entries; File > Recovery Drafts lists each with "Retry opening fork" or "Recover fork prompt" | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Missing | None | None | |
 | In Fork mode a refusal that proves no fork was made (`invalid`, `not_found`, `forbidden`) clears the pending request on a first attempt | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Missing | None | None | |
 | If another viewer finished or removed a request, a retry reports it is no longer pending | [Forks: Retry and recover](../ev-view/forks.md#retry-and-recover) | Missing | None | None | |

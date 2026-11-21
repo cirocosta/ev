@@ -336,6 +336,9 @@ impl Desk {
 
     #[allow(clippy::too_many_lines)] // one rendered composer's outcomes
     pub(crate) fn composer_outcome_at(&mut self, tab_index: usize, out: &Outcome) {
+        if let Some((text, revision)) = &out.fork {
+            self.start_fork(tab_index, text, *revision);
+        }
         if let Some(act) = out.plan {
             self.plan_act_at(tab_index, act);
         }

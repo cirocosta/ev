@@ -48,6 +48,7 @@ impl Listed {
     pub fn bus(&self) -> Bus {
         let f = &self.fixture;
         Bus {
+            forks: Arc::clone(&f.forks),
             hold: Arc::clone(&f.hold),
             stall: Arc::clone(&f.stall),
             commands: Arc::clone(&f.commands),

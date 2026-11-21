@@ -229,6 +229,7 @@ pub struct Desk {
     pub(crate) attach_worker: Option<std::sync::mpsc::Sender<crate::attach_ops::Job>>,
     /// How many answers of attachments the window took.
     pub(crate) attach_consumed: u64,
+    pub(crate) forks: crate::fork_ops::Forks,
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
@@ -725,6 +726,7 @@ impl Desk {
             draft_frames: 0,
             attach_worker: None,
             attach_consumed: 0,
+            forks: Default::default(),
             sidebar_drag: None,
             filters: Filters::default(),
             filter_dirty: false,
@@ -835,6 +837,7 @@ impl Desk {
             used: Vec::new(),
             focused: crate::palette_ops::Focused::default(),
         };
+        desk.load_forks();
         desk.apply_seen();
         desk.restore(launch, &open);
         #[cfg(all(target_os = "macos", feature = "native-browser"))]
@@ -1171,6 +1174,7 @@ impl Desk {
         self.prepare_workbench(ui);
         self.sync(ui);
         self.declare(ui);
+        self.settle_fork_draft();
         // what the reader typed in this frame is recorded in this frame:
         // no later frame is promised
         self.remember_draft();
@@ -1180,6 +1184,7 @@ impl Desk {
         self.apply_toolbar_acts();
         self.apply_inbox();
         self.settle_details_saves(ui.focused());
+        self.place_completed_fork();
     }
 
     /// Brings every snapshot the window shows up to date.

@@ -51,7 +51,7 @@
 //! `Command::Submit`, and an acceptance takes those chips with the text;
 //! a failure or an unknown outcome keeps both.
 //!
-//! Not built: the comment, fork and plan modes, mentions, review comments,
+//! Not built: the comment mode, mentions, review comments,
 //! the draft editor, and voice.
 
 pub(crate) mod decision;
@@ -353,6 +353,7 @@ pub enum Mode {
     #[default]
     Compose,
     Plan,
+    Fork,
     Goal,
     GoalPaused,
 }
@@ -375,6 +376,9 @@ impl Mode {
     /// looked at where it begins, and a line break is looked for only
     /// after `/plan`.
     fn typed(self, text: &str) -> Self {
+        if slash::fork_prompt(text).is_some() {
+            return Self::Fork;
+        }
         if self != Self::Compose {
             return self;
         }
@@ -394,6 +398,7 @@ impl Mode {
         match self {
             Self::Compose => None,
             Self::Plan => Some(("Plan mode", role::MODE_PLAN)),
+            Self::Fork => Some(("Fork · Files stay shared", role::MODE_FORK)),
             Self::Goal => Some(("Goal mode", role::MODE_GOAL)),
             Self::GoalPaused => Some(("Goal paused", role::MODE_GOAL)),
         }
@@ -615,6 +620,10 @@ impl Composer {
         }
     }
 
+    pub(crate) fn cancel_initial(&mut self) {
+        self.initial_draft = None;
+    }
+
     pub(crate) fn start_draft(&mut self, text: &str, images: Attachments) {
         self.field.set_text(text);
         self.attach = images;
@@ -644,7 +653,7 @@ impl Composer {
         {
             return false;
         }
-        self.submit(hub, session, (Send::Queue, closed));
+        self.submit_message(hub, session, (Send::Queue, closed));
         true
     }
 
@@ -654,6 +663,20 @@ impl Composer {
     /// controls the session the first call asks for a confirmation and
     /// the second takes control and sends.
     pub fn submit(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        (mode, closed): (Send, bool),
+    ) -> bool {
+        // The field may have changed after the submit event in this frame.
+        // Never send an exact fork draft as an ordinary conversation input.
+        if slash::fork_prompt(self.field.text()).is_some() {
+            return false;
+        }
+        self.submit_message(hub, session, (mode, closed))
+    }
+
+    fn submit_message(
         &mut self,
         hub: &Hub,
         session: &SessionKey,
@@ -1408,6 +1431,8 @@ pub struct Outcome {
     pub action: Option<Action>,
     /// Enter (or Cmd-Enter, `true`) was pressed with text in the field.
     pub submitted: Option<bool>,
+    /// Fork text and its field revision at the activation event.
+    pub fork: Option<(String, u64)>,
     /// What the reader did in the question panel.
     pub answer: answer::Out,
     /// The remove button of a pending input was clicked.
@@ -1639,7 +1664,9 @@ pub fn show(
                     marks,
                 );
             });
-            let placeholder = if view.running {
+            let placeholder = if slash::fork_prompt(composer.field.text()).is_some() {
+                "Optional first prompt for the fork"
+            } else if view.running {
                 "Steer the running turn, or / for commands"
             } else {
                 "Send a message, or / for commands"
@@ -1701,7 +1728,11 @@ pub fn show(
                         ui.events().nth(key).expect("slash key").consume();
                     }
                     composer.slash.at = at;
-                    out.command = composer.pick_slash(at, clear);
+                    if slash::fork_prompt(composer.field.text()).is_some() && at == 0 {
+                        out.fork = Some((composer.field.text().to_owned(), composer.field.revision()));
+                    } else {
+                        out.command = composer.pick_slash(at, clear);
+                    }
                     out.redraw = true;
                     composer.refresh_slash(view.stand);
                 }
@@ -1731,9 +1762,17 @@ pub fn show(
                             )
                         )
                 });
+                let enter = ui.events().nth(at).is_some_and(|e| matches!(&e.event, Event::Key(key) if matches!(view.keys.composer_action(key), Some(ComposerAction::Send | ComposerAction::Queue))));
                 let mut field = std::mem::take(&mut composer.field);
                 let response =
                     ui.text_field_with_key(id, &mut field, placeholder, &style, at, |field| {
+                        if slash::fork_prompt(field.text()).is_some() {
+                            picked = true;
+                            if enter && field.composition().is_none() {
+                                out.fork = Some((field.text().to_owned(), field.revision()));
+                            }
+                            return true;
+                        }
                         // An editor command can arrive before its chips are shown.
                         if !slash_on && !slash::opens_editor(field.text()) {
                             return false;
