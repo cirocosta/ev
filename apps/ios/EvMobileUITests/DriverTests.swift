@@ -63,7 +63,13 @@ final class DriverTests: XCTestCase {
         case "send": send(app, arg)
         case "approve": decide(app, "Approve")
         case "deny": decide(app, "Deny")
-        case "tap", "option": tap(app.buttons.containing(label(arg)).firstMatch, arg)
+        case "tap", "option":
+            // a button first; else any element, such as a title with a menu.
+            tap(
+                app.buttons.containing(label(arg)).firstMatch.exists ? app.buttons.containing(label(arg)).firstMatch
+                    : app.descendants(matching: .any).matching(label(arg)).firstMatch,
+                arg
+            )
         case "press": press(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "back": tap(app.navigationBars.buttons.firstMatch, "back")
         case "field": type(app, arg)
