@@ -13,7 +13,7 @@ public struct FeedItem: Identifiable, Sendable {
         case assistant(String)
         case tool(ToolItem)
         case question(QuestionItem)
-        case turnEnd(TurnEnd)
+        case turnEnd(TurnSummary)
         case notice(String)
     }
 }
@@ -28,6 +28,15 @@ public struct UserItem: Sendable {
         case delivered
         case discarded(String)
     }
+}
+
+/// How a turn ended and what it did, for the line under it.
+public struct TurnSummary: Sendable {
+    public var end: TurnEnd
+    /// From its start to its end, when both records carry a time.
+    public var seconds: Double?
+    /// Distinct files that its write and edit calls named.
+    public var editedFiles: Int
 }
 
 public struct ToolItem: Sendable {
@@ -65,6 +74,9 @@ public struct Transcript: Sendable {
     public private(set) var pendingQuestion: Question?
     public private(set) var streamed = Streamed()
     public private(set) var cwd = ""
+    /// When the running turn started, for a live elapsed time.
+    public private(set) var turnStartedAt: Date?
+    private var editedPaths: Set<String> = []
     /// How many turns ended, however they ended.
     public private(set) var endedTurns = 0
 
@@ -99,7 +111,10 @@ public struct Transcript: Sendable {
         case let .session(s): cwd = s.cwd
         case let .input(input): queue(e, input)
         case let .discard(d): discard(d)
-        case let .turnStart(t): runningTurn = t.id
+        case let .turnStart(t):
+            runningTurn = t.id
+            turnStartedAt = e.date
+            editedPaths = []
         case let .message(m): message(e, m)
         case let .approval(a): wait(e, a)
         case let .decision(d): decide(d)
@@ -166,7 +181,9 @@ public struct Transcript: Sendable {
         pendingApproval = nil
         pendingQuestion = nil
         activity = ""
-        append(e, id: "end-\(e.seq)", .turnEnd(t))
+        let seconds = zip(turnStartedAt, e.date).map { $1.timeIntervalSince($0) }
+        append(e, id: "end-\(e.seq)", .turnEnd(TurnSummary(end: t, seconds: seconds, editedFiles: editedPaths.count)))
+        turnStartedAt = nil
     }
 
     private mutating func message(_ e: Event, _ m: Message) {
@@ -184,6 +201,11 @@ public struct Transcript: Sendable {
                 append(e, id: "msg-\(e.seq)", .assistant(m.text))
             }
             // a question record shows an `ask` call better than its arguments.
+            for call in m.toolCalls where ["write_file", "edit_file"].contains(call.name) {
+                if let path = call.arguments["path"]?.string {
+                    editedPaths.insert(path)
+                }
+            }
             for call in m.toolCalls where call.name != "ask" {
                 toolIndex[call.id] = items.count
                 append(e, id: "call-\(call.id)", .tool(ToolItem(call: call)))
@@ -317,4 +339,10 @@ public struct Streamed: Sendable {
         bytes.append(contentsOf: rest)
         return true
     }
+}
+
+/// Both values, or nil when either is missing.
+func zip<A, B>(_ a: A?, _ b: B?) -> (A, B)? {
+    guard let a, let b else { return nil }
+    return (a, b)
 }

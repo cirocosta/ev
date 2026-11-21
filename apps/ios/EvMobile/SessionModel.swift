@@ -22,6 +22,7 @@ final class SessionModel {
     /// What the session is doing now, published only when it changes.
     struct State: Equatable {
         var runningTurn: String?
+        var startedAt: Date?
         var pendingApproval: Approval?
         var pendingQuestion: Question?
         var activity = ""
@@ -128,6 +129,7 @@ final class SessionModel {
         }
         var next = State(
             runningTurn: transcript.runningTurn,
+            startedAt: transcript.turnStartedAt,
             pendingApproval: transcript.pendingApproval,
             pendingQuestion: transcript.pendingQuestion,
             activity: transcript.activity,
