@@ -716,6 +716,77 @@ fn a_hidden_retry_invalidates_the_parent_chunk_without_changing_its_id() {
 }
 
 #[test]
+fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
+    let mut sessions = vec![summary("alpha", "near", SessionStatus::Idle, SEPTEMBER)];
+    sessions.extend((0..150).map(|i| {
+        summary(
+            "alpha",
+            &format!("spacer-{i}"),
+            SessionStatus::Idle,
+            SEPTEMBER - 1,
+        )
+    }));
+    sessions.push(summary("alpha", "far", SessionStatus::Idle, JUNE));
+    for parent in ["near", "far"] {
+        sessions.extend((0..3).map(|i| child_of(parent, &format!("{parent}-{i}"), SEPTEMBER)));
+        sessions.push(failed_child(parent, &format!("{parent}-bad")));
+    }
+    let (mut rig, later) = rig(vec![listing("alpha", sessions)]);
+    let far = rig.desk().sidebar().len() - 5;
+    assert_eq!(
+        rig.desk()
+            .sidebar()
+            .row(far)
+            .unwrap()
+            .summary
+            .key
+            .id
+            .as_ref(),
+        "far"
+    );
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 1);
+    pointer(&mut rig, 100.0, 300.0);
+    let held = rig.desk().sidebar().snapshot().generation;
+    for parent in ["near", "far"] {
+        let mut retried = failed_child(parent, &format!("{parent}-bad"));
+        retried.last_turn.as_mut().unwrap().end = ev_live::TurnEnd::Done;
+        upsert(&later, retried);
+    }
+    rig.settle(
+        "both retries arrived and the near row was refreshed",
+        |desk| {
+            let next = desk.hub().directory().load();
+            next.shown
+                .get(far)
+                .is_some_and(|row| row.hidden.failed == 0)
+                && desk.sidebar().row(0).unwrap().hidden.failed == 0
+        },
+    );
+    assert_eq!(rig.desk().sidebar().snapshot().generation, held);
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 1);
+    let published = rig.desk().hub().directory().generation();
+    let id = ev_ui::surface::Row::id(&rig.desk().sidebar().row(far).unwrap());
+    rig.desk()
+        .sidebar()
+        .view()
+        .surface_mut()
+        .scroll_to(ev_ui::surface::Anchor::Row { id, offset: 0.0 });
+    rig.nudge();
+    // Wait for the worker's wake, with no more input or publications.
+    rig.settle("the newly visible row refreshed", |desk| {
+        desk.sidebar().row(far).unwrap().hidden.failed == 0
+            && desk
+                .sidebar()
+                .view()
+                .layout()
+                .is_some_and(|layout| layout.rows_in_view.contains(&far))
+    });
+    assert_eq!(rig.desk().hub().directory().generation(), published);
+    assert_eq!(rig.desk().sidebar().snapshot().generation, held);
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 0);
+}
+
+#[test]
 fn a_held_preview_counts_its_own_hidden_members_not_the_next_previews() {
     let p = summary("alpha", "p", SessionStatus::Idle, SEPTEMBER);
     let mut visible_bad = failed_child("p", "visible");

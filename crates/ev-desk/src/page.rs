@@ -279,6 +279,7 @@ impl Desk {
         let held = (over || focused) && self.window_active;
         if held != self.sidebar_held {
             self.sidebar_held = held;
+            self.sidebar.invalidate_hold();
             // the frame that lets go takes the directory that came meanwhile
             self.again = true;
         }
