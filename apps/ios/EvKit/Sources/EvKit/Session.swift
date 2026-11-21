@@ -118,7 +118,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
                 return t
             }
         }
-        return "Untitled session"
+        return "New session"
     }
 
     /// Where the session works: its project, else its repo, else the last

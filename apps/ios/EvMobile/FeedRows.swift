@@ -394,7 +394,7 @@ struct TurnEndRow: View {
     private var tokens: String {
         let total = end.usage.inputTokens + end.usage.outputTokens
         guard total > 0 else { return "Done" }
-        let n = total >= 1000 ? String(format: "%.1fk", Double(total) / 1000) : "\(total)"
+        let n = total.formatted(.number.notation(.compactName).precision(.significantDigits(1 ... 3)))
         let cost = end.usage.costUSD > 0 ? String(format: " · $%.3f", end.usage.costUSD) : ""
         return "Done · \(n) tokens\(cost)"
     }
