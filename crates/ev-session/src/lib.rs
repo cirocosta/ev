@@ -2559,6 +2559,11 @@ impl Session {
     }
     fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
         for input in owner.state.queue().to_vec() {
+            let reason = if input.from == ev_protocol::INPUT_FROM_HUMAN_SHELL {
+                ev_protocol::HUMAN_SHELL_UNSTARTED
+            } else {
+                reason
+            };
             self.append(
                 owner,
                 "discard",

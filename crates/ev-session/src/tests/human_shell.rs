@@ -243,3 +243,91 @@ fn uncertain_opening_repairs_to_unknown_without_launch_or_provider() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn an_incomplete_shell_receipt_never_acknowledges_a_retry() {
+    let model = Arc::new(NoModel::default());
+    let (root, manager, session) = fixture_with(model.clone());
+    let shell = ShellCommand {
+        id: new_id(),
+        command: "printf x >> ran".into(),
+    };
+    {
+        let mut owner = lock(&session.inner);
+        let receipt = Session::next_event(
+            &owner,
+            "input",
+            "input",
+            json!({"id":shell.id,"text":shell.command,"mode":"queue",
+                "from":ev_protocol::INPUT_FROM_HUMAN_SHELL}),
+        );
+        // leave room for the receipt and timestamp variation, but no turn start
+        owner.journal.size =
+            journal::MAX_LOG_BYTES - journal::encode(&receipt).unwrap().len() as u64 - 24;
+    }
+    assert!(
+        session
+            .submit_shell("owner", shell.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("size limit")
+    );
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["input"]["id"] == shell.id)
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|e| e["type"] == "turn.start"));
+    assert!(!root.join("ran").exists());
+
+    assert!(
+        session
+            .submit_shell("owner", shell)
+            .unwrap_err()
+            .to_string()
+            .contains("could not be started safely")
+    );
+    assert_eq!(session.events().len(), events.len());
+    assert!(!root.join("ran").exists());
+    assert_eq!(model.0.load(Ordering::Acquire), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recovery_retires_a_partial_shell_receipt_without_advancing_source() {
+    let model = Arc::new(NoModel::default());
+    let (root, manager, session) = fixture_with(model.clone());
+    let receipt = new_id();
+    {
+        let mut owner = lock(&session.inner);
+        let source = owner.state.view.source_seq();
+        session
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!({"id":receipt,"text":"printf x >> ran","mode":"queue",
+                "from":ev_protocol::INPUT_FROM_HUMAN_SHELL}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session.recover(&mut owner).unwrap();
+        assert!(owner.state.queue().is_empty());
+        assert_eq!(owner.state.view.source_seq(), source);
+    }
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|e| e["discard"]["input"] == receipt
+                && e["discard"]["reason"] == ev_protocol::HUMAN_SHELL_UNSTARTED)
+    );
+    assert!(!root.join("ran").exists());
+    assert_eq!(model.0.load(Ordering::Acquire), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
