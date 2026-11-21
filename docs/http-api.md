@@ -409,6 +409,10 @@ changes, with a `ping` every 15 seconds, its first drawn as above:
 | `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}` | `after` |
 | `GET /v1/voice/events` | One `state` with `state` | None |
 
+After its snapshot, the notification stream sends `upsert` and `remove`
+frames. Each frame's `version` is higher than the one before, but the
+numbers can skip, so compare versions rather than count them.
+
 ## A complete exchange
 
 This creates a session, takes control, sends a prompt, and follows it.

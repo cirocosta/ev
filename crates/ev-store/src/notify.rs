@@ -403,13 +403,14 @@ impl Center {
     }
     /// Saves `saved` durably, then publishes it and its frames; the
     /// writer guard proves no other write runs meanwhile.
-    fn commit(&self, _writer: &Writer<'_>, mut saved: Saved, frames: Vec<Frame>) -> Result<()> {
+    fn commit(&self, _writer: &Writer<'_>, mut saved: Saved, mut frames: Vec<Frame>) -> Result<()> {
         let cutoff = Utc::now().fixed_offset() - Duration::days(14);
         saved
             .notifications
             .sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
         // newest first, so the stale ones and those past the cap are a
-        // suffix. they were delivered: a refresh must not raise them anew.
+        // suffix. they were delivered: a refresh must not raise them anew,
+        // and subscribers drop them as the list does.
         let kept = saved
             .notifications
             .iter()
@@ -420,7 +421,15 @@ impl Center {
             })
             .count()
             .min(200);
-        for notification in saved.notifications.split_off(kept) {
+        let pruned = saved.notifications.split_off(kept);
+        // a row this write prunes needs no upsert before its removal, and
+        // skipping it keeps one write within a subscriber's buffer.
+        frames.retain(|frame| {
+            (frame.notification.as_ref()).is_none_or(|n| pruned.iter().all(|p| p.id != n.id))
+        });
+        for notification in pruned {
+            saved.version += 1;
+            frames.push(remove(&notification.id, saved.version));
             hide(&mut saved, notification);
         }
         if saved.projection_history.len() > 200 {
@@ -568,6 +577,15 @@ fn upsert(notification: Notification, version: u64) -> Frame {
         id: String::new(),
     }
 }
+fn remove(id: &str, version: u64) -> Frame {
+    Frame {
+        kind: "remove".into(),
+        version,
+        id: id.into(),
+        notification: None,
+        notifications: Vec::new(),
+    }
+}
 fn set(saved: &mut Saved, slot: &str, next: Option<Notification>, now: Time) -> Option<Frame> {
     let change = resolve(saved, slot, next, now)?;
     Some(apply(saved, slot, change))
@@ -648,13 +666,7 @@ fn apply(saved: &mut Saved, slot: &str, change: Change) -> Frame {
         .retain(|notification| notification.id != slot);
     saved.version += 1;
     let Some(mut next) = change.next else {
-        return Frame {
-            kind: "remove".into(),
-            version: saved.version,
-            id: slot.into(),
-            notification: None,
-            notifications: Vec::new(),
-        };
+        return remove(slot, saved.version);
     };
     saved.projection_history.remove(slot);
     if change.undismiss {
@@ -1138,6 +1150,88 @@ mod subscription_tests {
         center.set("episode", Some(note("retry"))).unwrap();
         assert_eq!(states(&early), vec![(4, "retry".to_owned())]);
         assert_eq!(states(&after), vec![(4, "retry".to_owned())]);
+    }
+    /// A store left with an unread row older than the 14 days kept and
+    /// an unread fresh one.
+    fn aged(directory: &tempfile::TempDir) -> Center {
+        let path = directory.path().join("notifications.json");
+        let now = Utc::now().fixed_offset();
+        let row = |id: &str, updated| Notification {
+            id: id.into(),
+            created: Some(updated),
+            updated: Some(updated),
+            version: 1,
+            ..note("old")
+        };
+        let rows = [
+            row("aged", now - chrono::Duration::days(15)),
+            row("fresh", now),
+        ];
+        let file = json!({"version": 1, "notifications": rows});
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        Center::open(&path).unwrap()
+    }
+    /// Applies the frames `subscription` holds to `seen`, as a client does,
+    /// and checks it then matches a fresh snapshot.
+    fn follow(center: &Center, subscription: &Subscription, seen: &mut List) {
+        for frame in subscription.receiver.try_iter() {
+            // versions increase, but a skipped upsert leaves a gap.
+            assert!(frame.version > seen.version);
+            seen.version = frame.version;
+            let id = frame.notification.as_ref().map_or(&frame.id, |n| &n.id);
+            seen.notifications
+                .retain(|notification| notification.id != *id);
+            seen.notifications.extend(frame.notification);
+        }
+        let rows = |list: &List| {
+            let mut rows = list.notifications.clone();
+            rows.sort_by(|a, b| a.id.cmp(&b.id));
+            (list.version, rows)
+        };
+        assert_eq!(rows(seen), rows(&center.subscribe().unwrap().snapshot));
+    }
+    #[test]
+    fn a_row_the_same_write_prunes_gets_only_its_removal() {
+        let directory = private();
+        let center = aged(&directory);
+        let watched = center.subscribe().unwrap();
+        let subscription = center.subscribe().unwrap();
+        let mut seen = subscription.snapshot.clone();
+        center.mark_read(&[], true).unwrap();
+        let frames: Vec<_> = (watched.receiver.try_iter())
+            .map(|frame| (frame.kind, frame.version, frame.id))
+            .collect();
+        // aged took version 2 and lost its upsert to its removal.
+        let upsert = ("upsert".to_owned(), 3, String::new());
+        assert_eq!(
+            frames,
+            [upsert, ("remove".to_owned(), 4, "aged".to_owned())]
+        );
+        follow(&center, &subscription, &mut seen);
+    }
+    #[test]
+    fn subscribers_follow_rows_pruned_by_age_or_past_the_cap() {
+        let directory = private();
+        let center = aged(&directory);
+        let subscription = center.subscribe().unwrap();
+        let slow = center.subscribe().unwrap();
+        let mut seen = subscription.snapshot.clone();
+        // a private write still drops the aged row in view.
+        center.pend("k", Acted::default()).unwrap();
+        for n in 0..=200 {
+            center.set(&format!("n{n:03}"), Some(note("new"))).unwrap();
+        }
+        follow(&center, &subscription, &mut seen);
+        center.mark_read(&[], true).unwrap();
+        follow(&center, &subscription, &mut seen);
+        assert_eq!(seen.notifications.len(), 200);
+        // a subscriber that fell behind is dropped, then starts over.
+        assert_eq!(slow.receiver.try_iter().count(), 256);
+        assert!(slow.receiver.is_disconnected());
+        let again = center.subscribe().unwrap();
+        assert_eq!(again.snapshot.notifications.len(), 200);
+        assert!(again.snapshot.notifications.iter().all(|n| n.read));
     }
     #[test]
     fn a_corrupt_file_is_kept_aside_and_the_center_starts_empty() {
