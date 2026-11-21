@@ -107,6 +107,11 @@ impl From<ev_client::Error> for Error {
 }
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
+        // a write that failed under a serializer keeps its kind, so a
+        // closed stdout still exits 0.
+        if error.is_io() {
+            return Self::Io(error.into());
+        }
         Self::Message(error.to_string())
     }
 }

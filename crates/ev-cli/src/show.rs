@@ -311,28 +311,31 @@ impl History {
             .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript.state))
     }
 
-    /// The turns as plain text, an empty line between two.
-    fn text(&self) -> String {
+    /// Prints the turns as plain text, or as one JSON array on a line.
+    fn print_turns(&self, json: bool) -> Result<()> {
+        let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
+        self.write_turns(json, &mut out)?;
+        Ok(out.flush()?)
+    }
+
+    /// Writes the turns as they are formatted, so the output is never
+    /// held whole: plain text with an empty line between two, or JSON.
+    fn write_turns(&self, json: bool, out: &mut impl std::io::Write) -> Result<()> {
+        if json {
+            use serde::Serializer as _;
+            serde_json::Serializer::new(&mut *out).collect_seq(self.turns())?;
+            return Ok(out.write_all(b"\n")?);
+        }
         let mut text = String::new();
         for (index, turn) in self.turns().enumerate() {
+            text.clear();
             if index > 0 {
                 text.push('\n');
             }
             turn.write(&mut text);
+            out.write_all(text.as_bytes())?;
         }
-        text
-    }
-
-    /// Prints the turns as plain text, or as one JSON array on a line.
-    fn print_turns(&self, json: bool) -> Result<()> {
-        let text = if json {
-            let mut array = serde_json::to_string(&self.turns().collect::<Vec<_>>())?;
-            array.push('\n');
-            array
-        } else {
-            self.text()
-        };
-        Ok(std::io::stdout().write_all(text.as_bytes())?)
+        Ok(())
     }
 }
 
@@ -393,8 +396,57 @@ mod tests {
         json!({"type": "turn.end", "turn_end": {"id": id, "status": status, "error": error}})
     }
 
+    impl History {
+        /// What `ev show --transcript` prints.
+        fn text(&self) -> String {
+            let mut out = Vec::new();
+            self.write_turns(false, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        }
+    }
+
+    /// What `ev show --transcript --json` prints, one array on a line.
     fn turns(history: &History) -> Value {
-        serde_json::to_value(history.turns().collect::<Vec<_>>()).unwrap()
+        let mut out = Vec::new();
+        history.write_turns(true, &mut out).unwrap();
+        assert_eq!(out.pop(), Some(b'\n'));
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    /// A reader that leaves after taking as many bytes as it holds.
+    struct Closes(usize);
+    impl std::io::Write for Closes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let n = buf.len().min(self.0);
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_reader_that_leaves_midway_is_a_closed_pipe_in_both_formats() {
+        let long = "a".repeat(4096);
+        let history = history(&[
+            input("i1", "go"),
+            start("t1"),
+            user("i1", "go"),
+            says(&long),
+            end("t1", "done", ""),
+        ]);
+        for json in [true, false] {
+            let error = history.write_turns(json, &mut Closes(1000)).unwrap_err();
+            // the serializer's own error would make it a failure, exit 1.
+            assert!(
+                matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::BrokenPipe),
+                "{json}: {error:?}"
+            );
+        }
     }
 
     #[test]
