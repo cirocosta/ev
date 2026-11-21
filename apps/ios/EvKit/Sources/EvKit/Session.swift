@@ -173,16 +173,56 @@ public struct ServerInfo: Decodable, Sendable {
         enum CodingKeys: String, CodingKey { case provider, model, effort, permissions }
     }
 
+    /// The machine the server runs on, for its card.
     public struct Host: Decodable, Sendable {
         public var os: String
+        public var arch: String
         public var dir: String
+        public var cpus: Int
+        /// The one-minute load average.
+        public var load1: Double
+        public var memAvailable: Int64
+        public var memTotal: Int64
+        public var diskAvailable: Int64
+        public var diskTotal: Int64
+
+        /// How busy the processors are, 0 to 1, from load over cores.
+        public var cpuPressure: Double {
+            cpus > 0 ? min(1, load1 / Double(cpus)) : 0
+        }
+
+        public var memoryUsed: Double {
+            memTotal > 0 ? 1 - Double(memAvailable) / Double(memTotal) : 0
+        }
+
+        public var diskUsed: Double {
+            diskTotal > 0 ? 1 - Double(diskAvailable) / Double(diskTotal) : 0
+        }
+
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             os = c.lenient(.os, "")
+            arch = c.lenient(.arch, "")
             dir = c.lenient(.dir, "")
+            cpus = c.lenient(.cpus, 0)
+            load1 = c.lenient(.load1, 0)
+            memAvailable = c.lenient(.memAvailable, 0)
+            memTotal = c.lenient(.memTotal, 0)
+            let disk = c.lenient(.disk, Disk())
+            diskAvailable = disk.available
+            diskTotal = disk.total
         }
 
-        enum CodingKeys: String, CodingKey { case os, dir }
+        struct Disk: Decodable {
+            var available: Int64 = 0
+            var total: Int64 = 0
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case os, arch, dir, cpus, load1, disk
+            case memAvailable = "mem_available"
+            case memTotal = "mem_total"
+        }
     }
 
     public init(from decoder: Decoder) throws {
