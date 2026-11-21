@@ -163,3 +163,41 @@ func fold(_ name: String) throws -> Transcript {
     #expect(try ToolPresentation(tool("done")).verb == "Requested command")
     #expect(try ToolPresentation(tool(nil)).verb == "Running")
 }
+
+@Test func toolRunsFoldIntoOneSummary() throws {
+    let t = try fold("multiturn.jsonl")
+    let groups = t.blocks.compactMap {
+        if case let .tools(_, tools) = $0 {
+            tools
+        } else {
+            nil
+        }
+    }
+    #expect(!groups.isEmpty)
+    // no tool row is left outside a group unless it waits for a decision.
+    #expect(!t.blocks.contains {
+        if case let .item(i) = $0, case .tool = i.kind {
+            true
+        } else {
+            false
+        }
+    })
+    let shells = groups.flatMap(\.self).filter { $0.call.name == "shell" }.count
+    let summary = ToolSummary.describe(groups.flatMap(\.self))
+    #expect(summary.hasPrefix(shells == 1 ? "Ran a command" : "Ran \(shells) commands"))
+}
+
+@Test func waitingCallStandsAlone() throws {
+    var t = Transcript()
+    for e in try events("approval.jsonl").prefix(6) {
+        t.apply(e)
+    }
+    #expect(t.pendingApproval != nil)
+    #expect(t.blocks.contains {
+        if case let .item(i) = $0, case let .tool(tool) = i.kind {
+            tool.awaitsDecision
+        } else {
+            false
+        }
+    })
+}

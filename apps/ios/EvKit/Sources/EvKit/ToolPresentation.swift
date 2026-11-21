@@ -147,3 +147,80 @@ public extension ToolItem {
         approval != nil && approved == nil
     }
 }
+
+/// What the feed shows: messages as they are, and each run of
+/// consecutive tool calls folded into one group. A call that waits for a
+/// decision stands alone so it is never hidden.
+public enum FeedBlock: Identifiable, Sendable {
+    case item(FeedItem)
+    case tools(id: String, [ToolItem])
+
+    public var id: String {
+        switch self {
+        case let .item(i): i.id
+        case let .tools(id, _): id
+        }
+    }
+}
+
+public extension Transcript {
+    var blocks: [FeedBlock] {
+        var out: [FeedBlock] = []
+        var run: [ToolItem] = []
+        var runID = ""
+        func flush() {
+            if !run.isEmpty {
+                out.append(.tools(id: runID, run))
+            }
+            run = []
+        }
+        for item in items {
+            if case let .tool(t) = item.kind, !t.awaitsDecision {
+                if run.isEmpty {
+                    runID = "tools-" + item.id
+                }
+                run.append(t)
+            } else {
+                flush()
+                out.append(.item(item))
+            }
+        }
+        flush()
+        return out
+    }
+}
+
+/// One line for a run of tool calls, such as "Ran 3 commands, read 2
+/// files".
+public enum ToolSummary {
+    public static func describe(_ tools: [ToolItem]) -> String {
+        var counts: [(String, String, Int)] = []
+        func add(_ singular: String, _ plural: String) {
+            if let i = counts.firstIndex(where: { $0.0 == singular }) {
+                counts[i].2 += 1
+            } else {
+                counts.append((singular, plural, 1))
+            }
+        }
+        for t in tools {
+            switch t.call.name {
+            case "shell": add("ran a command", "ran %d commands")
+            case "read_file": add("read a file", "read %d files")
+            case "write_file", "edit_file": add("edited a file", "edited %d files")
+            case "grep_files", "glob_files": add("searched once", "searched %d times")
+            case "plan": add("updated the plan", "updated the plan")
+            case "subagent": add("used an agent", "used %d agents")
+            default: add("used a tool", "used %d tools")
+            }
+        }
+        let parts = counts.map { $0.2 == 1 ? $0.0 : String(format: $0.1, $0.2) }
+        return parts.joined(separator: ", ").sentenceCased
+    }
+}
+
+public extension String {
+    /// The first letter in upper case, the rest as written.
+    var sentenceCased: String {
+        prefix(1).uppercased() + dropFirst()
+    }
+}

@@ -210,14 +210,6 @@ enum MarkdownBlock: Equatable {
     }
 }
 
-extension String {
-    /// The first letter in upper case, the rest as written: model names
-    /// such as `gpt-6.2-sol` keep their case.
-    var sentenceCased: String {
-        prefix(1).uppercased() + dropFirst()
-    }
-}
-
 /// Inline Markdown such as `code` and *emphasis*, as models write in
 /// short text like questions; the text as written when it does not parse.
 func inlineMarkdown(_ text: String) -> AttributedString {

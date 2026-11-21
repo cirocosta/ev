@@ -14,7 +14,7 @@ struct FeedRow: View {
                 .textSelection(.enabled)
                 .padding(.vertical, 2)
         case let .tool(t):
-            ToolRow(tool: t, model: model)
+            ApprovalCard(tool: t, model: model)
         case let .question(q):
             QuestionRow(item: q)
         case let .turnEnd(e):
@@ -95,119 +95,152 @@ struct UserBubble: View {
     }
 }
 
-struct ToolRow: View {
+/// A run of tool calls as one quiet line; tap to see each call.
+struct ToolGroupRow: View {
+    let tools: [ToolItem]
+    @State private var expanded = false
+
+    var body: some View {
+        let running = tools.last { $0.isRunning && !$0.isBackground }
+        let failed = tools.count { $0.failed || $0.interrupted }
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(ToolSummary.describe(tools))
+                        .lineLimit(1)
+                    if failed > 0 {
+                        Text("\(failed) failed").foregroundStyle(.red)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Spacer(minLength: 0)
+                    if running != nil {
+                        ProgressView().controlSize(.mini)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(expanded ? "Hides the calls" : "Shows each call")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(tools, id: \.call.id) { ToolLine(tool: $0) }
+                }
+                .padding(.leading, 2)
+                .transition(.opacity)
+            } else if let running {
+                // what runs now, so a glance shows progress without detail.
+                let p = ToolPresentation(running)
+                Text("\(p.verb) \(p.subject)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .contentTransition(.opacity)
+            }
+        }
+    }
+}
+
+/// One tool call on one line; tap for its arguments and output.
+struct ToolLine: View {
     let tool: ToolItem
-    let model: SessionModel
     @State private var expanded = false
 
     var body: some View {
         let p = ToolPresentation(tool)
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.snappy) { expanded.toggle() }
+                withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Image(systemName: p.symbol)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 28, height: 28)
-                        .background(tint.opacity(0.14), in: .rect(cornerRadius: 8))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(p.verb)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                        if !p.subject.isEmpty {
-                            Text(p.subject)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(expanded ? 4 : 1)
-                                .truncationMode(.middle)
-                        }
-                    }
+                        .font(.caption)
+                        .frame(width: 16)
+                        .foregroundStyle(.secondary)
+                    (Text(p.verb).foregroundStyle(.primary)
+                        + Text(p.subject.isEmpty ? "" : "  " + p.subject)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary))
+                        .font(.footnote)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     Spacer(minLength: 4)
-                    stateIcon
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    ToolState(tool: tool)
                 }
+                .padding(.vertical, 5)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .padding(10)
-
-            if tool.awaitsDecision, let approval = tool.approval {
-                ApprovalPrompt(approval: approval, model: model)
-                    .padding([.horizontal, .bottom], 10)
-            } else if let approved = tool.approved {
-                Label(approved ? "Approved" : "Denied\(tool.decisionReason.isEmpty ? "" : ": \(tool.decisionReason)")",
-                      systemImage: approved ? "checkmark.shield" : "xmark.shield")
-                    .font(.caption)
-                    .foregroundStyle(approved ? .green : .red)
-                    .padding([.horizontal, .bottom], 10)
-            }
-
             if expanded {
-                details
-                    .padding([.horizontal, .bottom], 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                ToolDetails(tool: tool)
+                    .transition(.opacity)
             }
         }
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(tool.awaitsDecision ? Color.orange.opacity(0.7) : Color.primary.opacity(0.06), lineWidth: tool.awaitsDecision ? 1.5 : 1)
-        }
     }
+}
 
-    private var tint: Color {
-        if tool.awaitsDecision {
-            return .orange
+/// A call that waits for a decision, which is never folded away.
+struct ApprovalCard: View {
+    let tool: ToolItem
+    let model: SessionModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ToolLine(tool: tool)
+            if let approval = tool.approval {
+                ApprovalPrompt(approval: approval, model: model)
+            }
         }
-        if tool.failed || tool.interrupted {
-            return .red
-        }
-        if tool.skipped {
-            return .gray
-        }
-        return .accentColor
+        .padding(12)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
     }
+}
 
-    @ViewBuilder
-    private var stateIcon: some View {
-        if tool.awaitsDecision {
-            Image(systemName: "hand.raised.fill")
-                .foregroundStyle(.orange)
-                .symbolEffect(.wiggle, options: .repeat(.periodic(delay: 2)))
-        } else if tool.isRunning {
-            ProgressView().controlSize(.small)
-        } else if tool.failed || tool.interrupted {
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
-        } else if tool.isBackground {
-            Image(systemName: "play.circle")
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Started in the background")
-        } else if let code = tool.exitCode, code != 0 {
-            Text("exit \(code)")
-                .font(.caption2.monospaced())
-                .foregroundStyle(.orange)
-        } else if !tool.skipped {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green.opacity(0.8))
+struct ToolState: View {
+    let tool: ToolItem
+
+    var body: some View {
+        Group {
+            if tool.awaitsDecision {
+                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+            } else if tool.isRunning {
+                ProgressView().controlSize(.mini)
+            } else if tool.approved == false || tool.failed || tool.interrupted {
+                Image(systemName: "xmark").foregroundStyle(.red)
+            } else if tool.isBackground {
+                Image(systemName: "play").foregroundStyle(.secondary)
+                    .accessibilityLabel("Started in the background")
+            } else if let code = tool.exitCode, code != 0 {
+                Text("exit \(code)").font(.caption2.monospaced()).foregroundStyle(.orange)
+            }
         }
+        .font(.caption2.weight(.semibold))
     }
+}
 
-    private var details: some View {
+struct ToolDetails: View {
+    let tool: ToolItem
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let effect = tool.approval?.effect, !effect.isEmpty {
                 Text(effect).font(.caption).foregroundStyle(.secondary)
             }
             if tool.call.arguments != .null {
-                MonoBox(title: "Arguments", text: argumentsText)
+                MonoBox(title: "Input", text: argumentsText)
             }
             if let output = tool.output, !output.isEmpty {
                 MonoBox(title: "Output", text: String(output.suffix(6000)))
             }
         }
+        .padding(.leading, 24)
     }
 
     private var argumentsText: String {
