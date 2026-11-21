@@ -1997,6 +1997,9 @@ impl Session {
         }))
     }
     pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
+        self.discard_for(client, input_id, "discarded by user")
+    }
+    pub(crate) fn discard_for(&self, client: &str, input_id: &str, reason: &str) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         // delivered or already discarded input makes a retry succeed.
@@ -2011,7 +2014,7 @@ impl Session {
             &mut owner,
             "discard",
             "discard",
-            json!({"input":input_id,"reason":"discarded by user"}),
+            json!({"input":input_id,"reason":reason}),
             AppendClass::Normal,
         )
     }

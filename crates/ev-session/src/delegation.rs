@@ -331,9 +331,9 @@ impl Session {
             return interrupted("interrupted at once");
         }
         let asked = self.ask_to_stop(&machine, child, cancel);
-        let reported = match asked {
-            Ok(true) => self.stopped_status(place, cancel, clock, until),
-            Ok(false) => return interrupted("stop requested"),
+        let reported = match &asked {
+            Ok(Some(turn)) => self.stopped_status(place, child, turn, cancel, clock, until),
+            Ok(None) => return interrupted("stop requested"),
             // refused, as by a server that cannot take the request or for
             // a child another client controls.
             Err(_) => None,
@@ -357,25 +357,30 @@ impl Session {
         ))
     }
     /// Send `child` the stop request, as steering input for its task's
-    /// turn. False, with nothing sent, when that turn does not run: the
-    /// request would start one, or steer work that is not the task's.
-    fn ask_to_stop(&self, machine: &str, child: &str, cancel: &AtomicBool) -> Result<bool> {
+    /// turn: that turn, empty for a remote child. None, with nothing
+    /// sent, when that turn does not run: the request would start one, or
+    /// steer work that is not the task's.
+    fn ask_to_stop(
+        &self,
+        machine: &str,
+        child: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<String>> {
         if !machine.is_empty() {
             return self
                 .remote_children()?
-                .request_stop(&remote_handle(machine, child), cancel);
+                .request_stop(&remote_handle(machine, child), cancel)
+                .map(|sent| sent.then(String::new));
         }
         let session = self.manager()?.get(child)?;
         let task = child_task(&session, child);
         let Some(turn) = task.turn.filter(|_| task.outcome.is_none()) else {
-            return Ok(false);
+            return Ok(None);
         };
         match session.submit("parent", stop_request(child, &turn)) {
-            Ok(()) => Ok(true),
+            Ok(()) => Ok(Some(turn)),
             // the turn ended meanwhile, and the request with it.
-            Err(_) if lock(&session.inner).state.turn.as_deref() != Some(turn.as_str()) => {
-                Ok(false)
-            }
+            Err(_) if lock(&session.inner).state.turn.as_deref() != Some(turn.as_str()) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -398,18 +403,16 @@ impl Session {
         let session = self.manager()?.get(child)?;
         let mut task = child_task(&session, child);
         let input = derive(&format!("{child}/task"));
-        let queued = task.turn.is_none()
-            && task.outcome.is_none()
-            && lock(&session.inner).state.seen(&input);
-        if queued {
+        if task.turn.is_none() && task.outcome.is_none() && lock(&session.inner).state.seen(&input)
+        {
             // a discard of input delivered meanwhile succeeds, and its turn
             // is interrupted below.
-            session.discard("parent", &input)?;
+            session.discard_for("parent", &input, "stopped by the parent")?;
             task = child_task(&session, child);
         }
         if task.outcome.is_some() {
-            // the discard just recorded is this stop's interrupt.
-            return Ok(task.outcome.filter(|_| !queued));
+            // one without a turn is a discard, as this stop's, or a close.
+            return Ok(task.outcome.filter(|_| task.turn.is_some()));
         }
         // a task never submitted has no turn, and any the child runs is not
         // the task's.
@@ -428,17 +431,24 @@ impl Session {
             .as_deref()
             .ok_or_else(|| SessionError::unavailable("remote transport unavailable"))
     }
-    /// Wait for the child at `place` among the delegations, asked to stop,
-    /// to finish: its status then. `None` when `clock` reaches `until`
-    /// first, or `cancel` is set. Each record wakes the wait, and it reads
-    /// the state again.
+    /// Wait for the child at `place` among the delegations, asked to stop
+    /// in its task's `turn`, to finish: its status then. `None` when
+    /// `clock` reaches `until` first, or `cancel` is set. Each record wakes
+    /// the wait, and it reads the state again.
     fn stopped_status(
         &self,
         place: usize,
+        child: &str,
+        turn: &str,
         cancel: &AtomicBool,
         clock: &dyn Fn() -> Instant,
         until: Instant,
     ) -> Option<String> {
+        let local = if turn.is_empty() {
+            None
+        } else {
+            self.manager().and_then(|m| m.get(child)).ok()
+        };
         let mut owner = lock(&self.inner);
         loop {
             let delegation = owner.state.view.delegations.get(place)?;
@@ -454,6 +464,17 @@ impl Session {
                 .wait_timeout(owner, remaining.min(crate::RECHECK))
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
+            // this session's record may lag behind the child's own: a local
+            // child's turn tells first. one lock at a time.
+            if let Some(session) = &local {
+                drop(owner);
+                if lock(&session.inner).state.turn.as_deref() != Some(turn)
+                    && let Some(outcome) = child_task(session, child).outcome
+                {
+                    return Some(outcome.status);
+                }
+                owner = lock(&self.inner);
+            }
         }
     }
     /// Hold the turn until a child among `awaited`, places among the

@@ -288,7 +288,8 @@ fn a_stop_of_a_finished_delegation_leaves_a_later_turn_alone() {
 fn a_stop_the_parent_sees_late_leaves_a_later_turn_alone() {
     // the parent's ledger still says running after the task's turn ended
     // and the child began another, whether the stop comes after that or
-    // its grace runs out after it.
+    // was waiting on the task's turn: that one returns with no grace
+    // passed.
     for mode in ["now", "ask", "grace"] {
         let fixture = Fixture::new();
         let (parent, child) = working_child(&fixture);
@@ -323,13 +324,7 @@ fn a_stop_the_parent_sees_late_leaves_a_later_turn_alone() {
             child.submit("client", input("later work")).unwrap();
             wait(|| worker.requests().len() == calls + 1);
             let later = lock(&child.inner).cancel.clone().unwrap();
-            let stopping = match early {
-                Some(stopping) => {
-                    clock.advance(&parent, STOP_GRACE);
-                    stopping
-                }
-                None => scope.spawn(stop),
-            };
+            let stopping = early.unwrap_or_else(|| scope.spawn(stop));
             (finished(stopping, &cancel, &parent).unwrap(), later)
         });
         assert!(
@@ -337,10 +332,15 @@ fn a_stop_the_parent_sees_late_leaves_a_later_turn_alone() {
             "{mode}: stop interrupted a later turn: {}",
             result.text
         );
+        let when = if mode == "grace" {
+            "after the stop request"
+        } else {
+            "before the stop reached it"
+        };
         assert_eq!(
             result.text,
             format!(
-                "subagent {id}: its turn ended before the stop reached it; results are delivered automatically at a safe turn boundary; status done"
+                "subagent {id}: its turn ended {when}; results are delivered automatically at a safe turn boundary; status done"
             ),
             "{mode}"
         );
@@ -394,7 +394,11 @@ fn a_stop_withdraws_a_task_still_queued_behind_another_turn() {
         !other.load(Ordering::Acquire),
         "stop cancelled another turn"
     );
-    assert!(recorded(&child, |e| e["discard"]["input"] == task).is_some());
+    let discard = recorded(&child, |e| e["discard"]["input"] == task).unwrap();
+    assert_eq!(
+        child.events()[discard]["discard"]["reason"],
+        "stopped by the parent"
+    );
     assert_eq!(request(&child), None);
     release(&busy);
     idle_after_turns(&child, 1);
