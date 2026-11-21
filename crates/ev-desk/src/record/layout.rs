@@ -87,7 +87,7 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             sidebar: SIDEBAR,
-            sidebar_open: true,
+            sidebar_open: false,
             inspector: INSPECTOR,
             inspector_open: true,
             compact: Compact::Off,
@@ -145,9 +145,10 @@ mod tests {
     #[test]
     fn missing_fields_take_defaults() {
         assert_eq!(parse("{}"), Layout::default());
-        let layout = parse(r#"{"sidebar_open":false}"#);
+        assert!(!parse("{}").sidebar_open);
+        let layout = parse(r#"{"sidebar_open":true}"#);
         assert_eq!(layout.sidebar, SIDEBAR);
-        assert!(!layout.sidebar_open);
+        assert!(layout.sidebar_open);
         assert_eq!(parse(r#"{"inspector":500}"#).inspector, 500.0);
     }
 

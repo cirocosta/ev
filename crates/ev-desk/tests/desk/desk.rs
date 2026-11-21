@@ -199,6 +199,7 @@ fn state_saved_is_restored_into_a_new_window() {
         firehose.pause_live();
         let mut rig = Rig::with_setup(setup, firehose);
         rig.ready();
+        assert!(!rig.desk().sidebar_open(), "fresh layout starts collapsed");
         keys = (0..3).map(|n| key_of(&rig, n)).collect::<Vec<_>>();
         rig.desk().activate_tab(1);
         rig.ready();
@@ -231,7 +232,10 @@ fn state_saved_is_restored_into_a_new_window() {
     rig.ready();
     assert_eq!(rig.desk().tabs().len(), 3);
     assert_eq!(rig.desk().tabs().active(), Some(1));
-    assert!(!rig.desk().sidebar_open());
+    assert!(
+        rig.desk().sidebar_open(),
+        "the saved open sidebar came back"
+    );
     assert!((rig.desk().sidebar_width() - 333.0).abs() < 1.0);
     let feed = rig.desk().feed().expect("feed");
     assert!(

@@ -140,6 +140,10 @@ impl Rig {
         atlas: Atlas,
         shaper: Arc<dyn Shaper>,
     ) -> Rig {
+        // keep the sidebar visible for gesture fixtures without saved layouts.
+        if setup.persist.is_none() {
+            setup.restored.sidebar_open = true;
+        }
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
         // a store of this window alone: tests of one binary run together
