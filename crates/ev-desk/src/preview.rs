@@ -31,7 +31,7 @@ use crate::chrome::popup::Popup;
 use crate::feed::paint::fmt;
 use crate::md_preview::expanded::viewport::Viewport;
 use crate::pane_ops::Origin;
-use crate::pictures::Variant;
+use crate::pictures::{AttachmentRaster, Variant};
 use crate::theme::slots;
 
 /// The picture the preview shows.
@@ -113,8 +113,11 @@ fn minimap(picture: Rect, clip: Rect, image: Rect) -> Option<(Rect, Rect)> {
 }
 
 /// The preview in the last frame: what was declared, and what was drawn.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Placed {
+    raster: Option<AttachmentRaster>,
+    image_generation: u64,
+    backing: f32,
     /// The modal whose paint can show the picture.
     pub float: Option<Id>,
     /// The nodes of the panel and the picture.
@@ -226,10 +229,13 @@ impl Desk {
         if self.canvas.is_some() || !self.begin_preview_modal() {
             return;
         }
-        self.preview_frame = Placed::default();
-        // the full picture loads now; the thumbnail is already there
-        self.pictures
-            .request(&preview.session, &preview.blob, Variant::Full, None);
+        self.preview_frame = Placed {
+            raster: Some(
+                self.pictures
+                    .open_attachment(&preview.session, &preview.blob),
+            ),
+            ..Placed::default()
+        };
         self.preview = Some((preview, origin));
         self.again = true;
     }
@@ -238,9 +244,21 @@ impl Desk {
     pub fn close_preview(&mut self) {
         if self.preview.take().is_some() {
             self.end_preview_modal();
+            self.retire_attachment_raster();
             self.preview_frame = Placed::default();
             self.again = true;
         }
+    }
+
+    pub(crate) fn retire_attachment_raster(&mut self) {
+        if let Some(raster) = self.preview_frame.raster.take() {
+            raster.remove(self.pictures.store());
+        }
+    }
+
+    pub(crate) fn attachment_pixels_changed(&self) -> bool {
+        self.preview.is_some()
+            && self.preview_frame.image_generation != self.pictures.store().generation()
     }
 
     /// The preview that shows, if one does.
@@ -397,11 +415,17 @@ impl Desk {
         frame.viewport != before
     }
 
+    /// The store key for the currently open attachment's overview.
+    pub fn preview_overview_key(&self) -> Option<ev_draw::image::ImageKey> {
+        self.preview_frame
+            .raster
+            .as_ref()
+            .map(|raster| raster.overview)
+    }
+
     pub(crate) fn preview_texture_ready(&self) -> bool {
-        self.preview().is_some_and(|preview| {
-            let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
-            matches!(self.pictures.store().peek(key), ImageState::Ready(_))
-        })
+        self.preview_overview_key()
+            .is_some_and(|key| matches!(self.pictures.store().peek(key), ImageState::Ready(_)))
     }
 
     /// Declares the modal for one frame, and closes the preview on the
@@ -427,13 +451,18 @@ impl Desk {
         let window = (ui.input().size.w, ui.input().size.h);
         let backing = ui.input().scale.0;
         let caption = ui.theme().caption;
-        let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
-        let source = self.pictures.store().source_size(key);
+        let Some(key) = self.preview_overview_key() else {
+            return;
+        };
+        let store = self.pictures.store();
+        self.preview_frame.image_generation = store.generation();
+        let source = store.source_size(key);
         let dimensions = source
             .or((preview.width > 0 && preview.height > 0)
                 .then_some((preview.width, preview.height)));
         let (w, h) = fitted(dimensions.unwrap_or((640, 400)), window, backing);
         let mut placed = std::mem::take(&mut self.preview_frame);
+        placed.backing = backing;
         placed.update_caption(&preview, dimensions.unwrap_or_default());
         placed.resize(Size::new(w, h), source, backing);
         placed.apply_controls(clicked);
@@ -558,6 +587,7 @@ impl Desk {
     }
 
     /// Draws the image over the modal's panel and below its controls.
+    #[allow(clippy::cast_precision_loss)] // decoded texture sides are bounded
     pub(crate) fn paint_preview(&mut self, cx: &mut PaintCx, float: Id) {
         if self.preview_frame.float != Some(float) {
             return;
@@ -573,7 +603,9 @@ impl Desk {
         else {
             return;
         };
-        let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
+        let Some(key) = self.preview_overview_key() else {
+            return;
+        };
         let thumb = crate::pictures::Pictures::key(&preview.blob, Variant::Thumb);
         let clip = picture.intersect(clip);
         self.preview_frame.picture = Some(picture);
@@ -589,6 +621,28 @@ impl Desk {
         let slot = frame.slot(Slot::new(Point::default(), clip, 1.0));
         // the thumbnail stands in until the full picture is ready, and
         // the panel shows through where there is neither
+        // replace rather than overlay: translucent source pixels must only
+        // blend once. The renderer can still use the overview during upload.
+        let store = self.pictures.store();
+        if let Some((width, height)) = store.size(key)
+            && (draw.rect.w * self.preview_frame.backing > width as f32 + 0.5
+                || draw.rect.h * self.preview_frame.backing > height as f32 + 0.5)
+            && let Some(detail) = self
+                .preview_frame
+                .raster
+                .as_mut()
+                .and_then(|r| r.detail(store))
+        {
+            draw = ImageDraw {
+                key: detail,
+                fallback: if matches!(store.peek(key), ImageState::Ready(_)) {
+                    key
+                } else {
+                    thumb
+                },
+                ..draw
+            };
+        }
         frame.image(draw, slot);
         if self.preview_frame.viewport.zoom > 1.0
             && let Some((map, region)) = minimap(picture, clip, draw.rect)

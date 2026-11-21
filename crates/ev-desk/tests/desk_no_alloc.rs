@@ -222,16 +222,11 @@ fn a_scroll_frame_in_a_long_markdown_preview_allocates_nothing() {
 
 #[test]
 fn warm_attachment_preview_gestures_allocate_nothing() {
-    use ev_desk::pictures::{Pictures, Variant};
     use ev_desk::preview::Preview;
     use ev_host::{Magnify, Scroll, ScrollUnit};
 
     let mut rig = rig();
     let blob = "warm-preview";
-    let key = Pictures::key(blob, Variant::Full);
-    rig.images
-        .insert_rgba(key, 320, 240, vec![255; 320 * 240 * 4])
-        .expect("preview texture");
     rig.desk().open_preview(Preview {
         session: ev_live::SessionKey::new("local", "warm-preview"),
         blob: blob.into(),
@@ -240,6 +235,10 @@ fn warm_attachment_preview_gestures_allocate_nothing() {
         width: 320,
         height: 240,
     });
+    let key = rig.desk().preview_overview_key().unwrap();
+    rig.images
+        .insert_rgba(key, 320, 240, vec![255; 320 * 240 * 4])
+        .expect("preview texture");
     rig.nudge();
     let (_, fit) = rig.desk().preview_drawn().expect("preview on screen");
     let center = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);

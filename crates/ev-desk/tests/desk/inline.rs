@@ -214,7 +214,8 @@ fn a_nested_attachment_fetches_from_the_child_and_attaches_a_copy_to_the_parent(
         rig.desk().active_key().expect("root tab").machine.as_ref(),
         "alpha"
     );
-    settle_image(&mut rig, Pictures::key(BLOB, Variant::Full));
+    let overview = rig.desk().preview_overview_key().unwrap();
+    settle_image(&mut rig, overview);
     let destination = rig.desk().active_key().expect("parent session").clone();
 
     retry_after_blocked_gestures(&mut rig, &bus, source, BLOB);
