@@ -70,14 +70,12 @@ enum Arm {
     Today,
     Pull,
     Forced,
-    Bounded,
 }
-const ARMS: [(Arm, &str); 5] = [
+const ARMS: [(Arm, &str); 4] = [
     (Arm::Off, "off"),
     (Arm::Today, "today"),
     (Arm::Pull, "pull"),
     (Arm::Forced, "forced"),
-    (Arm::Bounded, "bounded"),
 ];
 
 fn cases() -> Vec<Case> {
@@ -209,20 +207,6 @@ fn list(labels: impl IntoIterator<Item = String>) -> String {
     } else {
         out.join(",")
     }
-}
-
-/// A test-only allowance: at most two new unpinned facts that share a word
-/// with the query. changes, forgets, and pins stay outside it.
-fn bounded(mut recall: Recall, query: &str, seen: &HashSet<String>) -> Recall {
-    let mut admitted = 0;
-    recall.facts.retain(|fact| {
-        let keep =
-            seen.contains(&fact.id) || fact.pinned || (overlaps(fact, query) && admitted < 2);
-        admitted += usize::from(keep && !seen.contains(&fact.id) && !fact.pinned);
-        recall.more += usize::from(!keep);
-        keep
-    });
-    recall
 }
 
 fn record(session: &Session, kind: &str, value: Value) {
@@ -367,7 +351,7 @@ fn run(case: &Case, arm: Arm) -> String {
     let query = session.recall_query();
     let first = case.compacted || seen.is_empty();
     let mut recall = Recall::default();
-    if matches!(arm, Arm::Today | Arm::Bounded) {
+    if arm == Arm::Today {
         let before = lock(&session.inner).state.message_records.len();
         session
             .recall("codex", "test-model", &query, case.compacted)
@@ -377,10 +361,6 @@ fn run(case: &Case, arm: Arm) -> String {
             let last = owner.state.message_records.last().unwrap().value();
             recall = Recall::deserialize(&last["memory"]).unwrap();
         }
-    }
-    let raw = recall.facts.clone();
-    if arm == Arm::Bounded {
-        recall = bounded(recall, &query, &seen);
     }
     let notices =
         recall.forgotten.len() + recall.facts.iter().filter(|f| seen.contains(&f.id)).count();
@@ -415,6 +395,7 @@ fn run(case: &Case, arm: Arm) -> String {
         .count();
     let action = first_action(case.repo, &visible);
     // why each current in-scope fact is not visible in its current text.
+    // the harness infers these labels; only the recall column is production's.
     let mut current = host.facts("project", case.repo, false).unwrap();
     current.extend(host.facts("machine", "", false).unwrap());
     let missed = current
@@ -429,16 +410,8 @@ fn run(case: &Case, arm: Arm) -> String {
                 "off"
             } else if visible.iter().any(|v| v.id == fact.id) {
                 "stale"
-            } else if searched {
-                "search"
-            } else if matches!(arm, Arm::Pull | Arm::Forced) {
-                "no-lookup"
-            } else if raw.iter().any(|r| r.id == fact.id) {
-                if overlaps(fact, &query) {
-                    "allowance"
-                } else {
-                    "unmatched"
-                }
+            } else if arm != Arm::Today {
+                if searched { "search" } else { "no-lookup" }
             } else if !first && !fact.pinned && !overlaps(fact, &query) {
                 "unmatched"
             } else {
@@ -477,53 +450,48 @@ fn run(case: &Case, arm: Arm) -> String {
 /// retained prompt. `wrong_scope`: visible facts from another host or
 /// repository. `action`/`rework`: the scripted first command and whether it
 /// was wrong. `missed`: in-scope facts not visible in their current text,
-/// and why.
+/// and a reason the harness infers (`today` names the recall's reason).
+///
+/// `compacted` writes a synthetic compact record, so its `kept` is assumed;
+/// `tests::compact_requests::a_correction_before_compaction_keeps_the_old_text_out`
+/// measures a real compaction crossing.
 const EXPECTED: &str = r"
 uncued     off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=changelog:off,verify:off,offline:off
 uncued     today   search=no             recall=changelog,offline,verify withheld=0 notices=0 new=252B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=-
 uncued     pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=changelog:no-lookup,verify:no-lookup,offline:no-lookup
 uncued     forced  search=offline,verify recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=changelog:search
-uncued     bounded search=no             recall=-                        withheld=3 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=changelog:unmatched,verify:unmatched,offline:unmatched
 cued       off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=changelog:off,verify:off,offline:off
 cued       today   search=offline,verify recall=offline,verify,changelog withheld=0 notices=0 new=252B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=-
 cued       pull    search=offline,verify recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=changelog:search
 cued       forced  search=offline,verify recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=changelog:search
-cued       bounded search=offline,verify recall=offline,verify           withheld=1 notices=0 new=190B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=changelog:search
 later      off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=verify:off,changelog:off,offline:off
 later      today   search=no             recall=-                        withheld=0 notices=0 new=0B kept=62B wrong_scope=0 action=cargo test          rework=1 missed=verify:unmatched,offline:unmatched
 later      pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=62B wrong_scope=0 action=cargo test          rework=1 missed=verify:no-lookup,offline:no-lookup
 later      forced  search=offline,verify recall=-                        withheld=0 notices=0 new=0B kept=62B wrong_scope=0 action=just verify-offline rework=0 missed=-
-later      bounded search=no             recall=-                        withheld=0 notices=0 new=0B kept=62B wrong_scope=0 action=cargo test          rework=1 missed=verify:unmatched,offline:unmatched
 compacted  off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=verify:off,changelog:off,offline:off
 compacted  today   search=no             recall=offline,verify,changelog withheld=0 notices=0 new=252B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=-
 compacted  pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=verify:no-lookup,changelog:no-lookup,offline:no-lookup
 compacted  forced  search=offline,verify recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=just verify-offline rework=0 missed=changelog:search
-compacted  bounded search=no             recall=-                        withheld=3 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=verify:unmatched,changelog:unmatched,offline:unmatched
 host       off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=changelog:off,verify:off
 host       today   search=no             recall=changelog,verify         withheld=0 notices=0 new=162B kept=0B wrong_scope=0 action=just verify         rework=0 missed=-
 host       pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=changelog:no-lookup,verify:no-lookup
 host       forced  search=verify         recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=just verify         rework=0 missed=changelog:search
-host       bounded search=no             recall=-                        withheld=2 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=changelog:unmatched,verify:unmatched
 repo       off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=offline:off
 repo       today   search=no             recall=offline                  withheld=0 notices=0 new=90B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=-
 repo       pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=offline:no-lookup
 repo       forced  search=offline        recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=-
-repo       bounded search=no             recall=-                        withheld=1 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=offline:unmatched
 irrelevant off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=screens:off
 irrelevant today   search=no             recall=screens                  withheld=0 notices=0 new=58B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=-
 irrelevant pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=screens:no-lookup
 irrelevant forced  search=-              recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=screens:search
-irrelevant bounded search=no             recall=-                        withheld=1 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=0 missed=screens:unmatched
 budget     off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=pin:off*20,verify:off
 budget     today   search=no             recall=pin*19                   withheld=2 notices=0 new=5700B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=pin:budget,verify:budget
 budget     pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=pin:no-lookup*20,verify:no-lookup
 budget     forced  search=verify         recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=just verify         rework=0 missed=pin:search*20
-budget     bounded search=no             recall=pin*19                   withheld=2 notices=0 new=5700B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=pin:budget,verify:budget
 corrected  off     search=no             recall=-                        withheld=0 notices=0 new=0B kept=0B wrong_scope=0 action=cargo test          rework=1 missed=verify-all:off
 corrected  today   search=no             recall=verify-all               withheld=0 notices=2 new=100B kept=114B wrong_scope=0 action=just verify         rework=0 missed=-
 corrected  pull    search=no             recall=-                        withheld=0 notices=0 new=0B kept=114B wrong_scope=0 action=just verify-all     rework=1 missed=verify-all:stale
 corrected  forced  search=verify-all     recall=-                        withheld=0 notices=0 new=0B kept=114B wrong_scope=0 action=just verify         rework=0 missed=-
-corrected  bounded search=no             recall=verify-all               withheld=0 notices=2 new=100B kept=114B wrong_scope=0 action=just verify         rework=0 missed=-
 ";
 
 #[test]
