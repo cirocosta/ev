@@ -7,6 +7,7 @@ struct MachinesList: View {
     @Environment(AppModel.self) private var app
     let model: SessionsModel
     @State private var adding = false
+    @State private var removeError: String?
 
     var body: some View {
         List {
@@ -30,7 +31,7 @@ struct MachinesList: View {
                     .listRowBackground(Theme.raised)
                     .swipeActions {
                         Button("Remove", systemImage: "minus.circle", role: .destructive) {
-                            app.remove(machine.id)
+                            do { try app.remove(machine.id) } catch { removeError = error.localizedDescription }
                         }
                     }
                 }
@@ -43,6 +44,16 @@ struct MachinesList: View {
         .navigationTitle("Machines")
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
+        }
+        .alert("Could not remove the machine", isPresented: Binding(
+            get: { removeError != nil },
+            set: {
+                if !$0 {
+                    removeError = nil
+                }
+            }
+        )) {} message: {
+            Text(removeError ?? "")
         }
     }
 }
