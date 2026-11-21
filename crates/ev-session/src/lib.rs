@@ -307,10 +307,16 @@ impl Manager {
     /// `git config`, and the journal's creation and first record run
     /// outside the operation lock, under a reservation of `id`.
     #[doc(hidden)]
-    pub fn create_raw(
+    pub fn create_raw(&self, description: Value, environment: Vec<String>) -> Result<Arc<Session>> {
+        self.create_raw_admitted(description, environment, None)
+    }
+    /// `create_raw`, admitting a new journal to `project` only if the
+    /// catalog has it active under the catalog lease.
+    fn create_raw_admitted(
         &self,
         mut description: Value,
         environment: Vec<String>,
+        project: Option<&str>,
     ) -> Result<Arc<Session>> {
         let id = self.check_new(&description)?;
         let parent_id = self.local_parent(&description);
@@ -365,6 +371,10 @@ impl Manager {
         // discovery reads files and runs `git` under the slot; the journal
         // needs no bound, since each loaded session keeps it open anyway.
         self.discover(&mut description)?;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_DISCOVERY.take() {
+            hook();
+        }
         running.leave_slot();
         // the parent's state lock can be held across a sync, so check it
         // while running, as late as possible: archive closes the parent
@@ -372,7 +382,18 @@ impl Manager {
         if let Some(parent) = &parent {
             admit_child(parent, &description)?;
         }
+        // the catalog lease is one lock for every project: take it after
+        // discovery and hold it only until the first record is durable, so
+        // retirement cannot pass a journal it would have refused.
+        let admission = project
+            .map(|id| {
+                self.work_projects()?
+                    .admit_active(id)
+                    .map_err(crate::error::dirty_as_conflict)
+            })
+            .transpose()?;
         let session = self.write_new(&id, description, environment)?;
+        drop(admission);
         self.insert_loaded(&id, &session);
         drop(running);
         drop(reservation);
@@ -3199,6 +3220,8 @@ type NoteHook = Box<dyn FnMut(&str)>;
 thread_local! {
     /// The hook of this thread.
     static BEFORE_NOTE: std::cell::Cell<Option<NoteHook>> = const { std::cell::Cell::new(None) };
+    /// What the next create on this thread runs after its discovery.
+    static AFTER_DISCOVERY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// When a listing last stamped every kept journal, and the sessions

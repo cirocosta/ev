@@ -124,15 +124,24 @@ impl Manager {
         if let Some(existing) = existing {
             return same(existing);
         }
-        let _admission = self
+        // refuse an archived project before discovery; the create checks
+        // again under the catalog lease, after discovery.
+        if self
             .work_projects()?
-            .admit_active(project_id)
-            .map_err(dirty_as_conflict)?;
+            .get(project_id)
+            .map_err(dirty_as_conflict)?
+            .archived
+        {
+            return Err(SessionError::invalid(
+                "archived projects cannot receive sessions",
+            ));
+        }
         // discovery reads the directory and runs git outside the operation
         // lock, which every other create and load waits for.
-        same(self.create_raw(
+        same(self.create_raw_admitted(
             json!({"id":id,"cwd":cwd,"settings":settings,"project_id":project_id}),
             environment,
+            Some(project_id),
         )?)
     }
 
@@ -2163,6 +2172,122 @@ mod tests {
             .archive(&id, "client", false, false)
             .unwrap();
         assert!(fixture.root.is_dir());
+    }
+
+    /// A project and whether a separate descriptor finds the catalog lease
+    /// free; a test of lease order must not block on it.
+    fn leased_project(fixture: &Fixture) -> (ev_protocol::WorkProject, impl Fn() -> bool + use<>) {
+        let project = ev_protocol::WorkProject {
+            id: new_id(),
+            name: "Research".into(),
+            description: None,
+            archived: false,
+        };
+        fixture
+            .manager
+            .work_projects()
+            .unwrap()
+            .put(project.clone(), None)
+            .unwrap();
+        let lock = fixture
+            .manager
+            .state_directory()
+            .unwrap()
+            .join("project-catalog/catalog.lock");
+        let free = move || match fs::File::open(&lock).unwrap().try_lock() {
+            Ok(()) => true,
+            Err(fs::TryLockError::WouldBlock) => false,
+            Err(error) => panic!("{error:?}"),
+        };
+        (project, free)
+    }
+
+    #[test]
+    fn project_archived_during_discovery_refuses_the_creation() {
+        let fixture = Fixture::new();
+        let (project, free) = leased_project(&fixture);
+        let catalog = fixture.manager.work_projects().unwrap();
+        crate::AFTER_DISCOVERY.set(Some(Box::new({
+            let (catalog, project) = (catalog.clone(), project.clone());
+            move || {
+                // discovery runs without the lease other projects share.
+                assert!(free(), "discovery held the catalog lease");
+                let archived = ev_protocol::WorkProject {
+                    archived: true,
+                    ..project.clone()
+                };
+                catalog.put(archived, Some(&project)).unwrap();
+            }
+        })));
+        let id = new_id();
+        let cwd = fixture.root.to_str().unwrap();
+        let refused =
+            fixture
+                .manager
+                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id);
+        assert!(crate::AFTER_DISCOVERY.take().is_none(), "discovery ran");
+        let error = refused.err().expect("an archived project refuses");
+        assert_eq!(error.code, ErrorCode::Invalid, "{error:?}");
+        assert!(!fixture.manager.path(&id).exists());
+        assert!(
+            fixture
+                .manager
+                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
+                .is_err()
+        );
+        assert!(!fixture.manager.path(&id).exists());
+    }
+
+    #[test]
+    fn project_creation_holds_the_catalog_lease_through_its_first_record() {
+        let fixture = Fixture::new();
+        let (project, free) = leased_project(&fixture);
+        let catalog = fixture.manager.work_projects().unwrap();
+        let id = new_id();
+        let (sender, archive) = std::sync::mpsc::channel();
+        let mut queued = Some((catalog, project.clone(), id.clone()));
+        crate::BEFORE_NOTE.set(Some(Box::new(move |noted: &str| {
+            let Some((catalog, project, id)) = queued.take() else {
+                return;
+            };
+            assert_eq!(noted, id);
+            // the ordering proof: the first record is durable, and the
+            // lease is still held.
+            assert!(!free(), "the lease was released before the first record");
+            // an archive queued now proceeds only after the create releases.
+            sender
+                .send(std::thread::spawn(move || {
+                    let archived = ev_protocol::WorkProject {
+                        archived: true,
+                        ..project.clone()
+                    };
+                    catalog.put(archived, Some(&project)).unwrap();
+                }))
+                .unwrap();
+        })));
+        let cwd = fixture.root.to_str().unwrap();
+        let created =
+            fixture
+                .manager
+                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id);
+        crate::BEFORE_NOTE.take();
+        let session = created.unwrap();
+        archive.recv().unwrap().join().unwrap();
+        assert!(Arc::ptr_eq(
+            &session,
+            &fixture
+                .manager
+                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
+                .unwrap()
+        ));
+        let other = new_id();
+        assert!(
+            fixture
+                .manager
+                .create_in_project(&other, cwd, Vec::new(), &settings(), &project.id)
+                .is_err()
+        );
+        assert!(!fixture.manager.path(&other).exists());
     }
 
     #[test]
