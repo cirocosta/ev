@@ -833,11 +833,13 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
     const MARKER: &str = "synthetic ferret marker";
     const UPDATED: &str = "synthetic accurate pangolin marker";
     const TOMBSTONE: &str = "Forgotten since you saw them:";
-    for (fills_fresh_budget, switch, update) in [
-        (false, true, false),
-        (true, false, false),
-        (true, true, false),
-        (true, true, true),
+    for (fills_fresh_budget, switch, update, compact_again) in [
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, true, true, false),
+        (true, true, false, true),
+        (true, true, true, true),
     ] {
         let root = std::env::temp_dir().join(format!("ev-audit-memory-switch-{}", new_id()));
         fs::create_dir(&root).unwrap();
@@ -929,7 +931,15 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
                 )
                 .unwrap();
         }
-        converse_from(&session, 5, 5);
+        let next_turn = if compact_again {
+            session.submit("client", compact_request()).unwrap();
+            ended(&session, 5);
+            assert_eq!(count(&session, "compact"), 2);
+            6
+        } else {
+            5
+        };
+        converse_from(&session, next_turn, next_turn);
         let request = last();
         let wire = request["input"].to_string();
         let has_checkpoint = wire.contains("opaque-fixture");
@@ -943,11 +953,15 @@ fn switching_checkpoint_model_preserves_memory_corrections() {
                 "checkpoint-model-a"
             }
         );
-        assert_eq!(has_checkpoint, !switch);
+        assert_eq!(has_checkpoint, !switch || compact_again);
         let shows_update = wire.contains(UPDATED);
         // Compatible replay retains only the synthetic checkpoint and suffix.
         // Incompatible replay shows the old note again, so it needs a correction.
-        assert_eq!(has_old, switch, "original note visibility");
+        assert_eq!(
+            has_old,
+            switch && !compact_again,
+            "original note visibility"
+        );
         assert_eq!(adds_tombstone, switch && !update, "matching forget notice");
         assert_eq!(shows_update, update, "revised fact");
         manager.shutdown().unwrap();
