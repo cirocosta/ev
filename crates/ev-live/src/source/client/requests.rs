@@ -629,11 +629,13 @@ pub(super) async fn host_directories(
     let changed = || RequestError::new("The machine connection changed. Retry the folder listing.");
     let route = inner.registry.routed(&machine).ok_or_else(changed)?;
     let answer = route.transport.host_directories(&path).await;
-    if !inner.registry.holds_route(&machine, &route) {
-        return Err(changed());
-    }
+    let listing = if inner.registry.holds_route(&machine, &route) {
+        answer.map_err(|error| RequestError::new(&client_error_text(&error)))
+    } else {
+        Err(changed())
+    };
     Ok(crate::HostDirectoryReply {
-        listing: answer.map_err(|error| RequestError::new(&client_error_text(&error))),
+        listing,
         route: Some(route.directory_route),
     })
 }

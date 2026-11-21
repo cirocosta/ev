@@ -326,6 +326,9 @@ impl Browser {
         {
             return;
         }
+        // A fast reply from the replacement endpoint may arrive before
+        // the next declaration. Retire old hit identities first.
+        self.invalidate();
         self.cache
             .retain(|row| row.machine != flight.machine || row.parent != flight.parent);
         if self.cache.len() == CACHE_FOLDERS {
