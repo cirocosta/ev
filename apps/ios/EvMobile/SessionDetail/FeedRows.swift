@@ -241,7 +241,7 @@ struct ToolDetails: View {
                 MonoBox(title: "Input", text: argumentsText)
             }
             if let output = tool.output, !output.isEmpty {
-                MonoBox(title: "Output", text: String(output.suffix(6000)))
+                MonoBox(title: "Output", text: output)
             }
         }
         .padding(.leading, 24)
@@ -256,26 +256,80 @@ struct ToolDetails: View {
     }
 }
 
+/// A tool's input or output: a few lines inline, the rest in a sheet,
+/// so a long log does not stretch the feed or make it heavy to scroll.
 struct MonoBox: View {
     let title: String
     let text: String
+    @State private var showingAll = false
+
+    private static let inlineLines = 8
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let long = lines.count > Self.inlineLines
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                if long {
+                    Button("Show all \(lines.count) lines") { showingAll = true }
+                        .font(.caption2.weight(.medium))
+                        .buttonStyle(.borderless)
+                }
+            }
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(text)
+                Text(long ? lines.suffix(Self.inlineLines).joined(separator: "\n") : text)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 320)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.fill, in: .rect(cornerRadius: 10))
+        .sheet(isPresented: $showingAll) {
+            FullText(title: title, text: text)
+        }
+    }
+}
+
+/// All of a long output, scrollable both ways, selectable, and copyable.
+struct FullText: View {
+    let title: String
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView([.vertical, .horizontal]) {
+                Text(text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding()
+            }
+            .background(Theme.background)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        UIPasteboard.general.string = text
+                        copied = true
+                    }
+                    .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .sensoryFeedback(.success, trigger: copied)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
     }
 }
 
