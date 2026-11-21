@@ -80,6 +80,17 @@ struct SessionView: View {
             QuestionSheet(question: q, model: model)
         }
         .sensoryFeedback(.warning, trigger: model.attentionTick)
+        // voiceover hears what a sighted person would glance at.
+        .onChange(of: model.attentionTick) {
+            AccessibilityNotification.Announcement(
+                model.state.pendingQuestion != nil ? "The session has a question" : "The session waits for approval"
+            ).post()
+        }
+        .onChange(of: model.state.endedTurns) { old, new in
+            if model.caughtUp, new > old {
+                AccessibilityNotification.Announcement("Turn finished").post()
+            }
+        }
         .task { await model.follow() }
     }
 
