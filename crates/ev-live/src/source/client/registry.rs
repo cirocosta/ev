@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Server, Transport};
@@ -32,18 +31,8 @@ pub(super) struct Known {
     /// Since when discovery has not found it.
     pub(super) missing_since: Option<Instant>,
     registration: u64,
-    directory_route: crate::DirectoryRoute,
+    directory_route: watch::Sender<()>,
     client: Client,
-}
-
-impl Drop for Known {
-    fn drop(&mut self) {
-        self.directory_route.0.store(false, Ordering::Release);
-    }
-}
-
-fn directory_route() -> crate::DirectoryRoute {
-    crate::DirectoryRoute(Arc::new(AtomicBool::new(true)))
 }
 
 /// Where a machine was last reached, kept for as long as the registry
@@ -150,7 +139,7 @@ impl Registry {
             generation: beacon.generation,
             moved: beacon.moved.subscribe(),
             registration: known.registration,
-            directory_route: known.directory_route.clone(),
+            directory_route: crate::DirectoryRoute(known.directory_route.subscribe()),
         })
     }
 
@@ -253,8 +242,7 @@ impl Registry {
                 Some(known) => {
                     // a transport that cannot be made leaves the old one.
                     if let Ok(transport) = server.client.transport() {
-                        known.directory_route.0.store(false, Ordering::Release);
-                        known.directory_route = directory_route();
+                        known.directory_route = watch::channel(()).0;
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -277,7 +265,7 @@ impl Registry {
                                 local: server.local,
                                 missing_since: None,
                                 registration,
-                                directory_route: directory_route(),
+                                directory_route: watch::channel(()).0,
                                 client: server.client,
                             },
                         );
@@ -372,8 +360,8 @@ pub(super) fn discovery_wait(config: &ClientConfig, found_once: bool) -> Duratio
 mod tests {
     use super::*;
 
-    #[test]
-    fn cached_directories_expire_when_the_same_name_changes_route() {
+    #[tokio::test]
+    async fn cached_directories_expire_when_the_same_name_changes_route() {
         let server = |address| Server {
             machine: "remote".to_owned(),
             client: Client::from_url(address, "regression").unwrap(),
@@ -384,16 +372,22 @@ mod tests {
         let known = Registry::new();
         let now = Instant::now();
         known.found(vec![server("http://127.0.0.1:1234")], now);
-        let first = known.routed("remote").unwrap().directory_route;
+        let mut first = known.routed("remote").unwrap().directory_route;
         assert!(first.is_current());
 
         known.found(vec![server("http://127.0.0.1:1235")], now);
-        let second = known.routed("remote").unwrap().directory_route;
+        let mut second = known.routed("remote").unwrap().directory_route;
         assert!(!first.is_current());
+        tokio::time::timeout(Duration::from_secs(1), first.closed())
+            .await
+            .unwrap();
         assert!(second.is_current());
 
         known.found(Vec::new(), now);
         known.forget("remote");
         assert!(!second.is_current());
+        tokio::time::timeout(Duration::from_secs(1), second.closed())
+            .await
+            .unwrap();
     }
 }

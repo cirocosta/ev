@@ -45,18 +45,23 @@ impl From<ev_protocol::HostDirectories> for HostDirectoryReply {
 }
 
 /// A read-only, lock-free guard against reusing folders after a route moves.
+/// The registration owns the only sender, and never publishes a value.
 #[derive(Clone, Debug)]
-pub struct DirectoryRoute(pub(crate) Arc<std::sync::atomic::AtomicBool>);
+pub struct DirectoryRoute(pub(crate) tokio::sync::watch::Receiver<()>);
 
 impl DirectoryRoute {
     pub fn is_current(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.0.has_changed().is_ok()
+    }
+
+    pub(crate) async fn closed(&mut self) {
+        let _ = self.0.changed().await;
     }
 }
 
 impl PartialEq for DirectoryRoute {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.0.same_channel(&other.0)
     }
 }
 

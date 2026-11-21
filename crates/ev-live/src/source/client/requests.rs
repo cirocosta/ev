@@ -628,11 +628,10 @@ pub(super) async fn host_directories(
     transport_of(&inner, &machine).await?;
     let changed = || RequestError::new("The machine connection changed. Retry the folder listing.");
     let mut route = inner.registry.routed(&machine).ok_or_else(changed)?;
-    let transport = route.transport.clone();
     let answer = tokio::select! {
         biased;
-        () = route.moved_wake() => None,
-        answer = transport.host_directories(&path) => Some(answer),
+        () = route.directory_route.closed() => None,
+        answer = route.transport.host_directories(&path) => Some(answer),
     };
     let listing = answer
         .filter(|_| inner.registry.holds_route(&machine, &route))
