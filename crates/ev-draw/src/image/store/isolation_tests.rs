@@ -248,6 +248,31 @@ fn fill(store: &ImageStore) {
 }
 
 #[test]
+fn discarding_waiting_isolated_jobs_cannot_fill_the_queue() {
+    let store = ImageStore::new();
+    let (slow, mut release, entered) = Pause::new();
+    store
+        .request_isolated(key(1), move |cx| {
+            slow.wait();
+            pixels(cx)
+        })
+        .unwrap();
+    entered.recv_timeout(WAIT).unwrap();
+    for n in 2..=33 {
+        let discarded = key(n);
+        store
+            .request_isolated(discarded, |_| panic!("discarded loader ran"))
+            .unwrap();
+        store.remove(discarded);
+    }
+    let fresh = key(34);
+    store.request_isolated(fresh, pixels).unwrap();
+    release.open();
+    assert!(store.wait_idle(WAIT));
+    assert!(matches!(store.peek(fresh), ImageState::Ready(_)));
+}
+
+#[test]
 fn overflow_is_terminal_and_duplicates_do_not_consume_slots() {
     let store = ImageStore::new();
     let (slow, mut release, entered) = Pause::new();
@@ -280,14 +305,13 @@ fn overflow_is_terminal_and_duplicates_do_not_consume_slots() {
         .request_isolated(key(34), |_| panic!("failed key retried"))
         .unwrap();
     assert_eq!(store.generation(), before + 1);
-    // Removed tokens still physically occupy a FIFO slot until the worker pops them.
     store.remove(key(2));
-    assert_eq!(store.request_isolated(key(35), pixels), Err(isolated::BUSY));
+    store.request_isolated(key(35), pixels).unwrap();
     assert_eq!(store.shared().queue.lock().isolated.len(), 32);
     release.open();
     assert!(store.wait_idle(WAIT));
     assert!(!store.contains(key(2)));
-    assert_eq!(store.stats().ready, 32);
+    assert_eq!(store.stats().ready, 33);
 }
 
 #[derive(Default)]

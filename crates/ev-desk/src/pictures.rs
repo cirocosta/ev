@@ -237,14 +237,13 @@ impl Pictures {
     }
 
     /// Produces the preview overview and optional original from a single
-    /// decode. The isolated lane serializes this work even across a close
-    /// and reopen while an earlier decode/fetch is still running.
+    /// decode. Closing the preview releases the lane from waiting on its
+    /// blob; only an in-flight decode or upload can outlive the close.
     pub(crate) fn open_attachment(&self, session: &SessionKey, reference: &str) -> PreviewRaster {
         let fetch = Arc::clone(&self.fetch.lock());
         let session = session.clone();
         let fallback = Self::key(reference, Variant::Thumb);
-        let reference = reference.to_owned();
-        self.open_raster(fallback, move || fetch_bytes(&fetch, &session, &reference))
+        PreviewRaster::open_attachment(&self.store, fallback, fetch, session, reference.to_owned())
     }
 
     pub(crate) fn open_document_image(&self, key: ImageKey) -> Option<(PreviewRaster, u64)> {
@@ -252,17 +251,9 @@ impl Pictures {
         let size = encoded.bytes.len() as u64;
         // share the already admitted bytes, including their budget charge
         Some((
-            self.open_raster(key, move || Ok(Arc::clone(&encoded.bytes))),
+            PreviewRaster::open(&self.store, key, move || Ok(Arc::clone(&encoded.bytes))),
             size,
         ))
-    }
-
-    fn open_raster(
-        &self,
-        fallback: ImageKey,
-        bytes: impl Fn() -> Result<Arc<[u8]>, String> + Send + Sync + 'static,
-    ) -> PreviewRaster {
-        PreviewRaster::open(&self.store, fallback, bytes)
     }
 
     /// Loads the exact session blob for a canvas. The worker keeps the
@@ -617,6 +608,8 @@ fn double(points: f32) -> u32 {
     ((points * 2.0).round() as u32).max(1)
 }
 
+type BlobReply = Result<Arc<[u8]>, RequestError>;
+
 /// The bytes of a blob, waiting on the data plane's answer.
 fn fetch_bytes(fetch: &Fetch, session: &SessionKey, reference: &str) -> Result<Arc<[u8]>, String> {
     let (tx, rx) = mpsc::channel();
@@ -627,6 +620,10 @@ fn fetch_bytes(fetch: &Fetch, session: &SessionKey, reference: &str) -> Result<A
             let _ = tx.send(result);
         }),
     );
+    wait_for_blob(&rx)
+}
+
+fn wait_for_blob(rx: &mpsc::Receiver<BlobReply>) -> Result<Arc<[u8]>, String> {
     match rx.recv_timeout(FETCH_LIMIT) {
         Ok(Ok(bytes)) => Ok(bytes),
         Ok(Err(error)) => Err(error.to_string()),

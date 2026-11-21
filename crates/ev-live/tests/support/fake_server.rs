@@ -149,6 +149,7 @@ struct State {
     blobs: HashMap<(String, String), Vec<u8>>,
     images: HashMap<(String, String), WorkspaceImage>,
     image_gates: HashMap<(String, String), ResponseGate>,
+    blob_gates: HashMap<(String, String), ResponseGate>,
     dir_gates: HashMap<(String, String), ResponseGate>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
@@ -237,6 +238,7 @@ impl FakeServer {
                 blobs: HashMap::new(),
                 images: HashMap::new(),
                 image_gates: HashMap::new(),
+                blob_gates: HashMap::new(),
                 dir_gates: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
@@ -548,6 +550,23 @@ impl FakeServer {
             s.blobs
                 .insert((id.to_owned(), reference.to_owned()), bytes.to_vec());
         });
+    }
+
+    pub fn hold_next_blob(&self, id: &str, reference: &str) -> HeldResponse {
+        let (entered, observed) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let old = self.shared.state.lock().blob_gates.insert(
+            (id.into(), reference.into()),
+            ResponseGate {
+                entered,
+                release: held,
+            },
+        );
+        assert!(old.is_none(), "the blob is already held");
+        HeldResponse {
+            entered: observed,
+            release,
+        }
     }
 
     /// A raster reply, with only the legacy route when `root` is absent.
@@ -996,13 +1015,21 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
                 ("POST", "label") => label_route(shared, stream, id).await,
                 ("POST", "blobs") => upload_route(shared, stream, id, request).await,
                 ("GET", blob) if blob.starts_with("blobs/") => {
-                    let held = shared
-                        .state
-                        .lock()
-                        .blobs
-                        .get(&(id.to_owned(), blob["blobs/".len()..].to_owned()))
-                        .cloned();
-                    match held {
+                    let key = (id.to_owned(), blob["blobs/".len()..].to_owned());
+                    let (bytes, gate) = {
+                        let mut state = shared.state.lock();
+                        (
+                            state.blobs.get(&key).cloned(),
+                            state.blob_gates.remove(&key),
+                        )
+                    };
+                    if let Some(gate) = gate {
+                        let _ = gate.entered.send(());
+                        if gate.release.await.is_err() {
+                            return Ok(());
+                        }
+                    }
+                    match bytes {
                         Some(bytes) => {
                             respond(
                                 stream,

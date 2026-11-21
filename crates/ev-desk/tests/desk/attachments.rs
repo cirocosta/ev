@@ -445,6 +445,71 @@ fn native_png() -> Vec<u8> {
 }
 
 #[test]
+fn dismissed_remote_fetch_does_not_hold_the_next_preview() {
+    use crate::fake_server::{FakeServer, machine, session};
+    use ev_desk::app::Setup;
+    use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let local = FakeServer::start("alpha");
+    let remote = FakeServer::start("ssh:beta");
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(remote.path())),
+    ]);
+    remote.set_sessions(&[session(ID, "Remote images", "idle", "2026-10-20T12:00:00Z")]);
+    remote.set_journal(
+        ID,
+        journal()
+            .replace("synthetic-attachments", ID)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    );
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        remote.set_blob(ID, reference, &png(640, 480));
+    }
+    let config = ClientConfig::new("ev-desk-attachment-route-test").socket(local.path());
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    setup.open = vec![SessionKey::new("ssh:beta", ID)];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
+    rig.ready();
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        settle_ready(&mut rig, reference, Variant::Thumb);
+    }
+
+    let first = attachment_rows(&mut rig)[0];
+    let mut held = remote.hold_next_blob(ID, SHOT1);
+    click_hit(&mut rig, first, Hit::Preview(0));
+    let old = rig.desk().preview_overview_key().unwrap();
+    rig.settle("A's preview GET reached the remote server", |_| {
+        held.entered.try_recv().is_ok()
+    });
+    assert!(matches!(rig.images.peek(old), ImageState::Pending { .. }));
+    rig.key(Key::Escape, Modifiers::NONE, 0);
+    assert!(!rig.images.contains(old));
+
+    click_hit(&mut rig, first, Hit::Preview(1));
+    let fresh = rig.desk().preview_overview_key().unwrap();
+    assert_ne!(fresh, old);
+    let start = Instant::now();
+    while !ready(&rig, SHOT2, Variant::Full) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "B's overview must be ready before A's response is released"
+        );
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.nudge();
+    assert_eq!(shown_picture_key(&rig), fresh);
+    assert!(held.release.send(()).is_ok(), "A was still held");
+    assert!(!rig.images.contains(old));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // one fixture covers held close/reopen and held pan
 fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     use ev_draw::image::{Pixels, TextureFactory};
