@@ -257,7 +257,10 @@ impl NullRenderer {
                 slot.0,
                 frame.slots().len()
             );
-            assert!(draw.is_valid(), "invalid image draw {draw:?}");
+            assert!(
+                draw.is_valid_in(frame.slots()[slot.0 as usize]),
+                "invalid image draw {draw:?}"
+            );
         }
         for (_, slot) in frame.mid_instances().iter().chain(frame.over_instances()) {
             assert!(

@@ -79,52 +79,8 @@ thread_local! {
     static LAYOUT_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// One open raster preview. The store owns uploaded/decoded images; this
-/// mailbox holds at most one unuploaded native buffer (16 MiB).
-pub(crate) struct PreviewRaster {
-    pub(crate) overview: ImageKey,
-    pub(crate) fallback: ImageKey,
-    detail: ImageKey,
-    staged: Arc<Mutex<Option<Pixels>>>,
-    requested_detail: bool,
-}
-
-impl PreviewRaster {
-    pub(crate) fn detail(&mut self, store: &ImageStore) -> Option<ImageKey> {
-        if !self.requested_detail {
-            if !self.staged.try_lock()?.is_some() {
-                return None;
-            }
-            let staged = Arc::downgrade(&self.staged);
-            let _ = store.request_isolated(self.detail, move |_| {
-                staged
-                    .upgrade()
-                    .and_then(|staged| staged.lock().take())
-                    .ok_or_else(|| "Original pixels are no longer resident".into())
-            });
-            self.requested_detail = true;
-        }
-        // Detail is optional. If it falls out of the store, use the overview
-        // rather than compete for the same texture budget on each frame.
-        matches!(
-            store.peek(self.detail),
-            ev_draw::image::ImageState::Ready(_)
-        )
-        .then_some(self.detail)
-    }
-
-    pub(crate) fn remove(self, store: &ImageStore) {
-        store.remove(self.overview);
-        store.remove(self.detail);
-    }
-}
-
-fn admits_detail(source: decode::Probe) -> bool {
-    const MAX_DETAIL_SIDE: u32 = 4096;
-    const MAX_DETAIL_BYTES: u64 = 16 << 20;
-    source.width.max(source.height) <= MAX_DETAIL_SIDE
-        && u64::from(source.width) * u64::from(source.height) * 4 <= MAX_DETAIL_BYTES
-}
+mod preview_raster;
+pub(crate) use preview_raster::PreviewRaster;
 
 /// The pictures of every feed of the window.
 pub struct Pictures {
@@ -306,41 +262,7 @@ impl Pictures {
         fallback: ImageKey,
         bytes: impl Fn() -> Result<Arc<[u8]>, String> + Send + Sync + 'static,
     ) -> PreviewRaster {
-        static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(0);
-        let overview = fallback.derive(&[NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed), 5]);
-        let detail = overview.derive(&[5]);
-        let staged = Arc::new(Mutex::new(None));
-        let target = Arc::downgrade(&staged);
-        let started = AtomicBool::new(false);
-        let _ = self.store.request_isolated(overview, move |ctx| {
-            if started.swap(true, Ordering::Relaxed) || target.strong_count() == 0 {
-                return Err("Preview pixels are no longer resident".into());
-            }
-            let bytes = bytes()?;
-            if target.strong_count() == 0 {
-                return Err("Preview was dismissed".into());
-            }
-            let (overview, original) = decode::decode_with_detail(
-                &bytes,
-                &decode::Limits::default(),
-                |source, size| ctx.set_bounds(size, Some((source.width, source.height))),
-                |source| target.strong_count() != 0 && admits_detail(source),
-            )?;
-            let overview = pixels_of(overview)?;
-            if let Some(original) = original.and_then(|raster| pixels_of(raster).ok())
-                && let Some(target) = target.upgrade()
-            {
-                *target.lock() = Some(original);
-            }
-            Ok(overview)
-        });
-        PreviewRaster {
-            overview,
-            fallback,
-            detail,
-            staged,
-            requested_detail: false,
-        }
+        PreviewRaster::open(&self.store, fallback, bytes)
     }
 
     /// Loads the exact session blob for a canvas. The worker keeps the

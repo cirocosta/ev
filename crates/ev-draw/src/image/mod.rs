@@ -164,8 +164,8 @@ pub struct ImageDraw {
     /// Drawn while `key` is not ready, scaled to the same rectangle: the
     /// last theme's or scale's picture while the new one is made.
     pub fallback: ImageKey,
-    /// The part of the image to show, as fractions of its width and
-    /// height: `(0, 0, 1, 1)` is all of it.
+    /// The source UV rectangle: `(0, 0, 1, 1)` is all of the image.
+    /// It may extend outside the texture if the slot clips that part of the draw.
     pub src: Rect,
     /// Logical pixels.
     pub radius: f32,
@@ -208,6 +208,35 @@ impl ImageDraw {
     /// Whether the numbers can be drawn: finite, a positive rectangle, and
     /// a source rectangle inside the image.
     pub fn is_valid(&self) -> bool {
+        self.has_valid_geometry() && Self::uv_in_bounds(self.src)
+    }
+
+    pub(crate) fn is_valid_in(&self, slot: crate::frame::Slot) -> bool {
+        if self.is_valid() {
+            return true;
+        }
+        let [left, top, width, height] = slot.clip;
+        if width <= 0.0 || height <= 0.0 || !self.has_valid_geometry() {
+            return false;
+        }
+        let rect = self.rect.translate(slot.offset[0], slot.offset[1]);
+        let visible = rect.intersect(Rect::new(left, top, width, height));
+        let src = self.src;
+        let (sx, sy) = (src.w / rect.w, src.h / rect.h);
+        visible.is_empty()
+            || Self::uv_in_bounds(Rect::new(
+                src.x + (visible.x - rect.x) * sx,
+                src.y + (visible.y - rect.y) * sy,
+                visible.w * sx,
+                visible.h * sy,
+            ))
+    }
+
+    fn uv_in_bounds(s: Rect) -> bool {
+        s.x >= -1e-4 && s.y >= -1e-4 && s.x + s.w <= 1.0 + 1e-4 && s.y + s.h <= 1.0 + 1e-4
+    }
+
+    fn has_valid_geometry(&self) -> bool {
         let finite = |v: f32| v.is_finite();
         let r = self.rect;
         let s = self.src;
@@ -229,10 +258,6 @@ impl ImageDraw {
             && r.h > 0.0
             && s.w > 0.0
             && s.h > 0.0
-            && s.x >= 0.0
-            && s.y >= 0.0
-            && s.x + s.w <= 1.0 + 1e-4
-            && s.y + s.h <= 1.0 + 1e-4
     }
 }
 
