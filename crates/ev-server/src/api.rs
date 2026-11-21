@@ -1,10 +1,12 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
 use axum::http::{Method, Request};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 use crate::auth::{Admission, authenticate};
 use crate::routes::{self, Call, Handler, Pending, Reply, Route, done, json_response};
@@ -93,17 +95,12 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
             } else {
                 None
             };
-            let permit = call.app.handlers.clone().acquire_owned().await;
             let histogram = call.app.requests.histogram(Some(route));
-            let reply = tokio::task::spawn_blocking(move || {
-                // held until the work ends, even if the caller has left.
-                let _permit = permit;
+            let reply = blocking(call.app.handlers.clone(), move || {
                 let _turn = turn;
                 handler(&call)
             })
-            .await
-            .map_err(ServerError::from)
-            .and_then(|reply| reply);
+            .await;
             (reply, histogram)
         }
         Handler::Async(handler) => {
@@ -112,6 +109,24 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
         }
     };
     (reply.unwrap_or_else(IntoResponse::into_response), histogram)
+}
+
+/// Runs `work` on a blocking worker once one of the `handlers` permits is
+/// free. Waiting holds no thread, and a caller that leaves while waiting
+/// never starts the work.
+pub(crate) async fn blocking<T: Send + 'static>(
+    handlers: Arc<Semaphore>,
+    work: impl FnOnce() -> Result<T, ServerError> + Send + 'static,
+) -> Result<T, ServerError> {
+    let permit = handlers.acquire_owned().await;
+    tokio::task::spawn_blocking(move || {
+        // held until the work ends, even if the caller has left.
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(ServerError::from)
+    .and_then(|reply| reply)
 }
 
 /// The answer to a request refused before its handler, timed under

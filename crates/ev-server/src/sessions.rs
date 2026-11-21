@@ -93,10 +93,23 @@ pub(crate) fn events(call: Call) -> Pending {
     })
 }
 
-/// The session's entry of the listing; it never loads the session.
-pub(crate) fn show(call: &Call) -> Reply {
-    let (body, tag) = crate::listing::row(&call.app, call.param(0))?;
-    tagged_response(body, &tag, &call.headers)
+/// The session's entry of the listing; it never loads the session. A
+/// row whose directory another request is reading for the first time
+/// waits for that read off the workers, then answers with its origin.
+pub(crate) fn show(call: Call) -> Pending {
+    Box::pin(async move {
+        loop {
+            let (app, id) = (call.app.clone(), call.param(0).to_owned());
+            match crate::api::blocking(call.app.handlers.clone(), move || {
+                crate::listing::row(&app, &id)
+            })
+            .await?
+            {
+                Ok((body, tag)) => return tagged_response(body, &tag, &call.headers),
+                Err(cwd) => call.app.repositories.settled(&cwd).await,
+            }
+        }
+    })
 }
 
 /// Runs one command on the session, which resolves first, so an unknown
