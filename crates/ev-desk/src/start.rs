@@ -203,6 +203,11 @@ impl Start {
         }
     }
 
+    /// Directory setup also accepts a first message once creation starts.
+    pub(crate) fn shows_composer(&self) -> bool {
+        self.kind == Kind::Home || self.prep.is_some()
+    }
+
     /// The server is still asked and has not answered: the page waits.
     pub(crate) fn busy(&self) -> bool {
         self.prep.as_ref().is_some_and(|p| p.failed.is_none())
@@ -1214,7 +1219,7 @@ impl Desk {
             return;
         };
         let mut keep = true;
-        if start.prep.is_some() || start.kind == Kind::Home {
+        if start.shows_composer() {
             match self.declare_home(ui, &mut start) {
                 HomeDid::Nothing => {}
                 HomeDid::Send => {

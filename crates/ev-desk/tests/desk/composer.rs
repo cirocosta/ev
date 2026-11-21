@@ -901,6 +901,54 @@ fn queue_input(id: &str, text: &str, mode: &str) -> String {
 }
 
 #[test]
+fn a_long_queue_scrolls_above_the_input_in_a_short_pane() {
+    use ev_host::{Event, Scroll, ScrollUnit};
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.resize(640.0, 400.0);
+    let before = rig.composer_rect();
+    let events = (0..40)
+        .map(|n| {
+            queue_input(&format!("q{n}"), &format!("Queued item {n}"), "queue").replacen(
+                "\"seq\":11",
+                &format!("\"seq\":{}", n + 11),
+                1,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    bus.append(&events);
+    rig.settle("all inputs queued", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().pending.len() == 40)
+    });
+    rig.nudge();
+    assert_eq!(rig.composer_rect(), before);
+    let visible = |rig: &Rig, name: &str| {
+        let node = rig
+            .script
+            .handler()
+            .geometry()
+            .iter()
+            .find(|n| n.label() == name)
+            .expect("queued item");
+        let r = node.rect();
+        let center = ev_draw::geom::Point::new(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        node.clip().contains(center).then_some((center.x, center.y))
+    };
+    let first = visible(&rig, "Queued item 0").expect("top of queue is visible");
+    assert!(visible(&rig, "Queued item 39").is_none());
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -4000.0), ScrollUnit::Pixels).with_position(first),
+    ));
+    rig.pump();
+    assert!(
+        visible(&rig, "Queued item 39").is_some(),
+        "last queued item reachable"
+    );
+    assert_eq!(rig.composer_rect(), before);
+}
+
+#[test]
 fn queued_inputs_show_as_lines_and_remove_discards_one_and_the_line_stays_until_the_event() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     let before = rig.composer_rect();

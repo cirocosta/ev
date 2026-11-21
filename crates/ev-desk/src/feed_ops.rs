@@ -275,7 +275,7 @@ impl Desk {
         if self
             .start
             .as_ref()
-            .is_some_and(|start| start.kind == crate::start::Kind::Home)
+            .is_some_and(crate::start::Start::shows_composer)
         {
             NoticeHost::Home
         } else if self.covered() {
