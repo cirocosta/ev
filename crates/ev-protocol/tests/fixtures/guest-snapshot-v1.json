@@ -1,0 +1,1 @@
+{"v":1,"type":"snapshot","generation":"share_a","cursor":"2","rows":[{"id":"m_1","order":"1","rev":"1","turn":"t_1","kind":"message","role":"human","text":"Approved ♥"},{"id":"m_2","order":"2","rev":"1","turn":"t_1","kind":"message","role":"assistant","text":"Visible reply."}],"before":null}
