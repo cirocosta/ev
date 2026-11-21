@@ -135,7 +135,7 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     // the server takes its time: the page is the wait, and the message
     // typed now goes out when the session exists
     ledger.hold.store(true, Ordering::SeqCst);
-    rig.type_text("fix the build");
+    rig.type_text("  fix the build  ");
     rig.enter(false);
     assert_eq!(page(&mut rig), Some("starting"));
     assert!(
@@ -158,6 +158,50 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     let sent = ledger.sent.lock().expect("sent").clone();
     assert!(
         matches!(&sent[0], (k, Command::Submit { text, .. }) if *k == key && text == "fix the build"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn home_auto_submits_an_indented_bang_as_the_first_message() {
+    let (mut rig, ledger) = rig();
+    let draft = " !pwd";
+    rig.type_text(draft);
+    rig.enter(false);
+    rig.settle("the indented message is sent", |_| {
+        !ledger.sent.lock().expect("sent").is_empty()
+    });
+    let key = rig.desk().active_key().cloned().expect("a tab");
+    let sent = ledger.sent.lock().expect("sent");
+    assert!(
+        matches!(&sent[..], [(k, Command::Submit { text, .. })] if *k == key && text == draft),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn home_handoff_of_a_shell_draft_requires_a_fresh_enter_in_the_session() {
+    let (mut rig, ledger) = rig();
+    let draft = "!pwd  ";
+    rig.type_text(draft);
+    rig.enter(false);
+    rig.settle("the session composer presents shell mode", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.field.text() == draft)
+    });
+    assert!(rig.center_of("Shell mode").is_some());
+    assert!(ledger.sent.lock().expect("sent").is_empty());
+    assert!(!rig.desk().feed().expect("feed").composer.sending());
+
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    rig.settle("the explicit shell command is sent", |_| {
+        !ledger.sent.lock().expect("sent").is_empty()
+    });
+    let key = rig.desk().active_key().cloned().expect("a tab");
+    let sent = ledger.sent.lock().expect("sent");
+    assert!(
+        matches!(&sent[..], [(k, Command::Shell { command, .. })] if *k == key && command == "pwd  "),
         "{sent:?}"
     );
 }
