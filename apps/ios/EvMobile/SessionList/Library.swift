@@ -1,9 +1,9 @@
 import EvKit
 import SwiftUI
 
-/// The top of the app, as Mail's Mailboxes: every machine's sessions
-/// together, then each machine on its own, then a way to add one.
-struct MachinesList: View {
+/// The library: all sessions, then each project's, then the machines
+/// they run on, which matter least: they are only where things run.
+struct Library: View {
     @Environment(AppModel.self) private var app
     let model: SessionsModel
     @State private var adding = false
@@ -12,7 +12,7 @@ struct MachinesList: View {
     var body: some View {
         List {
             Section {
-                NavigationLink(value: Route.sessions(nil)) {
+                NavigationLink(value: Route.sessions(.all)) {
                     LabeledContent {
                         if !model.attention.isEmpty {
                             Text("\(model.attention.count)").foregroundStyle(Theme.waiting)
@@ -23,9 +23,26 @@ struct MachinesList: View {
                 }
                 .listRowBackground(Theme.raised)
             }
-            Section {
+            if !model.projectNamesAcross.isEmpty {
+                Section("Projects") {
+                    ForEach(model.projectNamesAcross, id: \.self) { name in
+                        NavigationLink(value: Route.sessions(.project(name))) {
+                            LabeledContent {
+                                let count = model.sessions.count { $0.projectName == name }
+                                if count > 0 {
+                                    Text("\(count)").monospacedDigit()
+                                }
+                            } label: {
+                                Label(name, systemImage: "folder")
+                            }
+                        }
+                        .listRowBackground(Theme.raised)
+                    }
+                }
+            }
+            Section("Machines") {
                 ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, machine in
-                    NavigationLink(value: Route.sessions(machine.id)) {
+                    NavigationLink(value: Route.sessions(.machine(machine.id))) {
                         MachineCard(machine: machine, name: model.label(i))
                     }
                     .listRowBackground(Theme.raised)
@@ -41,7 +58,7 @@ struct MachinesList: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .navigationTitle("Machines")
+        .navigationTitle("ev")
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
         }

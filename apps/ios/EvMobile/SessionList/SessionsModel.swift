@@ -197,8 +197,16 @@ final class SessionsModel {
     }
 
     /// "1 needs you · 4 running", or "All quiet", over one machine or all.
-    func summary(for scope: URL? = nil) -> String {
-        let mine = { (list: [SessionInfo]) in scope.map { s in list.filter { $0.server == s } } ?? list }
+    func summary(for scope: Scope = .all) -> String {
+        let mine = { (list: [SessionInfo]) in
+            list.filter { s in
+                switch scope {
+                case .all: true
+                case let .project(name): s.projectName == name
+                case let .machine(url): s.server == url
+                }
+            }
+        }
         let (needs, runs) = (mine(attention).count, mine(running).count)
         switch (needs, runs) {
         case (0, 0): return "All quiet"
@@ -226,6 +234,17 @@ final class SessionsModel {
 
     var rest: [SessionInfo] {
         sessions.filter { !$0.needsAttention && $0.status != "running" && $0.status != "provisioning" }
+    }
+
+    /// The projects a machine's server knows, by name.
+    func projects(on server: URL?) -> [Project] {
+        guard let server, let names = projectNames[server] else { return [] }
+        return names.map { Project(id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
+    }
+
+    /// Every project name across machines, for grouping sessions.
+    var projectNamesAcross: [String] {
+        Set(projectNames.values.flatMap(\.values)).sorted()
     }
 
     /// Recently used working directories, for a new session.
@@ -277,4 +296,11 @@ final class SessionsModel {
         do { try await client.archive(s.id) } catch { self.error = error.localizedDescription }
         await refresh()
     }
+}
+
+/// A recent working directory on one machine.
+struct Directory: Hashable {
+    var path: String
+    var name: String
+    var server: URL?
 }

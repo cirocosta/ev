@@ -1,0 +1,276 @@
+import EvKit
+import SwiftUI
+
+/// The app's home: say what to do, and a session starts. Where it runs,
+/// on what model, and with what permissions are quiet menus with good
+/// defaults; nothing is created until Start.
+struct NewSessionView: View {
+    let model: SessionsModel
+    /// Where the page was opened from: its machine or project become the
+    /// defaults.
+    let scope: Scope
+    let open: (SessionRef) -> Void
+    let showSessions: () -> Void
+
+    @State private var text = ""
+    /// nil picks the least busy machine when Start is tapped.
+    @State private var machine: URL?
+    @State private var place: EvClient.Place = .ownFolder
+    /// A project by name: ids belong to a server, resolved at Start.
+    @State private var project: String?
+    @State private var modelName = ""
+    @State private var effort = ""
+    @State private var permissions = "full-access"
+    @State private var catalog: Catalog?
+    @State private var starting = false
+    @State private var error: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Spacer()
+            // a calm empty state: one line to say, one line of where.
+            Text("What would you like to do?")
+                .font(.title3.weight(.semibold))
+            Spacer()
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.failed)
+                    .padding(.bottom, 8)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity)
+        .background(Theme.background)
+        .safeAreaBar(edge: .bottom) {
+            VStack(spacing: 10) {
+                chips
+                composer
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // the model is the session's main setting, so it sits where a
+            // title would, as chat apps put it; effort and permissions live
+            // inside the same menu.
+            ToolbarItem(placement: .principal) { modelMenu }
+            if !model.attention.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: showSessions) {
+                        Label("\(model.attention.count) need you", systemImage: "hand.raised.fill")
+                    }
+                    .tint(Theme.waiting)
+                }
+            }
+        }
+        // again once the machine's defaults arrive with the first poll.
+        .task(id: "\(target?.id.absoluteString ?? "") \(target?.info?.defaults.model ?? "")") { await loadCatalog() }
+        .onAppear {
+            switch scope {
+            case let .machine(url): machine = machine ?? url
+            case let .project(name): project = project ?? name
+            case .all: break
+            }
+            focused = true
+        }
+    }
+
+    // MARK: settings
+
+    private var modelMenu: some View {
+        Menu {
+            Picker("Model", selection: $modelName) {
+                ForEach(catalog?.models ?? [modelName], id: \.self) { Text($0).tag($0) }
+            }
+            Picker("Effort", selection: $effort) {
+                ForEach(catalog?.efforts ?? [effort], id: \.self) { Text($0.capitalized).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Picker("Permissions", selection: $permissions) {
+                Text("Full access").tag("full-access")
+                Text("Ask before acting").tag("ask")
+                Text("Read only").tag("read-only")
+            }
+            .pickerStyle(.menu)
+        } label: {
+            HStack(spacing: 4) {
+                VStack(spacing: 0) {
+                    Text(modelName.isEmpty ? "Model" : modelName)
+                        .font(.headline)
+                    Text(effort.isEmpty ? " " : "\(effort.capitalized) effort")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.primary)
+        }
+        .accessibilityLabel("Model \(modelName), \(effort) effort")
+    }
+
+    /// Where it runs, as small neutral capsules above the composer: the
+    /// machine, the project, and the folder, each a menu.
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Menu {
+                    Picker("Machine", selection: $machine) {
+                        Text("Least busy").tag(URL?.none)
+                        ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, m in
+                            Text(model.label(i)).tag(Optional(m.id))
+                        }
+                    }
+                } label: {
+                    chip(machine == nil ? "Any machine" : name(of: machine), symbol: "cpu")
+                }
+                Menu {
+                    Picker("Project", selection: $project) {
+                        Text("No project").tag(String?.none)
+                        ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                } label: {
+                    chip(project ?? "No project", symbol: "folder")
+                }
+                Menu {
+                    Picker("Folder", selection: $place) {
+                        Text("Own folder").tag(EvClient.Place.ownFolder)
+                        ForEach(shortcuts, id: \.path) { d in
+                            Text(d.name).tag(EvClient.Place.directory(d.path))
+                        }
+                    }
+                } label: {
+                    chip(placeName, symbol: "externaldrive")
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .scrollClipDisabled()
+        // menus take the accent; context stays neutral, the accent is send's.
+        .tint(.primary)
+    }
+
+    private func chip(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .font(.footnote)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Theme.fillStrong, in: .capsule)
+        .contentShape(.capsule)
+    }
+
+    // MARK: composer
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("Describe the task", text: $text, axis: .vertical)
+                .lineLimit(1 ... 8)
+                .focused($focused)
+                .submitLabel(.send)
+                .accessibilityIdentifier("composer")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+            Button {
+                Task { await start() }
+            } label: {
+                Group {
+                    if starting {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 44, height: 44)
+            }
+            .glassEffect(.regular.tint(canStart ? .accentColor : .gray.opacity(0.5)).interactive(), in: .circle)
+            .disabled(!canStart)
+            .accessibilityLabel("Start")
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private var canStart: Bool {
+        !starting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && target != nil
+    }
+
+    // MARK: choices
+
+    /// The chosen machine, or the least busy one that answers: fewest
+    /// sessions at work, then the lowest load.
+    private var target: Machine? {
+        if let machine, let chosen = model.machines.first(where: { $0.id == machine }) {
+            return chosen
+        }
+        return model.machines.filter { $0.error == nil }.min { a, b in
+            let (x, y) = (a.running + a.waiting, b.running + b.waiting)
+            return x != y ? x < y : (a.info?.host?.cpuPressure ?? 1) < (b.info?.host?.cpuPressure ?? 1)
+        }
+    }
+
+    private func name(of url: URL?) -> String {
+        guard let i = model.machines.firstIndex(where: { $0.id == url }) else { return "a machine" }
+        return model.label(i)
+    }
+
+    /// Recent checkouts on the machine the session would run on.
+    private var shortcuts: [Directory] {
+        model.recentDirectories.filter { $0.server == target?.id }
+    }
+
+    private var placeName: String {
+        switch place {
+        case .ownFolder: "Own folder"
+        case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
+        }
+    }
+
+    private func loadCatalog() async {
+        guard let target else { return }
+        catalog = try? await target.client.catalog()
+        let defaults = target.info?.defaults
+        if modelName.isEmpty || !(catalog?.models.contains(modelName) ?? true) {
+            modelName = defaults?.model ?? catalog?.models.first ?? ""
+        }
+        if effort.isEmpty {
+            effort = defaults?.effort ?? "medium"
+        }
+    }
+
+    private func start() async {
+        guard let target else { return }
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        starting = true
+        error = nil
+        defer { starting = false }
+        do {
+            let projectID = project.flatMap { name in model.projects(on: target.id).first { $0.name == name }?.id }
+            let session = try await target.client.createSession(
+                place: place, project: projectID, permissions: permissions, model: modelName, effort: effort
+            )
+            // the session exists; its first message rides the same retry
+            // identity as any other once the session view sends it.
+            try await target.client.commandClaiming(session.id, .submit(id: EvID.make(), text: message, mode: .queue))
+            text = ""
+            await model.refresh()
+            open(SessionRef(server: target.id, id: session.id))
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
