@@ -143,15 +143,22 @@ pub enum Settle {
 }
 /// The most actions kept.
 const ACTED: usize = 256;
+/// The published state and its subscribers, behind a lock held only
+/// briefly, so reads and subscriptions never wait on disk.
 struct Inner {
-    file: Saved,
+    file: Arc<Saved>,
     subscribers: BTreeMap<u64, SyncSender<Frame>>,
     next_subscriber: u64,
 }
 pub struct Center {
     path: PathBuf,
     inner: Arc<Mutex<Inner>>,
+    /// Held by a writer from reading the published state through its
+    /// durable replacement and publication, so each write starts from the
+    /// one before it.
+    writer: Mutex<()>,
 }
+type Writer<'a> = MutexGuard<'a, ()>;
 pub struct Subscription {
     pub snapshot: List,
     pub receiver: Receiver<Frame>,
@@ -195,10 +202,11 @@ impl Center {
         Ok(Self {
             path,
             inner: Arc::new(Mutex::new(Inner {
-                file,
+                file: Arc::new(file),
                 subscribers: BTreeMap::new(),
                 next_subscriber: 0,
             })),
+            writer: Mutex::new(()),
         })
     }
     fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
@@ -206,8 +214,18 @@ impl Center {
             .lock()
             .map_err(|_| invalid("notification owner failed"))
     }
+    /// Serializes a writer, answering the published state it starts from.
+    fn write(&self) -> Result<(Writer<'_>, Arc<Saved>)> {
+        let writer = self
+            .writer
+            .lock()
+            .map_err(|_| invalid("notification writer failed"))?;
+        let file = self.lock()?.file.clone();
+        Ok((writer, file))
+    }
     pub fn list(&self) -> Result<List> {
-        Ok(list(&self.lock()?.file))
+        let file = self.lock()?.file.clone();
+        Ok(list(&file))
     }
     pub fn get(&self, id: &str) -> Result<Option<Notification>> {
         Ok(self
@@ -221,15 +239,16 @@ impl Center {
     pub fn subscribe(&self) -> Result<Subscription> {
         let mut inner = self.lock()?;
         let (sender, receiver) = flume::bounded(256);
-        let snapshot = list(&inner.file);
+        let file = inner.file.clone();
         inner.next_subscriber = inner
             .next_subscriber
             .checked_add(1)
             .ok_or_else(|| invalid("notification subscriber identities exhausted"))?;
         let id = inner.next_subscriber;
         inner.subscribers.insert(id, sender);
+        drop(inner);
         Ok(Subscription {
-            snapshot,
+            snapshot: list(&file),
             receiver,
             id,
             owner: Arc::downgrade(&self.inner),
@@ -240,28 +259,34 @@ impl Center {
         Ok(self.lock()?.file.version)
     }
     pub fn set(&self, slot: &str, next: Option<Notification>) -> Result<()> {
-        let mut inner = self.lock()?;
-        self.set_locked(&mut inner, slot, next)
+        let (writer, file) = self.write()?;
+        self.set_locked(&writer, &file, slot, next)
     }
-    fn set_locked(&self, inner: &mut Inner, slot: &str, next: Option<Notification>) -> Result<()> {
+    fn set_locked(
+        &self,
+        writer: &Writer<'_>,
+        file: &Saved,
+        slot: &str,
+        next: Option<Notification>,
+    ) -> Result<()> {
         // most refreshes change nothing; copy the file only for a change.
-        let Some(change) = resolve(&inner.file, slot, next, Utc::now().fixed_offset()) else {
+        let Some(change) = resolve(file, slot, next, Utc::now().fixed_offset()) else {
             return Ok(());
         };
-        let mut saved = inner.file.clone();
+        let mut saved = file.clone();
         let frame = apply(&mut saved, slot, change);
-        self.commit(inner, saved, vec![frame])
+        self.commit(writer, saved, vec![frame])
     }
     pub fn mark_read(&self, ids: &[String], all: bool) -> Result<()> {
-        let mut inner = self.lock()?;
+        let (writer, file) = self.write()?;
         // most calls change nothing; copy the file only for a change.
         let unread = |notification: &Notification| {
             !notification.read && (all || ids.contains(&notification.id))
         };
-        if !inner.file.notifications.iter().any(unread) {
+        if !file.notifications.iter().any(unread) {
             return Ok(());
         }
-        let mut saved = inner.file.clone();
+        let mut saved = (*file).clone();
         let mut frames = Vec::new();
         for notification in &mut saved.notifications {
             if unread(notification) {
@@ -272,7 +297,7 @@ impl Center {
             }
         }
         if !frames.is_empty() {
-            self.commit(&mut inner, saved, frames)?;
+            self.commit(&writer, saved, frames)?;
         }
         Ok(())
     }
@@ -289,10 +314,10 @@ impl Center {
             .cloned())
     }
     pub fn dismiss(&self, id: &str) -> Result<()> {
-        let mut inner = self.lock()?;
-        let mut saved = inner.file.clone();
+        let (writer, file) = self.write()?;
+        let mut saved = (*file).clone();
         let frame = dismissal(&mut saved, id)?;
-        self.commit(&mut inner, saved, vec![frame])
+        self.commit(&writer, saved, vec![frame])
     }
     /// The action a client ran under `key`, if the store still keeps it.
     pub fn acted(&self, key: &str) -> Result<Option<Acted>> {
@@ -301,26 +326,26 @@ impl Center {
     /// Keeps `acted` under `key` before its session command runs, so a
     /// retry can finish it; answers what the key already names, if any.
     pub fn pend(&self, key: &str, acted: Acted) -> Result<Acted> {
-        let mut inner = self.lock()?;
-        if let Some(kept) = inner.file.acted.get(key) {
+        let (writer, file) = self.write()?;
+        if let Some(kept) = file.acted.get(key) {
             return Ok(kept.clone());
         }
-        let mut saved = inner.file.clone();
+        let mut saved = (*file).clone();
         let acted = Acted {
             done: false,
             at: Some(Utc::now().fixed_offset()),
             ..acted
         };
         saved.acted.insert(key.into(), acted.clone());
-        self.commit(&mut inner, saved, Vec::new())?;
+        self.commit(&writer, saved, Vec::new())?;
         Ok(acted)
     }
     /// Records `acted` done under `key` and leaves notification `id` as
     /// `settle` says, in one write. Only the state the action was taken on
     /// changes: a later state of the slot is another matter.
     pub fn settle(&self, id: &str, key: &str, acted: Acted, settle: &Settle) -> Result<()> {
-        let mut inner = self.lock()?;
-        if let Some(kept) = inner.file.acted.get(key) {
+        let (writer, file) = self.write()?;
+        if let Some(kept) = file.acted.get(key) {
             if kept.id != acted.id || kept.state != acted.state || kept.action.id != acted.action.id
             {
                 return Err(Error::Conflict(
@@ -331,7 +356,7 @@ impl Center {
                 return Ok(());
             }
         }
-        let mut saved = inner.file.clone();
+        let mut saved = (*file).clone();
         let state = acted.state.clone();
         let acted = Acted {
             done: true,
@@ -356,28 +381,29 @@ impl Center {
             notification.version = saved.version;
             frames.push(upsert(notification.clone(), saved.version));
         }
-        self.commit(&mut inner, saved, frames)
+        self.commit(&writer, saved, frames)
     }
     /// Drop everything kept for `slot`, as when its session is deleted:
     /// its notification and the marker that keeps a delivered state away.
     pub fn forget(&self, slot: &str) -> Result<()> {
-        let mut inner = self.lock()?;
-        let file = &inner.file;
+        let (writer, file) = self.write()?;
         if !file.dismissed.contains_key(slot)
             && !file.projection_history.contains_key(slot)
             && !file.notifications.iter().any(|n| n.id == slot)
         {
             return Ok(());
         }
-        let mut saved = inner.file.clone();
+        let mut saved = (*file).clone();
         saved.dismissed.remove(slot);
         saved.projection_history.remove(slot);
         let frames = set(&mut saved, slot, None, Utc::now().fixed_offset())
             .into_iter()
             .collect();
-        self.commit(&mut inner, saved, frames)
+        self.commit(&writer, saved, frames)
     }
-    fn commit(&self, inner: &mut Inner, mut saved: Saved, frames: Vec<Frame>) -> Result<()> {
+    /// Saves `saved` durably, then publishes it and its frames; the
+    /// writer guard proves no other write runs meanwhile.
+    fn commit(&self, _writer: &Writer<'_>, mut saved: Saved, frames: Vec<Frame>) -> Result<()> {
         let cutoff = Utc::now().fixed_offset() - Duration::days(14);
         saved
             .notifications
@@ -447,7 +473,10 @@ impl Center {
             fs::private_dir(parent)?;
         }
         fs::replace(&self.path, &bytes)?;
-        inner.file = saved;
+        #[cfg(test)]
+        gate::pause()?;
+        let mut inner = self.lock()?;
+        inner.file = Arc::new(saved);
         for frame in frames {
             inner
                 .subscribers
@@ -461,23 +490,23 @@ impl Center {
             return Err(invalid("session notification needs an id"));
         }
         let slot = format!("session/{id}");
-        // one lock, reading the previous notification in place.
-        let mut inner = self.lock()?;
-        let previous = inner.file.notifications.iter().find(|n| n.id == slot);
+        // one write, reading the previous notification in place.
+        let (writer, file) = self.write()?;
+        let previous = file.notifications.iter().find(|n| n.id == slot);
         let mut seen = None;
         let next = project(session, verdict, previous, &mut seen);
-        let Some(seen) = seen.filter(|seen| inner.file.dismissed.get(&slot) != Some(seen)) else {
-            return self.set_locked(&mut inner, &slot, next);
+        let Some(seen) = seen.filter(|seen| file.dismissed.get(&slot) != Some(seen)) else {
+            return self.set_locked(&writer, &file, &slot, next);
         };
         // a watcher saw this turn end: mark it delivered, as a dismissal
         // does, so a refresh once the watcher leaves, or at startup, does
         // not raise it unread. no watcher change wakes that refresh.
-        let mut saved = inner.file.clone();
+        let mut saved = (*file).clone();
         let frames = set(&mut saved, &slot, next, Utc::now().fixed_offset())
             .into_iter()
             .collect();
         saved.dismissed.insert(slot, seen);
-        self.commit(&mut inner, saved, frames)
+        self.commit(&writer, saved, frames)
     }
     pub fn proposals(&self, count: usize, newest: &str, words: &str, target: Target) -> Result<()> {
         if count == 0 {
@@ -974,14 +1003,141 @@ fn finished_notification(
     Some(notification)
 }
 
+/// A test hook between durable replacement and publication: a writer
+/// thread that installs a gate waits there until the test releases it,
+/// and a release of `false` fails the write as a failed sync would.
+#[cfg(test)]
+mod gate {
+    use std::{cell::RefCell, sync::mpsc};
+    type Gate = (mpsc::SyncSender<()>, mpsc::Receiver<bool>);
+    thread_local!(static GATE: RefCell<Option<Gate>> = const { RefCell::new(None) });
+    pub fn install(gate: Gate) {
+        GATE.with(|cell| *cell.borrow_mut() = Some(gate));
+    }
+    pub fn pause() -> crate::Result<()> {
+        let Some((entered, release)) = GATE.with(|cell| cell.borrow_mut().take()) else {
+            return Ok(());
+        };
+        entered.send(()).unwrap();
+        if release.recv().unwrap() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("injected sync failure after rename").into())
+        }
+    }
+}
 #[cfg(test)]
 mod subscription_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::{os::unix::fs::PermissionsExt as _, sync::mpsc, thread, time::Duration};
     fn private() -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         directory
+    }
+    fn note(state: &str) -> Notification {
+        Notification {
+            kind: "session".into(),
+            title: "episode".into(),
+            state: state.into(),
+            ..Notification::default()
+        }
+    }
+    fn states(subscription: &Subscription) -> Vec<(u64, String)> {
+        let frames = subscription.receiver.try_iter();
+        frames
+            .map(|frame| (frame.version, frame.notification.unwrap().state))
+            .collect()
+    }
+    /// Runs `write` on a thread that waits between its durable replacement
+    /// and publication; answers once it waits, with what releases it.
+    fn gated<T: Send + 'static>(
+        write: impl FnOnce() -> T + Send + 'static,
+    ) -> (mpsc::SyncSender<bool>, thread::JoinHandle<T>) {
+        let (enter, entered) = mpsc::sync_channel(0);
+        let (release, allow) = mpsc::sync_channel(0);
+        let writer = thread::spawn(move || {
+            gate::install((enter, allow));
+            write()
+        });
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        (release, writer)
+    }
+    /// Runs `work` on a thread, answering its result if it ends in time.
+    fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || done.send(work()));
+        result.recv_timeout(Duration::from_secs(5)).ok()
+    }
+    #[test]
+    fn reads_proceed_while_a_private_write_waits_on_disk() {
+        let directory = private();
+        let path = directory.path().join("notifications.json");
+        let center = Arc::new(Center::open(&path).unwrap());
+        center.set("episode", Some(note("old"))).unwrap();
+        let subscription = center.subscribe().unwrap();
+        let c = center.clone();
+        let (release, first) = gated(move || c.pend("a", Acted::default()));
+        // the key is durable before it is published.
+        assert!(Center::open(&path).unwrap().acted("a").unwrap().is_some());
+        let c = center.clone();
+        let second = thread::spawn(move || c.pend("b", Acted::default()));
+        let c = center.clone();
+        let read = within(move || {
+            let late = c.subscribe().unwrap();
+            drop(c.subscribe().unwrap());
+            let version = (c.version().unwrap(), c.list().unwrap().version);
+            (version, late.snapshot.version, c.acted("a").unwrap())
+        });
+        assert_eq!(read, Some(((1, 1), 1, None)), "a read waited on disk");
+        assert!(center.writer.try_lock().is_err(), "writers are serialized");
+        release.send(true).unwrap();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        // private writes move no public version and send no frame.
+        assert_eq!(center.version().unwrap(), 1);
+        assert_eq!(states(&subscription), Vec::<(u64, String)>::new());
+        let reopened = Center::open(&path).unwrap();
+        assert!(reopened.acted("a").unwrap().is_some());
+        assert!(reopened.acted("b").unwrap().is_some());
+    }
+    #[test]
+    fn a_write_publishes_in_order_only_once_durable() {
+        let directory = private();
+        let path = directory.path().join("notifications.json");
+        let center = Arc::new(Center::open(&path).unwrap());
+        center.set("episode", Some(note("old"))).unwrap();
+        let early = center.subscribe().unwrap();
+        let c = center.clone();
+        let (release, first) = gated(move || c.set("episode", Some(note("one"))));
+        let c = center.clone();
+        let late = within(move || c.subscribe().unwrap()).expect("subscribe waited on disk");
+        assert_eq!(late.snapshot.version, 1);
+        assert_eq!(late.snapshot.notifications[0].state, "old");
+        let c = center.clone();
+        let second = thread::spawn(move || c.set("episode", Some(note("two"))));
+        release.send(true).unwrap();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        let published = vec![(2, "one".to_owned()), (3, "two".to_owned())];
+        assert_eq!(states(&early), published);
+        assert_eq!(states(&late), published);
+        let after = center.subscribe().unwrap();
+        assert_eq!(after.snapshot.version, 3);
+        assert_eq!(states(&after), Vec::<(u64, String)>::new());
+        // a sync failure after the rename publishes nothing, though the
+        // file moved on; a retry publishes the next version once.
+        let c = center.clone();
+        let (release, failed) = gated(move || c.set("episode", Some(note("failed"))));
+        release.send(false).unwrap();
+        assert!(failed.join().unwrap().is_err());
+        let reopened = Center::open(&path).unwrap();
+        assert_eq!(reopened.get("episode").unwrap().unwrap().state, "failed");
+        assert_eq!(center.version().unwrap(), 3);
+        assert_eq!(center.get("episode").unwrap().unwrap().state, "two");
+        center.set("episode", Some(note("retry"))).unwrap();
+        assert_eq!(states(&early), vec![(4, "retry".to_owned())]);
+        assert_eq!(states(&after), vec![(4, "retry".to_owned())]);
     }
     #[test]
     fn a_corrupt_file_is_kept_aside_and_the_center_starts_empty() {
