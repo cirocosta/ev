@@ -718,6 +718,43 @@ mod tests {
     }
 
     #[test]
+    fn another_machines_reply_cannot_change_the_same_path() {
+        let query = Query::new("~/workspace/").unwrap();
+        let reply = |answer| Reply {
+            answer,
+            route: None,
+            recent: Vec::new(),
+        };
+        for stale in [
+            Ok(Arc::new(listing(&["alpha-folder"], false))),
+            Err("alpha's folder is unreadable".to_owned()),
+        ] {
+            let mut browser = Browser::default();
+            let alpha = browser.request("alpha", query).unwrap();
+            let beta = browser.request("beta", query).unwrap();
+            assert!(alpha.cancel.is_cancelled());
+
+            browser.receive(alpha.ticket, Some("beta"), Some(query), reply(stale));
+            let rows = browser.rank("beta", query);
+            let pending = browser.view("beta", query, &rows);
+            assert_eq!(pending.len(), 1);
+            assert!(!pending.failed);
+
+            browser.receive(
+                beta.ticket,
+                Some("beta"),
+                Some(query),
+                reply(Ok(Arc::new(listing(&["beta-folder"], false)))),
+            );
+            let rows = browser.rank("beta", query);
+            assert_eq!(
+                browser.view("beta", query, &rows).name(0),
+                Some("beta-folder")
+            );
+        }
+    }
+
+    #[test]
     fn late_reply_cannot_replace_the_new_folder_or_machine() {
         let mut browser = Browser::default();
         let old = Query::new("~/old/").unwrap();
