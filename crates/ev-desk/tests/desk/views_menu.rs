@@ -210,6 +210,22 @@ fn copying_an_inactive_remote_file_uses_its_captured_identity() {
             })
             .collect::<Vec<_>>()
     };
+    press(&mut rig, ev_host::Key::Escape, ev_host::code::ESCAPE);
+    press(&mut rig, ev_host::Key::char('v'), ev_host::code::V);
+    press(&mut rig, ev_host::Key::char('l'), ev_host::code::L);
+    let selection = |rig: &mut Rig| {
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .document()
+            .selection_ranges()
+    };
+    let selected = selection(&mut rig);
+    assert!(!selected.is_empty());
+    assert!(rig.desk().keyboard_in_file());
     let before = files(&mut rig);
     let requests = bus.file_calls();
     let commands = bus.sent();
@@ -235,8 +251,80 @@ fn copying_an_inactive_remote_file_uses_its_captured_identity() {
         local_file
     );
     assert_eq!(files(&mut rig), before);
+    assert_eq!(selection(&mut rig), selected, "the editor selection stays");
+    assert!(
+        rig.desk().keyboard_in_file(),
+        "copy keeps real editor focus"
+    );
+    press(&mut rig, ev_host::Key::char('c'), ev_host::code::C);
+    rig.type_text("Replacement");
+    assert!(
+        files(&mut rig)
+            .iter()
+            .any(|(serial, _, _, text)| { *serial == local_file && text.contains("Replacement") })
+    );
     assert_eq!(bus.file_calls(), requests, "no new file-source requests");
     assert_eq!(bus.sent(), commands, "no command sent");
+}
+
+#[test]
+fn copying_from_another_pane_keeps_the_command_pane_and_its_composer() {
+    use ev_desk::panes::Resource;
+    use ev_live::SessionKey;
+
+    let journal = journal_titled("Local", &[("hi", "hello")]);
+    let neighbor = journal_titled("Neighbor", &[("hi", "hello")]);
+    let (mut rig, bus) = Rig::with_children(&journal, "", &[("neighbor", &neighbor)]);
+    rig.resize(1800.0, 800.0);
+    rig.desk().open_file("/w/notes.txt", 0);
+    rig.settle("the file is requested", |_| bus.file_calls().len() == 1);
+    super::md_preview::load(&mut rig, &bus, 0, "Notes\n");
+    let left = rig.desk().panes().command();
+    let file = rig.desk().file_tabs().shown_tab().unwrap().serial;
+    let neighbor = SessionKey::new("alpha", "neighbor");
+    rig.desk().open_session_beside(left, &neighbor);
+    rig.settle("the neighbor's composer is ready", |desk| {
+        desk.active_key() == Some(&neighbor) && desk.keyboard_in_composer()
+    });
+    let right = rig.desk().panes().command();
+    assert_ne!(left, right);
+    let focus = rig.script.handler().focused_node_id().unwrap();
+    let at = rig.center_of("notes.txt").unwrap();
+    right_click(&mut rig, at.x, at.y);
+    let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
+    rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
+
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("/w/notes.txt"));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(focus));
+    let panes = rig.desk().panes();
+    assert_eq!(panes.command(), right);
+    assert_eq!(
+        panes.pane(left).unwrap().selected(),
+        Some(Resource::View(file))
+    );
+    rig.type_text("Still in the neighbor");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "Still in the neighbor"
+    );
+}
+
+#[test]
+fn closing_the_clean_file_by_shortcut_dismisses_its_menu() {
+    let (mut rig, _) = super::md_preview::with_file("/w/notes.md", "# Notes\n");
+    let tab = rig.desk().file_tabs().shown_tab().unwrap();
+    assert!(!tab.dirty());
+    let serial = tab.serial;
+    let at = rig.center_of("notes.md").unwrap();
+    right_click(&mut rig, at.x, at.y);
+    assert!(shown(&rig, COPY_PATH));
+
+    rig.cmd('w', ev_host::code::W);
+    rig.pump();
+    assert!(rig.desk().views().get(serial).is_none(), "the file closed");
+    assert!(rig.desk().conversation_shown());
+    assert!(!shown(&rig, COPY_PATH), "the closed tab's menu is gone");
+    assert!(common::views::tree_node(&rig, "Close Tab").is_none());
 }
 
 #[test]

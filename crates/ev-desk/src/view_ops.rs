@@ -680,7 +680,6 @@ impl Desk {
     /// title, where it is, and the actions for that tab.
     fn open_tab_menu(&mut self, entry: crate::panes::Resource, at: ev_draw::geom::Point) {
         use crate::chrome::tabmenu::{CopyPath, TabMenu};
-        use crate::chrome::titlebar::TabAction;
         use crate::panes::Resource;
         let (title, place, copy_path) = match entry {
             Resource::Session(serial) => {
@@ -718,7 +717,7 @@ impl Desk {
             title,
             place,
             copy_path,
-            close: TabAction::Close(entry),
+            target: entry,
             at,
         });
         self.again = true;
@@ -768,7 +767,7 @@ impl Desk {
             ui.clipboard_set_at(path, order);
             self.again = true;
         } else if out.close {
-            self.actions.push(menu.close);
+            self.actions.push(TabAction::Close(menu.target));
             self.again = true;
         } else if !out.dismissed {
             self.tab_menu = Some(menu);

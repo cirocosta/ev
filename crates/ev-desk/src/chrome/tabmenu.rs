@@ -7,7 +7,7 @@ use ev_draw::geom::Point;
 use ev_ui::{Anchor, Edges, Id, Sizing, Style, Ui};
 
 use super::popup::{self, Item, Popup};
-use super::titlebar::TabAction;
+use crate::panes::Resource;
 use crate::theme::{Styles, space};
 
 /// A tab's menu, while it is open.
@@ -16,7 +16,7 @@ pub struct TabMenu {
     /// "project - machine", or the machine alone.
     pub place: String,
     pub copy_path: CopyPath,
-    pub close: TabAction,
+    pub target: Resource,
     pub at: Point,
 }
 
@@ -49,6 +49,7 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
     }
     let popup = Popup::MENU;
     let panel = popup.panel().size(Sizing::Fixed(WIDTH), Sizing::FIT);
+    let focused = ui.focused();
     ui.floating(float, Anchor::Point(state.at), &panel, |ui| {
         // the head: the title and the place on the rows' text edge
         let head = Style::column()
@@ -67,8 +68,13 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
                 item.enabled = false;
                 item.aside = "No absolute root";
             }
+            let enabled = item.enabled;
             if popup::item(ui, styles, &popup, id, item) {
                 out.copy = ui.last_click_order(ui.scoped(id));
+            }
+            // copying is a pointer action, not a change of keyboard owner
+            if enabled && let Some(node) = focused {
+                ui.pointer_focus(id, node);
             }
         }
         out.close = popup::item(ui, styles, &popup, Id::new("close"), Item::new("Close Tab"));
