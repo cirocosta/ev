@@ -185,7 +185,7 @@ struct ToolLine: View {
                             .truncationMode(.middle)
                     }
                     Spacer(minLength: 4)
-                    ToolState(tool: tool)
+                    ToolState(tool: tool, outcome: p.outcome)
                 }
                 .padding(.vertical, 5)
                 .contentShape(.rect)
@@ -196,7 +196,7 @@ struct ToolLine: View {
             .accessibilityValue(tool.failed || tool.interrupted ? "Failed" : tool.isRunning ? "Running" : "")
             .accessibilityHint(expanded ? "Hides the input and output" : "Shows the input and output")
             if expanded {
-                ToolDetails(tool: tool)
+                ToolDetails(tool: tool, output: p.outcome.output)
                     .transition(.opacity)
             }
         }
@@ -220,6 +220,8 @@ struct ApprovalCard: View {
 
 struct ToolState: View {
     let tool: ToolItem
+    /// The result as the row decoded it, so this does not decode again.
+    let outcome: ToolOutcome
 
     var body: some View {
         Group {
@@ -229,10 +231,10 @@ struct ToolState: View {
                 ProgressView().controlSize(.mini)
             } else if tool.approved == false || tool.failed || tool.interrupted {
                 Image(systemName: "xmark").foregroundStyle(Theme.failed)
-            } else if tool.isBackground {
+            } else if outcome.isBackground {
                 Image(systemName: "play").foregroundStyle(.secondary)
                     .accessibilityLabel("Started in the background")
-            } else if let code = tool.exitCode, code != 0 {
+            } else if let code = outcome.exitCode, code != 0 {
                 Text("exit \(code)").font(.caption2.monospaced()).foregroundStyle(Theme.waiting)
             }
         }
@@ -242,6 +244,8 @@ struct ToolState: View {
 
 struct ToolDetails: View {
     let tool: ToolItem
+    /// The output the row already decoded from the result.
+    let output: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -251,7 +255,7 @@ struct ToolDetails: View {
             if tool.call.arguments != .null {
                 MonoBox(title: "Input", text: argumentsText)
             }
-            if let output = tool.output, !output.isEmpty {
+            if let output, !output.isEmpty {
                 MonoBox(title: "Output", text: output)
             }
         }
@@ -276,8 +280,31 @@ struct MonoBox: View {
 
     private static let inlineLines = 8
 
+    /// How many lines the text has, and where its last few begin: a scan
+    /// of its bytes rather than a split, which would copy every line of a
+    /// long log on each body.
+    private static func lines(of text: String) -> (count: Int, tail: String.Index) {
+        let bytes = text.utf8
+        var count = 1
+        var tail = text.startIndex
+        var i = bytes.endIndex
+        while i > bytes.startIndex {
+            let newline = bytes.index(before: i)
+            i = newline
+            // "\r\n" is one Character, which a split on "\n" keeps whole.
+            guard bytes[newline] == 0x0A,
+                  newline == bytes.startIndex || bytes[bytes.index(before: newline)] != 0x0D
+            else { continue }
+            if count == inlineLines {
+                tail = bytes.index(after: newline)
+            }
+            count += 1
+        }
+        return (count, tail)
+    }
+
     var body: some View {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = Self.lines(of: text)
         let long = lines.count > Self.inlineLines
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -292,7 +319,7 @@ struct MonoBox: View {
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(long ? lines.suffix(Self.inlineLines).joined(separator: "\n") : text)
+                Text(long ? String(text[lines.tail...]) : text)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

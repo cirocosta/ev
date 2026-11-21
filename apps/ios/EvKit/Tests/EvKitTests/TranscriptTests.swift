@@ -188,6 +188,27 @@ func fold(_ name: String) throws -> Transcript {
     #expect(try ToolPresentation(tool(nil)).verb == "Running")
 }
 
+@Test func toolOutcomeReadsAResultOnce() {
+    let shell = ToolOutcome(#"{"exit_code":2,"id":"sh1","output":"boom","running":false}"#)
+    #expect(shell.output == "boom")
+    #expect(shell.exitCode == 2)
+    #expect(!shell.isBackground)
+    let background = ToolOutcome(#"{"exit_code":null,"id":"sh5","running":true}"#)
+    #expect(background.output == "")
+    #expect(background.exitCode == nil)
+    #expect(background.isBackground)
+    // json that is not a shell observation reads as written.
+    let file = #"{"exit_code":0,"name":"x"}"#
+    #expect(ToolOutcome(file).output == file)
+    #expect(ToolOutcome(file).exitCode == 0)
+    for text in ["{not json", "plain"] {
+        #expect(ToolOutcome(text).output == text)
+        #expect(ToolOutcome(text).exitCode == nil)
+        #expect(!ToolOutcome(text).isBackground)
+    }
+    #expect(ToolOutcome(nil).output == nil)
+}
+
 @Test func toolRunsFoldIntoOneSummary() throws {
     let t = try fold("multiturn.jsonl")
     let groups = t.blocks.compactMap {
