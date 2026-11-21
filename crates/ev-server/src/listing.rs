@@ -25,7 +25,10 @@ const CHECKING: chrono::Duration = chrono::Duration::minutes(10);
 /// which the next listing reuses while the session's summary and
 /// decoration stand, so a change costs the sessions it changed.
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<Kept>, crate::gzip::Memo);
+pub(crate) struct Cache {
+    kept: Mutex<Kept>,
+    gzip_slot: Arc<tokio::sync::Mutex<()>>,
+}
 #[derive(Default)]
 struct Kept {
     listed: Option<Listed>,
@@ -56,6 +59,7 @@ struct Listed {
     until: Instant,
     body: Bytes,
     tag: String,
+    gzip: crate::gzip::Memo,
 }
 /// What a listing shows besides the time: changes move one of these.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,11 +74,7 @@ struct Key {
 pub(crate) fn listing(app: &App) -> Result<(Bytes, String, crate::gzip::Memo), ServerError> {
     let kept = current(app)?;
     let listed = kept.listed.as_ref().expect("a current listing");
-    Ok((
-        listed.body.clone(),
-        listed.tag.clone(),
-        app.listing.1.clone(),
-    ))
+    Ok((listed.body.clone(), listed.tag.clone(), listed.gzip.clone()))
 }
 /// Session `id`'s entry as the listing shows it, and a strong tag of its
 /// bytes. It describes that session alone, so reading one costs the same
@@ -104,7 +104,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     // one listing at a time; the others wait for it and reuse it.
     let mut kept = app
         .listing
-        .0
+        .kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if kept
@@ -193,6 +193,7 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
         until,
         body,
         tag,
+        gzip: crate::gzip::Memo::with_listing_gate(&app.listing.gzip_slot),
     });
     Ok(kept)
 }
