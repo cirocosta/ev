@@ -158,11 +158,10 @@ struct LiveTail: View {
     var body: some View {
         let t = model.state
         if !model.streamedText.isEmpty {
-            MarkdownText(source: model.streamedText + " ▍", streaming: true)
+            MarkdownText(source: model.streamedText, streaming: true)
                 .transition(.opacity)
         } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !t.toolRuns {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
+            Group {
                 let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
                 if let started = t.startedAt {
                     // only this line redraws each second.
@@ -175,7 +174,10 @@ struct LiveTail: View {
                 }
             }
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            // the shimmer dims and lifts full-strength text, so it starts
+            // from primary and rests near secondary.
+            .foregroundStyle(.primary)
+            .shimmering()
             .transition(.opacity)
         }
     }
