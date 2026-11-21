@@ -13,13 +13,15 @@
 //! paints in the same float. The thumbnail shows while the full image
 //! loads in the image store.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageState};
-use ev_host::{Event, Key, ScrollPhase as Phase, ScrollUnit};
+use ev_draw::instance::Instance;
+use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase as Phase, ScrollUnit};
 use ev_live::SessionKey;
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
@@ -50,25 +52,68 @@ pub struct Preview {
 const PANEL_MIN: f32 = 620.0;
 /// What the picture leaves of the window around it, horizontally and
 /// vertically.
-const AROUND: (f32, f32) = (96.0, 120.0);
+const AROUND: (f32, f32) = (96.0, 152.0);
 /// The scrim over the window.
 const SCRIM: Rgba = Rgba::new(0, 0, 0, 184);
 
 /// The size the picture shows at in a window of `window`: its pixels at
 /// two to a point, shrunk to fit, never enlarged.
-pub fn fitted(pixels: (u32, u32), window: (f32, f32)) -> (f32, f32) {
-    #[allow(clippy::cast_precision_loss)] // image sides are far below 2^24
-    let (w, h) = (pixels.0.max(1) as f32 / 2.0, pixels.1.max(1) as f32 / 2.0);
+fn fitted(pixels: (u32, u32), window: (f32, f32), backing: f32) -> (f32, f32) {
+    let (w, h) = pixel_points(pixels, backing.max(2.0));
     let room = (
         (window.0 - AROUND.0).max(1.0),
         (window.1 - AROUND.1).max(1.0),
     );
     let scale = (room.0 / w).min(room.1 / h).clamp(0.0, 1.0);
-    ((w * scale).max(1.0), (h * scale).max(1.0))
+    (w * scale, h * scale)
+}
+
+#[allow(clippy::cast_precision_loss)] // decoded source sides are bounded
+fn pixel_points((w, h): (u32, u32), backing: f32) -> (f32, f32) {
+    (w as f32 / backing, h as f32 / backing)
+}
+
+#[derive(Clone, Copy)]
+enum Zoom {
+    Fit,
+    Actual,
+    In,
+    Out,
+}
+
+impl Zoom {
+    const CONTROLS: [(Self, &str); 4] = [
+        (Self::Fit, "Fit"),
+        (Self::Actual, "1:1"),
+        (Self::Out, "−"),
+        (Self::In, "+"),
+    ];
+}
+
+// project the clipped portion of the transformed image into the overview.
+fn minimap(picture: Rect, clip: Rect, image: Rect) -> Option<(Rect, Rect)> {
+    let scale = (120.0 / picture.w)
+        .min(80.0 / picture.h)
+        .min((clip.w - 12.0) / picture.w)
+        .min((clip.h - 12.0) / picture.h);
+    let (w, h) = (picture.w * scale, picture.h * scale);
+    if w < 2.0 || h < 2.0 {
+        return None;
+    }
+    let map = Rect::new(clip.x + clip.w - w - 6.0, clip.y + 6.0, w, h);
+    let visible = image.intersect(clip);
+    let (sx, sy) = (w / image.w, h / image.h);
+    let region = Rect::new(
+        map.x + (visible.x - image.x) * sx,
+        map.y + (visible.y - image.y) * sy,
+        visible.w * sx,
+        visible.h * sy,
+    );
+    Some((map, region))
 }
 
 /// The preview in the last frame: what was declared, and what was drawn.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Placed {
     /// The modal whose paint can show the picture.
     pub float: Option<Id>,
@@ -76,8 +121,14 @@ pub(crate) struct Placed {
     pub nodes: Option<(Id, Id)>,
     dismiss: [Option<Id>; 2],
     annotate: Option<Id>,
-    fit: Option<Id>,
+    controls: [Option<Id>; 4],
+    picture: Option<Rect>,
     clip: Option<Rect>,
+    actual_zoom: Option<f32>,
+    actual: bool,
+    caption: String,
+    caption_size: Option<(u32, u32)>,
+    percent: String,
     viewport: Viewport,
     scroll_picture: Option<bool>,
     /// The rectangles the panel and the picture were drawn in.
@@ -85,14 +136,83 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
-    pub(crate) fn press_controls(&self) -> [Option<Id>; 5] {
+    pub(crate) fn press_controls(&self) -> [Option<Id>; 8] {
         [
             self.dismiss[0],
             self.dismiss[1],
-            self.fit,
+            self.controls[0],
+            self.controls[1],
+            self.controls[2],
+            self.controls[3],
             self.annotate,
             self.nodes.map(|(panel, _)| panel),
         ]
+    }
+
+    fn update_caption(&mut self, preview: &Preview, (width, height): (u32, u32)) {
+        if self.caption_size != Some((width, height)) {
+            self.caption_size = Some((width, height));
+            self.caption.clear();
+            let _ = write!(
+                self.caption,
+                "{} · {width}×{height} · {}",
+                preview.name,
+                fmt::bytes(preview.size)
+            );
+        }
+    }
+
+    fn resize(&mut self, fit: Size, source: Option<(u32, u32)>, backing: f32) {
+        self.viewport.resize(fit, fit);
+        // use the long axis for density to avoid division by a tiny short side.
+        self.actual_zoom = source.map(|pixels| {
+            let (w, h) = pixel_points(pixels, backing);
+            (w.max(h) / fit.w.max(fit.h)).max(1.0)
+        });
+        if self.actual {
+            self.zoom(Zoom::Actual);
+        } else if self.viewport.zoom > self.max_zoom() {
+            self.viewport.center_zoom(self.max_zoom());
+        }
+    }
+
+    fn apply_controls(&mut self, clicked: impl Fn(Id) -> bool) {
+        for ((action, _), id) in Zoom::CONTROLS.into_iter().zip(self.controls) {
+            if id.is_some_and(&clicked) {
+                self.zoom(action);
+            }
+        }
+    }
+
+    fn max_zoom(&self) -> f32 {
+        32.0_f32.max(self.actual_zoom.unwrap_or(1.0))
+    }
+
+    fn zoom(&mut self, action: Zoom) {
+        match action {
+            Zoom::Fit => {
+                self.actual = false;
+                self.viewport.fit();
+            }
+            Zoom::Actual => {
+                if let Some(zoom) = self.actual_zoom {
+                    self.actual = true;
+                    self.viewport.center_zoom(zoom);
+                }
+            }
+            Zoom::In | Zoom::Out => {
+                let factor = if matches!(action, Zoom::In) {
+                    1.25
+                } else {
+                    0.8
+                };
+                let next = (self.viewport.zoom * factor).clamp(1.0, self.max_zoom());
+                if next.to_bits() != self.viewport.zoom.to_bits() {
+                    self.actual = false;
+                    self.viewport.center_zoom(next);
+                }
+            }
+        }
     }
 }
 
@@ -193,13 +313,12 @@ impl Desk {
                 Key::Tab => true,
                 Key::Enter | Key::Space => {
                     target.is_some()
-                        && [
-                            frame.dismiss[0],
-                            frame.dismiss[1],
-                            frame.fit,
-                            frame.annotate,
-                        ]
-                        .contains(&target)
+                        && frame
+                            .dismiss
+                            .into_iter()
+                            .chain(frame.controls)
+                            .chain([frame.annotate])
+                            .any(|button| button == target)
                 }
                 _ => false,
             },
@@ -212,7 +331,7 @@ impl Desk {
         if matches!(event, Event::Focus(false)) {
             frame.scroll_picture = None;
         }
-        let Some(clip) = frame.clip else {
+        let (Some(clip), Some(picture)) = (frame.clip, frame.picture) else {
             return false;
         };
         let before = frame.viewport;
@@ -220,10 +339,30 @@ impl Desk {
             Event::Magnify(m) if !matches!(m.phase, Phase::Cancelled | Phase::Ended) => {
                 let point = Point::new(m.position.0, m.position.1);
                 if clip.contains(point) {
-                    frame
-                        .viewport
-                        .magnify(m.amount, Point::new(point.x - clip.x, point.y - clip.y));
+                    frame.viewport.magnify_bounded(
+                        m.amount,
+                        Point::new(point.x - picture.x, point.y - picture.y),
+                        frame.max_zoom(),
+                    );
+                    if frame.viewport.zoom.to_bits() != before.zoom.to_bits() {
+                        frame.actual = false;
+                    }
                 }
+            }
+            Event::Key(key) if key.state == KeyState::Down => {
+                let action = match (key.modifiers, key.key.base_char()) {
+                    (Modifiers::META, Some('0')) => Zoom::Fit,
+                    (Modifiers::META, Some('1')) => Zoom::Actual,
+                    (Modifiers::META, Some('-')) => Zoom::Out,
+                    (mods, Some('+' | '='))
+                        if mods == Modifiers::META
+                            || mods == (Modifiers::META | Modifiers::SHIFT) =>
+                    {
+                        Zoom::In
+                    }
+                    _ => return false,
+                };
+                frame.zoom(action);
             }
             Event::Scroll(s) => {
                 let inside = clip.contains(Point::new(s.position.0, s.position.1));
@@ -265,16 +404,6 @@ impl Desk {
         })
     }
 
-    /// The size of the picture in the preview: from the attachment, else
-    /// from what the store learned loading it, else a stand-in.
-    fn preview_pixels(&self, p: &Preview) -> (u32, u32) {
-        if p.width > 0 && p.height > 0 {
-            return (p.width, p.height);
-        }
-        let key = crate::pictures::Pictures::key(&p.blob, Variant::Full);
-        self.pictures.store().size(key).unwrap_or((640, 400))
-    }
-
     /// Declares the modal for one frame, and closes the preview on the
     /// reader's request.
     pub(crate) fn declare_preview(&mut self, ui: &mut Ui) {
@@ -295,13 +424,19 @@ impl Desk {
             self.close_preview();
             return;
         }
-        if self.preview_frame.fit.is_some_and(clicked) {
-            self.preview_frame.viewport.fit();
-        }
         let window = (ui.input().size.w, ui.input().size.h);
-        let (w, h) = fitted(self.preview_pixels(&preview), window);
+        let backing = ui.input().scale.0;
         let caption = ui.theme().caption;
         let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
+        let source = self.pictures.store().source_size(key);
+        let dimensions = source
+            .or((preview.width > 0 && preview.height > 0)
+                .then_some((preview.width, preview.height)));
+        let (w, h) = fitted(dimensions.unwrap_or((640, 400)), window, backing);
+        let mut placed = std::mem::take(&mut self.preview_frame);
+        placed.update_caption(&preview, dimensions.unwrap_or_default());
+        placed.resize(Size::new(w, h), source, backing);
+        placed.apply_controls(clicked);
         let failed = match self.pictures.store().peek(key) {
             ImageState::Failed(reason) => Some(reason),
             _ => None,
@@ -313,7 +448,6 @@ impl Desk {
         let annotatable = origin
             .and_then(|origin| self.canvas_destination(origin))
             .is_some();
-        let mut placed = self.preview_frame;
         placed.float = Some(ui.scoped(modal));
         ui.modal(
             modal,
@@ -345,7 +479,8 @@ impl Desk {
                             "Preview",
                             &panel,
                             |ui, _| {
-                                self.declare_image_caption(ui, &preview, annotatable, &mut placed);
+                                self.declare_image_caption(ui, annotatable, &mut placed);
+                                Self::declare_zoom_hud(ui, &mut placed);
                                 // the id as the panel's scope makes it
                                 picture = Some(ui.scoped(Id::new("picture")));
                                 ui.reserve(
@@ -374,29 +509,15 @@ impl Desk {
         self.preview_frame = placed;
     }
 
-    fn declare_image_caption(
-        &self,
-        ui: &mut Ui,
-        preview: &Preview,
-        annotatable: bool,
-        placed: &mut Placed,
-    ) {
+    fn declare_image_caption(&self, ui: &mut Ui, annotatable: bool, placed: &mut Placed) {
         let line = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(12.0)
             .align(Align::Start, Align::Center);
         let body = ui.theme().body;
         ui.container(Id::new("caption"), &line, |ui| {
-            let text = format!(
-                "{} \u{b7} {}\u{d7}{} \u{b7} {}",
-                preview.name,
-                preview.width,
-                preview.height,
-                fmt::bytes(preview.size)
-            );
-            ui.label_truncated(Id::new("text"), &text, &body);
+            ui.label_truncated(Id::new("text"), &placed.caption, &body);
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            placed.fit = Some(ui.button(Id::new("fit"), "Fit").id());
             placed.dismiss[1] = Some(ui.button(Id::new("close"), "Close").id());
             placed.annotate = None;
             if annotatable {
@@ -409,6 +530,29 @@ impl Desk {
                     id,
                     Button::new(Kind::Primary, "Annotate"),
                 );
+            }
+        });
+    }
+
+    fn declare_zoom_hud(ui: &mut Ui, placed: &mut Placed) {
+        let style = Style::row().gap(6.0).align(Align::Start, Align::Center);
+        let caption = ui.theme().caption;
+        ui.container(Id::new("zoom"), &style, |ui| {
+            for ((action, label), id) in Zoom::CONTROLS.into_iter().zip(&mut placed.controls) {
+                *id = if matches!(action, Zoom::Actual) && placed.actual_zoom.is_none() {
+                    None
+                } else {
+                    Some(ui.button(Id::new(label), label).id())
+                };
+            }
+            if let Some(actual) = placed.actual_zoom {
+                placed.percent.clear();
+                let _ = write!(
+                    placed.percent,
+                    "{:.0}%",
+                    placed.viewport.zoom / actual * 100.0
+                );
+                ui.label(Id::new("zoom-percent"), &placed.percent, &caption, false);
             }
         });
     }
@@ -431,9 +575,9 @@ impl Desk {
         };
         let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
         let thumb = crate::pictures::Pictures::key(&preview.blob, Variant::Thumb);
-        self.preview_frame.clip = Some(picture);
-        let size = Size::new(picture.w, picture.h);
-        self.preview_frame.viewport.resize(size, size);
+        let clip = picture.intersect(clip);
+        self.preview_frame.picture = Some(picture);
+        self.preview_frame.clip = Some(clip);
         let mut draw = self.preview_frame.viewport.image(
             ImageDraw::new(Rect::new(0.0, 0.0, picture.w, picture.h), key)
                 .fallback(thumb)
@@ -442,10 +586,23 @@ impl Desk {
         draw.rect = draw.rect.translate(picture.x, picture.y);
         self.preview_frame.drawn = Some((panel, draw.rect));
         let frame = cx.frame();
-        let slot = frame.slot(Slot::new(Point::default(), picture.intersect(clip), 1.0));
+        let slot = frame.slot(Slot::new(Point::default(), clip, 1.0));
         // the thumbnail stands in until the full picture is ready, and
         // the panel shows through where there is neither
         frame.image(draw, slot);
+        if self.preview_frame.viewport.zoom > 1.0
+            && let Some((map, region)) = minimap(picture, clip, draw.rect)
+        {
+            frame.layer();
+            frame.mid(Instance::quad(map, SCRIM.into()), slot);
+            frame.image(ImageDraw::new(map, key).opacity(0.65), slot);
+            frame.layer();
+            frame.mid(
+                Instance::quad(region, Rgba::new(255, 255, 255, 36).into())
+                    .border(1.0, Rgba::new(255, 255, 255, 255).into()),
+                slot,
+            );
+        }
     }
 }
 
@@ -454,16 +611,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn minimap_tracks_visible_source_at_pan_limits() {
+        let clip = Rect::new(40.0, 60.0, 480.0, 240.0);
+        let (map, region) = minimap(clip, clip, Rect::new(40.0, -180.0, 960.0, 480.0)).unwrap();
+        assert_eq!((map.w, map.h), (120.0, 60.0));
+        assert_eq!(region, Rect::new(map.x, map.y + 30.0, 60.0, 30.0));
+        assert_eq!(map.intersect(clip), map);
+    }
+
+    #[test]
     fn a_picture_fits_the_window_and_never_grows_past_two_pixels_to_a_point() {
         // small: its own size at two to a point
-        assert_eq!(fitted((400, 200), (1200.0, 800.0)), (200.0, 100.0));
+        assert_eq!(fitted((400, 200), (1200.0, 800.0), 2.0), (200.0, 100.0));
         // big: as large as fits in the window less the margin
-        let (w, h) = fitted((4000, 2000), (1200.0, 800.0));
+        let (w, h) = fitted((4000, 2000), (1200.0, 800.0), 2.0);
         assert_eq!(w, 1200.0 - 96.0);
         assert!((h - w / 2.0).abs() < 0.01);
         // tall: limited by the height
-        let (w, h) = fitted((1000, 4000), (1200.0, 800.0));
-        assert_eq!(h, 800.0 - 120.0);
+        let (w, h) = fitted((1000, 4000), (1200.0, 800.0), 2.0);
+        assert_eq!(h, 800.0 - AROUND.1);
         assert!((w - h / 4.0).abs() < 0.01);
     }
 }

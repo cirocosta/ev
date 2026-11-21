@@ -218,9 +218,16 @@ impl Pictures {
         );
         self.store.request(key, move |ctx| {
             let bytes = fetch_bytes(&fetch, &session, &reference)?;
-            let raster = decode::decode(&bytes, &decode::Limits::default(), target, |w, h| {
-                ctx.set_size(w, h);
-            })?;
+            let raster = decode::decode_with_bounds(
+                &bytes,
+                &decode::Limits::default(),
+                target,
+                |source, size| {
+                    let bounds =
+                        (variant == Variant::Full).then_some((source.width, source.height));
+                    ctx.set_bounds(size, bounds);
+                },
+            )?;
             pixels_of(raster)
         });
         key

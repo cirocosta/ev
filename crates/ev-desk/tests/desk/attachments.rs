@@ -242,6 +242,61 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
 }
 
 #[test]
+fn preview_controls_use_source_pixels_and_live_backing_scale() {
+    use ev_host::{KeyEvent, KeyState};
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    // The attachment's declared size is not this image's source size.
+    bus.set_blob(SHOT1, png(3000, 1000));
+    for reference in [SHOT2, PAGE, SHOT3] {
+        bus.set_blob(reference, png(64, 48));
+    }
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    let key = Pictures::key(SHOT1, Variant::Full);
+    assert_eq!(rig.images.size(key), Some((2048, 683)));
+    assert_eq!(rig.images.source_size(key), Some((3000, 1000)));
+    let set_scale = |rig: &mut Rig, scale| {
+        rig.send(Event::Resized {
+            size: (1000.0, 750.0),
+            scale,
+        });
+        rig.pump();
+    };
+    let key = |rig: &mut Rig, key, modifiers| {
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, key).with_modifiers(modifiers),
+        ));
+        rig.pump();
+    };
+    let width = |rig: &mut Rig| rig.desk().preview_drawn().unwrap().1.w;
+    set_scale(&mut rig, 2.0);
+    let fit = width(&mut rig);
+    assert!(fit > 0.0 && fit < 1500.0);
+    rig.click_label("1:1");
+    assert_eq!(width(&mut rig), 1500.0);
+    assert!(rig.rect_of("100%").is_some());
+    set_scale(&mut rig, 1.0);
+    assert_eq!(width(&mut rig), 3000.0);
+    key(&mut rig, Key::char('0'), Modifiers::META);
+    assert_eq!(width(&mut rig), fit);
+    let plus = Key::Char {
+        base: '=',
+        typed: '+',
+    };
+    key(&mut rig, plus, Modifiers::META | Modifiers::SHIFT);
+    assert_eq!(width(&mut rig), fit * 1.25);
+    key(&mut rig, Key::char('-'), Modifiers::META);
+    assert_eq!(width(&mut rig), fit);
+    key(&mut rig, Key::char('1'), Modifiers::META);
+    assert_eq!(width(&mut rig), 3000.0);
+    rig.click_label("−");
+    assert_eq!(width(&mut rig), 2400.0);
+    rig.click_label("+");
+    assert_eq!(width(&mut rig), 3000.0);
+}
+
+#[test]
 fn preview_owns_commands_before_first_frame_and_through_dismissal() {
     use ev_desk::keys::Action;
     use ev_host::{Command, KeyEvent, KeyState, Scroll, ScrollPhase, ScrollUnit, TextEvent};
@@ -310,7 +365,9 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
 #[test]
 fn annotate_hands_off_to_the_photo_canvas() {
     let (mut rig, bus) = Rig::with_bus(&journal());
-    bus.set_blob(SHOT1, png(640, 480));
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        bus.set_blob(reference, png(640, 480));
+    }
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
     settle_ready(&mut rig, SHOT1, Variant::Full);

@@ -203,6 +203,17 @@ pub fn decode(
     target: Target,
     on_size: impl FnOnce(u32, u32),
 ) -> Result<Raster, String> {
+    decode_with_bounds(bytes, limits, target, |_, (w, h)| on_size(w, h))
+}
+
+/// Like [`decode`], but reports both the oriented source bounds and the
+/// output texture size from the same header read.
+pub fn decode_with_bounds(
+    bytes: &[u8],
+    limits: &Limits,
+    target: Target,
+    on_size: impl FnOnce(Probe, (u32, u32)),
+) -> Result<Raster, String> {
     let format = format_of(bytes, limits)?;
     let decoder = reader(bytes, format, limits)
         .into_decoder()
@@ -217,6 +228,7 @@ pub fn decode_still(
     target: Target,
     on_size: impl FnOnce(u32, u32),
 ) -> Result<Raster, String> {
+    let on_size = |_, (w, h)| on_size(w, h);
     let format = format_of(bytes, limits)?;
     match format {
         ImageFormat::Png => {
@@ -245,14 +257,14 @@ fn decode_from(
     format: ImageFormat,
     limits: &Limits,
     target: Target,
-    on_size: impl FnOnce(u32, u32),
+    on_size: impl FnOnce(Probe, (u32, u32)),
 ) -> Result<Raster, String> {
     let probe = probed(&mut decoder, format, limits)?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let (tw, th) = target_size(probe.width, probe.height, target);
-    on_size(tw, th);
+    on_size(probe, (tw, th));
     let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| unreadable(&e))?;
     picture.apply_orientation(orientation);
     let picture = match target {
@@ -402,6 +414,22 @@ mod tests {
         // the middle 100x100 of a 400x100 picture: the red/green seam is vertical at the center
         assert_eq!(pixel(&raster, 10, 10), [255, 0, 0, 255]);
         assert_eq!(pixel(&raster, 150, 10), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn decoded_bounds_keep_the_oriented_source_separate_from_the_texture() {
+        let jpeg = with_orientation(&encode(&quadrants(64, 32), ImageFormat::Jpeg), 6);
+        let raster = decode_with_bounds(
+            &jpeg,
+            &Limits::default(),
+            Target::Fit { max_side: 24 },
+            |source, output| {
+                assert_eq!((source.width, source.height), (32, 64));
+                assert_eq!(output, (12, 24));
+            },
+        )
+        .unwrap();
+        assert_eq!((raster.width, raster.height), (12, 24));
     }
 
     /// A TIFF-in-EXIF block holding only an orientation, spliced after the

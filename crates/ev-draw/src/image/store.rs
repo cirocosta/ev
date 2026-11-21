@@ -62,14 +62,20 @@ impl LoadCtx<'_> {
     /// reading a header), so rows can reserve their space before the
     /// pixels exist. The store wakes the application.
     pub fn set_size(&self, width: u32, height: u32) {
+        self.set_bounds((width, height), None);
+    }
+
+    /// Publishes output size and, if supplied, oriented source pixel bounds.
+    pub fn set_bounds(&self, size: (u32, u32), source: Option<(u32, u32)>) {
         let changed = {
             let mut table = self.shared.table.write();
             let changed = table.map.get_mut(&self.job.key).is_some_and(|entry| {
                 if !self.job.matches(entry) {
                     return false;
                 }
-                let changed = entry.size != Some((width, height));
-                entry.size = Some((width, height));
+                let changed = entry.size != Some(size) || entry.source_size != source;
+                entry.size = Some(size);
+                entry.source_size = source;
                 changed
             });
             if changed {
@@ -146,6 +152,7 @@ struct Entry {
     class: Class,
     incarnation: u64,
     size: Option<(u32, u32)>,
+    source_size: Option<(u32, u32)>,
     loader: Option<Loader>,
     image: Option<Image>,
     decoded: Option<Arc<Pixels>>,
@@ -167,6 +174,7 @@ impl Entry {
             class,
             incarnation,
             size: None,
+            source_size: None,
             loader,
             image: None,
             decoded: None,
@@ -910,6 +918,11 @@ impl ImageStore {
             .map
             .get(&key)
             .and_then(|e| e.size)
+    }
+
+    /// The oriented source pixel bounds reported by a loader, if any.
+    pub fn source_size(&self, key: ImageKey) -> Option<(u32, u32)> {
+        self.shared().table.read().map.get(&key)?.source_size
     }
 
     /// The ready image of `key`, marked as drawn now; starts nothing.
