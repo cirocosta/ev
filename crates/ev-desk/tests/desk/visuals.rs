@@ -285,16 +285,6 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
             ..common::calm()
         })),
     );
-    let open = |rig: &mut Rig, loads| {
-        rig.settle("ready SVG", |desk| {
-            svg_hit(desk, source, Hit::ExpandSvg).is_some()
-        });
-        let p = svg_hit(rig.desk(), source, Hit::ExpandSvg).unwrap();
-        rig.click(p.x, p.y);
-        settle_images(rig, "preview overview", |s| s.loads >= loads);
-        rig.nudge();
-        rig.desk().preview_overview_key().unwrap()
-    };
     let images = |rig: &Rig| {
         rig.script
             .handler()
@@ -310,12 +300,32 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
             })
             .collect::<Vec<(_, _, ImageKey)>>()
     };
+    let open = |rig: &mut Rig| {
+        rig.settle("ready SVG", |desk| {
+            svg_hit(desk, source, Hit::ExpandSvg).is_some()
+        });
+        let p = svg_hit(rig.desk(), source, Hit::ExpandSvg).unwrap();
+        rig.click(p.x, p.y);
+        let key = rig.desk().preview_overview_key().unwrap();
+        // A load counter can advance before the worker delivers its wake.
+        // Wait for the specific overview to be presented, not just loaded.
+        let started = std::time::Instant::now();
+        while !images(rig).iter().any(|(_, _, drawn)| *drawn == key) {
+            rig.pump();
+            assert!(started.elapsed() < Duration::from_secs(5), "{key:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        key
+    };
     let zoom = |rig: &mut Rig| {
         for _ in 0..4 {
             rig.click_label("+");
         }
     };
-    let old = open(&mut rig, 2);
+    let old = open(&mut rig);
+    assert!(store.wait_idle(Duration::from_secs(5)));
+    rig.pump();
+    let before = store.stats().loads;
     let (entered, waiting) = mpsc::channel();
     let (release, held) = mpsc::channel();
     *gate.0.lock().unwrap() = Some((entered, held));
@@ -331,10 +341,19 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
     assert!(images(&rig).iter().any(|(_, _, key)| *key == old));
     rig.click_label("Fit");
     assert!(images(&rig).iter().any(|(_, _, key)| *key == old));
+    zoom(&mut rig);
+    let before_pan = rig.desk().preview_drawn().unwrap().1;
+    rig.send(Event::Scroll(Scroll {
+        phase: ev_host::ScrollPhase::Began,
+        ..Scroll::new((12.0, 0.0), ScrollUnit::Pixels).with_position(center)
+    }));
+    rig.pump();
+    assert!((rig.desk().preview_drawn().unwrap().1.x - before_pan.x).abs() >= 10.0);
+    // Dismiss both a pending settle and a crop whose texture is still in flight.
     rig.click_label("Close");
     assert!(!store.contains(old));
 
-    let new = open(&mut rig, 3);
+    let new = open(&mut rig);
     assert_ne!(new, old);
     let clip = images(&rig)
         .iter()
@@ -342,11 +361,15 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
         .unwrap()
         .1;
     zoom(&mut rig);
-    assert_eq!(store.stats().loads, 3, "no second crop before retirement");
+    assert_eq!(
+        store.stats().loads,
+        before + 1,
+        "no second crop before retirement"
+    );
     assert!(images(&rig).iter().any(|(_, _, key)| *key == new));
     release.send(()).unwrap();
     settle_images(&mut rig, "the current crop after stale worker exits", |s| {
-        s.loads == 4
+        s.loads == before + 2
     });
     rig.nudge();
     let rendered = images(&rig);
@@ -363,7 +386,11 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
     for _ in 0..4 {
         rig.nudge();
     }
-    assert_eq!(store.stats().loads, 4, "warm frames do not rerasterize");
+    assert_eq!(
+        store.stats().loads,
+        before + 2,
+        "warm frames do not rerasterize"
+    );
     rig.click_label("Close");
     assert!(rig.desk().preview().is_none());
     assert!(!store.contains(new) && !store.contains(*key));

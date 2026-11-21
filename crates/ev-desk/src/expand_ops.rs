@@ -182,7 +182,7 @@ impl Desk {
             self.expansion.release = false;
             self.expansion.fence_gesture_tails();
             if self.expansion.preview {
-                self.preview_gesture(event);
+                self.preview_gesture(event, cx.now());
             }
             if let Some(view) = self.expanded_mut() {
                 view.input(event);
@@ -220,7 +220,7 @@ impl Desk {
                 if self.preview_routes(target, event) {
                     return true;
                 }
-                if self.preview_gesture(event) {
+                if self.preview_gesture(event, cx.now()) {
                     cx.request_frame();
                 }
             }
