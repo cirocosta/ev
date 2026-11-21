@@ -44,6 +44,32 @@ fn snap(folder: &mut Folder) -> SessionSnap {
 }
 
 #[test]
+fn fork_sequence_uses_recorded_main_chat_and_resets_for_replay() {
+    let mut folder = Folder::new("s".into());
+    assert_eq!(snap(&mut folder).fork_seq(), None);
+    folder.apply(vec![
+        at(1, "message", &json!({"role":"user","text":"prompt"})),
+        at(2, "message", &json!({"role":"assistant","text":"reply"})),
+        at(3, "message", &json!({"role":"tool","text":"result"})),
+        at(
+            0,
+            "message",
+            &json!({"role":"assistant","text":"transient"}),
+        ),
+        at(4, "status", &json!({"activity":"idle"})),
+    ]);
+    assert_eq!(snap(&mut folder).fork_seq(), Some(2));
+    folder.apply(vec![Signal::Reset]);
+    assert_eq!(snap(&mut folder).fork_seq(), None);
+    folder.apply(vec![at(
+        1,
+        "message",
+        &json!({"role":"user","text":"replay"}),
+    )]);
+    assert_eq!(snap(&mut folder).fork_seq(), Some(1));
+}
+
+#[test]
 fn a_pending_approval_shows_until_it_is_decided() {
     let events = load("approval");
     let mut folder = Folder::new("s".into());

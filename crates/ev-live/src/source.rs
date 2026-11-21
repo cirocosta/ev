@@ -22,7 +22,8 @@ use tokio_util::sync::CancellationToken;
 use crate::archive_ops::{ArchiveError, ArchiveStep, DeleteError};
 use crate::directory::{DirectoryUpdate, SessionKey};
 use crate::request::{
-    Command, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
+    Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError,
+    UploadError,
 };
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
@@ -239,6 +240,16 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
         let _ = (machine, create);
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
+    }
+
+    /// Forks an exact recorded boundary, then sends the frozen first input if present.
+    fn fork(
+        &self,
+        source: SessionKey,
+        request: ForkRequest,
+    ) -> BoxFuture<'static, Result<Forked, RequestError>> {
+        let _ = (source, request);
+        Box::pin(async { Err(RequestError::new("this source cannot fork sessions")) })
     }
 
     /// Regenerates the AI title and summary of `session` (a call that
