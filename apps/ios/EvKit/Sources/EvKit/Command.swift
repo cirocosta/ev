@@ -1,0 +1,96 @@
+import Foundation
+
+/// A body of `POST /v1/sessions/{id}/commands`, mirroring
+/// crates/ev-protocol/src/command.rs. The server refuses unknown fields,
+/// so each case encodes exactly the fields it sets.
+public enum Command: Encodable, Sendable {
+    case claimControl
+    case submit(id: String, text: String, mode: InputMode, attachments: [Attachment] = [])
+    case discard(input: String)
+    case interrupt(turn: String?)
+    case decide(approval: String, approved: Bool, reason: String? = nil)
+    case answer(question: String, answers: [Reply], reason: String? = nil)
+    case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
+    case setPlanning(Bool)
+
+    public enum InputMode: String, Encodable, Sendable {
+        /// Reaches the model at its next step during a running turn.
+        case steer
+        /// Waits until the running turn ends.
+        case queue
+    }
+
+    private enum Keys: String, CodingKey {
+        case type, id, text, mode, attachments, input, expect, turn
+        case approval, approved, reason, question, answers
+        case provider, model, effort, enabled
+    }
+
+    private struct SentAttachment: Encodable {
+        var ref: String
+        var name: String
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .claimControl:
+            try c.encode("control.claim", forKey: .type)
+        case let .submit(id, text, mode, attachments):
+            try c.encode("input.submit", forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+            try c.encode(mode, forKey: .mode)
+            if !attachments.isEmpty {
+                // the server fills in every field but the name.
+                try c.encode(attachments.map { SentAttachment(ref: $0.ref, name: $0.name) }, forKey: .attachments)
+            }
+        case let .discard(input):
+            try c.encode("input.discard", forKey: .type)
+            try c.encode(input, forKey: .input)
+        case let .interrupt(turn):
+            try c.encode("turn.interrupt", forKey: .type)
+            if let turn, !turn.isEmpty {
+                try c.encode(["turn": turn], forKey: .expect)
+            }
+        case let .decide(approval, approved, reason):
+            try c.encode("approval.decide", forKey: .type)
+            try c.encode(approval, forKey: .approval)
+            try c.encode(approved, forKey: .approved)
+            if let reason, !reason.isEmpty {
+                try c.encode(reason, forKey: .reason)
+            }
+        case let .answer(question, answers, reason):
+            try c.encode("question.answer", forKey: .type)
+            try c.encode(question, forKey: .question)
+            if !answers.isEmpty {
+                try c.encode(answers, forKey: .answers)
+            }
+            if let reason, !reason.isEmpty {
+                try c.encode(reason, forKey: .reason)
+            }
+        case let .changeSettings(provider, model, effort):
+            try c.encode("settings.change", forKey: .type)
+            if let provider {
+                try c.encode(provider, forKey: .provider)
+            }
+            if let model {
+                try c.encode(model, forKey: .model)
+            }
+            if let effort {
+                try c.encode(effort, forKey: .effort)
+            }
+        case let .setPlanning(enabled):
+            try c.encode("planning.set", forKey: .type)
+            try c.encode(enabled, forKey: .enabled)
+        }
+    }
+}
+
+/// Client-chosen ids: 32 lowercase hexadecimal characters.
+public enum EvID {
+    public static func make() -> String {
+        var g = SystemRandomNumberGenerator()
+        return (0 ..< 16).map { _ in String(format: "%02x", UInt8.random(in: 0 ... 255, using: &g)) }.joined()
+    }
+}
