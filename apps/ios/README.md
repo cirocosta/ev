@@ -64,6 +64,20 @@ SIMCTL_CHILD_EV_URL=http://127.0.0.1:7448 SIMCTL_CHILD_EV_TOKEN="$token" \
   xcrun simctl launch booted dev.cirocosta.ev.mobile
 ```
 
+## Format, lint, and check
+
+The code follows [SwiftFormat](https://github.com/nicklockwood/SwiftFormat)
+(0.64.4 or later) and [SwiftLint](https://github.com/realm/SwiftLint), with
+the settings in `.swiftformat` and `.swiftlint.yml`
+(`brew install swiftformat swiftlint`):
+
+```sh
+cd apps/ios
+make fmt     # format and apply safe lint fixes
+make lint    # what review expects: no formatting changes, no warnings
+make check   # lint, EvKit tests, and a simulator build
+```
+
 ## Test
 
 ```sh

@@ -1,0 +1,40 @@
+# lint what SwiftFormat does not format; rules that fight its output are off.
+included:
+  - EvKit/Sources
+  - EvKit/Tests
+  - EvMobile
+  - EvMobileUITests
+excluded:
+  - build
+  - EvKit/.build
+disabled_rules:
+  - trailing_comma # SwiftFormat adds trailing commas
+  - opening_brace # SwiftFormat wraps multiline conditions
+opt_in_rules:
+  - closure_spacing
+  - contains_over_first_not_nil
+  - empty_count
+  - first_where
+  - modifier_order
+  - redundant_nil_coalescing
+  - sorted_first_last
+  - toggle_bool
+  - unneeded_parentheses_in_closure_argument
+identifier_name:
+  # c, e, i: a decoding container, an event, an index, in short scopes.
+  min_length: 1
+  max_length: 50
+line_length:
+  warning: 120
+  ignores_comments: true
+  ignores_urls: true
+type_body_length:
+  warning: 300
+file_length:
+  warning: 600
+cyclomatic_complexity:
+  # a switch over a protocol's record or command types is one decision.
+  ignores_case_statements: true
+nesting:
+  # CodingKeys inside a nested Decodable is idiomatic.
+  type_level: 2
