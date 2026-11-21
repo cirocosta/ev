@@ -24,3 +24,7 @@ export const RefreshCw = icon('M20 11a8 8 0 1 0-2 6m2-12v6h-6')
 export const Terminal = icon('M4 5h16v14H4zm3 4 3 3-3 3m5 0h5')
 export const UsersRound = icon('M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-8a4 4 0 1 0-8 0 4 4 0 0 0 8 0Zm5-4a4 4 0 1 1 0 8')
 export const WifiOff = icon('M3 9a15 15 0 0 1 18 0m-15 4a10 10 0 0 1 12 0M9 17a5 5 0 0 1 6 0m-3 4h.01M3 3l18 18')
+
+export const ChevronDown = icon('m5 9 7 7 7-7')
+export const ChevronRight = icon('m9 5 7 7-7 7')
+export const CopyIcon = icon('M6 5h12v12H6zm12 3h3v12H9v-3')

@@ -39,6 +39,16 @@ the last transaction accepted by the reducer. For deterministic end/replay
 checks, tests control the fixture in process, not over HTTP. Do not expose the
 fixture beyond localhost.
 
+When the retained SSE cursor ages out, the viewer takes one fresh snapshot.
+A paused viewer tries to keep its stable row and viewport offset within the
+same share generation: first from the replacement, then using at most two
+ordinary earlier pages. While checking, the refreshed feed is marked busy
+and the reader can stop. If the row still isn't found, an explicit message
+explains the move to the earliest loaded activity; Follow stays paused.
+For a much older position a production endpoint could load bounded history
+around that row directly. The prototype deliberately does not walk history
+unboundedly, and never carries the bookmark to a different share generation.
+
 The same production bundle also runs against the real localhost fixtures inside
 the DOM harness: build and run `npm test`. This verifies bytes → HTTP and
 SSE parser → reducer → compiled React content, not native browser layout,

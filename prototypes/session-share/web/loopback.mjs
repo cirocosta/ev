@@ -8,15 +8,16 @@ import { createFixture } from '../transport/server.mjs';
 
 const routes = new Set(['/snapshot', '/events', '/history']
   .map(path => '/share/v1/sessions/demo' + path));
-const assets = /^\/assets\/[A-Za-z0-9_-]+\.(?:js|css)$/;
+const assets = /^\/assets\/[A-Za-z0-9_-]+\.(?:js|css|ttf)$/;
 const csp = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 export async function launchViewer({
   dist = fileURLToPath(new URL('./dist/', import.meta.url)),
   intervalMs = 2000,
+  fixtureOptions, // Trusted in-process harness only; no CLI or HTTP inputs.
 } = {}) {
   const index = await readFile(resolve(dist, 'index.html')); // Build first.
-  const fixture = createFixture();
+  const fixture = createFixture(fixtureOptions);
   const target = new URL(await fixture.listen());
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -55,7 +56,7 @@ export async function launchViewer({
       if (path === '/') res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(index);
       else if (assets.test(path)) {
         const content = await readFile(resolve(dist, path.slice(1)));
-        res.writeHead(200, { 'Content-Type': path.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8' }).end(content);
+        res.writeHead(200, { 'Content-Type': path.endsWith('.js') ? 'text/javascript; charset=utf-8' : path.endsWith('.css') ? 'text/css; charset=utf-8' : 'font/ttf' }).end(content);
       } else res.writeHead(404).end();
     } catch (error) {
       res.writeHead(error.code === 'ENOENT' ? 404 : 500).end();

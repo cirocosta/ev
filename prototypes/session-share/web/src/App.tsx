@@ -1,13 +1,12 @@
-import { ArrowDown, ArrowLeft, ArrowRight, Braces, Check, CircleAlert, CircleDot, Clock3, Eye, Folder, GitBranch, Link2, LockKeyhole, Radio, RefreshCw, Terminal, UsersRound, WifiOff } from './icons.tsx'
+import { ArrowDown, ChevronDown, ChevronRight } from './icons.tsx'
 import { memo, useMemo, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
-import { Badge } from './ui/badge.tsx'
 import { Button } from './ui/button.tsx'
 import { CopyExcerpt } from './CopyExcerpt.tsx'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.tsx'
-import { Alert, AlertDescription, AlertTitle } from './ui/alert.tsx'
 import { appendDemo, beginDemo, beginResume, finishResume, finishShare, loadEarlier, maxFixtureUpdates, session, streamText } from './demo.ts'
+import { readBookmark, restoreBookmark } from './bookmark.ts'
+import type { Bookmark } from './bookmark.ts'
 import type { EndReason } from './demo.ts'
-import type { Row, Sequence } from '../../contract/src/protocol.ts'
+import type { Row } from '../../contract/src/protocol.ts'
 import { empty } from '../../contract/src/reducer.ts'
 import { useLoopback } from './useLoopback.ts'
 import type { ConnectionStatus } from './network.ts'
@@ -59,157 +58,235 @@ function model(state: Model, action: Action): Model {
   }
 }
 
-type StatusTone = 'good' | 'warm' | 'quiet'
-function Signal({children, tone = 'good'}: { children: React.ReactNode; tone?: StatusTone }) {
-  return <Badge variant="outline" className={'signal ' + tone}><span aria-hidden="true" />{children}</Badge>
-}
-function Brand() {
-  return <div className="brand"><span className="brand-mark" aria-hidden="true">ev</span><strong>EV</strong><span className="brand-label">Live collaboration</span></div>
-}
-function Meta({location = false}: {location?: boolean}) {
-  return <div className="metadata"><span><Folder aria-hidden="true" />{session.project}</span>
-    <span><GitBranch aria-hidden="true" />{session.branch}</span>
-    {location && <span className="path">{session.scope}</span>}</div>
+type StreamStatus = 'Live' | 'Connecting' | 'Reconnecting' | 'Offline' | 'Ended'
+
+function SessionBar({status, title}: {status?: StreamStatus; title?: React.RefObject<HTMLHeadingElement | null>}) {
+  return <header className="session-bar">
+    {status && title
+      ? <h1 ref={title} id="session-title" tabIndex={-1}>{session.title}</h1>
+      : <span className={status ? 'session-name' : 'wordmark'}>{status ? session.title : 'EV'}</span>}
+    {status && <div className="session-status"><span role="status">{status === 'Live' && <i aria-hidden="true"/>}{status}</span>
+      <span>Read only</span></div>}
+  </header>
 }
 
-function Invite({ended, onWatch, loopback = false}: {ended: boolean; onWatch: () => void; loopback?: boolean}) {
-  return <main className="gate bg-haze" aria-labelledby="invite-title">
-    <Card className="invite-card">
-      <CardHeader>
-        <div className="symbol"><Link2 aria-hidden="true"/></div>
-        <p className="eyebrow">Session invite</p>
-        <CardTitle><h1 id="invite-title">{session.title}</h1></CardTitle>
-        <CardDescription>{ended ? 'This viewer link is no longer active.' : session.host + ' invited you to watch an EV coding session.'}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="invite-meta"><Meta location /><Signal tone={ended ? 'quiet' : 'good'}>{ended ? 'Ended' : 'Live'}</Signal></div>
-        <div className="read-permission">
-          <Eye aria-hidden="true" />
-          <div><strong>Read-only access</strong><p>See the conversation, tool status, and shared excerpts. No account or installation required.</p></div>
-        </div>
-        <Button onClick={onWatch} className="watch-button" size="lg" disabled={ended}>
-          {ended ? 'Invite ended' : 'Watch live'}<ArrowRight aria-hidden="true" />
+function Invite({ended, loopback = false, onWatch}: {ended: boolean; loopback?: boolean; onWatch: () => void}) {
+  return <><SessionBar/>
+    <main className="gate" aria-labelledby="invite-title">
+      <div className="gate-inner">
+        <h1 id="invite-title">{session.title}</h1>
+        <p>{ended ? 'This invite is no longer active.' : session.host + ' shared one EV session with you.'}</p>
+        <p className="gate-project">{session.project} <span>/</span> {session.branch}</p>
+        <Button onClick={onWatch} className="ev-control ink" disabled={ended}>
+          {ended ? 'Invite ended' : 'Watch session'}
         </Button>
-        <p className="quiet-note"><Clock3 aria-hidden="true"/>{ended ? 'Ask the host for a new invite.' : 'Access ends when the host ends sharing or the link expires.'}</p>
-      </CardContent>
-    </Card>
-    <p className="fixture-label">Local demonstration · Invented session{loopback ? ', streamed over loopback' : ', no network connection'}</p>
-  </main>
+        <p className="gate-note">{ended ? 'Ask the host for a new invite.' : 'Read only. No account required.'}</p>
+        <span className="sr-only">{loopback ? 'Synthetic localhost stream.' : 'Local demonstration. No network connection.'}</span>
+      </div>
+    </main></>
 }
+
 const endTitle: Record<EndReason,string> = {
-  sharing_ended: 'This share has ended',
+  sharing_ended: 'Sharing ended',
   revoked: 'Access was removed',
   expired: 'This link has expired',
 }
 function Ended({reason, onLeave}: {reason: EndReason; onLeave: () => void}) {
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [])
-  return <main className="gate bg-haze" aria-labelledby="ended-title">
-    <Card className="ended-card">
-      <CardHeader>
-        <div className="symbol terminal-symbol"><LockKeyhole aria-hidden="true" /></div>
-        <p className="eyebrow">Read-only session</p>
-        <CardTitle><h1 tabIndex={-1} ref={heading} id="ended-title">{endTitle[reason]}</h1></CardTitle>
-        <CardDescription>The transcript was cleared from this viewer. Ask {session.host} for a new invite to watch again.</CardDescription>
-      </CardHeader>
-      <CardContent><Button variant="outline" onClick={onLeave}><ArrowLeft aria-hidden="true"/>Back to invite</Button></CardContent>
-    </Card>
-  </main>
+  return <><SessionBar status="Ended"/>
+    <main className="gate terminal-gate" aria-labelledby="ended-title">
+      <div className="gate-inner">
+        <h1 tabIndex={-1} ref={heading} id="ended-title">{endTitle[reason]}</h1>
+        <p>{reason === 'sharing_ended' ? session.host + ' ended access to this session.' : 'Ask ' + session.host + ' for a new link to watch again.'}</p>
+        <Button variant="secondary" className="ev-control" onClick={onLeave}>Back to invite</Button>
+      </div>
+    </main></>
 }
 
 function RenderText({text}: {text: string}) {
-  // Tiny presentation subset for synthetic excerpts, not an HTML/Markdown
-  // renderer. All incoming text stays React text nodes, including filenames.
+  // Only the demo's two fenced excerpt types; raw text never becomes HTML.
   const blocks = text.split(/\n\n(?=```(?:terminal|diff)\n)/)
   return <div className="message-copy">{blocks.map((block, index) => {
     const fence = /^```(terminal|diff)\n([\s\S]*)\n```$/.exec(block)
     if (!fence) return <p key={index}>{block}</p>
     const diff = fence[1] === 'diff'
     const lines = fence[2].split('\n')
-    const label = diff ? lines.shift() : 'Release probe'
-    return <div className="code-pane" key={index}>
-      <div className="code-caption">{diff ? <Braces aria-hidden="true"/> : <Terminal aria-hidden="true"/>}<span>{label}</span><span className="excerpt">{diff ? 'DIFF' : 'TERMINAL EXCERPT'}</span><CopyExcerpt text={fence[2]} kind={diff ? 'diff' : 'terminal'}/></div>
+    const body = <div className="code-pane">
+      <div className="code-caption"><span>{diff ? lines.shift() : 'Terminal excerpt'}</span><CopyExcerpt text={fence[2]} kind={diff ? 'diff' : 'terminal'}/></div>
       <pre tabIndex={0} aria-label={diff ? 'Read-only diff excerpt' : 'Read-only terminal excerpt'}>{lines.map((line, i) =>
         <span key={i} className={diff ? line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : undefined : undefined}>{line}{i + 1 < lines.length ? '\n' : ''}</span>
       )}</pre>
     </div>
+    return diff ? <div key={index}>{body}</div> : <details className="command" key={index}>
+      <summary><ChevronRight aria-hidden="true"/><span>Ran command</span><code>{lines[0]?.replace(/^\$ /, '')}</code>
+        {/^elapsed: (\d+(?:\.\d+)?s)$/.exec(lines.at(-1) ?? '')?.[1] &&
+          <span className="command-time">{lines.at(-1)?.slice(9)}</span>}</summary>
+      {body}
+    </details>
   })}</div>
 }
-const times: Record<string,string> = { ask: '10:42:16', plan: '10:42:20', trace: '10:42:28', diff: '10:42:31', 'plan-tests': '10:42:34', validation: '10:42:37' }
-const phase: Record<Extract<Row,{kind: 'tool'}>['phase'],string> = { running: 'Running', done: 'Completed', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' }
-const tools: Record<Extract<Row,{kind: 'tool'}>['tool'],string> = { shell: 'Shell tool', file: 'File tool', search: 'Search tool', other: 'Tool' }
-const SessionRow = memo(function SessionRow({row}: {row: Row}) {
-  if (row.kind === 'tool') return <li data-row={row.id} className="timeline-row">
-    <span className="avatar tool-avatar"><Terminal aria-hidden="true"/></span>
-    <div className="tool-tile"><div><strong>{tools[row.tool]}</strong><span>Recorded tool status · no input</span></div>
-      <Signal tone={row.phase === 'running' ? 'good' : row.phase === 'failed' ? 'warm' : 'quiet'}>{phase[row.phase]}</Signal>
-    </div>
+
+const toolLabels = {
+  shell: ['Running command', 'Ran command'], file: ['Reading file', 'Read file'], search: ['Searching', 'Searched'],
+  other: ['Running tool', 'Ran tool'],
+} as const
+const phase: Record<Extract<Row,{kind: 'tool'}>['phase'],string> = {
+  running: 'Running', done: 'Completed', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped',
+}
+const sampleTimes: Record<string, string> = {turn_14: '10:42', turn_15: '10:43'}
+function TurnDivider({row}: {row: Row}) {
+  const number = /^turn_(\d{1,4})$/.exec(row.turn)?.[1]
+  return <header className="turn-divider">
+    <ChevronDown aria-hidden="true"/><span>Turn{number && ' ' + number}</span>
+    {sampleTimes[row.turn] && <time>{sampleTimes[row.turn]}</time>}
+    <i aria-hidden="true"/>
+    {row.kind === 'message' && row.role === 'human' && <span className="turn-kind">Prompt</span>}
+  </header>
+}
+
+const SessionRow = memo(function SessionRow({row, startsTurn}: {row: Row; startsTurn: boolean}) {
+  const divider = startsTurn && <TurnDivider row={row}/>
+  if (row.kind === 'tool') {
+    const label = row.phase === 'running' && row.id === 'validation' ? 'Running tests' :
+      row.phase === 'running' || row.phase === 'done' ? toolLabels[row.tool][Number(row.phase === 'done')] : phase[row.phase]
+    return <li data-row={row.id} className="timeline-row">{divider}
+      <div className="tool-line"><ChevronRight aria-hidden="true"/><span>{label}</span></div>
+    </li>
+  }
+  if (row.kind === 'turn') return <li data-row={row.id} className="timeline-row">{divider}
+    <p className="turn-progress">{row.id === 'turn14-done' ? 'Worked for 8.5s' : phase[row.phase]}</p>
   </li>
-  if (row.kind === 'turn') return <li data-row={row.id} className="timeline-row marker"><CircleDot aria-hidden="true"/>Turn {phase[row.phase].toLowerCase()}</li>
   const host = row.role === 'human'
-  return <li data-row={row.id} className="timeline-row">
-    <span className={'avatar ' + (host ? 'human' : row.role === 'system' ? 'system' : 'agent')} aria-hidden="true">{host ? 'AV' : row.role === 'system' ? '·' : 'ev'}</span>
-    <article aria-label={host ? 'Avery' : row.role === 'assistant' ? 'EV agent' : 'Session'}>
-      <div className="row-head"><strong>{host ? 'Avery' : row.role === 'assistant' ? 'EV agent' : 'Session'}</strong>
-        {times[row.id] && <time className="mono">{times[row.id]}</time>}</div>
+  return <li data-row={row.id} className="timeline-row">{divider}
+    <article className={host ? 'prompt' : row.role === 'system' ? 'system-copy' : 'response'}
+      aria-label={host ? session.host : row.role === 'assistant' ? 'EV agent' : 'Session'}>
       <RenderText text={row.text}/>
     </article>
   </li>
 })
 
-function CursorLabel({cursor}: {cursor: Sequence | null}) {
-  return <span className="mono">{cursor ? '#' + cursor.padStart(4,'0') : '—'}</span>
-}
+const HISTORY_RECOVERY_PAGES = 2
+type ReaderRecovery = { bookmark: Bookmark; pages: number; pending: boolean; failed: boolean }
+
 type ViewerProps = {
   wire: State
   onEarlier: () => void | Promise<boolean>
   onRetry: (attempt: string) => void
-  onLeave: () => void
   connection?: ConnectionStatus
+  snapshotRevision?: number
 }
-function Viewer({wire, onEarlier, onRetry, onLeave, connection}: ViewerProps) {
+function Viewer({wire, onEarlier, onRetry, connection, snapshotRevision = 0}: ViewerProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
   const [following, setFollowing] = useState(true)
-  const lastFollowed = useRef(wire.cursor)
+  const seenSnapshot = useRef(snapshotRevision)
+  const seenBefore = useRef(wire.history?.before)
+  const reading = useRef<Bookmark | null>(null)
+  const recovering = useRef<ReaderRecovery | null>(null)
+  const [placeNotice, setPlaceNotice] = useState<'looking' | 'unavailable' | null>(null)
+  const [recheck, checkPlace] = useReducer((n: number) => n + 1, 0)
   const target = useRef<{ before: string; row: string | null; relative: number; priorScroll: number; priorHeight: number } | null>(null)
   const reconnecting = connection === undefined
     ? wire.status === 'connecting' || wire.status === 'resnapshot'
     : connection !== 'live'
-  const bootstrapping = connection === 'connecting' && wire.rows.length === 0
-  const networkLabel = bootstrapping ? 'Connecting' : reconnecting ? 'Reconnecting' : 'Live'
-  const unseen = !following && wire.cursor !== null && wire.cursor !== lastFollowed.current
-  const transcript = useMemo(() => wire.rows.map(row => <SessionRow key={row.id} row={row}/>), [wire.rows])
+  const bootstrapping = wire.rows.length === 0 && reconnecting
+  const networkLabel = connection === 'offline' ? 'Offline' : bootstrapping ? 'Connecting' :
+    reconnecting ? 'Reconnecting' : 'Live'
+  const transcript = useMemo(() => wire.rows.map((row, index) =>
+    <SessionRow key={row.id} row={row} startsTurn={index === 0 || wire.rows[index - 1].turn !== row.turn}/>), [wire.rows])
 
   function tail() {
     const view = viewport.current
     if (view) view.scrollTop = Math.max(0, view.scrollHeight - view.clientHeight)
   }
+  function stopLooking() {
+    recovering.current = null
+    setPlaceNotice(null)
+    if (viewport.current) reading.current = readBookmark(viewport.current)
+  }
   function followLatest() {
+    stopLooking()
+    target.current = null
     setFollowing(true)
-    lastFollowed.current = wire.cursor
     tail()
   }
-  function switchFollow() {
-    if (following) setFollowing(false)
-    else followLatest()
+  function pauseReading() {
+    setFollowing(false)
+    if (viewport.current && !recovering.current) reading.current = readBookmark(viewport.current)
   }
 
-  useEffect(() => { title.current?.focus() }, [])
+  useEffect(() => {
+    title.current?.focus()
+    return () => { recovering.current = null }
+  }, [])
   useLayoutEffect(() => {
     const view = viewport.current
     if (!view) return
-    if (target.current && target.current.before !== wire.history?.before) {
+    function useEarliest(feed: HTMLElement) {
+      recovering.current = null
+      setPlaceNotice('unavailable')
+      feed.scrollTop = 0
+    }
+    const previousBefore = seenBefore.current
+    seenBefore.current = wire.history?.before
+    const replaced = seenSnapshot.current !== snapshotRevision
+    // The key on Viewer guarantees this is a same-generation replacement.
+    // The old DOM may already be gone, so use the last paused visible row.
+    if (replaced) {
+      seenSnapshot.current = snapshotRevision
+      target.current = null
+      if (!following) {
+        const previous = recovering.current
+        const bookmark = previous?.bookmark ?? reading.current
+        recovering.current = bookmark ? {
+          bookmark, pages:previous?.pages ?? 0, pending:false, failed:false,
+        } : null
+        if (!bookmark) useEarliest(view)
+      }
+    }
+    const recovery = recovering.current
+    if (recovery) {
+      if (restoreBookmark(view, recovery.bookmark)) {
+        recovering.current = null
+        setPlaceNotice(null)
+      } else if (!recovery.pending && !reconnecting &&
+          (recovery.failed || recovery.pages >= HISTORY_RECOVERY_PAGES || !wire.history?.before)) {
+        useEarliest(view)
+      } else {
+        setPlaceNotice('looking')
+      }
+    } else if (target.current && target.current.before !== wire.history?.before) {
       const key = target.current
-      const row = Array.from(view.querySelectorAll<HTMLElement>('[data-row]')).find(node => node.dataset.row === key.row)
-      view.scrollTop = row ? view.scrollTop + row.getBoundingClientRect().top - view.getBoundingClientRect().top - key.relative
-        : key.priorScroll + (view.scrollHeight - key.priorHeight)
+      if (!key.row || !restoreBookmark(view, {id:key.row, offset:key.relative})) {
+        view.scrollTop = key.priorScroll + (view.scrollHeight - key.priorHeight)
+      }
       target.current = null
     } else if (following) {
       tail()
+    } else if (!replaced && previousBefore && previousBefore !== wire.history?.before && reading.current) {
+      // A page already in flight may complete after a manual stop. Its
+      // prepend should not move the reader's newly chosen position either.
+      restoreBookmark(view, reading.current)
     }
-    if (following && wire.cursor !== null) lastFollowed.current = wire.cursor
-  }, [wire.rows, wire.active, wire.cursor, wire.status, wire.history?.before, following])
+    if (!following && !recovering.current) reading.current = readBookmark(view)
+  }, [wire.rows, wire.active, wire.cursor, wire.status, wire.history?.before, following,
+    reconnecting, snapshotRevision, recheck])
+  useEffect(() => {
+    const recovery = recovering.current
+    if (placeNotice !== 'looking' || !recovery || recovery.pending || recovery.failed ||
+        recovery.pages >= HISTORY_RECOVERY_PAGES || reconnecting ||
+        !wire.history?.before || wire.history.requested) return
+    recovery.pending = true
+    recovery.pages++
+    const finish = (applied: boolean) => {
+      if (recovering.current !== recovery) return
+      recovery.pending = false
+      recovery.failed = !applied
+      checkPlace()
+    }
+    void Promise.resolve(onEarlier()).then(applied => finish(applied === true), () => finish(false))
+  }, [placeNotice, reconnecting, wire.history, onEarlier, recheck])
   useEffect(() => {
     if (!following) return
     const view = viewport.current
@@ -219,15 +296,15 @@ function Viewer({wire, onEarlier, onRetry, onLeave, connection}: ViewerProps) {
     return () => observer.disconnect()
   }, [following])
   function beforePage() {
-    if (wire.history?.requested) return
+    if (wire.history?.requested || recovering.current) return
     const view = viewport.current
     const before = wire.history?.before
     if (!view || !before) return
-    const top = view.getBoundingClientRect().top
-    const first = Array.from(view.querySelectorAll<HTMLElement>('[data-row]')).find(row => row.getBoundingClientRect().bottom > top)
-    target.current = {before, row: first?.dataset.row ?? null, relative: (first?.getBoundingClientRect().top ?? top) - top,
+    setPlaceNotice(null)
+    const bookmark = readBookmark(view)
+    target.current = {before, row:bookmark?.id ?? null, relative:bookmark?.offset ?? 0,
       priorScroll: view.scrollTop, priorHeight: view.scrollHeight}
-    setFollowing(false)
+    pauseReading()
     const pending = target.current
     const outcome = onEarlier()
     if (outcome) void outcome.then(applied => {
@@ -236,73 +313,64 @@ function Viewer({wire, onEarlier, onRetry, onLeave, connection}: ViewerProps) {
   }
 
   return <main className="viewer" aria-labelledby="session-title">
-    <header className="session-head">
-      <div><p className="eyebrow"><Radio aria-hidden="true"/>Shared session</p><h1 ref={title} tabIndex={-1} id="session-title">{session.title}</h1><Meta location /></div>
-      <div className="session-actions"><Signal tone={reconnecting ? 'warm' : 'good'}>{networkLabel}</Signal>
-        <Button onClick={onLeave} variant="ghost" size="sm" className="leave">Leave viewer</Button></div>
-    </header>
-    <div className="viewer-grid">
-      <section className="activity" aria-labelledby="activity-title">
-        <div className="activity-bar">
-          <div><h2 id="activity-title">Activity</h2><Badge variant="outline" className={following ? 'following-tag' : 'paused-tag'}>{following ? 'Following' : 'Follow paused'}</Badge></div>
-          <Button variant="outline" size="sm" onClick={switchFollow} aria-pressed={following} className="follow-button">
-            {following ? <Check aria-hidden="true"/> : <ArrowDown aria-hidden="true"/>}
-            {following ? 'Following live' : 'Follow live'}<kbd>End</kbd>
-          </Button>
+    <SessionBar status={networkLabel} title={title}/>
+    <output className="sr-only" data-applied-event aria-label="Applied event">{wire.cursor ? '#' + wire.cursor.padStart(4,'0') : ''}</output>
+    {reconnecting && <div className="connection-strip">
+      <span role="status"><i aria-hidden="true"/>{bootstrapping ? 'Opening the stream.' : 'Connection lost. Showing received activity.'}
+        {wire.cursor && <span className="sr-only"> resume after #{wire.cursor.padStart(4,'0')}</span>}</span>
+      {(connection === 'offline' || (connection === undefined && wire.attempt)) &&
+        <Button variant="ghost" size="sm" className="ev-control" onClick={() => onRetry(wire.attempt ?? '')}>Retry now</Button>}
+    </div>}
+    {placeNotice && <div className="connection-strip reader-notice">
+      <span role="status"><strong>{placeNotice === 'looking' ? 'Restoring your place.' : 'Couldn’t restore your place.'}</strong>
+        {' '}{placeNotice === 'looking' ? 'Checking earlier activity.' :
+          'Showing the earliest loaded activity. Follow is still paused.'}</span>
+      <Button variant="ghost" size="sm" className="ev-control" onClick={stopLooking}>
+        {placeNotice === 'looking' ? 'Stop looking' : 'Dismiss'}
+      </Button>
+    </div>}
+    <section className="activity" aria-label="Activity">
+      <div className="feed-scroll" aria-label="Session activity" aria-busy={placeNotice === 'looking'}
+        aria-keyshortcuts="End" data-following={following} tabIndex={0} ref={viewport}
+        onWheel={event => { if (recovering.current && event.deltaY) stopLooking() }}
+        onTouchMove={() => { if (recovering.current) stopLooking() }}
+        onKeyDown={event => {
+          if (event.target === event.currentTarget && recovering.current &&
+              ['ArrowUp','ArrowDown','PageUp','PageDown','Home'].includes(event.key)) stopLooking()
+          if (event.key !== 'End' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+              event.target !== event.currentTarget || window.getSelection()?.toString()) return
+          event.preventDefault()
+          followLatest()
+        }}
+        onScroll={() => {
+          const v = viewport.current
+          if (!v || recovering.current) return
+          if (following) {
+            if (v.scrollHeight - v.clientHeight - v.scrollTop > 40) pauseReading()
+          } else {
+            reading.current = readBookmark(v)
+          }
+        }}>
+        <div className="transcript">
+          {wire.history?.before && <div className="history-slot"><Button variant="ghost" size="sm" className="ev-control"
+            disabled={reconnecting || !!wire.history?.requested || placeNotice === 'looking'} onClick={beforePage}>Load earlier activity</Button></div>}
+          <ol className="timeline">{transcript}
+            {wire.active && <li className="timeline-row"><article className="response" aria-label="EV agent">
+              <RenderText text={wire.active.text}/><span className="draft-flag">Streaming</span></article></li>}
+          </ol>
         </div>
-        {reconnecting && <Alert className="network-alert"><WifiOff aria-hidden="true"/>
-          <AlertTitle>{bootstrapping ? 'Opening the stream' : 'Connection interrupted'}</AlertTitle>
-          <AlertDescription>
-            {bootstrapping ? 'Waiting for the initial activity.' : 'Showing received activity. Your reading position is kept.'}
-            {(!bootstrapping || wire.cursor) &&
-              <span className="resume-cursor">{connection === undefined ? 'Auto retry · ' : ''}resume after <CursorLabel cursor={wire.cursor} /></span>}
-          </AlertDescription>
-          {(connection === 'offline' || (connection === undefined && wire.attempt)) &&
-            <Button variant="outline" size="sm" className="retry" onClick={() => onRetry(wire.attempt ?? '')}><RefreshCw aria-hidden="true"/>Retry now</Button>}
-        </Alert>}
-        <div className="feed-scroll" aria-label="Session activity" tabIndex={0} ref={viewport}
-          onKeyDown={event => {
-            if (event.key !== 'End' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
-                event.target !== event.currentTarget || window.getSelection()?.toString()) return
-            event.preventDefault()
-            followLatest()
-          }}
-          onScroll={() => {
-            const v = viewport.current
-            if (following && v && v.scrollHeight - v.clientHeight - v.scrollTop > 40) setFollowing(false)
-          }}>
-          <div className="transcript">
-            {wire.history?.before && <div className="history-slot"><Button variant="ghost" size="sm" disabled={reconnecting || !!wire.history?.requested} onClick={beforePage}>Load earlier activity</Button></div>}
-            <ol className="timeline">{transcript}
-              {wire.active && <li className="timeline-row"><span className="avatar agent" aria-hidden="true">ev</span>
-                <article><div className="row-head"><strong>EV agent</strong><span className="draft-flag">Streaming</span></div><RenderText text={wire.active.text}/></article></li>}
-            </ol>
-          </div>
-        </div>
-        <div className="viewer-footer">
-          <div><LockKeyhole aria-hidden="true"/><span><strong>Read-only</strong><span className="footer-extra">Prompts, approvals, and tool input stay with the host.</span></span></div>
-          {!following && <Button variant="outline" size="sm" onClick={followLatest}><ArrowDown aria-hidden="true"/>{unseen ? 'New activity · Jump to latest' : 'Jump to latest'}</Button>}
-        </div>
-      </section>
-      <aside aria-label="Session details" className="session-aside">
-        <p className="eyebrow">Session details</p>
-        <Card className="side-card"><CardHeader><CardTitle><UsersRound aria-hidden="true"/>Participants</CardTitle></CardHeader>
-          <CardContent>
-            <div className="person"><span className="avatar human">AV</span><strong>{session.host}</strong><Badge variant="secondary">Host</Badge></div>
-            <div className="person"><span className="avatar agent">YO</span><strong>You</strong><Badge variant="secondary">Viewer</Badge></div>
-          </CardContent></Card>
-        <Card className="side-card"><CardHeader><CardTitle><Radio aria-hidden="true"/>Stream</CardTitle></CardHeader>
-          <CardContent>
-            <dl className="stream-info">
-              <div><dt>Connection</dt><dd>{reconnecting ? 'Interrupted' : 'Connected'}</dd></div>
-              <div><dt>Applied event</dt><dd><CursorLabel cursor={wire.cursor}/></dd></div>
-              {!following && <div><dt>Last followed</dt><dd><CursorLabel cursor={lastFollowed.current}/></dd></div>}
-            </dl>
-            <p className="side-note">Events from the session, not a screen share. Scroll and follow affect only this viewer.</p>
-          </CardContent></Card>
-      </aside>
-    </div>
+      </div>
+      {!following && <div className="follow-rail"><span>Follow paused</span>
+        <Button variant="outline" size="sm" className="ev-control jump" onClick={followLatest}
+          title="Jump to latest (End)"><ArrowDown aria-hidden="true"/>Jump to latest</Button></div>}
+    </section>
   </main>
+}
+
+function FixtureControls({mode, children}: {mode: string; children: React.ReactNode}) {
+  return <footer className="fixture-toolbar" aria-label={mode}>
+    <details><summary>Demo controls</summary><div>{children}</div></details>
+  </footer>
 }
 function InlineDemo() {
   const [state, dispatch] = useReducer(model, undefined, initial)
@@ -315,36 +383,32 @@ function InlineDemo() {
     return () => window.clearTimeout(timer)
   }, [wire.status, wire.attempt, view])
   return <div className="shell">
-    <div className="topbar"><Brand/><div><Badge variant="outline" className="fixture-pill">Local fixture</Badge><Badge variant="outline" className="viewer-pill"><Eye aria-hidden="true"/>Read-only viewer</Badge></div></div>
     {view === 'invite' ? <Invite ended={wire.status === 'ended'} onWatch={() => dispatch({type:'watch'})}/> :
       wire.status === 'ended' ? <Ended reason={wire.reason === 'expired' || wire.reason === 'revoked' ? wire.reason : 'sharing_ended'} onLeave={() => dispatch({type:'leave'})}/> :
-      <Viewer wire={wire} onEarlier={() => dispatch({type:'history'})} onRetry={attempt => dispatch({type:'resume', attempt})} onLeave={() => dispatch({type:'leave'})}/>}
-    <footer className="fixture-toolbar" aria-label="Local demo controls">
-      <span><CircleAlert aria-hidden="true"/>Fixture controls · no real invite or host</span>
-      <div>
-        {live && <><Button variant="ghost" size="sm" onClick={() => dispatch({type:'append'})} disabled={wire.status !== 'following' || state.update >= maxFixtureUpdates}>Next event</Button>
-          <Button variant="ghost" size="sm" onClick={() => dispatch({type:'excerpt'})} disabled={wire.status !== 'following' || state.update >= maxFixtureUpdates}>Stream excerpt</Button>
-          <Button variant="ghost" size="sm" onClick={() => dispatch({type:'disconnect'})} disabled={wire.status !== 'following'}>Drop connection</Button>
-          <Button variant="ghost" size="sm" onClick={() => dispatch({type:'end', reason:'sharing_ended'})}>End share</Button></>}
-        <Button variant="ghost" size="sm" onClick={() => dispatch({type:'reset'})}>Reset demo</Button>
-      </div>
-    </footer>
+      <Viewer wire={wire} onEarlier={() => dispatch({type:'history'})} onRetry={attempt => dispatch({type:'resume', attempt})}/>}
+    <FixtureControls mode="Local demo controls">
+      {live && <><Button variant="ghost" size="sm" onClick={() => dispatch({type:'append'})} disabled={wire.status !== 'following' || state.update >= maxFixtureUpdates}>Next event</Button>
+        <Button variant="ghost" size="sm" onClick={() => dispatch({type:'excerpt'})} disabled={wire.status !== 'following' || state.update >= maxFixtureUpdates}>Stream excerpt</Button>
+        <Button variant="ghost" size="sm" onClick={() => dispatch({type:'disconnect'})} disabled={wire.status !== 'following'}>Drop connection</Button>
+        <Button variant="ghost" size="sm" onClick={() => dispatch({type:'end', reason:'sharing_ended'})}>End share</Button>
+        <Button variant="ghost" size="sm" onClick={() => dispatch({type:'leave'})}>Leave viewer</Button></>}
+      <Button variant="ghost" size="sm" onClick={() => dispatch({type:'reset'})}>Reset demo</Button>
+    </FixtureControls>
   </div>
 }
 
 function LoopbackDemo() {
   const [watching, setWatching] = useState(false)
-  const {wire, status, resume, pause, leave, earlier} = useLoopback()
+  const {wire, snapshotRevision, status, resume, pause, leave, earlier} = useLoopback()
   function exit() { leave(); setWatching(false) }
   return <div className="shell">
-    <div className="topbar"><Brand/><div><Badge variant="outline" className="fixture-pill">Loopback fixture</Badge><Badge variant="outline" className="viewer-pill"><Eye aria-hidden="true"/>Read-only viewer</Badge></div></div>
     {!watching ? <Invite ended={wire.status === 'ended'} loopback onWatch={() => { setWatching(true); resume() }}/> :
       wire.status === 'ended' ? <Ended reason={wire.reason === 'expired' || wire.reason === 'revoked' ? wire.reason : 'sharing_ended'} onLeave={exit}/> :
-      <Viewer wire={wire} connection={status} onEarlier={earlier} onRetry={resume} onLeave={exit}/>}
-    <footer className="fixture-toolbar" aria-label="Loopback controls">
-      <span><CircleAlert aria-hidden="true"/>Synthetic HTTP stream · no EV host or invite</span>
-      {watching && status === 'live' && <div><Button variant="ghost" size="sm" onClick={pause}>Drop connection</Button></div>}
-    </footer>
+      <Viewer key={wire.generation ?? ''} wire={wire} snapshotRevision={snapshotRevision} connection={status} onEarlier={earlier} onRetry={resume}/>}
+    {watching && wire.status !== 'ended' && <FixtureControls mode="Loopback demo controls">
+      {status === 'live' && <Button variant="ghost" size="sm" onClick={pause}>Drop connection</Button>}
+      <Button variant="ghost" size="sm" onClick={exit}>Leave viewer</Button>
+    </FixtureControls>}
   </div>
 }
 

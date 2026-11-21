@@ -4,11 +4,10 @@ import { empty, reduce } from '../../contract/src/reducer.ts'
 import type { State } from '../../contract/src/reducer.ts'
 
 export const session = {
-  title: 'Investigate preview latency',
-  project: 'cirocosta/ev',
+  title: 'Keep Markdown preview responsive',
+  project: 'ev',
   branch: 'main',
-  scope: '~/src/ev',
-  host: 'Avery',
+  host: 'Maya',
 }
 const expectedGeneration = 'local-demo'
 const seq = (n: number): Sequence => {
@@ -17,21 +16,21 @@ const seq = (n: number): Sequence => {
   return value
 }
 type TextRole = Extract<Row, {kind: 'message'}>['role']
-const message = (id: string, order: number, role: TextRole, text: string) =>
-  ({ id, order: String(order), rev: '1', turn: 'preview-latency', kind: 'message', role, text })
+const message = (id: string, order: number, role: TextRole, text: string, turn = 'turn_15') =>
+  ({ id, order: String(order), rev: '1', turn, kind: 'message', role, text })
 const tool = (rev: string, phase: 'running' | 'done') =>
-  ({ id: 'validation', order: '70', rev, turn: 'preview-latency', kind: 'tool', tool: 'shell', phase })
+  ({ id: 'validation', order: '70', rev, turn: 'turn_15', kind: 'tool', tool: 'shell', phase })
 const base = { v: 1, generation: expectedGeneration }
 const earlier = [
-  message('context', 5, 'system', 'Workspace projection opened for the Markdown preview audit.'),
-  message('scope', 10, 'human', 'Scope this to preview adoption. Keep the file’s revision and reader-state checks intact.'),
+  message('context', 5, 'system', 'Workspace projection opened for the Markdown preview audit.', 'turn_13'),
+  message('scope', 10, 'human', 'Scope this to preview adoption. Keep the file’s revision and reader-state checks intact.', 'turn_13'),
 ]
 const initialRows = [
-  message('ask', 20, 'human', 'Find what stalls Markdown preview on large files. Separate file fetch, parse, and first paint.'),
-  message('plan', 30, 'assistant', 'I’ll collect stage timestamps first, then check whether the UI accepts the document worker’s result.'),
-  message('trace', 40, 'assistant', 'The release probe distinguishes the file fetch from the document worker: the second worker post is redundant.\n\n```terminal\n$ cargo test --release -p ev-desk md_preview\nfetch  41 ms    parse  184 ms    first paint  228 ms\nheight-only resize: two complete builds, same revision\n```'),
-  message('diff', 50, 'assistant', 'A height-only resize can keep the completed document. This preserves width, scale, and theme checks.\n\n```diff\ncrates/ev-desk/src/md_preview/adopt.rs\n- || asked.geometry != geometry\n+ || !asked.geometry.compatible_build(geometry)\n```'),
-  message('plan-tests', 60, 'assistant', 'Next I’ll verify edited Preview and Split against real viewport geometry.'),
+  message('ask', 20, 'human', 'Can we stop rebuilding the Markdown preview when only the window height changes?', 'turn_14'),
+  message('trace', 30, 'assistant', '```terminal\n$ cargo test -p ev-desk md_preview\nheight-only resize: two complete builds, same revision\ntest result: ok. 21 passed; 0 failed\nelapsed: 0.8s\n```', 'turn_14'),
+  message('diff', 50, 'assistant', 'Yes. A height-only resize can keep the parsed document. We still need to invalidate on width, scale, or theme.\n\n```diff\ncrates/ev-desk/src/md_preview/adopt.rs\n  if view.revision == result.revision {\n-     adopt(result, geometry);\n+     adopt(result, build_key);\n  }\n```', 'turn_14'),
+  {id:'turn14-done', order:'55', rev:'1', turn:'turn_14', kind:'turn', phase:'done'},
+  message('plan-tests', 60, 'human', 'Add a regression test for Preview and Split, please.'),
   tool('1', 'running'),
 ] as const
 const fixtureUpdates = [
@@ -86,7 +85,7 @@ export function appendDemo(state: State, attempt: string, update: number) {
 export function streamText(state: State, attempt: string, serial: number, update: number, text: string) {
   if (state.cursor === null || state.attempt !== attempt || update >= fixtureUpdates.length) return state
   return frame(state, attempt, {...base, type: 'active', at: state.cursor, serial: seq(serial),
-    value: { id: 'update-' + update, turn: 'preview-latency', text }})
+    value: { id: 'update-' + update, turn: 'turn_15', text }})
 }
 
 export function finishShare(state: State, attempt: string, reason: EndReason) {

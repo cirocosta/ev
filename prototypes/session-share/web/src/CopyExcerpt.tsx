@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { CopyIcon } from './icons.tsx'
 import { Button } from './ui/button.tsx'
 
 export function CopyExcerpt({text, kind}: {text: string; kind: 'diff' | 'terminal'}) {
@@ -22,7 +23,7 @@ export function CopyExcerpt({text, kind}: {text: string; kind: 'diff' | 'termina
   return <span className="copy-excerpt">
     <Button type="button" variant="ghost" size="sm" className="copy-excerpt-button"
       onClick={copy} aria-label={label} title={label}>
-      {feedback === 'copied' ? 'Copied' : 'Copy'}
+      <CopyIcon aria-hidden="true"/>{feedback === 'copied' ? 'Copied' : 'Copy'}
     </Button>
     <span role="status" className={feedback === 'failed' ? 'copy-unavailable' : 'sr-only'}>
       {feedback === 'copied' ? 'Copied to clipboard' : feedback === 'failed' ? 'Select text to copy' : ''}

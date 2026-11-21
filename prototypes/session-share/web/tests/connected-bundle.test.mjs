@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readdir } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { test } from 'node:test'
 import { Window } from 'happy-dom'
 import { launchViewer } from '../loopback.mjs'
@@ -29,6 +29,17 @@ test('compiled viewer consumes actual same-origin HTTP, resumes the applied curs
   const asset = (await readdir(dist)).find(name => name.endsWith('.js'))
   assert.ok(asset, 'run npm run build first')
   assert.equal((await nativeFetch(fixture.origin + '/assets/' + asset)).status, 200)
+  const faces = (await readdir(dist)).filter(name => name.endsWith('.ttf'))
+  assert.equal(faces.length, 4)
+  for (const face of faces) {
+    const family = /^(IBMPlex(?:Sans|Mono)-(?:Regular|Medium|SemiBold))-[A-Za-z0-9_-]+\.ttf$/.exec(face)?.[1]
+    assert.ok(family, 'repo-owned Plex font file')
+    const response = await nativeFetch(fixture.origin + '/assets/' + face)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Type'), 'font/ttf')
+    const original = await readFile(new URL('../../../../crates/ev-fonts/fonts/' + family + '.ttf', import.meta.url))
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), original)
+  }
   const {document} = browser
   document.body.innerHTML = '<div id="root"></div>'
   const content = () => document.querySelector('main')?.textContent ?? ''
@@ -48,9 +59,11 @@ test('compiled viewer consumes actual same-origin HTTP, resumes the applied curs
   // This loads the production asset without declaring native browser/layout
   // coverage. Fetch still traverses real Node TCP paths.
   await import(new URL(asset, dist))
-  await until(() => button('Watch live'), 'invite')
+  await until(() => button('Watch session'), 'invite')
   assert.equal(requests.length, 0, 'no network before a deliberate join')
-  click('Watch live')
+  click('Watch session')
+  await until(() => document.querySelector('.fixture-toolbar details'), 'fixture disclosure')
+  document.querySelector('.fixture-toolbar details').open = true
   await until(() => button('Drop connection'), 'initial baseline + caught up')
   assert.equal(requests.filter(path => path.endsWith('/snapshot')).length, 1)
   assert.equal(document.querySelectorAll('[data-row]').length, 8)
@@ -71,7 +84,7 @@ test('compiled viewer consumes actual same-origin HTTP, resumes the applied curs
   assert.match(requests.filter(path => path.includes('/events?')).at(-1), new RegExp('after=' + first + '$'))
 
   fixture.end('sharing_ended')
-  await until(() => content().includes('This share has ended'), 'terminal')
+  await until(() => content().includes('Sharing ended'), 'terminal')
   assert.equal(document.querySelectorAll('[data-row]').length, 0)
   assert.equal(button('Retry now'), undefined)
   click('Back to invite')

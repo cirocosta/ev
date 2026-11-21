@@ -10,8 +10,9 @@ type Connection = ReturnType<typeof createDemoConnection>
 // The wire reducer stays synchronous so fetch reconnect uses applied state,
 // not a React commit or an SSE parser id. React only reflects that state.
 export function useLoopback() {
-  const [wire, render] = useState(empty)
+  const [{ wire, snapshotRevision }, render] = useState(() => ({wire:empty(), snapshotRevision:0}))
   const current = useRef(wire)
+  const revision = useRef(0)
   const connection = useRef<Connection | null>(null)
   const [status, setStatus] = useState<ConnectionStatus>('offline')
   const serial = useRef(0)
@@ -19,13 +20,16 @@ export function useLoopback() {
   function dispatch(action: Action): State {
     const next = reduce(current.current, action)
     current.current = next
-    render(next)
+    render({wire:next, snapshotRevision:revision.current})
     return next
   }
 
   function receive(frame: Frame) {
     if (frame.type === 'snapshot' || (frame.type === 'ended' && current.current.generation !== frame.generation)) {
-      dispatch({type:'connect', generation:frame.generation, attempt:nextAttempt(), fresh:true})
+      if (frame.type === 'snapshot') revision.current++
+      // Publish the replacement and its snapshot stamp together. Do not
+      // render the temporary empty connecting projection of a fresh attempt.
+      current.current = reduce(current.current, {type:'connect', generation:frame.generation, attempt:nextAttempt(), fresh:true})
     }
     const attempt = current.current.attempt
     if (!attempt) return
@@ -74,22 +78,23 @@ export function useLoopback() {
     if (current.current.status !== 'ended') {
       const reset = empty()
       current.current = reset
-      render(reset)
+      render({wire:reset, snapshotRevision:revision.current})
     }
   }
 
   async function earlier(): Promise<boolean> {
     const {generation, attempt, history} = current.current
-    if (!generation || !attempt || !history?.before || !connection.current) return false
+    if (!generation || !attempt || !history?.before || history.requested !== null || !connection.current) return false
     const before = history.before
     if (dispatch({type:'page_begin', attempt, before}).history?.requested !== before) return false
     const outcome = await connection.current.history({generation, at:history.at, before})
-    if (outcome !== 'delivered' && outcome !== 'reset') {
-      dispatch({type:'page_failed', attempt, before})
-    }
-    return outcome === 'delivered'
+    const applied = current.current
+    const accepted = outcome === 'delivered' && applied.generation === generation && applied.attempt === attempt &&
+      applied.history?.at === history.at && applied.history.requested === null && applied.history.fetched.has(before)
+    if (!accepted && outcome !== 'reset') dispatch({type:'page_failed', attempt, before})
+    return accepted
   }
 
   useEffect(() => () => connection.current?.close(), [])
-  return {wire, status, resume, pause, leave, earlier}
+  return {wire, snapshotRevision, status, resume, pause, leave, earlier}
 }
