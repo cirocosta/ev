@@ -5,7 +5,8 @@
 //! picture is as large as fits the window (never larger than its own
 //! pixels at two to a point), the panel is at least 620 points wide, and
 //! Escape, Close, or a click outside the panel dismisses it. A click on
-//! the panel does not. The product has no zoom, and neither has this.
+//! the panel does not. Pinch and scroll move the retained image within
+//! its fitted viewport; Fit returns to the opening pose.
 //!
 //! The Ui tree holds the modal (it blocks the window below, takes Escape
 //! and the clicks) and draws the scrim and panel. The reserved picture
@@ -16,8 +17,9 @@ use std::sync::Arc;
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
-use ev_draw::geom::{Point, Rect};
+use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::image::{ImageDraw, ImageState};
+use ev_host::{Event, Key, ScrollPhase as Phase, ScrollUnit};
 use ev_live::SessionKey;
 use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
@@ -25,6 +27,7 @@ use crate::app::Desk;
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::popup::Popup;
 use crate::feed::paint::fmt;
+use crate::md_preview::expanded::viewport::Viewport;
 use crate::pane_ops::Origin;
 use crate::pictures::Variant;
 use crate::theme::slots;
@@ -73,8 +76,24 @@ pub(crate) struct Placed {
     pub nodes: Option<(Id, Id)>,
     dismiss: [Option<Id>; 2],
     annotate: Option<Id>,
+    fit: Option<Id>,
+    clip: Option<Rect>,
+    viewport: Viewport,
+    scroll_picture: Option<bool>,
     /// The rectangles the panel and the picture were drawn in.
     pub drawn: Option<(Rect, Rect)>,
+}
+
+impl Placed {
+    pub(crate) fn press_controls(&self) -> [Option<Id>; 5] {
+        [
+            self.dismiss[0],
+            self.dismiss[1],
+            self.fit,
+            self.annotate,
+            self.nodes.map(|(panel, _)| panel),
+        ]
+    }
 }
 
 impl Desk {
@@ -84,6 +103,10 @@ impl Desk {
     }
 
     pub(crate) fn open_preview_in(&mut self, preview: Preview, origin: Option<Origin>) {
+        if self.canvas.is_some() || !self.begin_preview_modal() {
+            return;
+        }
+        self.preview_frame = Placed::default();
         // the full picture loads now; the thumbnail is already there
         self.pictures
             .request(&preview.session, &preview.blob, Variant::Full, None);
@@ -94,6 +117,7 @@ impl Desk {
     /// Closes the preview.
     pub fn close_preview(&mut self) {
         if self.preview.take().is_some() {
+            self.end_preview_modal();
             self.preview_frame = Placed::default();
             self.again = true;
         }
@@ -109,6 +133,136 @@ impl Desk {
     pub fn preview_drawn(&self) -> Option<(Rect, Rect)> {
         self.preview.as_ref()?;
         self.preview_frame.drawn
+    }
+
+    pub(crate) fn preview_click_input(&mut self, cx: &mut ev_ui::EventCx, event: &Event) -> bool {
+        let Event::Pointer(pointer) = event else {
+            return false;
+        };
+        let Some(target) = cx.primary_click() else {
+            return false;
+        };
+        if self.covered() {
+            return false;
+        }
+        let point = Point::new(pointer.position.0, pointer.position.1);
+        let Some((index, hit)) = self.tabs.iter_mut().enumerate().find_map(|(index, tab)| {
+            if tab.data.presented_node != Some(target) {
+                return None;
+            }
+            let view = tab.data.view();
+            if !view.presented_clip().contains(point) {
+                return None;
+            }
+            let surface = view.surface();
+            let hit = surface.hit(point)?;
+            (hit.present
+                && surface.hit_is_current(&hit)
+                && matches!(
+                    hit.hit.and_then(crate::feed::hit::Hit::decode),
+                    Some(crate::feed::hit::Hit::Preview(_))
+                ))
+            .then_some((index, hit))
+        }) else {
+            return false;
+        };
+        let Some(tab) = self.tabs.get(index) else {
+            return false;
+        };
+        if !self.resource_visible(crate::panes::Resource::Session(tab.serial)) {
+            return false;
+        }
+        self.feed_click_at(index, &ev_ui::Click { hit, double: false });
+        if self.preview.is_none() {
+            return false;
+        }
+        cx.handled();
+        cx.request_frame();
+        true
+    }
+
+    // only presented preview widgets may use the toolkit's modal click and focus handling.
+    pub(crate) fn preview_routes(&self, target: Option<Id>, event: &Event) -> bool {
+        let frame = &self.preview_frame;
+        if frame.drawn.is_none() {
+            return false;
+        }
+        match event {
+            Event::Pointer(_) => true,
+            Event::Key(key) => match key.key {
+                Key::Tab => true,
+                Key::Enter | Key::Space => {
+                    target.is_some()
+                        && [
+                            frame.dismiss[0],
+                            frame.dismiss[1],
+                            frame.fit,
+                            frame.annotate,
+                        ]
+                        .contains(&target)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    pub(crate) fn preview_gesture(&mut self, event: &Event) -> bool {
+        let frame = &mut self.preview_frame;
+        if matches!(event, Event::Focus(false)) {
+            frame.scroll_picture = None;
+        }
+        let Some(clip) = frame.clip else {
+            return false;
+        };
+        let before = frame.viewport;
+        match event {
+            Event::Magnify(m) if !matches!(m.phase, Phase::Cancelled | Phase::Ended) => {
+                let point = Point::new(m.position.0, m.position.1);
+                if clip.contains(point) {
+                    frame
+                        .viewport
+                        .magnify(m.amount, Point::new(point.x - clip.x, point.y - clip.y));
+                }
+            }
+            Event::Scroll(s) => {
+                let inside = clip.contains(Point::new(s.position.0, s.position.1));
+                let picture = match s.phase {
+                    Phase::None => {
+                        frame.scroll_picture = None;
+                        inside
+                    }
+                    Phase::MayBegin | Phase::Began => {
+                        frame.scroll_picture = Some(inside);
+                        inside
+                    }
+                    Phase::Cancelled => {
+                        frame.scroll_picture = None;
+                        false
+                    }
+                    Phase::MomentumEnded => frame.scroll_picture.take().unwrap_or(false),
+                    // finger-up leaves the same target in charge of inertia.
+                    _ => *frame.scroll_picture.get_or_insert(inside),
+                };
+                if picture {
+                    let unit = if s.unit == ScrollUnit::Lines {
+                        24.0
+                    } else {
+                        1.0
+                    };
+                    frame.viewport.scroll((s.delta.0 * unit, s.delta.1 * unit));
+                }
+            }
+            _ => {}
+        }
+        frame.viewport != before
+    }
+
+    pub(crate) fn preview_texture_ready(&self) -> bool {
+        self.preview().is_some_and(|preview| {
+            let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
+            matches!(self.pictures.store().peek(key), ImageState::Ready(_))
+        })
     }
 
     /// The size of the picture in the preview: from the attachment, else
@@ -129,18 +283,20 @@ impl Desk {
         };
         let modal = Id::new("preview");
         let clicked = |id| ui.response_full(id).clicked();
-        if ui.dismissed(modal)
-            || self
-                .preview_frame
-                .dismiss
-                .into_iter()
-                .flatten()
-                .any(clicked)
+        if self
+            .preview_frame
+            .dismiss
+            .into_iter()
+            .flatten()
+            .any(clicked)
             || (self.preview_frame.annotate.is_some_and(clicked)
                 && origin.is_some_and(|origin| self.open_photo_canvas(origin, preview.clone())))
         {
             self.close_preview();
             return;
+        }
+        if self.preview_frame.fit.is_some_and(clicked) {
+            self.preview_frame.viewport.fit();
         }
         let window = (ui.input().size.w, ui.input().size.h);
         let (w, h) = fitted(self.preview_pixels(&preview), window);
@@ -157,10 +313,8 @@ impl Desk {
         let annotatable = origin
             .and_then(|origin| self.canvas_destination(origin))
             .is_some();
-        let mut placed = Placed {
-            float: Some(ui.scoped(modal)),
-            ..Placed::default()
-        };
+        let mut placed = self.preview_frame;
+        placed.float = Some(ui.scoped(modal));
         ui.modal(
             modal,
             Anchor::Window {
@@ -242,7 +396,9 @@ impl Desk {
             );
             ui.label_truncated(Id::new("text"), &text, &body);
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            placed.fit = Some(ui.button(Id::new("fit"), "Fit").id());
             placed.dismiss[1] = Some(ui.button(Id::new("close"), "Close").id());
+            placed.annotate = None;
             if annotatable {
                 let id = Id::new("annotate");
                 placed.annotate = Some(ui.scoped(id));
@@ -275,15 +431,21 @@ impl Desk {
         };
         let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
         let thumb = crate::pictures::Pictures::key(&preview.blob, Variant::Thumb);
-        self.preview_frame.drawn = Some((panel, picture));
+        self.preview_frame.clip = Some(picture);
+        let size = Size::new(picture.w, picture.h);
+        self.preview_frame.viewport.resize(size, size);
+        let mut draw = self.preview_frame.viewport.image(
+            ImageDraw::new(Rect::new(0.0, 0.0, picture.w, picture.h), key)
+                .fallback(thumb)
+                .radius(10.0),
+        );
+        draw.rect = draw.rect.translate(picture.x, picture.y);
+        self.preview_frame.drawn = Some((panel, draw.rect));
         let frame = cx.frame();
         let slot = frame.slot(Slot::new(Point::default(), picture.intersect(clip), 1.0));
         // the thumbnail stands in until the full picture is ready, and
         // the panel shows through where there is neither
-        frame.image(
-            ImageDraw::new(picture, key).fallback(thumb).radius(10.0),
-            slot,
-        );
+        frame.image(draw, slot);
     }
 }
 

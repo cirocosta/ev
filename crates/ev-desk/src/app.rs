@@ -1128,7 +1128,7 @@ impl Desk {
         }
         self.notices = crate::inbox::Notices::new(self.wiring.hub());
         self.pictures.set_fetch(fetch_of(&self.wiring));
-        self.preview = None;
+        self.close_preview();
         self.notice = None;
         self.showcase = Some(firehose);
         self.sidebar = Sidebar::new(&self.cx, self.styles, (self.clock)());
@@ -1855,12 +1855,14 @@ impl App for Desk {
         self.reconcile_canvas(ui);
         let blocked = self.expansion.begin_build();
         if blocked {
-            ui.without_input(|ui| self.build_underlay(ui));
+            let controls = self.preview_frame.press_controls();
+            ui.without_input_preserving_press(&controls, |ui| self.build_underlay(ui));
         } else if self.canvas.is_some() {
             ui.without_focus_requests(|ui| self.build_underlay(ui));
         } else {
             self.build_underlay(ui);
         }
+        self.declare_preview(ui);
         self.declare_expansion(ui);
         self.declare_canvas(ui);
         self.finish_shell_copy(ui);
@@ -2036,10 +2038,10 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
-        if self.canvas_input(cx, target, event) || self.expansion_modal_input(cx, target, event) {
+        if self.expansion_modal_input(cx, target, event) || self.canvas_input(cx, target, event) {
             return;
         }
-        if self.feed_pan_input(cx, target, event) {
+        if self.preview_click_input(cx, event) || self.feed_pan_input(cx, target, event) {
             return;
         }
         #[cfg(feature = "native-browser")]

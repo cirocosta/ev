@@ -159,7 +159,6 @@ impl Desk {
                 };
                 status_bar(ui, &self.sidebar.snapshot().machines, &text);
             }
-            self.declare_preview(ui);
             self.declare_palette(ui);
             if std::mem::take(&mut self.restore_focus)
                 && !self

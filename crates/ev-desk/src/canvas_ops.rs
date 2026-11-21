@@ -72,11 +72,7 @@ impl Desk {
     }
 
     pub(crate) fn canvas_destination(&self, origin: Origin) -> Option<&ev_live::SessionKey> {
-        if self.covered()
-            || self.expansion.blocked()
-            || self.canvas.is_some()
-            || !self.origin_live(origin)
-        {
+        if self.covered() || self.canvas.is_some() || !self.origin_live(origin) {
             return None;
         }
         let Resource::Session(serial) = origin.1? else {
@@ -87,7 +83,7 @@ impl Desk {
     }
 
     pub(crate) fn open_photo_canvas(&mut self, origin: Origin, photo: Preview) -> bool {
-        self.open_canvas_in(origin, Some((photo, None)))
+        self.install_canvas(origin, Some((photo, None)))
     }
 
     pub(crate) fn begin_attachment_canvas(&mut self, tab_index: usize, chip: u64) {
@@ -116,6 +112,17 @@ impl Desk {
     }
 
     fn open_canvas_in(
+        &mut self,
+        origin: Origin,
+        photo: Option<(Preview, Option<ReadyImage>)>,
+    ) -> bool {
+        if self.expansion.blocked() {
+            return false;
+        }
+        self.install_canvas(origin, photo)
+    }
+
+    fn install_canvas(
         &mut self,
         origin: Origin,
         photo: Option<(Preview, Option<ReadyImage>)>,
