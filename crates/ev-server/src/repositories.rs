@@ -57,9 +57,11 @@ impl Cache {
     }
 
     /// Reads the origins of the infos' cwds that are due, at most 16 at
-    /// a time. Returns when the next decoration of the same infos may
-    /// differ: once an origin is due, or now when some were left for a
-    /// later one.
+    /// a time, and waits for another refresh's first read of a directory
+    /// these infos name: up to that read's 2 s Git timeout, which the
+    /// listing waits out holding its catalogue lock. Returns when the
+    /// next decoration of the same infos may differ: once an origin is
+    /// due, or now when some were left for a later one.
     pub fn refresh<'a>(&self, infos: impl Iterator<Item = &'a Value> + Clone) -> Option<Instant> {
         let handle = tokio::runtime::Handle::current();
         self.refresh_with(infos, |cwd| {
@@ -294,29 +296,39 @@ mod claims {
     #[test]
     fn a_held_first_read_holds_up_only_its_own_directory() {
         let cache = Cache::default();
-        let (held, fast) = ("/held", "/fast");
-        let infos = [json!({"cwd": held}), json!({"cwd": fast})];
+        let [held, fast, sync] = ["/held", "/fast", "/sync"].map(|cwd| json!({"cwd": cwd}));
         let reads = Mutex::new(Vec::new());
         let (release, released) = mpsc::channel();
         let released = Mutex::new(released);
-        let (read_fast, fast_read) = mpsc::channel();
+        let (fast_started, fast_reading) = mpsc::channel();
+        let (sync_started, sync_reading) = mpsc::channel();
+        let sync_reading = Mutex::new(sync_reading);
         let read = |cwd: &str| {
             reads.lock().unwrap().push(cwd.to_owned());
-            if cwd == held {
-                released.lock().unwrap().recv().unwrap();
-            } else {
-                read_fast.send(()).unwrap();
+            match cwd {
+                "/held" => {
+                    let _ = released.lock().unwrap().recv();
+                }
+                "/fast" => {
+                    fast_started.send(()).unwrap();
+                    // reads start only once their refresh has decided
+                    // about every directory, /fast included.
+                    let sync = sync_reading.lock().unwrap();
+                    let _ = sync.recv_timeout(Duration::from_secs(5));
+                }
+                _ => sync_started.send(()).unwrap(),
             }
             format!("example.com{cwd}")
         };
         let (shown, row) = mpsc::channel();
         std::thread::scope(|scope| {
-            let batch = scope.spawn(|| cache.refresh_with(infos.iter(), read));
-            fast_read.recv_timeout(Duration::from_secs(5)).unwrap();
+            let batch = scope.spawn(|| cache.refresh_with([&held, &fast].into_iter(), read));
+            fast_reading.recv_timeout(Duration::from_secs(5)).unwrap();
             scope.spawn(|| {
-                cache.refresh_with(std::iter::once(&infos[1]), read);
-                let repo = cache.origins().of(&infos[1]).map(str::to_owned);
-                shown.send(repo).unwrap();
+                cache.refresh_with([&fast, &sync].into_iter(), read);
+                shown
+                    .send(cache.origins().of(&fast).map(str::to_owned))
+                    .unwrap();
             });
             let row = row.recv_timeout(Duration::from_secs(5));
             release.send(()).unwrap();
@@ -325,8 +337,8 @@ mod claims {
         });
         let mut reads = reads.into_inner().unwrap();
         reads.sort();
-        assert_eq!(reads, [fast, held]);
-        assert_eq!(cache.origins().of(&infos[0]), Some("example.com/held"));
+        assert_eq!(reads, ["/fast", "/held", "/sync"]);
+        assert_eq!(cache.origins().of(&held), Some("example.com/held"));
     }
 
     #[test]
