@@ -332,7 +332,10 @@ impl Session {
         }
         let asked = self.ask_to_stop(&machine, child, cancel);
         let reported = match &asked {
-            Ok(Some(turn)) => self.stopped_status(place, child, turn, cancel, clock, until),
+            Ok(Some(turn)) => {
+                let local = machine.is_empty().then_some(turn.as_str());
+                self.stopped_status(place, child, local, cancel, clock, until)
+            }
             Ok(None) => return interrupted("stop requested"),
             // refused, as by a server that cannot take the request or for
             // a child another client controls.
@@ -357,7 +360,7 @@ impl Session {
         ))
     }
     /// Send `child` the stop request, as steering input for its task's
-    /// turn: that turn, empty for a remote child. None, with nothing
+    /// turn: that turn, for a local child. None, with nothing
     /// sent, when that turn does not run: the request would start one, or
     /// steer work that is not the task's.
     fn ask_to_stop(
@@ -431,26 +434,31 @@ impl Session {
             .as_deref()
             .ok_or_else(|| SessionError::unavailable("remote transport unavailable"))
     }
-    /// Wait for the child at `place` among the delegations, asked to stop
-    /// in its task's `turn`, to finish: its status then. `None` when
-    /// `clock` reaches `until` first, or `cancel` is set. Each record wakes
-    /// the wait, and it reads the state again.
+    /// Wait for the child at `place` among the delegations, asked to stop,
+    /// to finish: its status then. `None` when `clock` reaches `until`
+    /// first, or `cancel` is set. Each record wakes the wait, and it reads
+    /// the state again, and so does each recheck of a local child's task
+    /// `turn`.
     fn stopped_status(
         &self,
         place: usize,
         child: &str,
-        turn: &str,
+        turn: Option<&str>,
         cancel: &AtomicBool,
         clock: &dyn Fn() -> Instant,
         until: Instant,
     ) -> Option<String> {
-        let local = if turn.is_empty() {
-            None
-        } else {
-            self.manager().and_then(|m| m.get(child)).ok()
-        };
-        let mut owner = lock(&self.inner);
+        let local = turn.and_then(|turn| Some((self.manager().ok()?.get(child).ok()?, turn)));
         loop {
+            // this session's record may lag behind the child's own: a local
+            // child's turn tells first. one lock at a time.
+            if let Some((session, turn)) = &local {
+                let moved = lock(&session.inner).state.turn.as_deref() != Some(*turn);
+                if moved && let Some(outcome) = child_task(session, child).outcome {
+                    return Some(outcome.status);
+                }
+            }
+            let owner = lock(&self.inner);
             let delegation = owner.state.view.delegations.get(place)?;
             if delegation.terminal() {
                 return Some(delegation.status.clone());
@@ -459,22 +467,11 @@ impl Session {
             if remaining.is_zero() || cancel.load(Ordering::Acquire) {
                 return None;
             }
-            owner = self
-                .changed
-                .wait_timeout(owner, remaining.min(crate::RECHECK))
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
-            // this session's record may lag behind the child's own: a local
-            // child's turn tells first. one lock at a time.
-            if let Some(session) = &local {
-                drop(owner);
-                if lock(&session.inner).state.turn.as_deref() != Some(turn)
-                    && let Some(outcome) = child_task(session, child).outcome
-                {
-                    return Some(outcome.status);
-                }
-                owner = lock(&self.inner);
-            }
+            drop(
+                self.changed
+                    .wait_timeout(owner, remaining.min(crate::RECHECK))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
         }
     }
     /// Hold the turn until a child among `awaited`, places among the
