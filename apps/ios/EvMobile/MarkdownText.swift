@@ -53,8 +53,10 @@ struct MarkdownText: View {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         if var attributed = try? AttributedString(markdown: text, options: options) {
             for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
-                attributed[run.range].font = .body.monospaced()
-                attributed[run.range].backgroundColor = Color.secondary.opacity(0.14)
+                // a step smaller than the prose, so code sits in the line
+                // instead of shouting over it.
+                attributed[run.range].font = .callout.monospaced()
+                attributed[run.range].backgroundColor = Color.secondary.opacity(0.08)
             }
             return Text(attributed)
         }
