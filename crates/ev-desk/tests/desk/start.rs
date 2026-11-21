@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{Rig, calm};
 use ev_desk::app::Setup;
-use ev_host::{Key, Modifiers, code};
+use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source,
 };
@@ -167,11 +167,11 @@ fn a_refusal_shows_its_words_and_a_retry_asks_again_under_the_same_id() {
     let (mut rig, ledger) = rig();
     let why = format!(
         "{}Free space on the server and retry.",
-        "The provider could not prepare the workspace. ".repeat(12)
+        "The provider could not prepare the workspace. ".repeat(35)
     );
     let failure = format!("Could not start the session: {why}");
     ledger.refusals.lock().expect("refusals").push_back(why);
-    rig.resize(640.0, 800.0);
+    rig.resize(640.0, 400.0);
     rig.type_text("hello");
     let before = rig.rect_of("New session message").expect("draft");
     rig.enter(false);
@@ -181,11 +181,36 @@ fn a_refusal_shows_its_words_and_a_retry_asks_again_under_the_same_id() {
     rig.pump();
     let failed = rig.rect_of("New session message").expect("retained draft");
     assert_eq!(before, failed, "wrapped feedback moved the field");
-    let (_, y, _, height) = rig.rect_of(&failure).expect("full recovery message");
+    let feedback = |rig: &Rig| {
+        let node = rig
+            .script
+            .handler()
+            .geometry()
+            .iter()
+            .find(|node| node.label() == failure)
+            .expect("full provider recovery message");
+        (node.rect(), node.clip())
+    };
+    let (label, clip) = feedback(&rig);
     assert!(
-        height > 30.0 && y + height <= failed.1,
-        "wrapped above the input"
+        label.h > clip.h && clip.h > 0.0 && clip.y + clip.h <= failed.1,
+        "long recovery message scrolls above the field: {label:?} {clip:?}"
     );
+    let point = (clip.x + clip.w / 2.0, clip.y + clip.h - 1.0);
+    let scroll = |rig: &mut Rig, delta| {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position(point),
+        ));
+        rig.pump();
+    };
+    scroll(&mut rig, -10000.0);
+    let (end, clip) = feedback(&rig);
+    assert!(
+        end.y < label.y && end.y + end.h <= clip.y + clip.h + 0.5,
+        "scroll to the recovery instructions: {end:?} {clip:?}"
+    );
+    assert_eq!(rig.rect_of("New session message"), Some(before));
+    scroll(&mut rig, 10000.0);
     rig.click_label("Retry");
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     let made = created(&ledger);
@@ -247,6 +272,36 @@ fn start_without_a_project_asks_for_a_general_session_and_escape_leaves_a_page()
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert_eq!(page(&mut rig), None);
     assert_eq!(rig.desk().active_key(), Some(&key));
+}
+
+#[test]
+fn a_directory_session_being_prepared_owns_its_composer_notice() {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.desk().open_directory_page();
+    rig.nudge();
+    rig.click_label("Start without a project");
+    rig.until_shown("New session message");
+    let input = rig.rect_of("New session message").expect("first message");
+    let message = "Session setup is taking longer than expected.";
+    rig.desk().notify(message.into());
+    rig.nudge();
+    rig.until_shown(message);
+    let notice = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|node| node.label() == message)
+        .expect("timed notice");
+    let rect = notice.rect();
+    assert!(
+        !notice.in_float() && rect.y + rect.h <= input.1,
+        "notice belongs above the first message"
+    );
+    assert_eq!(rig.rect_of("New session message"), Some(input));
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the session opens", |desk| desk.active_key().is_some());
 }
 
 #[test]

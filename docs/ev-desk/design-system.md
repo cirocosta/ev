@@ -34,6 +34,11 @@ or the only explanation of an input is necessary information: use readable ink.
 placeholders, line numbers and redundant metadata; it is not a general-purpose
 style for anything small or secondary.
 
+For a PR that changes visible Desk behavior, attach screenshots of the running
+UI to the PR. For layout transitions, capture before, during and after with
+the same viewport, appearance and input. Include the widths and appearances
+affected by the change, alongside the geometry or interaction assertions.
+
 ## Layout and type
 
 - Anchor the conversation and new-session input at a constant bottom inset.

@@ -1535,36 +1535,6 @@ pub fn show(
     ui.container(Id::new("composer"), &outer, |ui| {
         let column = Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT);
         ui.container(Id::new("column"), &column, |ui| {
-            if view.question.is_some() {
-                // amber answers the wait; the mode heading keeps its context hue
-                let aside = Style::row()
-                    .size(Sizing::GROW, Sizing::FIT)
-                    .padding(Edges::xy(bleed::READING, 0.0));
-                ui.container(Id::new("aside"), &aside, |ui| {
-                    let link = TextStyle {
-                        paint: Paint::indexed(slots::QUESTION),
-                        ..styles.small
-                    };
-                    let r = ui.clickable(
-                        Id::new("resume"),
-                        Role::Button,
-                        "Question waiting \u{b7} Resume answering",
-                        &Style::row().padding(Edges::xy(0.0, metrics::STACK_GAP)),
-                        |ui, _| {
-                            ui.label(
-                                Id::new("l"),
-                                "Question waiting \u{b7} Resume answering",
-                                &link,
-                                false,
-                            );
-                        },
-                    );
-                    out.resume = r.clicked();
-                });
-            }
-            if let Some(plan) = &view.plan {
-                out.plan = crate::chrome::plan::show(ui, plan, marks);
-            }
             // notices: on the box's text edge, 4 above it
             let notice = Edges {
                 left: bleed::READING,
@@ -1573,79 +1543,102 @@ pub fn show(
                 bottom: metrics::STACK_GAP,
             };
             let line = Style::row().size(Sizing::GROW, Sizing::FIT).padding(notice);
-            if let Some((text, slot)) = view.mode.typed(composer.field.text()).look() {
-                ui.container(Id::new("mode-box"), &line, |ui| {
-                    ui.label(
-                        Id::new("mode"),
-                        text,
-                        &TextStyle {
-                            paint: Paint::indexed(slot),
-                            ..styles.label
-                        },
-                        false,
-                    );
-                });
-            }
-            if composer.confirm.is_none() && !composer.control_text.is_empty() {
-                ui.container(Id::new("controller-box"), &line, |ui| {
-                    ui.label(
-                        Id::new("controller"),
-                        &composer.control_text,
-                        &informs,
-                        true,
-                    );
-                });
-            }
-            if composer.stopping.is_some() {
-                ui.container(Id::new("stopping-box"), &line, |ui| {
-                    ui.label(Id::new("stopping"), "Stopping…", &informs, false);
-                });
-            }
-            if let Some(error) = &composer.error {
-                ui.scroll(
-                    Id::new("error-box"),
-                    &Style::column()
-                        .padding(notice)
-                        .size(Sizing::GROW, Sizing::fit(0.0, ui.input().size.h * 0.25)),
-                    |ui| {
+            // Queued inputs and long feedback may exceed the pane. This
+            // region yields height to the field and keeps every action reachable.
+            let auxiliary = Style::column().size(Sizing::GROW, Sizing::FIT);
+            ui.scroll(Id::new("feedback"), &auxiliary, |ui| {
+                if view.question.is_some() {
+                    // amber answers the wait; the mode heading keeps its context hue
+                    let aside = Style::row()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .padding(Edges::xy(bleed::READING, 0.0));
+                    ui.container(Id::new("aside"), &aside, |ui| {
+                        let link = TextStyle {
+                            paint: Paint::indexed(slots::QUESTION),
+                            ..styles.small
+                        };
+                        let r = ui.clickable(
+                            Id::new("resume"),
+                            Role::Button,
+                            "Question waiting \u{b7} Resume answering",
+                            &Style::row().padding(Edges::xy(0.0, metrics::STACK_GAP)),
+                            |ui, _| {
+                                ui.label(
+                                    Id::new("l"),
+                                    "Question waiting \u{b7} Resume answering",
+                                    &link,
+                                    false,
+                                );
+                            },
+                        );
+                        out.resume = r.clicked();
+                    });
+                }
+                if let Some(plan) = &view.plan {
+                    out.plan = crate::chrome::plan::show(ui, plan, marks);
+                }
+                if let Some((text, slot)) = view.mode.typed(composer.field.text()).look() {
+                    ui.container(Id::new("mode-box"), &line, |ui| {
+                        ui.label(
+                            Id::new("mode"),
+                            text,
+                            &TextStyle {
+                                paint: Paint::indexed(slot),
+                                ..styles.label
+                            },
+                            false,
+                        );
+                    });
+                }
+                if composer.confirm.is_none() && !composer.control_text.is_empty() {
+                    ui.container(Id::new("controller-box"), &line, |ui| {
+                        ui.label(
+                            Id::new("controller"),
+                            &composer.control_text,
+                            &informs,
+                            true,
+                        );
+                    });
+                }
+                if composer.stopping.is_some() {
+                    ui.container(Id::new("stopping-box"), &line, |ui| {
+                        ui.label(Id::new("stopping"), "Stopping…", &informs, false);
+                    });
+                }
+                if let Some(error) = &composer.error {
+                    ui.container(Id::new("error-box"), &line, |ui| {
                         ui.label(Id::new("error"), error, &failed, true);
-                    },
-                );
-            }
-            if composer.confirm.is_some() {
-                let prompt = composer.takeover_prompt();
-                ui.container(Id::new("confirm-box"), &line, |ui| {
-                    ui.label(Id::new("confirm"), &prompt, &waiting, true);
-                });
-            }
-            if let Some(text) = &composer.notice {
-                ui.scroll(
-                    Id::new("notice-box"),
-                    &Style::column()
-                        .padding(notice)
-                        .size(Sizing::GROW, Sizing::fit(0.0, ui.input().size.h * 0.25)),
-                    |ui| {
+                    });
+                }
+                if composer.confirm.is_some() {
+                    let prompt = composer.takeover_prompt();
+                    ui.container(Id::new("confirm-box"), &line, |ui| {
+                        ui.label(Id::new("confirm"), &prompt, &waiting, true);
+                    });
+                }
+                if let Some(text) = &composer.notice {
+                    ui.container(Id::new("notice-box"), &line, |ui| {
                         ui.label(Id::new("notice"), text, &informs, true);
-                    },
+                    });
+                }
+                if view.pending > 0 && composer.sending() {
+                    ui.container(Id::new("sending-box"), &line, |ui| {
+                        ui.label(Id::new("sending"), "Sending\u{2026}", &informs, false);
+                    });
+                }
+                out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
+                let locked = composer
+                    .sent
+                    .as_ref()
+                    .map_or(&[][..], |sent| &sent.chips[..]);
+                out.chips = crate::chrome::chips::show(
+                    ui,
+                    &composer.attach,
+                    |id| !locked.contains(&id),
+                    &mut composer.thumbs,
+                    marks,
                 );
-            }
-            if view.pending > 0 && composer.sending() {
-                ui.container(Id::new("sending-box"), &line, |ui| {
-                    ui.label(Id::new("sending"), "Sending\u{2026}", &informs, false);
-                });
-            }
-            out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
-            let locked = composer
-                .sent
-                .as_ref()
-                .map_or(&[][..], |sent| &sent.chips[..]);
-            out.chips = crate::chrome::chips::show(
-                ui,
-                &composer.attach,
-                |id| !locked.contains(&id),
-                &mut composer.thumbs,
-                marks,
-            );
+            });
             let placeholder = if view.running {
                 "Steer the running turn, or / for commands"
             } else {
