@@ -48,3 +48,10 @@ import Testing
     #expect(MarkdownBlock.cached(text) == MarkdownBlock.parse(text))
     #expect(MarkdownBlock.cached(text) == MarkdownBlock.parse(text))
 }
+
+@Test func quoteBeforeListKeepsItsPlace() {
+    #expect(MarkdownBlock.parse("> note\n- task") == [
+        .quote("note"),
+        .list([.init(marker: "•", text: "task", depth: 0)]),
+    ])
+}
