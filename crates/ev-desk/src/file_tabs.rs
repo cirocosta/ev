@@ -50,6 +50,20 @@ pub struct Identity {
     pub path: String,
 }
 
+impl Identity {
+    /// The owning machine's spelling, without consulting the viewer filesystem.
+    pub(crate) fn absolute_path(&self) -> Option<String> {
+        if self.path.starts_with('/') {
+            Some(self.path.clone())
+        } else if self.root.starts_with('/') {
+            let separator = if self.root.ends_with('/') { "" } else { "/" };
+            Some(format!("{}{separator}{}", self.root, self.path))
+        } else {
+            None
+        }
+    }
+}
+
 impl From<&Identity> for FileReference {
     fn from(identity: &Identity) -> Self {
         Self {

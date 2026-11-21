@@ -1,7 +1,7 @@
 //! The context menu of a tab: a right click opens it at the pointer. Its
 //! first lines are the tab's full title and where it is (project and
-//! machine), which a cut label cannot say; they are not controls. The one
-//! row is Close Tab.
+//! machine), which a cut label cannot say; they are not controls. File tabs
+//! can copy their absolute path before the Close Tab row.
 
 use ev_draw::geom::Point;
 use ev_ui::{Anchor, Edges, Id, Sizing, Style, Ui};
@@ -15,13 +15,22 @@ pub struct TabMenu {
     pub title: String,
     /// "project - machine", or the machine alone.
     pub place: String,
+    pub copy_path: CopyPath,
     pub close: TabAction,
     pub at: Point,
+}
+
+pub enum CopyPath {
+    NotFile,
+    Unavailable,
+    Available(String),
 }
 
 /// What a frame of the menu says.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Out {
+    /// Copy Absolute Path was chosen at this input order.
+    pub copy: Option<usize>,
     /// Close Tab was chosen.
     pub close: bool,
     /// A press outside: the menu closes.
@@ -51,6 +60,17 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
             ui.label_truncated(Id::new("place"), &state.place, &styles.caption);
         });
         popup.rule(ui, Id::new("rule"));
+        if !matches!(state.copy_path, CopyPath::NotFile) {
+            let id = Id::new("copy-path");
+            let mut item = Item::new("Copy Absolute Path");
+            if matches!(state.copy_path, CopyPath::Unavailable) {
+                item.enabled = false;
+                item.aside = "No absolute root";
+            }
+            if popup::item(ui, styles, &popup, id, item) {
+                out.copy = ui.last_click_order(ui.scoped(id));
+            }
+        }
         out.close = popup::item(ui, styles, &popup, Id::new("close"), Item::new("Close Tab"));
     });
     out
