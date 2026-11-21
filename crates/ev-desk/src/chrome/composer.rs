@@ -772,6 +772,9 @@ impl Composer {
     ) -> bool {
         // an explicit attempt owns subsequent Send, including a control confirmation
         self.initial_draft = None;
+        if self.shell_confirm.take().is_some() {
+            self.confirm = None;
+        }
         let text = self.field.text().trim_end().to_owned();
         if (text.trim().is_empty() && self.attach.is_empty()) || self.sent.is_some() {
             return false;
@@ -1619,6 +1622,14 @@ pub fn show(
     view: &View,
     marks: &mut Vec<Mark>,
 ) -> Outcome {
+    // an editor save can change the field outside the widget's edit handling
+    if composer
+        .shell_confirm
+        .is_some_and(|revision| revision != composer.field.revision())
+    {
+        composer.shell_confirm = None;
+        composer.confirm = None;
+    }
     composer.form.track(view.question);
     let held = composer
         .draft
