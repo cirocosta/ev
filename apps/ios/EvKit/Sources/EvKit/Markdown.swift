@@ -93,7 +93,7 @@ struct MarkdownParser {
             }
             quote.append(String(line.dropFirst()).trimmingCharacters(in: .whitespaces))
         } else if let item = Self.listItem(raw, line) {
-            if !paragraph.isEmpty {
+            if !paragraph.isEmpty || !quote.isEmpty {
                 flush()
             }
             items.append(item)
@@ -118,13 +118,12 @@ struct MarkdownParser {
     }
 
     private mutating func continueFence(_ raw: String, _ line: String) {
-        guard var open = fence else { return }
-        if line.hasPrefix("```") {
+        if line.hasPrefix("```"), let open = fence {
             blocks.append(.code(language: open.language, text: open.lines.joined(separator: "\n")))
             fence = nil
         } else {
-            open.lines.append(raw)
-            fence = open
+            // in place: a copy of the fence would copy its lines each time.
+            fence?.lines.append(raw)
         }
     }
 

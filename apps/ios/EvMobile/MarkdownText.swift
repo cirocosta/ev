@@ -5,10 +5,16 @@ import SwiftUI
 /// code and tables as text, with inline styling from AttributedString.
 struct MarkdownText: View {
     let source: String
+    /// Text that grows with every token: parsed directly, so its passing
+    /// prefixes do not crowd finished messages out of the shared cache.
+    var streaming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MarkdownBlock.cached(source).enumerated()), id: \.offset) { _, block in
+            ForEach(
+                Array((streaming ? MarkdownBlock.parse(source) : MarkdownBlock.cached(source)).enumerated()),
+                id: \.offset
+            ) { _, block in
                 view(block)
             }
         }
