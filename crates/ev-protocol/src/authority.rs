@@ -493,6 +493,7 @@ impl AuthoritativeState {
         }
         let mut prefix = Vec::new();
         if let Some(replay) = replay {
+            let replay = serde_json::from_value(replay.clone()).expect("validated checkpoint");
             prefix.push(model::Message {
                 role: "assistant".into(),
                 replay: Some(replay),
@@ -579,25 +580,34 @@ impl AuthoritativeState {
         self.compaction(provider, model).0
     }
 
-    fn compaction(&self, provider: &str, model: &str) -> (usize, Option<model::Replay>) {
-        let start =
-            usize::try_from(number(&self.compact, "start")).expect("validated compaction boundary");
-        let replay = self
-            .compact
+    /// Whether the request must replay records hidden by a native checkpoint.
+    pub fn has_incompatible_checkpoint(&self, provider: &str, model: &str) -> bool {
+        self.checkpoint()
+            .is_some_and(|replay| !Self::checkpoint_matches(replay, provider, model))
+    }
+
+    fn checkpoint(&self) -> Option<&Value> {
+        self.compact
             .get("replay")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value::<model::Replay>(v.clone()).ok());
+            .filter(|replay| replay.is_object())
+    }
+
+    fn checkpoint_matches(replay: &Value, provider: &str, model: &str) -> bool {
         let provider = if provider.is_empty() {
             "codex"
         } else {
             provider
         };
-        if replay
-            .as_ref()
-            .is_some_and(|r| r.provider != provider || r.model != model)
-        {
+        text(replay, "provider") == provider && text(replay, "model") == model
+    }
+
+    fn compaction(&self, provider: &str, model: &str) -> (usize, Option<&Value>) {
+        let replay = self.checkpoint();
+        if replay.is_some_and(|replay| !Self::checkpoint_matches(replay, provider, model)) {
             return (0, None);
         }
+        let start =
+            usize::try_from(number(&self.compact, "start")).expect("validated compaction boundary");
         (start.min(self.message_records.len()), replay)
     }
 
