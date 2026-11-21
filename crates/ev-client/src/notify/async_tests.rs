@@ -202,3 +202,40 @@ async fn the_stream_decodes_whole_lines_however_the_reads_split_them() {
     assert!(ended.to_string().contains("ended"), "{ended}");
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_frame_that_is_not_json_or_a_line_over_the_cap_fails_the_stream() {
+    let snapshot = format!(
+        "{}\n",
+        serde_json::json!({"type": "snapshot", "notifications": [notification("a")]})
+    );
+    let (transport, _seen, server) =
+        serve(vec![crate::scripted::chunked(&[&snapshot, "not json\n"])]).await;
+    let mut got = 0;
+    let error = transport
+        .follow_notifications(|_| {
+            got += 1;
+            ControlFlow::Continue(())
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, crate::Error::Decode(_)), "{error}");
+    assert_eq!(got, 1);
+    server.await.unwrap();
+
+    // 16 MiB and one byte with no newline, in 1 MiB chunks.
+    let piece = "x".repeat(1 << 20);
+    let mut parts = vec![piece.as_str(); 16];
+    parts.push("x");
+    let (transport, _seen, server) = serve(vec![crate::scripted::chunked(&parts)]).await;
+    let error = transport
+        .follow_notifications(|_| ControlFlow::Continue(()))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, crate::Error::Decode(m) if m == "notification line too large"),
+        "{error}"
+    );
+    // the client hangs up mid-body, which the server may see as an error.
+    server.abort();
+}
