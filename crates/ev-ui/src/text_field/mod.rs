@@ -693,7 +693,7 @@ impl Ui<'_> {
             single_line: single,
             wants_tabs: style.wants_tabs,
         };
-        for (at, e) in events.iter().enumerate() {
+        for (at, e) in events.iter().filter(|e| e.is_public()).enumerate() {
             let mine = e.target == Some(full);
             let keyboard = mine && (focused || e.forwarded);
             let cx = Cx {

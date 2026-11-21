@@ -483,6 +483,7 @@ mod selectable {
         clicks: usize,
         canceled: usize,
         awaiting_release: bool,
+        after_reader: Option<crate::common::Build>,
     }
 
     impl App for Reader {
@@ -505,6 +506,9 @@ mod selectable {
                 }
             });
             ui.spacer(Sizing::Fixed(5.0), Sizing::Fixed(self.other_height));
+            if let Some(build) = &mut self.after_reader {
+                build(ui);
+            }
             if !self.extra_views.is_empty() {
                 let height = if self.clip_extra_views {
                     Sizing::Fixed(0.0)
@@ -604,6 +608,7 @@ mod selectable {
                     clicks: 0,
                     canceled: 0,
                     awaiting_release: false,
+                    after_reader: None,
                 },
                 Delayed::default(),
                 shaper.clone(),
@@ -805,6 +810,65 @@ mod selectable {
         let app = rig.script.handler().app();
         assert_eq!((app.clicks, app.canceled), (1, 1));
         assert!(!app.awaiting_release);
+    }
+
+    #[test]
+    fn private_selection_preserves_public_field_event_indices() {
+        use crate::common::events::{key_down, key_down_with, text_commit};
+        use crate::common::field::single_style;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let field = Id::new("find");
+        for bounded in [true, false] {
+            let mut rig = Test::new();
+            let state = Rc::new(RefCell::new(ev_ui::TextFieldState::new()));
+            rig.script.handler_mut().app_mut().after_reader = Some(Box::new({
+                let state = state.clone();
+                move |ui| {
+                    let key_at = |wanted| {
+                        ui.events()
+                            .position(|e| matches!(&e.event, Event::Key(key) if key.key == wanted))
+                    };
+                    let Some(trigger) = key_at(Key::char('f')) else {
+                        return;
+                    };
+                    let command = key_at(Key::char('k')).unwrap();
+                    ui.events().nth(trigger).unwrap().consume();
+                    let original_focus = ui.focused();
+                    ui.route_field_input(field, trigger, bounded.then_some(command));
+                    assert_eq!(
+                        ui.focused(),
+                        if bounded { original_focus } else { Some(field) }
+                    );
+                    ui.text_field_with_key(
+                        field,
+                        &mut state.borrow_mut(),
+                        "",
+                        &single_style(),
+                        command,
+                        |s| {
+                            assert_eq!(s.text(), "a", "the preceding commit was forwarded");
+                            s.set_text("A");
+                            true
+                        },
+                    );
+                }
+            }));
+            rig.pointer(PointerKind::Down, 12, FROM);
+            rig.redraw(false);
+            rig.drag_end(21);
+            for event in [
+                key_down_with(Key::char('f'), Modifiers::META),
+                text_commit("a"),
+                key_down(Key::char('k')),
+                text_commit("b"),
+            ] {
+                rig.script.send(rig.window, event);
+            }
+            assert!(rig.script.frame_now(rig.window));
+            assert_eq!(state.borrow().text(), if bounded { "A" } else { "Ab" });
+        }
     }
 
     #[test]
