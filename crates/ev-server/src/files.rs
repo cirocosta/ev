@@ -249,7 +249,10 @@ pub(crate) fn image(root: &str, path: &str) -> Result<(Vec<u8>, &'static str), S
 fn read_image(file: File, checked_len: usize) -> Result<(Vec<u8>, &'static str), ServerError> {
     // Leave room for the EOF probe. The checked stat length is only a
     // capacity hint; the opened file could change size before the read.
-    let mut bytes = Vec::with_capacity(checked_len + 1);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(checked_len + 1)
+        .map_err(|_| ServerError::internal("could not allocate the raster image buffer"))?;
     file.take(MAX_IMAGE + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_IMAGE {
         return Err(ServerError::invalid("image exceeds 8 MiB"));
