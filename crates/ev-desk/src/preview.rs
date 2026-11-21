@@ -726,13 +726,24 @@ impl Desk {
         let clip = picture.intersect(clip);
         self.preview_frame.picture = Some(picture);
         self.preview_frame.clip = Some(clip);
-        let mut draw = self.preview_frame.viewport.image(
-            ImageDraw::new(Rect::new(0.0, 0.0, picture.w, picture.h), key)
+        let viewport = self.preview_frame.viewport;
+        // layout snaps the reserved node's edges; use the unsnapped fit
+        // dimensions at raster zoom so 1:1 has the source aspect on both axes.
+        let extent = if matches!(content, Content::Raster(_)) && viewport.zoom > 1.0 {
+            viewport.clip()
+        } else {
+            Rect::new(0.0, 0.0, picture.w, picture.h)
+        };
+        let mut draw = viewport.image(
+            ImageDraw::new(extent, key)
                 .fallback(fallback)
                 .radius(radius),
         );
         draw.rect = draw.rect.translate(picture.x, picture.y);
         self.preview_frame.drawn = Some((panel, draw.rect));
+        if clip.is_empty() {
+            return;
+        }
         let frame = cx.frame();
         let slot = frame.slot(Slot::new(Point::default(), clip, 1.0));
         // the thumbnail stands in until the full picture is ready, and
@@ -755,17 +766,9 @@ impl Desk {
             && let Some((width, height)) = store.size(key)
             && (draw.rect.w * self.preview_frame.backing > width as f32 + 0.5
                 || draw.rect.h * self.preview_frame.backing > height as f32 + 0.5)
-            && let Some(detail) = raster.detail(store)
+            && let Some(detail) = raster.detail(store, draw, clip, self.preview_frame.backing)
         {
-            draw = ImageDraw {
-                key: detail,
-                fallback: if matches!(store.peek(key), ImageState::Ready(_)) {
-                    key
-                } else {
-                    fallback
-                },
-                ..draw
-            };
+            draw = detail;
         }
         frame.image(draw, slot);
         if self.preview_frame.viewport.zoom > 1.0

@@ -105,7 +105,7 @@ impl FrameImages {
                     self.missing += 1;
                     continue;
                 };
-                if !draw.is_valid() {
+                if !draw.is_valid_in(*slot) {
                     self.missing += 1;
                     continue;
                 }

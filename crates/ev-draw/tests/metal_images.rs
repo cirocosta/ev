@@ -99,6 +99,45 @@ fn an_image_draws_its_pixels_one_to_one_at_the_right_place() {
 }
 
 #[test]
+fn a_clipped_source_mapping_reads_back_exact_crop_pixels() {
+    let Some(mut env) = env(1 << 10, 64) else {
+        return;
+    };
+    let store = store_for(&mut env, Budgets::default());
+    let key = ImageKey::of(b"clipped-source-mapping");
+    let pattern = |x: u8, y: u8| [x, y, if (x ^ y) & 1 == 0 { 0 } else { 255 }, 255];
+    let crop = (0..8)
+        .flat_map(|y| (0..8).flat_map(move |x| pattern(x, y)))
+        .collect();
+    store.insert_rgba(key, 8, 8, crop).unwrap();
+    for pan in [0.0, 2.0] {
+        env.begin(8.0, 8.0, 1.0, WHITE);
+        let clip = Rect::new(2.0, 2.0, 3.0, 3.0);
+        let slot = env.frame.slot(Slot::new(Point::default(), clip, 1.0));
+        // the texture represents only [8, 16) in the 32-pixel-wide image
+        env.frame.image(
+            ImageDraw::new(Rect::new(-8.0 - pan, -8.0, 32.0, 32.0), key)
+                .source(Rect::new(-1.0, -1.0, 4.0, 4.0)),
+            slot,
+        );
+        let (pixels, stats) = env.render(&Palette::default());
+        assert_eq!(stats.images, 1);
+        let shift = if pan > 0.0 { 2 } else { 0 };
+        for y in 0..8u8 {
+            for x in 0..8u8 {
+                let expected = if (2..5).contains(&x) && (2..5).contains(&y) {
+                    let [r, g, b, a] = pattern(x + shift, y);
+                    Rgba::new(r, g, b, a)
+                } else {
+                    WHITE
+                };
+                assert_eq!(pixels.at(usize::from(x), usize::from(y)), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn colors_pass_through_unchanged_and_alpha_is_premultiplied() {
     let Some(mut env) = env(1 << 10, 64) else {
         return;

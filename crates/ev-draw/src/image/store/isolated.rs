@@ -90,4 +90,65 @@ impl ImageStore {
     ) -> Result<(), &'static str> {
         self.begin(key, None, Arc::new(loader), true, Class::Isolated)
     }
+
+    /// Installs a reusable isolated loader without starting it. The owner
+    /// must remove the private key before dropping the loader's inputs.
+    pub fn register_isolated(
+        &self,
+        key: ImageKey,
+        loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
+    ) -> Result<(), &'static str> {
+        self.begin(key, None, Arc::new(loader), false, Class::Isolated)?;
+        // reserve at registration, not during paint or for normal-only stores
+        let mut queue = self.shared().queue.lock();
+        let spare = PENDING - queue.isolated.len();
+        queue.isolated.reserve(spare);
+        Ok(())
+    }
+
+    /// Replaces a private isolated image with a new load, without allocating
+    /// a job or loader. Refuses if the lane has not started, is full, or this
+    /// key is loading or failed. The caller must serialize changes to its
+    /// loader inputs with this call and must not draw the old image afterward.
+    pub fn refresh_isolated(&self, key: ImageKey) -> bool {
+        let shared = self.shared();
+        let mut table = shared.table.write();
+        let Some(entry) = table.map.get(&key) else {
+            return false;
+        };
+        if entry.class != Class::Isolated || entry.loader.is_none() || entry.kind == Kind::Loading {
+            return false;
+        }
+        let mut queue = shared.queue.lock();
+        if !queue.isolated_started
+            || queue.shutdown
+            || queue.isolated.len() >= PENDING
+            || queue.isolated.len() == queue.isolated.capacity()
+        {
+            return false;
+        }
+        let incarnation = table.incarnation();
+        table.rearm();
+        let entry = table.map.get_mut(&key).unwrap();
+        let next = Entry::new(
+            Kind::Loading,
+            entry.loader.take(),
+            shared.now(),
+            incarnation,
+            Class::Isolated,
+        );
+        let retired = std::mem::replace(entry, next);
+        table.texture_bytes -= retired.image.as_ref().map_or(0, super::Image::bytes);
+        table.decoded_bytes -= retired.decoded.as_ref().map_or(0, |pixels| pixels.bytes());
+        queue.isolated.push_back(Job {
+            key,
+            class: Class::Isolated,
+            incarnation,
+        });
+        drop(queue);
+        drop(table);
+        drop(retired);
+        shared.isolated_work.notify_one();
+        true
+    }
 }

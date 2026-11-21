@@ -394,7 +394,7 @@ fn preview_controls_use_source_pixels_and_live_backing_scale() {
     assert_eq!(width(&mut rig), 3000.0);
 }
 
-fn shown_picture_key(rig: &Rig) -> ev_draw::image::ImageKey {
+fn shown_picture(rig: &Rig) -> (ev_draw::image::ImageDraw, ev_draw::image::ImageKey) {
     use ev_draw::render::Drawn;
     rig.script
         .handler()
@@ -404,26 +404,61 @@ fn shown_picture_key(rig: &Rig) -> ev_draw::image::ImageKey {
         .into_iter()
         .rev()
         .find_map(|draw| match draw {
-            Drawn::Image(image, _, key) if image.radius == 10.0 && image.rect.w > 120.0 => {
-                Some(key)
+            Drawn::Image(image, _, key)
+                if image.radius.to_bits() == 10.0_f32.to_bits() && image.rect.w > 120.0 =>
+            {
+                Some((image, key))
             }
             _ => None,
         })
         .expect("preview picture")
 }
 
+fn shown_picture_key(rig: &Rig) -> ev_draw::image::ImageKey {
+    shown_picture(rig).1
+}
+
+const NATIVE_SIZE: (u32, u32) = (3420, 2148);
+
+fn native_pixel(x: u32, y: u32) -> [u8; 4] {
+    [
+        x.to_le_bytes()[0],
+        y.to_le_bytes()[0],
+        if (x ^ y) & 1 == 0 { 0 } else { 255 },
+        255,
+    ]
+}
+
+fn native_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let (w, h) = NATIVE_SIZE;
+    let mut encoder = png::Encoder::new(&mut out, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    let rgba: Vec<_> = (0..h)
+        .flat_map(|y| (0..w).flat_map(move |x| native_pixel(x, y)))
+        .collect();
+    writer.write_image_data(&rgba).unwrap();
+    drop(writer);
+    assert!(out.len() < 8 << 20);
+    out
+}
+
 #[test]
+#[allow(clippy::too_many_lines)] // one fixture covers held close/reopen and held pan
 fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     use ev_draw::image::{Pixels, TextureFactory};
+    use ev_host::{Scroll, ScrollUnit};
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     struct HoldDetail(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
     impl TextureFactory for HoldDetail {
         fn create(&self, pixels: &Pixels) -> Result<Box<dyn std::any::Any + Send + Sync>, String> {
-            if pixels.width() == 3000 {
+            if pixels.width() < 2048 && pixels.height() >= 598 {
                 let _ = self.0.send(());
                 let _ = self.1.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                return Ok(Box::new(pixels.data().to_vec()));
             }
             Ok(Box::new(()))
         }
@@ -435,7 +470,7 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
         scale: 1.0,
     });
     rig.pump();
-    bus.set_blob(SHOT1, png(3000, 1000));
+    bus.set_blob(SHOT1, native_png());
     bus.set_blob(SHOT2, png(5000, 500)); // decodable, but exceeds the detail side cap
     for reference in [PAGE, SHOT3] {
         bus.set_blob(reference, png(64, 48));
@@ -471,8 +506,8 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     assert_ne!(oversize, old);
     assert_eq!(
         rig.images.stats().entries,
-        5,
-        "only thumbnails and the new overview"
+        6,
+        "only thumbnails, the new overview and its idle detail registration"
     );
     rig.click_label("1:1");
     assert_eq!(
@@ -480,7 +515,7 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
         oversize,
         "oversize uses the overview at 1:1"
     );
-    assert_eq!(rig.images.stats().entries, 5);
+    assert_eq!(rig.images.stats().entries, 6);
 
     rig.click_label("Close");
     click_hit(&mut rig, first, Hit::Preview(0));
@@ -488,32 +523,76 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     rig.pump();
     let overview = rig.desk().preview_overview_key().unwrap();
     assert_ne!(overview, old);
+    // Neither this crop nor the next pan may need encoded source bytes.
+    bus.set_blob(SHOT1, b"no longer a PNG".to_vec());
+    let initial = rig.images.stats();
     rig.click_label("1:1");
     entered
         .recv_timeout(Duration::from_secs(5))
-        .expect("new native upload started");
+        .expect("new crop upload started");
+    assert_eq!(shown_picture_key(&rig), overview);
+
+    // Cross a crop boundary while the first upload is held. The old job may
+    // finish, but its crop must never be presented in the new position.
+    let picture = rig.desk().preview_drawn().unwrap().1;
+    let center = (picture.x + picture.w / 2.0, picture.y + picture.h / 2.0);
+    rig.send(Event::Scroll(
+        Scroll::new((-600.0, 0.0), ScrollUnit::Pixels).with_position(center),
+    ));
+    rig.pump();
+    assert_eq!(shown_picture_key(&rig), overview);
     release.send(()).unwrap();
     let started = Instant::now();
-    let detail = loop {
+    loop {
         rig.pump();
-        let key = shown_picture_key(&rig);
-        if key != overview {
-            break key;
+        assert_eq!(shown_picture_key(&rig), overview, "stale crop presented");
+        if entered.try_recv().is_ok() {
+            break;
         }
         assert!(
             started.elapsed() < Duration::from_secs(5),
-            "detail did not reach the frame"
+            "panned crop never started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    release.send(()).unwrap();
+    let (draw, detail) = loop {
+        rig.pump();
+        let shown = shown_picture(&rig);
+        if shown.1 != overview {
+            break shown;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "panned crop never presented"
         );
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(rig.images.size(detail), Some((3000, 1000)));
-    assert_eq!(rig.images.size(overview), Some((2048, 683)));
-    let loads = rig.images.stats().loads;
-    rig.click_label("Fit");
-    assert_eq!(shown_picture_key(&rig), overview);
-    rig.click_label("1:1");
-    assert_eq!(shown_picture_key(&rig), detail);
-    assert_eq!(rig.images.stats().loads, loads);
+    let (width, height) = rig.images.size(detail).unwrap();
+    assert_eq!((width, height), (1024, 640));
+    assert_eq!(rig.images.size(overview), Some((2048, 1286)));
+    assert!((draw.rect.w - 3420.0).abs() < 0.01);
+    assert!((draw.rect.h - 2148.0).abs() < 0.01);
+    let (x, y) = (1792, 768);
+    assert!((-draw.src.x * 1024.0 - 1792.0).abs() < 0.01);
+    assert!((-draw.src.y * 640.0 - 768.0).abs() < 0.01);
+    let image = rig.images.resolve(detail).unwrap();
+    let rgba = image.gpu::<Vec<u8>>().unwrap();
+    for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        assert_eq!(*pixel, native_pixel(x + i % width, y + i / width));
+    }
+    let final_stats = rig.images.stats();
+    assert_eq!(
+        final_stats.loads - initial.loads,
+        2,
+        "one crop per covered pose"
+    );
+    assert!(image.bytes() <= 16 << 20);
+    eprintln!(
+        "crop {width}×{height} from ({x}, {y}): {} exact bytes; 2 held worker loads",
+        rgba.len()
+    );
     rig.click_label("Close");
     assert!(!rig.images.contains(detail));
     assert_eq!(rig.images.stats().entries, 4);

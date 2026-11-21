@@ -332,6 +332,80 @@ fn warm_attachment_preview_gestures_allocate_nothing() {
     assert_eq!(worst, [0; 3], "first allocation at:\n{}", where_it_was());
 }
 
+#[test]
+fn attachment_crop_boundary_frames_allocate_nothing() {
+    use ev_desk::preview::Preview;
+    use ev_host::{Scroll, ScrollUnit};
+    use std::time::{Duration, Instant};
+
+    let (mut rig, bus) = Rig::with_bus(include_str!("../../ev-live/tests/fixtures/table.jsonl"));
+    let blob = "crop-allocation";
+    bus.set_blob(blob, common::png(3420, 2148));
+    rig.send(Event::Resized {
+        size: (1000.0, 750.0),
+        scale: 1.0,
+    });
+    rig.pump();
+    rig.desk().open_preview(Preview {
+        session: ev_live::SessionKey::new("alpha", "fixture"),
+        blob: blob.into(),
+        name: "fixture.png".into(),
+        size: 0,
+        width: 3420,
+        height: 2148,
+    });
+    let limit = Duration::from_secs(5);
+    let overview = rig.desk().preview_overview_key().unwrap();
+    let started = Instant::now();
+    while rig.images.resolve(overview).is_none() {
+        assert!(started.elapsed() < limit, "overview never loaded");
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.nudge();
+    rig.click_label("1:1");
+    let started = Instant::now();
+    while !rig.images.wait_idle(Duration::ZERO) {
+        assert!(
+            started.elapsed() < limit,
+            "initial crop and thumbnails did not settle"
+        );
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.pump();
+    let image = rig.desk().preview_drawn().unwrap().1;
+    let center = (image.x + image.w / 2.0, image.y + image.h / 2.0);
+    let mut frame_times = Vec::with_capacity(16);
+    let mut crop_times = Vec::with_capacity(16);
+    for i in 0..16 {
+        let before = rig.images.stats();
+        let dx = if i % 2 == 0 { -600.0 } else { 600.0 };
+        let event = Event::Scroll(Scroll::new((dx, 0.0), ScrollUnit::Pixels).with_position(center));
+        let started = Instant::now();
+        let count = allocations(|| {
+            rig.send(event);
+            assert!(rig.script.frame(rig.window));
+        });
+        frame_times.push(started.elapsed());
+        assert_eq!(count, 0, "cold crop submission:\n{}", where_it_was());
+        assert!(rig.images.wait_idle(limit));
+        let after = rig.images.stats();
+        assert_eq!(
+            after.loads - before.loads,
+            1,
+            "pan crossed a real crop boundary"
+        );
+        crop_times.push(after.load_time.saturating_sub(before.load_time));
+        rig.pump();
+    }
+    eprintln!(
+        "16 cold crop submissions: zero UI allocations; max scripted event+frame {:?}; max CPU worker load {:?}",
+        frame_times.iter().max().unwrap(),
+        crop_times.iter().max().unwrap()
+    );
+}
+
 /// Frames that each move the Timeline on screen by `step` (a pan of a
 /// fraction of the window, or a zoom factor about its middle) allocate
 /// nothing once the path was walked and its words built: the spans are
