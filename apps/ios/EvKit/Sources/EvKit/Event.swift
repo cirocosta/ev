@@ -210,6 +210,8 @@ public struct Message: Decodable, Sendable {
     /// The child session a delegated message belongs to; empty for the
     /// session's own.
     public var delegation: String
+    /// The file a tool result edited, from servers that record facts.
+    public var editedPath: String
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -224,10 +226,20 @@ public struct Message: Decodable, Sendable {
         attachments = c.lenient(.attachments, [])
         mail = c.lenient(.mail, "")
         delegation = c.lenient(.delegation, "")
+        editedPath = c.lenient(.facts, Facts()).edit?.path ?? ""
+    }
+
+    /// The part of a tool result's facts the app reads.
+    struct Facts: Decodable {
+        struct Edit: Decodable {
+            var path: String?
+        }
+
+        var edit: Edit?
     }
 
     enum CodingKeys: String, CodingKey {
-        case role, text, input, failed, interrupted, skipped, attachments, mail, delegation
+        case role, text, input, failed, interrupted, skipped, attachments, mail, delegation, facts
         case toolCalls = "tool_calls"
         case toolCallID = "tool_call_id"
     }

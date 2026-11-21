@@ -201,16 +201,16 @@ public struct Transcript: Sendable {
                 append(e, id: "msg-\(e.seq)", .assistant(m.text))
             }
             // a question record shows an `ask` call better than its arguments.
-            for call in m.toolCalls where ["write_file", "edit_file"].contains(call.name) {
-                if let path = call.arguments["path"]?.string {
-                    editedPaths.insert(path)
-                }
-            }
             for call in m.toolCalls where call.name != "ask" {
                 toolIndex[call.id] = items.count
                 append(e, id: "call-\(call.id)", .tool(ToolItem(call: call)))
             }
         case "tool":
+            // count an edit on the server's evidence that it happened, not
+            // on the request, which may fail or be denied.
+            if !m.editedPath.isEmpty, !m.failed, !m.interrupted, !m.skipped {
+                editedPaths.insert(m.editedPath)
+            }
             updateTool(m.toolCallID, e, placeholder: nil) {
                 $0.result = m.text
                 $0.failed = m.failed
