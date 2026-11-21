@@ -56,16 +56,17 @@ pub(crate) async fn events(app: App, id: String, after: u64) -> Result<Response,
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
     let store = app.memory.clone();
     let mut watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
-    let mut replay = std::mem::take(&mut watcher.replay)
-        .into_iter()
-        .map(|version| json!(version))
-        .collect::<Vec<_>>();
-    replay.push(json!({"type":"ready"}));
-    Ok(values(app, replay, Source::Memory(watcher)))
+    let replay = std::mem::take(&mut watcher.replay);
+    Ok(values(app, replay, true, Source::Memory(watcher)))
 }
-/// Stream `replay`, then live frames from `source`, with a `ping` for each
-/// heartbeat.
-pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Response {
+/// Stream `replay`, then a `ready` line if `ready`, then live frames from
+/// `source`, with a `ping` for each heartbeat.
+pub(crate) fn values<T: serde::Serialize + Send + 'static>(
+    app: App,
+    replay: Vec<T>,
+    ready: bool,
+    mut source: Source,
+) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
@@ -78,6 +79,11 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Respon
             if buffer.len() >= 64 << 10 && !send(&sender, std::mem::take(&mut buffer)).await {
                 return;
             }
+        }
+        // ready shares the replay's last frame: gzip picks the encoding of
+        // the whole stream from the first frame.
+        if ready {
+            buffer.extend_from_slice(b"{\"type\":\"ready\"}\n");
         }
         if !buffer.is_empty() && !send(&sender, buffer).await {
             return;

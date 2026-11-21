@@ -775,20 +775,7 @@ mod tests {
         command["command"] = "true".into();
         let conflict = route.oneshot(request("test", &command)).await.unwrap();
         assert_eq!(conflict.status(), axum::http::StatusCode::CONFLICT);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if session
-                    .events()
-                    .iter()
-                    .any(|event| event["type"] == "turn.end")
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_turn_end(&session).await;
         assert_eq!(std::fs::read(cwd.join("ran")).unwrap(), b"x");
         let events = session.events();
         assert!(events.iter().any(|e| {
@@ -799,6 +786,17 @@ mod tests {
         }));
         assert!(!events.iter().any(|e| e["type"] == "prompt"));
         app.sessions.shutdown().unwrap();
+    }
+
+    async fn wait_for_turn_end(session: &ev_session::Session) {
+        let ended = || session.events().iter().any(|e| e["type"] == "turn.end");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !ended() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

@@ -69,7 +69,7 @@ The request body may be at most 2 MiB.
 | `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |
 | `question.answer` | Answer or withdraw a waiting question | Yes, with the same answers |
 | `settings.change` | Switch provider, model, or effort | Same resulting settings; appends a record each time |
-| `meta.change` | Set the title or description | Without `expect`: same result, one record each time. With `expect` and a new `title`: a repeat answers `409`, because the title is now the one you set |
+| `meta.change` | Set the title or description | With the same `request_id` and content, a repeat returns the recorded result. Without `request_id` or `expect`: same result, one record each time. With `expect`, no `request_id`, and a new `title`: a repeat answers `409`, because the title is now the one you set |
 | `planning.set` | Turn Plan mode on or off | Yes |
 | `goal.set` | Start a goal | Yes, with the same `id`, objective, and budget |
 | `goal.edit` | Change the goal's objective or budget | Same resulting goal; appends a record each time |
@@ -235,16 +235,36 @@ widen a `read-only` session or narrow another one.
 | --- | --- | --- |
 | `title` | No | New title, at most 200 characters. An empty string clears it. |
 | `description` | No | New description, at most 16 KiB. An empty string clears it. |
-| `expect.title` | With `expect` | The last observed custom title (`text`, `client`, and `time`), or `null` when it was automatic. |
+| `request_id` | No | Client-chosen id for this change: 32 lowercase hexadecimal characters. |
+| `expect.title` | No | The last observed custom title (`text`, `client`, and `time`), or `null` when it was automatic. |
+| `expect.title_revision` | No | The session's `meta.title_revision` that the client last saw; `0` when the title was never set. |
+| `expect.description_revision` | No | The session's `meta.description_revision` that the client last saw. |
 
-An absent field keeps its value. With `expect`, the server answers `409`
+An absent field keeps its value. An `expect` needs at least one member;
+an empty one answers `400`. With `expect.title`, the server answers `409`
 with `session title changed; reload before saving` when the current
 custom title differs, so one editor does not overwrite another. Text
 over a limit answers `400` with `session metadata is too long`.
+
+A revision is the `seq` of the record that last set or cleared its
+field, as `meta` in the session listing shows it. Unlike the text, it
+changes when a title returns to an earlier value. Each revision guards
+only a field that the change sets: a stale `expect.title_revision` answers
+the same `409` when the change sets `title`, and a stale
+`expect.description_revision` answers `409` with
+`session description changed; reload before saving` when it sets
+`description`. Servers older than revisions refuse these members.
+
 An accepted guarded title save includes `title_edit.title` with the exact
 custom title version written by that command, or `null` for a reset. Use
 that value as the precondition for a follow-up edit of the same title.
-The receipt's `title_edit.seq` identifies the title's journal record.
+The receipt's `title_edit.seq` identifies the title's journal record and
+is the title's new revision. A change with `request_id` answers `seq`
+as the seq of its record, which is the new revision of every field it
+sets. A repeat of a recorded `request_id` with the same `title` and
+`description` appends nothing and returns the recorded `seq` and
+receipt, even after a newer edit; with other content it answers `409`.
+After an uncertain response, resend the exact request.
 
 ### `planning.set`
 

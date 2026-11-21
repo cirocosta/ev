@@ -36,6 +36,97 @@ fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// The sidebar follows the registered endpoint, not an old HTTP poll.
+#[test]
+fn a_retargeted_catalogue_wakes_and_disarms_the_old_listing() {
+    use ev_live::DirectoryUpdate;
+
+    let (local, local_addr) = FakeServer::start_loopback("alpha");
+    let (old, old_addr) = FakeServer::start_loopback("beta");
+    let (new, new_addr) = FakeServer::start_loopback("beta");
+    let peers = |address: std::net::SocketAddr| {
+        let mut remote = machine("beta", false, None);
+        remote["url"] = serde_json::json!(format!("http://{address}"));
+        vec![machine("alpha", true, None), remote]
+    };
+    local.set_machines(peers(old_addr));
+    let row = |title: &str| session(&id(1), title, "idle", "2026-10-18T10:00:00Z");
+    old.set_sessions(&[row("Warm old")]);
+    new.set_sessions(&[row("Intermediate")]);
+    new.set_sessions(&[row("Replacement")]);
+    let mut config = ClientConfig::new("catalogue-route-test");
+    config.local = ev_client::Endpoint::Tcp(local_addr.to_string());
+    config.discover_interval = Duration::from_millis(20);
+    config.list_interval = Duration::from_secs(30);
+    let source = ClientSource::new(config);
+    let cancel = CancellationToken::new();
+    let (send, mut receive) = tokio::sync::mpsc::channel(8);
+    local.block_on(async {
+        let watch = tokio::spawn(source.watch(cancel.clone(), send));
+        async fn next_peer(
+            receive: &mut tokio::sync::mpsc::Receiver<DirectoryUpdate>,
+        ) -> DirectoryUpdate {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let update = receive.recv().await.expect("source watch");
+                    match &update {
+                        DirectoryUpdate::Listing { machine, .. }
+                        | DirectoryUpdate::Machine { machine, .. }
+                            if machine.as_ref() == "beta" =>
+                        {
+                            return update;
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("replacement must not wait for the old route or next poll")
+        }
+        let expect_listing = |update, title: &str| {
+            let DirectoryUpdate::Listing { sessions, .. } = update else {
+                panic!("expected a list from beta, got {update:?}");
+            };
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].title.as_ref(), title);
+        };
+        expect_listing(next_peer(&mut receive).await, "Warm old");
+        old.set_sessions(&[row("Stale answer")]);
+        let held = old.hold_next_listing();
+        source.refresh();
+        tokio::time::timeout(Duration::from_secs(3), held.entered)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            old.seen_where("GET", "/v1/sessions")[1]
+                .if_none_match
+                .is_some()
+        );
+        local.set_machines(peers(new_addr));
+        expect_listing(next_peer(&mut receive).await, "Replacement");
+        let _ = held.release.send(());
+        source.refresh();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while new.seen_where("GET", "/v1/sessions").len() < 2 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let new_requests = new.seen_where("GET", "/v1/sessions");
+        assert_eq!(new_requests[0].if_none_match, None);
+        assert_eq!(new_requests[1].if_none_match.as_deref(), Some("\"3\""));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), next_peer(&mut receive))
+                .await
+                .is_err()
+        );
+        cancel.cancel();
+        watch.await.unwrap();
+    });
+}
+
 #[test]
 fn an_outstanding_folder_read_follows_a_same_name_endpoint_replacement() {
     let (local, addr) = FakeServer::start_loopback("alpha");

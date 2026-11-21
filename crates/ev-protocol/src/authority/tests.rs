@@ -274,6 +274,42 @@ fn human_notices_follow_all_pending_tool_results_and_replay_identically() {
 }
 
 #[test]
+fn meta_revisions_fold_from_record_seqs_and_requests_are_unique() {
+    // records as older servers wrote them, with no revision or request.
+    let mut s = state();
+    apply(&mut s, "meta", "meta", json!({"title":"A","client":"c"}));
+    let first = s.last_seq;
+    for title in ["B", "A"] {
+        apply(&mut s, "meta", "meta", json!({"title":title,"client":"c"}));
+    }
+    assert_eq!(s.view.meta.title.as_ref().unwrap().text, "A");
+    assert_ne!(s.view.meta.title_revision, first);
+    assert_eq!(s.view.meta.title_revision, s.last_seq);
+    assert_eq!(s.view.meta.description_revision, 0);
+    apply(
+        &mut s,
+        "meta",
+        "meta",
+        json!({"title":"","description":"d"}),
+    );
+    assert_eq!(s.view.meta.title, None);
+    assert_eq!(s.view.meta.title_revision, s.last_seq);
+    assert_eq!(s.view.meta.description_revision, s.last_seq);
+
+    let request = json!({"title":"E","client":"c","request":"b".repeat(32)});
+    apply(&mut s, "meta", "meta", request.clone());
+    assert_eq!(s.view.meta_requests[&"b".repeat(32)].seq, s.last_seq);
+    let before = s.clone();
+    // admission refuses what the fold would, so no such line is journaled.
+    for change in [request, json!({"title":"F","request":"not-an-id"})] {
+        let raw = event(&s, "meta", "meta", change);
+        assert!(s.prepare(&raw).is_err());
+        assert!(s.apply(&raw).is_err());
+        assert_eq!(s, before);
+    }
+}
+
+#[test]
 fn project_association_projects_without_rewriting_header_and_rejects_identity_reuse() {
     let mut s = state();
     let original = s.session.clone();

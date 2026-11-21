@@ -190,6 +190,40 @@ fn project_digests_count_versions_added_after_a_read() {
     assert_eq!(reopened.digests().unwrap(), second);
 }
 #[test]
+fn a_backdated_merge_moves_a_warm_digest_up_to_a_rejected_record() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "local").unwrap();
+    let current = store
+        .add(
+            draft("project", "Digests count backdated peer versions."),
+            FactSource::default(),
+            false,
+        )
+        .unwrap();
+    let key = "github.com/cirocosta/ev";
+    let warm = store.digests().unwrap();
+    // older than the latest version, so neither the fact nor the clock moves.
+    let mut older = current.clone();
+    older.fact.updated = older
+        .fact
+        .updated
+        .map(|time| time - chrono::TimeDelta::days(1));
+    older.by.machine = "peer".into();
+    let mut oversized = older.clone();
+    oversized.by.machine = "other".into();
+    oversized.by.session = "s".repeat(64 << 10);
+    assert!(store.merge(vec![older.clone(), oversized]).is_err());
+    let merged = store.digests().unwrap();
+    assert_eq!(merged[key].count, 2);
+    assert_ne!(merged[key].sum, warm[key].sum);
+    assert_eq!(store.get(&current.fact.id).unwrap(), Some(current.fact));
+    assert_eq!(store.merge(vec![older]).unwrap(), 0);
+    assert_eq!(store.digests().unwrap(), merged);
+    drop(store);
+    let reopened = Store::open(directory.path(), "local").unwrap();
+    assert_eq!(reopened.digests().unwrap(), merged);
+}
+#[test]
 fn project_digest_has_canonical_history_bytes_and_survives_replay() {
     let directory = private_temp().unwrap();
     let store = Store::open(directory.path(), "local").unwrap();

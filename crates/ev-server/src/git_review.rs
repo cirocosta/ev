@@ -361,21 +361,10 @@ mod tests {
         );
         assert_eq!(file("old-empty").status, FileStatus::Deleted);
         assert_eq!(file("new-empty").status, FileStatus::Added);
-        assert!(
-            git.patch(&trees, "new-empty")
-                .unwrap()
-                .diff
-                .hunks
-                .is_empty()
-        );
-        assert!(
-            git.patch(&trees, "old-empty")
-                .unwrap()
-                .diff
-                .hunks
-                .is_empty()
-        );
-        assert!(git.patch(&trees, "script").unwrap().diff.hunks.is_empty());
+        for name in ["new-empty", "old-empty", "script"] {
+            let hunks = git.patch(&trees, name).unwrap().diff.hunks;
+            assert_eq!(hunks, [] as [ev_protocol::Hunk; 0], "{name}");
+        }
         assert_eq!(
             git.patch(&trees, "file").unwrap().diff.hunks[0].lines,
             ["-old"]
@@ -482,7 +471,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [first.as_str(), topic.as_str()]
         );
-        assert_eq!(walk.commits[0].parents, [fork.clone()]);
+        assert_eq!(walk.commits[0].parents, std::slice::from_ref(&fork));
         let history = git
             .history(
                 HistoryScope::Tips {

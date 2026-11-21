@@ -200,6 +200,7 @@ async fn follow(app: App) -> Result<Response, ServerError> {
     Ok(crate::stream::values(
         app,
         vec![snapshot],
+        false,
         crate::stream::Source::Notifications(subscription),
     ))
 }

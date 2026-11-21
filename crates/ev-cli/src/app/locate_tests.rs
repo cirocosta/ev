@@ -70,11 +70,11 @@ fn script_with_listener(replies: Vec<Reply>) -> (Client, JoinHandle<()>, TcpList
     )
 }
 
-fn exact(status: &'static str, body: impl ToString) -> Reply {
+fn exact(status: &'static str, body: &impl ToString) -> Reply {
     (format!("/v1/sessions/{ID}"), status, body.to_string())
 }
 
-fn list(rows: serde_json::Value) -> Reply {
+fn list(rows: &serde_json::Value) -> Reply {
     ("/v1/sessions".into(), "200 OK", rows.to_string())
 }
 
@@ -102,15 +102,15 @@ fn exact_uses_one_row_including_closed_child_sessions() {
 
 #[test]
 fn exact_404_uses_legacy_catalogue_or_reports_missing() {
-    let old_route = || exact("404 Not Found", json!({"error":"fixture route missing"}));
+    let old_route = || exact("404 Not Found", &json!({"error":"fixture route missing"}));
     assert_eq!(
-        locate(vec![old_route(), list(json!([row(ID)]))], "fixture", ID)
+        locate(vec![old_route(), list(&json!([row(ID)]))], "fixture", ID)
             .unwrap()
             .1
             .id,
         ID
     );
-    let error = locate(vec![old_route(), list(json!([]))], "fixture", ID).unwrap_err();
+    let error = locate(vec![old_route(), list(&json!([]))], "fixture", ID).unwrap_err();
     assert_eq!(error.to_string(), format!("no session {ID:?}"));
 }
 
@@ -124,7 +124,7 @@ fn exact_does_not_retry_real_errors_or_accept_mismatched_rows() {
         let error = locate(
             vec![exact(
                 status,
-                json!({"code":"fixture_error","error":"real refusal"}),
+                &json!({"code":"fixture_error","error":"real refusal"}),
             )],
             "fixture",
             ID,
@@ -141,17 +141,17 @@ fn exact_does_not_retry_real_errors_or_accept_mismatched_rows() {
         json!({"error":"session journal must be a regular file"}),
     ] {
         assert!(matches!(
-            locate(vec![exact("400 Bad Request", body)], "fixture", ID),
+            locate(vec![exact("400 Bad Request", &body)], "fixture", ID),
             Err(Error::Client(ev_client::Error::Refused { status: 400, .. }))
         ));
     }
     for body in ["{", r#"{"status":"idle"}"#] {
         assert!(matches!(
-            locate(vec![exact("200 OK", body)], "fixture", ID),
+            locate(vec![exact("200 OK", &body)], "fixture", ID),
             Err(Error::Client(ev_client::Error::Decode(_)))
         ));
     }
-    let mismatch = locate(vec![exact("200 OK", row(OTHER))], "fixture", ID).unwrap_err();
+    let mismatch = locate(vec![exact("200 OK", &row(OTHER))], "fixture", ID).unwrap_err();
     assert_eq!(
         mismatch.to_string(),
         format!("the server returned a different session for {ID:?}")
@@ -160,7 +160,7 @@ fn exact_does_not_retry_real_errors_or_accept_mismatched_rows() {
 
 #[test]
 fn exact_disconnect_does_not_request_the_catalogue() {
-    let (client, worker, listener) = script_with_listener(vec![exact("", "")]);
+    let (client, worker, listener) = script_with_listener(vec![exact("", &"")]);
     let lookup = thread::spawn(move || App::locate_from(client, "fixture", ID, None));
     worker.join().unwrap();
 
@@ -190,16 +190,16 @@ fn exact_disconnect_does_not_request_the_catalogue() {
 #[test]
 fn prefix_and_last_keep_their_catalogue_semantics() {
     let prefix = &ID[..8];
-    let found = locate(vec![list(json!([row(ID)]))], "fixture", prefix).unwrap();
+    let found = locate(vec![list(&json!([row(ID)]))], "fixture", prefix).unwrap();
     assert_eq!(found.1.id, ID);
     let ambiguous =
-        locate(vec![list(json!([row(ID), row(OTHER)]))], "fixture", prefix).unwrap_err();
+        locate(vec![list(&json!([row(ID), row(OTHER)]))], "fixture", prefix).unwrap_err();
     assert!(matches!(ambiguous, Error::Usage(_)));
 
     // Length alone does not qualify a non-canonical ID for the one-row route.
     let uppercase = ID.to_ascii_uppercase();
     assert_eq!(
-        locate(vec![list(json!([]))], "fixture", &uppercase)
+        locate(vec![list(&json!([]))], "fixture", &uppercase)
             .unwrap_err()
             .to_string(),
         format!("no session {uppercase:?}")
@@ -209,7 +209,7 @@ fn prefix_and_last_keep_their_catalogue_semantics() {
     elsewhere["cwd"] = json!("/elsewhere");
     elsewhere["updated"] = json!(AFTER);
     assert_eq!(
-        locate(vec![list(json!([row(ID), elsewhere]))], "", "last")
+        locate(vec![list(&json!([row(ID), elsewhere]))], "", "last")
             .unwrap()
             .1
             .id,
@@ -240,22 +240,22 @@ fn machines(peers: &[(&str, &Client)]) -> Reply {
 fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
     // When local has the ID, it does not even ask for other machines.
     assert_eq!(
-        locate(vec![exact("200 OK", row(ID))], "", ID).unwrap().2,
+        locate(vec![exact("200 OK", &row(ID))], "", ID).unwrap().2,
         ""
     );
     let missing = || {
         exact(
             "404 Not Found",
-            json!({"code":"not_found","error":"no session"}),
+            &json!({"code":"not_found","error":"no session"}),
         )
     };
     let non_journal = exact(
         "400 Bad Request",
-        json!({"code":"invalid","error":"session journal must be a regular file"}),
+        &json!({"code":"invalid","error":"session journal must be a regular file"}),
     );
     assert_eq!(
         locate(
-            vec![non_journal.clone(), list(json!([row(ID)]))],
+            vec![non_journal.clone(), list(&json!([row(ID)]))],
             "fixture",
             ID
         )
@@ -265,16 +265,16 @@ fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
         ID
     );
     assert_eq!(
-        locate(vec![non_journal.clone(), list(json!([]))], "fixture", ID)
+        locate(vec![non_journal.clone(), list(&json!([]))], "fixture", ID)
             .unwrap_err()
             .to_string(),
         format!("no session {ID:?}")
     );
     for absent in [missing(), non_journal] {
-        let (peer, worker) = script(vec![list(json!([row(ID)]))]);
+        let (peer, worker) = script(vec![list(&json!([row(ID)]))]);
         let (client, local) = script(vec![
             absent,
-            list(json!([])),
+            list(&json!([])),
             info(),
             machines(&[("peer", &peer)]),
         ]);
@@ -286,10 +286,10 @@ fn default_lookup_keeps_local_precedence_and_foreign_fallback() {
         assert_eq!(machine, "peer");
     }
 
-    let (a, wait_a) = script(vec![list(json!([row(ID)]))]);
-    let (b, wait_b) = script(vec![list(json!([row(OTHER)]))]);
+    let (a, wait_a) = script(vec![list(&json!([row(ID)]))]);
+    let (b, wait_b) = script(vec![list(&json!([row(OTHER)]))]);
     let (client, local) = script(vec![
-        list(json!([])),
+        list(&json!([])),
         info(),
         machines(&[("a", &a), ("b", &b)]),
     ]);

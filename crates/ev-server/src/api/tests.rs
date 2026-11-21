@@ -41,6 +41,15 @@ async fn fork_source(app: &App, workspace: &std::path::Path, id: &str) -> u64 {
         .unwrap()
 }
 
+fn journal_events(app: &App, id: &str) -> Vec<Value> {
+    let path = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 #[tokio::test]
 async fn fork_first_input_retry_after_a_lost_response() {
     use std::sync::{
@@ -53,14 +62,6 @@ async fn fork_first_input_retry_after_a_lost_response() {
     let source = "a".repeat(32);
     let target = "b".repeat(32);
     let seq = fork_source(&app, root.path(), &source).await;
-    let journals = app.config.state_dir.join("sessions");
-    let journal = |id: &str| -> Vec<Value> {
-        std::fs::read_to_string(journals.join(format!("{id}.jsonl")))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    };
     let path = format!("/v1/sessions/{target}/commands");
     let attempts = Arc::new(AtomicUsize::new(0));
     let router = crate::router(app.clone());
@@ -134,7 +135,7 @@ async fn fork_first_input_retry_after_a_lost_response() {
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
     app.sessions.shutdown().unwrap();
-    let source_events = journal(&source);
+    let source_events = journal_events(&app, &source);
     let receipts: Vec<_> = source_events
         .iter()
         .filter(|event| event["type"] == "fork.created")
@@ -142,7 +143,7 @@ async fn fork_first_input_retry_after_a_lost_response() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0]["fork_created"]["session"], target);
     assert_eq!(receipts[0]["fork_created"]["seq"], seq);
-    let target_events = journal(&target);
+    let target_events = journal_events(&app, &target);
     check_input(&target_events);
     let origins: Vec<_> = target_events
         .iter()
@@ -1083,6 +1084,84 @@ async fn a_guarded_title_save_returns_the_edit_it_committed() {
 }
 
 #[tokio::test]
+async fn meta_revisions_guard_only_the_fields_a_change_supplies() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"general":true}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let commands = format!("/v1/sessions/{id}/commands");
+    let save = |change: Value| {
+        let (app, commands) = (app.clone(), commands.clone());
+        async move { request(app, "POST", &commands, &change.to_string()).await }
+    };
+    let listed = || {
+        let app = app.clone();
+        async move { value(request(app, "GET", "/v1/sessions", "").await).await[0].clone() }
+    };
+
+    let a = value(save(json!({"type":"meta.change","title":"A"})).await).await;
+    let seen = listed().await["meta"]["title_revision"].clone();
+    assert_eq!(seen, a["seq"]);
+    // a -> b -> a restores the text but not the revision.
+    for title in ["B", "A"] {
+        let other = save(json!({"type":"meta.change","title":title})).await;
+        assert_eq!(other.status(), StatusCode::OK);
+    }
+    let stale = json!({"type":"meta.change","title":"C","expect":{"title_revision":seen}});
+    assert_eq!(save(stale).await.status(), StatusCode::CONFLICT);
+    assert_eq!(listed().await["meta"]["title"]["text"], "A");
+
+    // a summary-only update ignores the title's revision.
+    let summary = json!({"type":"meta.change","description":"S",
+        "expect":{"title_revision":seen,"description_revision":0}});
+    assert_eq!(save(summary.clone()).await.status(), StatusCode::OK);
+    assert_eq!(save(summary).await.status(), StatusCode::CONFLICT);
+    // a title-only update ignores the description's revision.
+    let current = listed().await["meta"]["title_revision"].clone();
+    let title = json!({"type":"meta.change","title":"A",
+        "expect":{"title_revision":current,"description_revision":0}});
+    let title = save(title).await;
+    assert_eq!(title.status(), StatusCode::OK);
+    let title = value(title).await;
+    assert_eq!(listed().await["meta"]["title_revision"], title["seq"]);
+    // a combined update with one stale field changes neither.
+    let fresh = listed().await["meta"]["description_revision"].clone();
+    let combined = json!({"type":"meta.change","title":"C","description":"T",
+        "expect":{"title_revision":seen,"description_revision":fresh}});
+    assert_eq!(save(combined).await.status(), StatusCode::CONFLICT);
+    let meta = listed().await["meta"].clone();
+    assert_eq!(
+        (&meta["title"]["text"], &meta["description"]["text"]),
+        (&json!("A"), &json!("S"))
+    );
+
+    // a replay returns the original receipt after a newer edit.
+    let current = listed().await["meta"]["title_revision"].clone();
+    let request_id = "c".repeat(32);
+    let guarded = json!({"type":"meta.change","title":"E","request_id":request_id,
+        "expect":{"title_revision":current}});
+    let first = value(save(guarded.clone()).await).await;
+    assert_eq!(first["title_edit"]["seq"], first["seq"]);
+    assert_eq!(first["title_edit"]["title"]["text"], "E");
+    let newer = value(save(json!({"type":"meta.change","title":"F"})).await).await;
+    let replay = save(guarded).await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(value(replay).await, first);
+    let after = listed().await;
+    assert_eq!(after["last_seq"], newer["seq"]);
+    assert_eq!(after["meta"]["title"]["text"], "F");
+    let reused = json!({"type":"meta.change","title":"G","request_id":request_id,
+        "expect":{"title_revision":current}});
+    assert_eq!(save(reused).await.status(), StatusCode::CONFLICT);
+    // a description-only replay answers its record's seq, its revision.
+    let summary = json!({"type":"meta.change","description":"U","request_id":"d".repeat(32)});
+    let first = value(save(summary.clone()).await).await;
+    save(json!({"type":"meta.change","description":"V"})).await;
+    assert_eq!(value(save(summary).await).await, first);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn a_compaction_request_reaches_the_session() {
     let (_root, app) = fixture(true);
     let id = "e".repeat(32);
@@ -1144,7 +1223,7 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     app.sessions.shutdown().unwrap();
 }
 
-fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
+pub(crate) fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(
         root.path().join("state"),
@@ -2339,6 +2418,188 @@ async fn input_refuses_malformed_attachments_without_dropping_them() {
     assert_eq!(value(response).await["code"], "invalid");
     assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
 }
+const INFO_KEY: &str = "audit-key-do-not-echo";
+const INFO_TOKEN: &str = "codex-token-do-not-echo";
+/// An app whose providers are one Codex and one non-Codex connection, with
+/// `environment` as the whole environment; returns the settings revision.
+fn info_fixture(environment: &[(&str, &str)]) -> (tempfile::TempDir, App, String) {
+    use ev_provider::config::{Assignment, Connection, Defaults, Store};
+    let (root, mut app) = fixture(true);
+    let environment = environment
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    app.shared_mut().providers = std::sync::Arc::new(Store::new(
+        app.config.config_dir.clone(),
+        root.path().join("codex"),
+        environment,
+    ));
+    let (mut config, revision) = app.providers.config().unwrap();
+    config.connections = [("codex", "codex"), ("audit", "typesafe")]
+        .map(|(id, adapter)| Connection {
+            id: id.into(),
+            name: id.into(),
+            adapter: adapter.into(),
+            ..Connection::default()
+        })
+        .into();
+    config.defaults = Defaults {
+        // a blank work model falls back to the connection's default.
+        work: Assignment {
+            connection: "codex".into(),
+            effort: "low".into(),
+            enabled: true,
+            ..Assignment::default()
+        },
+        decisions: Assignment {
+            connection: "audit".into(),
+            model: "jev-1.14.0".into(),
+            enabled: true,
+            budget: 20,
+            ..Assignment::default()
+        },
+        ..Defaults::default()
+    };
+    let saved = app.providers.save(&revision, config).unwrap();
+    let revision = saved["revision"].as_str().unwrap().to_owned();
+    (root, app, revision)
+}
+/// `GET /v1/info`, checked to carry no fixture secret.
+async fn info_now(app: &App) -> Value {
+    let response = request(app.clone(), "GET", "/v1/info", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(
+        !text.contains(INFO_KEY) && !text.contains(INFO_TOKEN),
+        "{text}"
+    );
+    serde_json::from_str(text).unwrap()
+}
+fn provider_row(info: &Value, id: &str) -> Value {
+    info["service_providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone()
+}
+fn private_file(path: &std::path::Path, value: &Value) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, value.to_string()).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+/// Each provider row keeps its raw schema: `model_efforts` is sent even
+/// when empty, which the typed client struct would hide on decode.
+#[tokio::test]
+async fn info_keeps_the_provider_row_schema() {
+    let (_root, app, _) = info_fixture(&[]);
+    let info = info_now(&app).await;
+    let settings = value(request(app.clone(), "GET", "/v1/providers/settings", "").await).await;
+    assert_eq!(info["service_providers"], settings["providers"]);
+    assert_eq!(info["service_defaults"], settings["effective"]);
+    assert_eq!(
+        info["defaults"],
+        json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
+    );
+    assert_eq!(info["capabilities"], json!([]));
+    let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let common = [
+        "adapter",
+        "auth_configured",
+        "auth_source",
+        "capabilities",
+        "id",
+        "model_efforts",
+        "models",
+        "name",
+        "problem",
+    ];
+    let codex = provider_row(&info, "codex");
+    let mut codex_keys = common.to_vec();
+    codex_keys.insert(4, "default_model");
+    assert_eq!(keys(&codex), codex_keys);
+    assert!(!codex["model_efforts"].as_object().unwrap().is_empty());
+    assert_eq!(codex["default_model"], "gpt-6.1-terra");
+    let audit = provider_row(&info, "audit");
+    assert_eq!(keys(&audit), common);
+    assert_eq!(audit["model_efforts"], json!({}));
+    assert_eq!(
+        (&audit["auth_configured"], &audit["auth_source"]),
+        (&json!(false), &json!("unavailable"))
+    );
+    app.sessions.shutdown().unwrap();
+}
+/// Credentials that change between requests to the same router reach the
+/// next answer's rows and goals together.
+#[tokio::test]
+async fn info_reads_credentials_on_every_request() {
+    let (root, app, revision) = info_fixture(&[]);
+    let audit_key = |source: &str, key: &str| {
+        app.providers
+            .set_auth(&revision, "audit", source, key)
+            .unwrap();
+    };
+    audit_key("key", INFO_KEY);
+    private_file(
+        &root.path().join("codex").join("auth.json"),
+        &json!({"tokens":{"access_token":INFO_TOKEN}}),
+    );
+    let signed_in = info_now(&app).await;
+    assert_eq!(signed_in["capabilities"], json!(["goals"]));
+    let audit = provider_row(&signed_in, "audit");
+    assert_eq!(
+        (
+            &audit["auth_configured"],
+            &audit["auth_source"],
+            &audit["problem"]
+        ),
+        (&json!(true), &json!("key"), &json!(""))
+    );
+    assert_eq!(
+        provider_row(&signed_in, "codex")["auth_source"],
+        "subscription"
+    );
+
+    audit_key("logged-out", "");
+    let logged_out = info_now(&app).await;
+    assert_eq!(logged_out["capabilities"], json!([]));
+    assert_eq!(provider_row(&logged_out, "audit")["auth_configured"], false);
+
+    // a record saved for another connection stays refused.
+    private_file(
+        &app.config.config_dir.join("provider-audit-auth.json"),
+        &json!({"source":"key","adapter":"chat","destination":"","key":INFO_KEY}),
+    );
+    let mismatched = info_now(&app).await;
+    assert_eq!(mismatched["capabilities"], json!([]));
+    let problem = provider_row(&mismatched, "audit")["problem"].clone();
+    assert!(
+        problem.as_str().unwrap().contains("another connection"),
+        "{problem}"
+    );
+
+    audit_key("key", INFO_KEY);
+    assert_eq!(info_now(&app).await["capabilities"], json!(["goals"]));
+    app.sessions.shutdown().unwrap();
+}
+/// Environment overrides reach the work defaults and turn goals off.
+#[tokio::test]
+async fn info_applies_overrides_to_defaults_and_goals() {
+    let (_root, app, revision) = info_fixture(&[("EV_ROUTINES", "off"), ("EV_EFFORT", "high")]);
+    app.providers
+        .set_auth(&revision, "audit", "key", INFO_KEY)
+        .unwrap();
+    let info = info_now(&app).await;
+    assert_eq!(info["capabilities"], json!([]));
+    assert_eq!(info["defaults"]["effort"], "high");
+    assert_eq!(info["service_defaults"]["work"]["effort"], "high");
+    assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);
+    assert_eq!(provider_row(&info, "audit")["auth_configured"], true);
+    app.sessions.shutdown().unwrap();
+}
 #[tokio::test]
 async fn machine_and_info_expose_native_health_through_client_types() {
     let (_root, app) = fixture(true);
@@ -3179,6 +3440,79 @@ async fn missing_files_and_blobs_are_not_found() {
     std::os::unix::fs::symlink(root.path(), root.path().join("link")).unwrap();
     let response = request(app.clone(), "GET", &format!("{path}/files?path=link"), "").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    app.sessions.shutdown().unwrap();
+}
+#[tokio::test]
+async fn both_file_listings_keep_the_row_cap_and_defer_git() {
+    let (root, app) = fixture(true);
+    // the skill's directory is inside the workspace, so one directory
+    // answers both routes.
+    let skill = root.path().join(".agents/skills/probe");
+    let dir = skill.join("rows");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: probe\n---\n").unwrap();
+    let files: Vec<String> = (0..2000).map(|i| format!("f{i:04}")).collect();
+    for name in &files {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    std::fs::create_dir(dir.join(".GiT")).unwrap();
+    std::os::unix::fs::symlink("f0000", dir.join("link")).unwrap();
+    let id = "f".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let location = std::fs::canonicalize(skill.join("SKILL.md")).unwrap();
+    // each route echoes the path it was asked for, relative to its root.
+    let routes = [
+        (
+            format!("/v1/sessions/{id}/files?path=.agents/skills/probe/rows"),
+            ".agents/skills/probe/rows",
+        ),
+        (
+            format!(
+                "/v1/sessions/{id}/skill/files?skill={}&path=rows",
+                location.display()
+            ),
+            "rows",
+        ),
+    ];
+    let list = async |route: &str, path: &str| {
+        let raw = value(request(app.clone(), "GET", route, "").await).await;
+        // desk schedules badge work from this bit, so it must be on the wire.
+        assert_eq!(raw["git_deferred"], true, "{route}");
+        // the member set, not the wire order, is the contract.
+        let keys = |v: &Value| {
+            let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&raw), ["entries", "git_deferred", "path", "truncated"]);
+        // rows carry no git status until desk asks for it.
+        let rows = raw["entries"].as_array().unwrap();
+        assert!(rows.iter().all(|row| keys(row) == ["directory", "name"]));
+        let listing: ev_protocol::DirectoryListing = serde_json::from_value(raw).unwrap();
+        assert_eq!(listing.path, path, "{route}");
+        let rows: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|e| (e.name.clone(), e.directory))
+            .collect();
+        (listing.truncated, rows)
+    };
+    let mut expected: Vec<_> = files.iter().map(|name| (name.clone(), false)).collect();
+    for (route, path) in &routes {
+        assert_eq!(
+            list(route, path).await,
+            (false, expected.clone()),
+            "{route}"
+        );
+    }
+    // a directory sorts first and pushes the last file past the cap.
+    std::fs::create_dir(dir.join("zzzz-folder")).unwrap();
+    expected.pop();
+    expected.insert(0, ("zzzz-folder".to_owned(), true));
+    for (route, path) in &routes {
+        assert_eq!(list(route, path).await, (true, expected.clone()), "{route}");
+    }
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]

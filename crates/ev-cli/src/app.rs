@@ -458,12 +458,14 @@ impl App {
             out,
             "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE\tPERMISSIONS"
         )?;
-        for (server, sessions) in crate::selection::lists(&servers) {
+        // each machine's rows show once they and the machines before them
+        // have arrived, rather than after the slowest machine.
+        crate::selection::visit_lists(&servers, |server, sessions| {
             let mut sessions = match sessions {
                 Ok(sessions) => sessions,
                 Err(error) if !server.local => {
                     say!("ev: {}: {}", server.machine, Error::Client(error));
-                    continue;
+                    return Ok(());
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -502,8 +504,8 @@ impl App {
                     single_line(permissions)
                 )?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn machines(&self, input: &[String]) -> Result<()> {

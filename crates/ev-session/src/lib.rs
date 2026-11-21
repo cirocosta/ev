@@ -43,7 +43,7 @@ pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::{AuthoritativeState, text};
-use ev_protocol::command::{ExpectTitle, TitleEdit};
+use ev_protocol::command::{MetaExpect, TitleEdit};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 use ev_protocol::{TYPE_LIVE, TYPE_TEXT};
 pub use files::{file_version, read_file};
@@ -307,10 +307,16 @@ impl Manager {
     /// `git config`, and the journal's creation and first record run
     /// outside the operation lock, under a reservation of `id`.
     #[doc(hidden)]
-    pub fn create_raw(
+    pub fn create_raw(&self, description: Value, environment: Vec<String>) -> Result<Arc<Session>> {
+        self.create_raw_admitted(description, environment, None)
+    }
+    /// `create_raw`, admitting a new journal to `project` only if the
+    /// catalog has it active under the catalog lease.
+    fn create_raw_admitted(
         &self,
         mut description: Value,
         environment: Vec<String>,
+        project: Option<&str>,
     ) -> Result<Arc<Session>> {
         let id = self.check_new(&description)?;
         let parent_id = self.local_parent(&description);
@@ -365,6 +371,10 @@ impl Manager {
         // discovery reads files and runs `git` under the slot; the journal
         // needs no bound, since each loaded session keeps it open anyway.
         self.discover(&mut description)?;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_DISCOVERY.take() {
+            hook();
+        }
         running.leave_slot();
         // the parent's state lock can be held across a sync, so check it
         // while running, as late as possible: archive closes the parent
@@ -372,7 +382,18 @@ impl Manager {
         if let Some(parent) = &parent {
             admit_child(parent, &description)?;
         }
+        // the catalog lease is one lock for every project: take it after
+        // discovery and hold it only until the first record is durable, so
+        // retirement cannot pass a journal it would have refused.
+        let admission = project
+            .map(|id| {
+                self.work_projects()?
+                    .admit_active(id)
+                    .map_err(crate::error::dirty_as_conflict)
+            })
+            .transpose()?;
         let session = self.write_new(&id, description, environment)?;
+        drop(admission);
         self.insert_loaded(&id, &session);
         drop(running);
         drop(reservation);
@@ -1956,20 +1977,62 @@ impl Session {
     pub fn set_meta(&self, client: &str, change: MetaChange) -> Result<()> {
         self.set_meta_if_title(client, change, None).map(drop)
     }
+    /// Changes the metadata unless `expected` saw an older edit of a field
+    /// it guards, and answers the log's length with any title receipt. A
+    /// change under a recorded request answers that record's seq and
+    /// receipt, even after a newer edit, so a retry never writes twice.
     pub fn set_meta_if_title(
         &self,
         client: &str,
         mut change: MetaChange,
-        expected: Option<&ExpectTitle>,
-    ) -> Result<Option<TitleEdit>> {
+        expected: Option<&MetaExpect>,
+    ) -> Result<(u64, Option<TitleEdit>)> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        if let Some(expected) = expected
-            && owner.state.view.meta.title != expected.title
-        {
-            return Err(SessionError::conflict(
-                "session title changed; reload before saving",
+        if !change.request.is_empty() && !ev_protocol::is_lower_hex(&change.request, 32) {
+            return Err(SessionError::invalid(
+                "request_id needs 32 lowercase hexadecimal characters",
             ));
+        }
+        if let Some(done) = owner.state.view.meta_requests.get(&change.request) {
+            if !done.same_content(&change) {
+                return Err(SessionError::conflict(
+                    "meta request identity belongs to different content",
+                ));
+            }
+            return Ok((done.seq, done.title_edit.clone()));
+        }
+        if let Some(expected) = expected {
+            let meta = &owner.state.view.meta;
+            if expected == &MetaExpect::default() {
+                return Err(SessionError::invalid("expect needs a title or a revision"));
+            }
+            let stale = |revision: Option<u64>, current: u64, changes: bool| {
+                changes && revision.is_some_and(|revision| revision != current)
+            };
+            if expected
+                .title
+                .as_ref()
+                .is_some_and(|title| &meta.title != title)
+                || stale(
+                    expected.title_revision,
+                    meta.title_revision,
+                    change.title.is_some(),
+                )
+            {
+                return Err(SessionError::conflict(
+                    "session title changed; reload before saving",
+                ));
+            }
+            if stale(
+                expected.description_revision,
+                meta.description_revision,
+                change.description.is_some(),
+            ) {
+                return Err(SessionError::conflict(
+                    "session description changed; reload before saving",
+                ));
+            }
         }
         if change
             .title
@@ -1983,20 +2046,25 @@ impl Session {
             return Err(SessionError::invalid("session metadata is too long"));
         }
         client.clone_into(&mut change.client);
-        let guarded_title = expected.is_some() && change.title.is_some();
+        let receipt = expected.is_some() || !change.request.is_empty();
         self.append(
             &mut owner,
             "meta",
             "meta",
-            serde_json::to_value(change)?,
+            serde_json::to_value(&change)?,
             AppendClass::Normal,
         )?;
-        Ok(guarded_title.then(|| TitleEdit {
-            seq: owner.state.last_seq,
-            title: owner.state.view.meta.title.clone(),
-        }))
+        let seq = owner.state.last_seq;
+        let title = owner.state.view.meta.title.clone();
+        Ok((
+            seq,
+            (receipt && change.title.is_some()).then_some(TitleEdit { seq, title }),
+        ))
     }
     pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
+        self.discard_for(client, input_id, "discarded by user")
+    }
+    pub(crate) fn discard_for(&self, client: &str, input_id: &str, reason: &str) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         // delivered or already discarded input makes a retry succeed.
@@ -2011,7 +2079,7 @@ impl Session {
             &mut owner,
             "discard",
             "discard",
-            json!({"input":input_id,"reason":"discarded by user"}),
+            json!({"input":input_id,"reason":reason}),
             AppendClass::Normal,
         )
     }
@@ -3152,6 +3220,8 @@ type NoteHook = Box<dyn FnMut(&str)>;
 thread_local! {
     /// The hook of this thread.
     static BEFORE_NOTE: std::cell::Cell<Option<NoteHook>> = const { std::cell::Cell::new(None) };
+    /// What the next create on this thread runs after its discovery.
+    static AFTER_DISCOVERY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// When a listing last stamped every kept journal, and the sessions

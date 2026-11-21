@@ -200,7 +200,7 @@ instead of following the event stream.
 | --- | --- |
 | `id`, `cwd` | The session id and its working directory. |
 | `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
-| `title`, `meta` | The shown title, and the title and description that a person set. |
+| `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
 | `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
 | `controller` | The client name that holds control; empty when none does. |
@@ -408,6 +408,10 @@ changes, with a `ping` every 15 seconds, its first drawn as above:
 | `GET /v1/notifications/events` | One `snapshot` with `version` and `notifications` | None |
 | `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}` | `after` |
 | `GET /v1/voice/events` | One `state` with `state` | None |
+
+After its snapshot, the notification stream sends `upsert` and `remove`
+frames. Each frame's `version` is higher than the one before, but the
+numbers can skip, so compare versions rather than count them.
 
 ## A complete exchange
 

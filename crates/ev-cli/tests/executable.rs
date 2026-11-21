@@ -3424,6 +3424,64 @@ fn show_counts_a_subagents_coming_result_as_running() {
     ask.finish();
 }
 
+/// A transcript larger than the output buffer fails while it is written,
+/// a smaller one only at the final flush: either way a reader that left
+/// is no failure, and a full disk is.
+#[test]
+fn show_transcript_ends_quietly_on_a_closed_stdout_and_fails_on_a_full_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let mut answers = ["x".repeat(256 * 1024), "short".to_owned()].into_iter();
+    let provider = fixture_chat(
+        root,
+        2,
+        move |_| json!({"role":"assistant","content":answers.next().unwrap()}),
+    );
+    let _server = guard(root);
+    let ask = || {
+        // run reads stdout only once ev exits, and a long answer fills a pipe.
+        let mut ask = command(root);
+        let asked = ask.args(["ask", "--json", "go"]).stdin(Stdio::null());
+        json_result(&checked(asked.output().unwrap()).stdout)["session"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let sessions = [ask(), ask()];
+    provider.join().unwrap();
+    for id in &sessions {
+        for json in [&["--json"][..], &[]] {
+            let show = |stdout: Stdio| {
+                command(root)
+                    .args([&["show", "--transcript"], json, &[id]].concat())
+                    .stdin(Stdio::null())
+                    .stdout(stdout)
+                    .stderr(Stdio::piped())
+                    .output()
+                    .unwrap()
+            };
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let output = show(writer.into());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{json:?}: {stderr}");
+            assert_eq!(stderr, "", "{json:?}");
+            #[cfg(target_os = "linux")]
+            {
+                let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+                let output = show(full.into());
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{json:?}: {stderr}");
+                assert!(
+                    stderr.starts_with("ev: No space left"),
+                    "{json:?}: {stderr}"
+                );
+            }
+        }
+    }
+}
+
 /// `--remote` names the server that holds the session, as for other verbs.
 #[test]
 fn show_reads_a_session_on_a_remote() {

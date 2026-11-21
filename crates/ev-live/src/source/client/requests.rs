@@ -73,6 +73,23 @@ fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
     }
 }
 
+/// Saves `meta`. A guarded title save answers the receipt of the title it
+/// wrote.
+async fn set_meta(
+    transport: &Transport,
+    session: &str,
+    meta: command::Meta,
+    guarded_title: bool,
+) -> Result<Option<command::TitleEdit>, Error> {
+    if guarded_title {
+        return transport
+            .command(session, &Wire::Meta(meta))
+            .await
+            .map(|accepted| accepted.title_edit);
+    }
+    transport.set_meta(session, &meta).await.map(|()| None)
+}
+
 /// Sends `command`, moving its text and lists into the wire value: the
 /// transport borrows that value for delivery, and for a retry, so
 /// nothing is copied on the way.
@@ -145,15 +162,10 @@ async fn send(
             let meta = command::Meta {
                 title,
                 description,
-                expect: expect_title,
+                expect: expect_title.map(Into::into),
+                ..command::Meta::default()
             };
-            if guarded_title {
-                return transport
-                    .command(session, &Wire::Meta(meta))
-                    .await
-                    .map(|accepted| accepted.title_edit);
-            }
-            transport.set_meta(session, &meta).await
+            return set_meta(transport, session, meta, guarded_title).await;
         }
         Command::Goal(goal) => transport
             .command(session, &goal_command(goal))
@@ -509,7 +521,7 @@ pub(super) async fn refresh_label(
         Some(title) => {
             let reset = command::Meta {
                 title: Some(String::new()),
-                expect: Some(command::ExpectTitle { title: Some(title) }),
+                expect: Some(command::ExpectTitle { title: Some(title) }.into()),
                 ..command::Meta::default()
             };
             transport

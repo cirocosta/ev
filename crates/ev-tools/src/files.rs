@@ -559,31 +559,60 @@ fn join_hash(job: Option<std::thread::ScopedJoinHandle<'_, String>>, text: &str)
 }
 
 pub fn edit_facts(path: &Path, before: &str, after: &str, created: bool) -> Facts {
-    let (before_hash, after_hash, (added, removed, diff)) =
-        hashing(before, after, || line_diff(path, before, after));
+    let (edit, diff) = facts(path, before, after, created, true);
     Facts {
-        edit: Some(EditFacts {
-            path: path.display().to_string(),
-            added,
-            removed,
-            created,
-            before_hash,
-            after_hash,
-            before: if !created && before.len() <= (256 << 10) {
-                before.into()
-            } else {
-                String::new()
-            },
-        }),
-        diff: Some(diff),
+        edit: Some(edit),
+        diff,
         ..Facts::default()
     }
 }
 
-/// Added and removed line counts, with the bounded hunks that show them.
-fn line_diff(path: &Path, before: &str, after: &str) -> (u64, u64, DiffFacts) {
+/// The edit facts without the hunks: a human save journals only counts.
+pub fn edit_summary(path: &Path, before: &str, after: &str, created: bool) -> EditFacts {
+    facts(path, before, after, created, false).0
+}
+
+fn facts(
+    path: &Path,
+    before: &str,
+    after: &str,
+    created: bool,
+    hunks: bool,
+) -> (EditFacts, Option<DiffFacts>) {
+    let (before_hash, after_hash, (added, removed, diff)) =
+        hashing(before, after, || line_diff(path, before, after, hunks));
+    let edit = EditFacts {
+        path: path.display().to_string(),
+        added,
+        removed,
+        created,
+        before_hash,
+        after_hash,
+        before: if !created && before.len() <= (256 << 10) {
+            before.into()
+        } else {
+            String::new()
+        },
+    };
+    (edit, diff)
+}
+
+/// Added and removed line counts, with the bounded hunks that show them
+/// when `hunks` asks for them.
+fn line_diff(path: &Path, before: &str, after: &str, hunks: bool) -> (u64, u64, Option<DiffFacts>) {
     let old: Vec<_> = before.split_inclusive('\n').collect();
     let new: Vec<_> = after.split_inclusive('\n').collect();
+    if !hunks {
+        let (head, tail) = common(&old, &new);
+        let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+        // every script of a distance has the same counts: they sum to it and
+        // differ by the change in length, whatever the tie-break.
+        let (added, removed) = distance(a, b, |_| {}).map_or((b.len(), a.len()), |distance| {
+            let removed = (distance + a.len() - b.len()) / 2;
+            (distance - removed, removed)
+        });
+        return (added as u64, removed as u64, None);
+    }
     let script = edit_script(&old, &new);
     let (added, removed) = script.iter().fold((0, 0), |(added, removed), op| {
         (
@@ -591,10 +620,11 @@ fn line_diff(path: &Path, before: &str, after: &str) -> (u64, u64, DiffFacts) {
             removed + u64::from(*op == b'-'),
         )
     });
-    (added, removed, diff_facts(path, &old, &new, &script))
+    (added, removed, Some(diff_facts(path, &old, &new, &script)))
 }
 
-fn edit_script(before: &[&str], after: &[&str]) -> Vec<u8> {
+/// The lengths of the common prefix and suffix of lines.
+fn common(before: &[&str], after: &[&str]) -> (usize, usize) {
     let head = before.iter().zip(after).take_while(|(a, b)| a == b).count();
     let tail = before[head..]
         .iter()
@@ -602,27 +632,40 @@ fn edit_script(before: &[&str], after: &[&str]) -> Vec<u8> {
         .zip(after[head..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    let mut script = vec![b'='; head];
-    script.extend(middle(
+    (head, tail)
+}
+fn edit_script(before: &[&str], after: &[&str]) -> Vec<u8> {
+    let (head, tail) = common(before, after);
+    let (a, b) = (
         &before[head..before.len() - tail],
         &after[head..after.len() - tail],
-    ));
+    );
+    let mut trace = Vec::<Vec<isize>>::new();
+    let mut script = vec![b'='; head];
+    script.extend(match distance(a, b, |row| trace.push(row.to_vec())) {
+        Some(distance) => backtrack(
+            &trace,
+            a.len().cast_signed(),
+            b.len().cast_signed(),
+            distance,
+        ),
+        None => [vec![b'-'; a.len()], vec![b'+'; b.len()]].concat(),
+    });
     script.extend(std::iter::repeat_n(b'=', tail));
     script
 }
-fn replace(old: usize, new: usize) -> Vec<u8> {
-    [vec![b'-'; old], vec![b'+'; new]].concat()
-}
+/// The Myers edit distance within its budget, passing each finished
+/// frontier row to `row`; none means a replacement of all of both.
 // Myers uses conventional diagonal and coordinate names; slice bounds constrain all indices.
 #[allow(clippy::many_single_char_names)]
-fn middle(a: &[&str], b: &[&str]) -> Vec<u8> {
-    if a.is_empty() || b.is_empty() {
-        return replace(a.len(), b.len());
-    }
+fn distance(a: &[&str], b: &[&str], mut row: impl FnMut(&[isize])) -> Option<usize> {
     let limit = (a.len() + b.len()).min(1000);
+    // no script is shorter than the change in length; equal can still fit.
+    if a.is_empty() || b.is_empty() || a.len().abs_diff(b.len()) > limit {
+        return None;
+    }
     let offset = limit.cast_signed() + 1;
     let mut frontier = vec![0isize; 2 * limit + 3];
-    let mut trace = Vec::<Vec<isize>>::new();
     for distance in 0..=limit {
         let d = distance.cast_signed();
         for k in (-d..=d).step_by(2) {
@@ -641,17 +684,12 @@ fn middle(a: &[&str], b: &[&str]) -> Vec<u8> {
             }
             frontier[i] = x;
             if x >= a.len().cast_signed() && y >= b.len().cast_signed() {
-                return backtrack(
-                    &trace,
-                    a.len().cast_signed(),
-                    b.len().cast_signed(),
-                    distance,
-                );
+                return Some(distance);
             }
         }
-        trace.push(frontier[(offset - d).cast_unsigned()..=(offset + d).cast_unsigned()].to_vec());
+        row(&frontier[(offset - d).cast_unsigned()..=(offset + d).cast_unsigned()]);
     }
-    replace(a.len(), b.len())
+    None
 }
 fn backtrack(trace: &[Vec<isize>], mut x: isize, mut y: isize, distance: usize) -> Vec<u8> {
     let mut script = Vec::new();
@@ -833,5 +871,42 @@ mod tests {
         let link = root.path().join("link");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(refuse_read_only(&link, other).is_err());
+    }
+
+    fn counts(before: &str, after: &str) -> (u64, u64) {
+        let path = Path::new("f");
+        let full = edit_facts(path, before, after, false).edit.unwrap();
+        let summary = edit_summary(path, before, after, false);
+        assert_eq!(summary, full, "{before:?} -> {after:?}");
+        (summary.added, summary.removed)
+    }
+
+    #[test]
+    fn edit_summary_keeps_the_replacement_past_the_budget() {
+        // one shared line inside the change: within the budget the diff
+        // keeps it, past it the whole middle is replaced.
+        let around = |lines: usize| {
+            let side = |line: &str| line.repeat(lines / 2);
+            format!(
+                "{}shared\n{}",
+                side("x\n"),
+                side("y\n") + &"z\n".repeat(lines % 2)
+            )
+        };
+        assert_eq!(counts("shared\n", &around(1000)), (1000, 0));
+        assert_eq!(counts(&around(1000), "shared\n"), (0, 1000));
+        assert_eq!(counts("shared\n", &around(999)), (999, 0));
+        assert_eq!(counts("shared\n", &around(1001)), (1002, 1));
+        assert_eq!(counts(&around(1001), "shared\n"), (1, 1002));
+        let side = |line: &str| line.repeat(260);
+        let before = format!("head\n{}common\n{}tail", side("before\n"), side("before\n"));
+        let after = format!("head\n{}common\n{}tail", side("after\n"), side("after\n"));
+        assert_eq!(counts(&before, &after), (521, 521));
+        // rewrites of equal length below, at and past the distance budget.
+        for lines in [499, 500, 501] {
+            let before = format!("head\n{}tail", "before\n".repeat(lines));
+            let after = format!("head\n{}tail", "after\n".repeat(lines));
+            assert_eq!(counts(&before, &after), (lines as u64, lines as u64));
+        }
     }
 }
