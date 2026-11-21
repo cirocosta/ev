@@ -54,10 +54,23 @@ impl Viewport {
     }
 
     pub fn magnify(&mut self, amount: f32, point: Point) {
-        if !amount.is_finite() || !point.x.is_finite() || !point.y.is_finite() {
-            return;
+        self.magnify_bounded(amount, point, 32.0);
+    }
+
+    pub(crate) fn magnify_bounded(&mut self, amount: f32, point: Point, max: f32) {
+        if amount.is_finite() && point.x.is_finite() && point.y.is_finite() {
+            self.zoom_at(
+                (self.zoom * (1.0 + amount).max(0.01)).clamp(1.0, max),
+                point,
+            );
         }
-        let next = (self.zoom * (1.0 + amount).max(0.01)).clamp(1.0, 32.0);
+    }
+
+    pub(crate) fn center_zoom(&mut self, zoom: f32) {
+        self.zoom_at(zoom, Point::new(self.size.w / 2.0, self.size.h / 2.0));
+    }
+
+    fn zoom_at(&mut self, next: f32, point: Point) {
         let ratio = next / self.zoom;
         let center = if self.left_aligned {
             0.0
