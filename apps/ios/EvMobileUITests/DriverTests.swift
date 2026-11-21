@@ -8,6 +8,9 @@ import XCTest
 ///     send TEXT      type into the composer and tap Send
 ///     approve, deny  decide the waiting call
 ///     tap LABEL      tap the first button whose label contains LABEL
+///     press LABEL    long-press the first element whose label contains
+///                    LABEL, as for a context menu
+///     back           go back in the navigation stack
 ///     option TITLE   tap a question option whose label contains TITLE
 ///     field TEXT     replace the text of the focused sheet's text field
 ///     swipe up|down  scroll the feed
@@ -76,6 +79,16 @@ final class DriverTests: XCTestCase {
             guard match.waitForExistence(timeout: 10) else { return "error: no button \(arg)\n" }
             match.tap()
             return "tapped\n"
+        case "press":
+            let match = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", arg)).firstMatch
+            guard match.waitForExistence(timeout: 10) else { return "error: nothing labelled \(arg)\n" }
+            match.press(forDuration: 1.0)
+            return "pressed\n"
+        case "back":
+            let back = app.navigationBars.buttons.firstMatch
+            guard back.exists else { return "error: no back button\n" }
+            back.tap()
+            return "back\n"
         case "option":
             let match = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", arg)).firstMatch
             guard match.waitForExistence(timeout: 10) else { return "error: no option \(arg)\n" }
@@ -91,7 +104,11 @@ final class DriverTests: XCTestCase {
             field.typeText(arg)
             return "typed\n"
         case "swipe":
-            if arg == "down" { app.swipeDown() } else { app.swipeUp() }
+            if arg == "down" {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
             return "swiped\n"
         case "wait":
             let wanted = arg.split(separator: "|").map(String.init)
