@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, TcpListener};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const PORTS: [u16; 10] = [7448, 7449, 7450, 7451, 7452, 7453, 7454, 7455, 7456, 7457];
@@ -110,27 +111,42 @@ impl Discovery {
         }
         let machines = self.daemon.machines()?;
         // At most four machines and ten ports per machine are probed at once.
-        // A large tailnet cannot allocate one thread for every device.
-        let mut servers = Vec::with_capacity(machines.len());
-        for batch in machines.chunks(4) {
-            let discovered = std::thread::scope(|scope| {
-                let tasks: Vec<_> = batch
-                    .iter()
-                    .map(|machine| {
-                        let last = cache.last.get(&machine.dns).map(String::as_str);
-                        scope.spawn(move || discover_machine(machine, last))
+        // A large tailnet cannot allocate one thread for every device. a free
+        // worker takes the next machine, so a slow peer holds only its slot.
+        let next = AtomicUsize::new(0);
+        let last = &cache.last;
+        // slots keep daemon order for equal names, whichever answers first.
+        let slots: Vec<OnceLock<Server>> = machines.iter().map(|_| OnceLock::new()).collect();
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..machines.len().min(4))
+                .map(|_| {
+                    scope.spawn(|| {
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let (Some(machine), Some(slot)) =
+                                (machines.get(index), slots.get(index))
+                            else {
+                                break;
+                            };
+                            let hint = last.get(&machine.dns).map(String::as_str);
+                            let _ = slot.set(discover_machine(machine, hint));
+                        }
                     })
-                    .collect();
-                tasks
-                    .into_iter()
-                    .map(|task| {
-                        task.join()
-                            .map_err(|_| Error("discovery worker panicked".into()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })?;
-            servers.extend(discovered);
-        }
+                })
+                .collect();
+            // join every worker: an unjoined panic would re-panic here and
+            // poison the cache lock.
+            let panicked = workers
+                .into_iter()
+                .map(std::thread::ScopedJoinHandle::join)
+                .filter(Result::is_err)
+                .count();
+            if panicked > 0 {
+                return Err(Error("discovery worker panicked".into()));
+            }
+            Ok(())
+        })?;
+        let mut servers: Vec<_> = slots.into_iter().filter_map(OnceLock::into_inner).collect();
         servers.sort_by(|a, b| b.self_.cmp(&a.self_).then_with(|| a.name.cmp(&b.name)));
         // keep only addresses that answered now: a remembered one that
         // stops answering slowly would spend the whole probe budget.
@@ -478,6 +494,67 @@ mod tests {
                 ]
             );
         }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_free_probe_slot_takes_the_next_machine_while_others_are_held() {
+        use std::sync::atomic::AtomicBool;
+        let node = |dns: &str| serde_json::json!({"DNSName":dns,"TailscaleIPs":["127.0.0.1"],"Online":true});
+        // self and three held peers take the first four slots; in fixed
+        // waves "same.second" would wait until all three held peers answer.
+        let names = ["same.first.", "b.", "c.", "same.second.", "e."];
+        let status = serde_json::json!({
+            "Self":{"DNSName":"self.example.","UserID":42},
+            "Peer":names.iter().enumerate().map(|(i, dns)| (i.to_string(), node(dns))).collect::<serde_json::Map<_, _>>(),
+        });
+        let (_temporary, daemon, server) = fixture(vec![(200, status)]);
+        let later = Arc::new(AtomicBool::new(false));
+        let missed = Arc::new(AtomicBool::new(false));
+        let (active, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let urls: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, dns)| {
+                let (later, missed) = (Arc::clone(&later), Arc::clone(&missed));
+                let (active, peak) = (Arc::clone(&active), Arc::clone(&peak));
+                peer(dns, move || {
+                    peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    if i == 3 {
+                        later.store(true, Ordering::SeqCst);
+                    } else if i < 3 {
+                        let until = Instant::now() + Duration::from_millis(600);
+                        while !later.load(Ordering::SeqCst) && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        missed.fetch_or(!later.load(Ordering::SeqCst), Ordering::SeqCst);
+                    }
+                    // overlap holds, so a fifth worker would show in the peak.
+                    std::thread::sleep(Duration::from_millis(50));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        let discovery = Discovery::new(daemon);
+        for (dns, url) in names.iter().zip(&urls) {
+            let mut cache = discovery.cache.lock().unwrap();
+            cache
+                .last
+                .insert(dns.trim_end_matches('.').into(), url.clone());
+        }
+        let (_, servers) = discovery.snapshot(true).unwrap();
+        assert!(
+            !missed.load(Ordering::SeqCst),
+            "a held peer delayed the next probe"
+        );
+        assert!(peak.load(Ordering::SeqCst) <= 4);
+        // equal short names keep daemon order, whichever answered first.
+        let found: Vec<_> = servers.iter().map(|s| (&*s.dns, &*s.url)).collect();
+        let row = |i: usize| (names[i].trim_end_matches('.'), &*urls[i]);
+        assert_eq!(
+            found,
+            [("self.example", ""), row(1), row(2), row(4), row(0), row(3)]
+        );
         server.join().unwrap();
     }
 
