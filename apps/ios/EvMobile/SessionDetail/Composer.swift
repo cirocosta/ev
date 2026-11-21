@@ -12,6 +12,8 @@ struct Composer: View {
     @State private var uploading = false
     @State private var sent = 0
     @State private var stops = 0
+    /// Small previews of uploaded images, by blob ref, for the draft.
+    @State private var previews: [String: UIImage] = [:]
     /// During a turn: reach the model at its next step, or wait for the
     /// turn to end.
     @State private var mode: Command.InputMode = .steer
@@ -30,23 +32,23 @@ struct Composer: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if !attachments.isEmpty || uploading {
-                HStack {
-                    ForEach(attachments, id: \.ref) { a in
-                        Label(a.name.isEmpty ? "image" : a.name, systemImage: "photo")
-                            .font(.caption)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.quaternary, in: .capsule)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(attachments, id: \.ref) { a in
+                            Thumbnail(image: previews[a.ref]) {
+                                attachments.removeAll { $0.ref == a.ref }
+                            }
+                        }
+                        if uploading {
+                            ProgressView()
+                                .frame(width: 52, height: 52)
+                                .background(Theme.fill, in: .rect(cornerRadius: 10))
+                        }
                     }
-                    if uploading {
-                        ProgressView().controlSize(.small)
-                    }
-                    Spacer()
-                    Button("Clear", systemImage: "xmark.circle.fill") { attachments = [] }
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.top, 6)
                 }
-                .padding(.horizontal, 6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
@@ -145,6 +147,7 @@ struct Composer: View {
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
             let (bytes, mime) = Self.normalize(data)
             if let a = await model.upload(bytes, mime: mime, name: "photo-\(i + 1)") {
+                previews[a.ref] = UIImage(data: bytes)?.preparingThumbnail(of: CGSize(width: 156, height: 156))
                 attachments.append(a)
             }
         }
@@ -209,5 +212,32 @@ struct UnsentRow: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Not sent: \(item.text)")
+    }
+}
+
+/// One image of the draft, with a way to take it out.
+struct Thumbnail: View {
+    let image: UIImage?
+    let remove: () -> Void
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 52, height: 52)
+        .background(Theme.fill)
+        .clipShape(.rect(cornerRadius: 10))
+        .overlay(alignment: .topTrailing) {
+            Button("Remove image", systemImage: "xmark.circle.fill", action: remove)
+                .labelStyle(.iconOnly)
+                .font(.body)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .black.opacity(0.6))
+                .offset(x: 6, y: -6)
+        }
     }
 }
