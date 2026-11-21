@@ -193,7 +193,7 @@ pub struct Setup {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
     pub id: String,
-    human_shell: bool,
+    pub(crate) human_shell: bool,
     pub start: Time,
     /// The time and contents of `turn.end`, `None` while the turn runs.
     pub end: Option<(Time, TurnEnd)>,
