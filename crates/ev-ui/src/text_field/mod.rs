@@ -515,18 +515,39 @@ struct Out {
     copy: Option<String>,
 }
 
+const DEFAULT_KEY_RULES: keys::Rules = keys::Rules {
+    submit: Submit::Never,
+    single_line: false,
+    wants_tabs: false,
+};
+
 /// Whether `key` is the paste shortcut, which the driver answers by
 /// reading the clipboard before the frame is built.
 pub(crate) fn is_paste(key: &KeyEvent) -> bool {
+    key.state == KeyState::Down && keys::resolve(key, DEFAULT_KEY_RULES) == Some(keys::Cmd::Paste)
+}
+
+/// Only style-independent editor commands can replay across an overlay opening.
+/// Enter may submit, Tab may change focus, and Escape may dismiss a surface.
+pub(crate) fn is_replayable_edit(key: &KeyEvent) -> bool {
+    use keys::Cmd;
+
     key.state == KeyState::Down
-        && keys::resolve(
-            key,
-            keys::Rules {
-                submit: Submit::Never,
-                single_line: false,
-                wants_tabs: false,
-            },
-        ) == Some(keys::Cmd::Paste)
+        && matches!(
+            keys::resolve(key, DEFAULT_KEY_RULES),
+            Some(
+                Cmd::Move { .. }
+                    | Cmd::DeleteBack(_)
+                    | Cmd::DeleteForward(_)
+                    | Cmd::Kill
+                    | Cmd::SelectAll
+                    | Cmd::Copy
+                    | Cmd::Cut
+                    | Cmd::Paste
+                    | Cmd::Undo
+                    | Cmd::Redo
+            )
+        )
 }
 
 /// Identifies a deferred copy in the window that requested it.

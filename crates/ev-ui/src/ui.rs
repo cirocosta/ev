@@ -95,9 +95,10 @@ impl Ui<'_> {
     }
 
     /// Suppresses underlay interaction on the frame that opens an overlay.
-    /// Replay already accepted, targeted paste and IME edits in arrival order
-    /// even if the opening click moved focus. The caller must intercept new
-    /// edits from the moment the overlay opens.
+    /// Replay already accepted, targeted text-field keys and IME edits in
+    /// arrival order even if the opening click moved focus. These events
+    /// are private to the field, not app shortcuts. The caller must
+    /// intercept new edits from the moment the overlay opens.
     pub fn without_input_replaying_edits(&mut self, build: impl FnOnce(&mut Ui)) {
         self.suppress_input(&[], true, build);
     }
@@ -121,9 +122,21 @@ impl Ui<'_> {
             self.core.cancel_press();
         }
         events.retain_mut(|event| {
-            if replay_edits && !suppressed && event.target.is_some() && !event.consumed() {
+            if replay_edits
+                && !suppressed
+                && !event.consumed()
+                && event.target.is_some_and(|id| {
+                    event.forwarded
+                        || self.core.prev.find(id).is_some_and(|at| {
+                            matches!(
+                                self.core.prev.decl[at].role,
+                                Role::TextField | Role::SecureTextField
+                            )
+                        })
+                })
+            {
                 let edit = match &event.event {
-                    ev_host::Event::Key(key) => crate::text_field::is_paste(key),
+                    ev_host::Event::Key(key) => crate::text_field::is_replayable_edit(key),
                     ev_host::Event::Text(..) => true,
                     _ => false,
                 };
@@ -937,9 +950,13 @@ impl Ui<'_> {
     /// moves that changed something, wheel, magnify, keys, text, files,
     /// appearance) in arrival order. A widget that handles one calls
     /// [`UiEvent::consume`]; the application gets the rest in
-    /// `App::event` after the build, except pointer moves.
+    /// `App::event` after the build, except pointer moves. Edits replayed
+    /// while the underlay is suppressed are private to text fields.
     pub fn events(&self) -> impl Iterator<Item = &UiEvent> {
-        self.core.events.iter().filter(|event| event.is_public())
+        self.core
+            .events
+            .iter()
+            .filter(|event| event.is_public() && !(self.core.input_suppressed && event.forwarded))
     }
 
     /// When the frame started, in the host's timebase.
