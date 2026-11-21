@@ -959,3 +959,153 @@ fn the_previews_own_rows_are_as_tall_as_their_estimate() {
         }
     }
 }
+
+#[test]
+fn height_only_resize_adopts_one_pending_preview_build() {
+    let source: String = (0..1024).map(|n| format!("Paragraph {n}\n\n")).collect();
+    for delta in [0.0, 120.0, -120.0] {
+        let (mut rig, _) = with_file("large.md", &source);
+        let gate = rig.desk().md_gate().clone();
+        gate.hold(true);
+        toggle(&mut rig);
+        let preview = rig.desk().shown_preview().unwrap();
+        assert!(preview.shown().is_none());
+        let initial = preview.preparation().unwrap();
+
+        rig.resize(common::WIDTH, common::HEIGHT + delta);
+        assert_eq!(
+            rig.desk().shown_preview().unwrap().preparation(),
+            Some(initial)
+        );
+
+        let before = gate.posted();
+        gate.pass(1);
+        gate.wait_posted(before);
+        rig.pump();
+        let preview = rig.desk().shown_preview().unwrap();
+        assert_eq!(
+            preview.shown(),
+            Some(initial.revision),
+            "the first completed build must adopt after height delta {delta}"
+        );
+        assert!(preview.preparation().is_none());
+        assert_eq!(gate.posted(), before + 1);
+        shown(&mut rig);
+        let preview = rig.desk().shown_preview().unwrap();
+        let viewport = preview.view.surface().shown_viewport();
+        assert_eq!(viewport.w, initial.width);
+        assert_eq!(viewport.h, initial.height + delta);
+        assert_eq!(preview.document().rows.len(), 1024);
+        assert_eq!(painted(&mut rig).first().unwrap(), "Paragraph 0");
+    }
+}
+
+#[test]
+fn pending_preview_still_rejects_incompatible_width_scale_and_theme() {
+    for change in ["width", "scale", "theme"] {
+        let (mut rig, _) = with_file("notes.md", "Wrapped paragraph words.\n");
+        let gate = rig.desk().md_gate().clone();
+        gate.hold(true);
+        toggle(&mut rig);
+        let initial = rig.desk().shown_preview().unwrap().preparation().unwrap();
+        match change {
+            "width" => rig.resize(1100.0, 800.0),
+            "scale" => {
+                rig.send(Event::Resized {
+                    size: (1200.0, 800.0),
+                    scale: 1.0,
+                });
+                rig.pump();
+            }
+            _ => {
+                rig.send(Event::Appearance(ev_host::Appearance::Light));
+                rig.nudge();
+            }
+        }
+        assert_eq!(
+            rig.desk().shown_preview().unwrap().preparation(),
+            Some(initial)
+        );
+        let before = gate.posted();
+        gate.pass(1);
+        gate.wait_posted(before);
+        rig.pump();
+        let preview = rig.desk().shown_preview().unwrap();
+        assert!(preview.shown().is_none(), "old {change} must not adopt");
+        let next = preview.preparation().unwrap();
+        assert!(next.ticket > initial.ticket);
+        assert_eq!(next.revision, initial.revision);
+        assert_eq!(next.height, initial.height);
+        assert_eq!(next.width != initial.width, change == "width");
+        assert_eq!(next.scale != initial.scale, change == "scale");
+        assert_eq!(next.theme != initial.theme, change == "theme");
+        gate.pass(1);
+        gate.wait_posted(before + 1);
+        shown(&mut rig);
+        assert_eq!(gate.posted(), before + 2);
+        assert_eq!(painted(&mut rig), ["Wrapped paragraph words."]);
+    }
+}
+
+#[test]
+fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
+    use ev_ui::surface::Anchor;
+
+    let source: String = (0..128).map(|n| format!("Paragraph {n:03}.\n\n")).collect();
+    for split in [false, true] {
+        let (mut rig, _) = with_file("notes.md", &source);
+        if split {
+            rig.click_label("Split");
+        } else {
+            toggle(&mut rig);
+        }
+        shown(&mut rig);
+        if !split {
+            rig.cmd('f', code::F);
+            rig.type_text("Paragraph 127");
+            assert_eq!(
+                rig.desk()
+                    .shown_preview_mut()
+                    .unwrap()
+                    .search()
+                    .unwrap()
+                    .query(),
+                "Paragraph 127"
+            );
+        }
+        rig.desk()
+            .shown_preview_mut()
+            .unwrap()
+            .view
+            .surface_mut()
+            .scroll_to(Anchor::Tail);
+        rig.nudge();
+
+        let gate = rig.desk().md_gate().clone();
+        gate.hold(true);
+        type_in_editor(&mut rig, "Changed ");
+        rig.nudge();
+        let asked = rig.desk().shown_preview().unwrap().preparation().unwrap();
+        rig.resize(1200.0, 920.0);
+        let before = gate.posted();
+        gate.pass(1);
+        gate.wait_posted(before);
+        rig.pump();
+        assert_eq!(
+            rig.desk().shown_preview().unwrap().shown(),
+            Some(asked.revision)
+        );
+        shown(&mut rig);
+        assert_eq!(gate.posted(), before + 1);
+        let preview = rig.desk().shown_preview_mut().unwrap();
+        let view = &preview.view;
+        let viewport = view.surface().shown_viewport();
+        let layout = view.layout().unwrap();
+        assert_eq!(viewport.h, asked.height + 120.0);
+        assert_eq!(layout.rows_in_view.end, 128);
+        assert!((layout.scroll - (layout.content_height - viewport.h)).abs() < 1.0);
+        if !split {
+            assert_eq!(preview.search().unwrap().query(), "Paragraph 127");
+        }
+    }
+}
