@@ -1854,7 +1854,9 @@ impl App for Desk {
         // mail, which the underlay drains below.
         self.reconcile_canvas(ui);
         let blocked = self.expansion.begin_build();
-        if blocked {
+        if self.expansion.take_preview_opened() {
+            ui.without_input_replaying_edits(|ui| self.build_underlay(ui));
+        } else if blocked {
             let controls = self.preview_frame.press_controls();
             ui.without_input_preserving_press(&controls, |ui| self.build_underlay(ui));
         } else if self.canvas.is_some() {

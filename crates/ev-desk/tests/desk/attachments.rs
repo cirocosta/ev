@@ -242,6 +242,47 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
 }
 
 #[test]
+fn preview_magnify_packets_do_not_cancel_a_button_press() {
+    use ev_host::{Magnify, ScrollPhase};
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        bus.set_blob(reference, png(640, 480));
+    }
+    let first = attachment_rows(&mut rig)[0];
+    click_hit(&mut rig, first, Hit::Preview(0));
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    let (panel, fit) = rig.desk().preview_drawn().unwrap();
+    let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
+    for (phase, position) in [
+        (ScrollPhase::Ended, inside),
+        (ScrollPhase::Changed, (4.0, 4.0)),
+        (ScrollPhase::Changed, inside),
+    ] {
+        rig.send(Event::Magnify(Magnify::new(1.0, inside)));
+        rig.pump();
+        let zoom = rig.desk().preview_drawn().unwrap().1;
+        assert_eq!(zoom.w, 2.0 * fit.w);
+        let button = rig.center_of("Fit").unwrap();
+        pointer(&mut rig, PointerKind::Down, (button.x, button.y));
+        let mut packet = Magnify::new(0.25, position);
+        packet.phase = phase;
+        rig.send(Event::Magnify(packet));
+        rig.pump();
+        if phase == ScrollPhase::Ended || position != inside {
+            assert_eq!(rig.desk().preview_drawn(), Some((panel, zoom)));
+        } else {
+            assert_eq!(rig.desk().preview_drawn().unwrap().1.w, 2.5 * fit.w);
+        }
+        pointer(&mut rig, PointerKind::Up, (button.x, button.y));
+        assert_eq!(
+            rig.desk().preview_drawn(),
+            Some((panel, fit)),
+            "{phase:?} at {position:?}"
+        );
+    }
+}
+
+#[test]
 fn preview_controls_use_source_pixels_and_live_backing_scale() {
     use ev_host::{KeyEvent, KeyState};
     let (mut rig, bus) = Rig::with_bus(&journal());
@@ -316,18 +357,56 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
             .expect("presented thumbnail");
         (point, surface.anchor())
     };
-    pointer(&mut rig, PointerKind::Down, thumbnail);
-    assert!(rig.desk().preview().is_none(), "opening waits for release");
-    rig.send(Event::Pointer(Pointer::new(PointerKind::Up, thumbnail)));
+    rig.cmd('l', code::L);
+    let paste = || {
+        Event::Key(KeyEvent::new(KeyState::Down, Key::char('v')).with_modifiers(Modifiers::META))
+    };
+    let commit = |text: &str| Event::Text(TextEvent::Commit(text.into()), ev_host::Time::default());
+    let reads = |rig: &mut Rig| {
+        let host = rig.script.host_mut();
+        (host.clipboard_text_reads, host.clipboard_image_reads)
+    };
     rig.send(Event::Text(
-        TextEvent::Commit("must not reach composer".into()),
+        TextEvent::Compose {
+            text: "preedit".into(),
+            selection: (7, 7),
+            replacement: None,
+        },
         ev_host::Time::default(),
     ));
+    rig.pump();
+    assert!(
+        rig.desk()
+            .feed()
+            .unwrap()
+            .composer
+            .field
+            .composition()
+            .is_some()
+    );
+    let before = reads(&mut rig);
+    rig.send(commit("確定"));
+    rig.script.host_mut().clipboard = Some(" pasted".into());
+    rig.send(paste());
+    rig.script.host_mut().clipboard = None;
+    rig.script.host_mut().clipboard_image = Some(png(8, 8));
+    rig.send(paste());
+    assert_eq!(reads(&mut rig), (before.0 + 2, before.1 + 1));
+    // No frame may drain the accepted edits before the same batch opens the modal.
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Down, thumbnail)));
+    assert!(rig.desk().preview().is_none(), "opening waits for release");
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Up, thumbnail)));
+    rig.send(paste());
+    rig.send(commit("must not reach composer"));
+    assert_eq!(reads(&mut rig), (before.0 + 2, before.1 + 1));
     let command = || Command::Menu(Action::ToggleSidebar.menu_id());
     rig.script.command(command());
     assert_eq!(rig.desk().sidebar_open(), sidebar, "opening owns commands");
     rig.pump();
-    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert_eq!(composer.field.text(), "確定 pasted");
+    assert!(composer.field.composition().is_none());
+    assert_eq!(composer.attach.chips().len(), 1);
     let (_, picture) = rig
         .desk()
         .preview_drawn()

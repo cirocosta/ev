@@ -603,6 +603,21 @@ impl Ui<'_> {
         self.core.clipboard.image.take()
     }
 
+    /// Takes the image for its focused field, or for the field whose accepted
+    /// paste is being replayed on an overlay's opening frame.
+    pub fn take_pasted_image_for(&mut self, field: Id) -> Option<ev_host::ClipboardImage> {
+        let owns_paste = if self.core.input_suppressed {
+            self.core.clipboard.pastes.last().is_some_and(|(order, _)| {
+                self.core.events.iter().any(|event| {
+                    event.order == *order && event.forwarded && event.target == Some(field)
+                })
+            })
+        } else {
+            self.core.inter.focus == Some(field)
+        };
+        owns_paste.then(|| self.take_pasted_image()).flatten()
+    }
+
     /// Puts `text` on the system clipboard. The driver hands it to the
     /// host at the end of the frame.
     pub fn clipboard_set(&mut self, text: &str) {
@@ -723,8 +738,20 @@ impl Ui<'_> {
         if focused && !state.focused {
             state.epoch = now;
         }
-        if !focused && state.focused {
-            state.end_composition(now);
+        let lost_focus = !focused && state.focused;
+        // On the overlay's opening frame, replay admitted edits before
+        // finalizing the old mark on focus loss.
+        let replay_before_blur = lost_focus
+            && self.core.input_suppressed
+            && self
+                .core
+                .events
+                .iter()
+                .any(|event| event.forwarded && event.target == Some(full));
+        if lost_focus {
+            if !replay_before_blur {
+                state.end_composition(now);
+            }
             state.drag = None;
         }
         state.focused = focused;
@@ -825,7 +852,7 @@ impl Ui<'_> {
         }
         self.core.events = events;
         if !focused
-            && self.core.inter.pending_focus.map(|(id, _)| id) != Some(full)
+            && (replay_before_blur || self.core.inter.pending_focus.map(|(id, _)| id) != Some(full))
             && state.composition.is_some()
         {
             // a forwarded composition can be followed by a focus change

@@ -303,9 +303,9 @@ impl EventCx<'_> {
         self.disposition = InputDisposition::CancelPress;
     }
 
-    /// Owns a scroll before toolkit routing while retaining pointer capture.
-    /// Other input kinds still cancel capture. A normal [`Self::handled`]
-    /// claim always wins, in either call order.
+    /// Owns a scroll or magnify packet before toolkit routing while retaining
+    /// pointer capture. Other input kinds still cancel capture. A normal
+    /// [`Self::handled`] claim always wins, in either call order.
     pub fn handled_preserving_press(&mut self) {
         if self.disposition == InputDisposition::Unhandled {
             self.disposition = InputDisposition::PreservePress;
@@ -1034,7 +1034,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
         if handled && !matches!(event, Event::Focus(false)) {
             let canceled = if disposition == InputDisposition::PreservePress
-                && matches!(event, Event::Scroll(_))
+                && matches!(event, Event::Scroll(_) | Event::Magnify(_))
             {
                 false
             } else {

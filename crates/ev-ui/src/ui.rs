@@ -91,6 +91,23 @@ impl Ui<'_> {
         controls: &[Option<Id>],
         build: impl FnOnce(&mut Ui),
     ) {
+        self.suppress_input(controls, false, build);
+    }
+
+    /// Suppresses underlay interaction on the frame that opens an overlay.
+    /// Replay already accepted, targeted paste and IME edits in arrival order
+    /// even if the opening click moved focus. The caller must intercept new
+    /// edits from the moment the overlay opens.
+    pub fn without_input_replaying_edits(&mut self, build: impl FnOnce(&mut Ui)) {
+        self.suppress_input(&[], true, build);
+    }
+
+    fn suppress_input(
+        &mut self,
+        controls: &[Option<Id>],
+        replay_edits: bool,
+        build: impl FnOnce(&mut Ui),
+    ) {
         let mut events = std::mem::take(&mut self.core.events);
         let mut keys = std::mem::take(&mut self.core.input.keys);
         let suppressed = std::mem::replace(&mut self.core.input_suppressed, true);
@@ -103,7 +120,18 @@ impl Ui<'_> {
         {
             self.core.cancel_press();
         }
-        events.retain(|event| {
+        events.retain_mut(|event| {
+            if replay_edits && !suppressed && event.target.is_some() && !event.consumed() {
+                let edit = match &event.event {
+                    ev_host::Event::Key(key) => crate::text_field::is_paste(key),
+                    ev_host::Event::Text(..) => true,
+                    _ => false,
+                };
+                if edit {
+                    event.forwarded = true;
+                    return true;
+                }
+            }
             !matches!(
                 event.event,
                 ev_host::Event::Pointer(_)
@@ -113,7 +141,15 @@ impl Ui<'_> {
                     | ev_host::Event::Text(..)
             )
         });
+        // only these accepted edits reach the underlay, never the new overlay.
+        if replay_edits && !suppressed {
+            std::mem::swap(&mut self.core.events, &mut events);
+        }
         build(self);
+        if replay_edits && !suppressed {
+            std::mem::swap(&mut self.core.events, &mut events);
+            events.retain(|event| !event.forwarded);
+        }
         self.core.input_suppressed = suppressed;
         self.core.events = events;
         keys.clear();

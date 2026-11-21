@@ -220,6 +220,65 @@ fn a_scroll_frame_in_a_long_markdown_preview_allocates_nothing() {
     );
 }
 
+#[test]
+fn warm_attachment_preview_gestures_allocate_nothing() {
+    use ev_desk::pictures::{Pictures, Variant};
+    use ev_desk::preview::Preview;
+    use ev_host::{Magnify, Scroll, ScrollUnit};
+
+    let mut rig = rig();
+    let blob = "warm-preview";
+    let key = Pictures::key(blob, Variant::Full);
+    rig.images
+        .insert_rgba(key, 320, 240, vec![255; 320 * 240 * 4])
+        .expect("preview texture");
+    rig.desk().open_preview(Preview {
+        session: ev_live::SessionKey::new("local", "warm-preview"),
+        blob: blob.into(),
+        name: "fixture.png".into(),
+        size: 320 * 240 * 4,
+        width: 320,
+        height: 240,
+    });
+    rig.nudge();
+    let (_, fit) = rig.desk().preview_drawn().expect("preview on screen");
+    let center = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
+    let gesture = |step| match step {
+        0 => Event::Magnify(Magnify::new(1.0, center)),
+        1 => Event::Scroll(Scroll::new((12.0, -8.0), ScrollUnit::Pixels).with_position(center)),
+        _ => Event::Magnify(Magnify::new(-0.5, center)),
+    };
+    for _ in 0..8 {
+        for step in 0..3 {
+            rig.send(gesture(step));
+            rig.pump();
+        }
+    }
+    let mut worst = [0; 3];
+    for _ in 0..32 {
+        for (step, max) in worst.iter_mut().enumerate() {
+            let event = gesture(step);
+            let before = rig.desk().preview_drawn();
+            let mut drew = false;
+            let count = allocations(|| {
+                rig.send(event);
+                drew = rig.script.frame(rig.window);
+            });
+            assert!(drew, "step {step} did not draw a frame");
+            assert_ne!(
+                rig.desk().preview_drawn(),
+                before,
+                "step {step} did not move the picture"
+            );
+            *max = (*max).max(count);
+        }
+    }
+    eprintln!(
+        "warm attachment preview UI allocations, worst of 32 per step (zoom in, pan, zoom out): {worst:?}"
+    );
+    assert_eq!(worst, [0; 3], "first allocation at:\n{}", where_it_was());
+}
+
 /// Frames that each move the Timeline on screen by `step` (a pan of a
 /// fraction of the window, or a zoom factor about its middle) allocate
 /// nothing once the path was walked and its words built: the spans are
