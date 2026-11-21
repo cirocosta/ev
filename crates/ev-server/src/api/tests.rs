@@ -6,6 +6,206 @@ use ev_protocol::Settings;
 use serde_json::Value;
 use tower::ServiceExt;
 
+// An unconfigured provider lets the real runtime journal the user message
+// without calling a model. The source and its fork use only the test workspace.
+async fn fork_source(app: &App, workspace: &std::path::Path, id: &str) -> u64 {
+    let source = app
+        .sessions
+        .create(
+            id,
+            workspace.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "unconfigured-fork-test".into(),
+                permissions: "read-only".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    let response = request(
+        app.clone(),
+        "POST",
+        &format!("/v1/sessions/{id}/commands"),
+        &json!({"type":"input.submit","id":"c".repeat(32),"mode":"queue","text":"source message"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    source
+        .events()
+        .iter()
+        .find(|event| event["type"] == "message")
+        .unwrap()["seq"]
+        .as_u64()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn fork_first_input_retry_after_a_lost_response() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    let (root, app) = fixture(true);
+    let source = "a".repeat(32);
+    let target = "b".repeat(32);
+    let seq = fork_source(&app, root.path(), &source).await;
+    let journals = app.config.state_dir.join("sessions");
+    let journal = |id: &str| -> Vec<Value> {
+        std::fs::read_to_string(journals.join(format!("{id}.jsonl")))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let path = format!("/v1/sessions/{target}/commands");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let router = crate::router(app.clone());
+    let seen = attempts.clone();
+    let service = tower::service_fn(move |req: Request<Body>| {
+        let commands = req.method() == "POST" && req.uri().path() == path;
+        let router = router.clone();
+        let seen = seen.clone();
+        async move {
+            let response = router.oneshot(req).await?;
+            if commands
+                && seen.fetch_add(1, Ordering::SeqCst) == 0
+                && response.status().is_success()
+            {
+                // The real handler has admitted the input. Fail the write
+                // before the client can read its acceptance.
+                return Ok(Response::new(Body::from_stream(tokio_stream::once(Err::<
+                    axum::body::Bytes,
+                    _,
+                >(
+                    std::io::Error::other("lost first input response"),
+                )))));
+            }
+            Ok(response)
+        }
+    });
+    let socket = root.path().join("fork.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let server = tokio::spawn(crate::transport::serve(listener, service, stopped, |_| {
+        None
+    }));
+    let client = ev_client::Client::new(ev_client::Endpoint::Socket(socket), "test");
+    let input = ev_protocol::Input {
+        id: "d".repeat(32),
+        text: "first input after the fork".into(),
+        mode: ev_protocol::QUEUE.into(),
+        ..Default::default()
+    };
+    let send = |create| {
+        let (client, source, target, input) = (
+            client.clone(),
+            source.clone(),
+            target.clone(),
+            input.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            if create {
+                assert_eq!(client.fork(&source, &target, seq).unwrap().id, target);
+            }
+            client.submit_with_timeout(&target, &input, Duration::from_secs(5))
+        })
+    };
+    let check_input = |events: &[Value]| {
+        let inputs: Vec<_> = events
+            .iter()
+            .skip_while(|event| event["type"] != "fork.origin")
+            .filter(|event| event["type"] == "input")
+            .collect();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0]["input"]["id"], input.id);
+        assert_eq!(inputs[0]["input"]["text"], input.text);
+    };
+    let lost = send(true).await.unwrap().unwrap_err();
+    assert!(matches!(lost, ev_client::Error::Io(_)), "{lost}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    check_input(&app.sessions.get(&target).unwrap().events());
+    // Creation was confirmed, so composer retry sends only the frozen input.
+    send(false).await.unwrap().unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    stop.send(true).unwrap();
+    server.await.unwrap().unwrap();
+    app.sessions.shutdown().unwrap();
+    let source_events = journal(&source);
+    let receipts: Vec<_> = source_events
+        .iter()
+        .filter(|event| event["type"] == "fork.created")
+        .collect();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["fork_created"]["session"], target);
+    assert_eq!(receipts[0]["fork_created"]["seq"], seq);
+    let target_events = journal(&target);
+    check_input(&target_events);
+    let origins: Vec<_> = target_events
+        .iter()
+        .filter(|event| event["type"] == "fork.origin")
+        .collect();
+    assert_eq!(origins.len(), 1);
+    assert_eq!(origins[0]["fork_origin"]["session"], source);
+    assert_eq!(origins[0]["fork_origin"]["seq"], seq);
+}
+
+#[tokio::test]
+async fn fork_retry_after_source_deletion_still_requires_admission() {
+    let (root, app) = fixture(true);
+    let source = "a".repeat(32);
+    let target = "b".repeat(32);
+    let seq = fork_source(&app, root.path(), &source).await;
+    let source_path = format!("/v1/sessions/{source}");
+    let path = format!("{source_path}/forks");
+    let body = json!({"id":target,"seq":seq}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", &path, &body).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "PUT", &format!("{source_path}/archive"), "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &source_path, "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert!(app.sessions.get(&source).is_err());
+
+    let mut network = app.clone();
+    network.trusted = false;
+    let retry = |token, client| {
+        let mut req = Request::builder().method("POST").uri(&path);
+        if token {
+            req = req.header("Authorization", "Bearer secret");
+        }
+        if client {
+            req = req.header("X-Ev-Client", "test");
+        }
+        crate::router(network.clone()).oneshot(req.body(Body::from(body.clone())).unwrap())
+    };
+    assert_eq!(
+        retry(false, true).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        retry(true, false).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = retry(true, true).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(value(response).await["id"], target);
+    app.sessions.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn workspace_images_verify_the_expected_root_without_changing_legacy_reads() {
     let (root, app) = fixture(true);

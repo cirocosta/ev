@@ -246,7 +246,7 @@ pub(crate) fn delete(call: &Call) -> Reply {
     Ok(done())
 }
 pub(crate) fn fork(call: &Call) -> Reply {
-    session(call)?;
+    // a matching target can confirm the request even after the source is deleted.
     let request: Fork = call.json()?;
     Ok(json_response(
         call.app
