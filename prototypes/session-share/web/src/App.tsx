@@ -5,7 +5,7 @@ import { CopyExcerpt } from './CopyExcerpt.tsx'
 import { appendDemo, beginDemo, beginResume, finishResume, finishShare, loadEarlier, maxFixtureUpdates, session, streamText } from './demo.ts'
 import { finishGalleryDraft, galleryEarlier, galleryWire, parseScene, sceneLabels, sceneNames } from './gallery.ts'
 import type { Scene } from './gallery.ts'
-import { readBookmark, restoreBookmark } from './bookmark.ts'
+import { compensatePrepend, firstLoadedRow, readBookmark, restoreBookmark } from './bookmark.ts'
 import type { Bookmark } from './bookmark.ts'
 import type { EndReason } from './demo.ts'
 import type { Row } from '../../contract/src/protocol.ts'
@@ -189,7 +189,13 @@ const SessionRow = memo(function SessionRow({row, startsTurn, batch, expanded}: 
 })
 
 const HISTORY_RECOVERY_PAGES = 2
-type ReaderRecovery = { bookmark: Bookmark; pages: number; pending: boolean; failed: boolean }
+type ReaderRecovery = {
+  bookmark: Bookmark; pages: number; pending: boolean; failed: boolean; scroll: number; first: Bookmark | null
+}
+function readerMoved(view: HTMLElement, recovery: ReaderRecovery): boolean {
+  const expected = Math.min(recovery.scroll, Math.max(0, view.scrollHeight - view.clientHeight))
+  return Math.abs(view.scrollTop - expected) > 1
+}
 
 type ViewerProps = {
   wire: State
@@ -284,19 +290,27 @@ function Viewer({wire, onEarlier, onRetry, connection, snapshotRevision = 0, ini
         const bookmark = previous?.bookmark ?? reading.current
         recovering.current = bookmark ? {
           bookmark, pages:previous?.pages ?? 0, pending:false, failed:false,
+          scroll:view.scrollTop, first:firstLoadedRow(view),
         } : null
         if (!bookmark) useEarliest(view)
       }
     }
     const recovery = recovering.current
     if (recovery) {
-      if (restoreBookmark(view, recovery.bookmark)) {
+      // A history commit can arrive before the browser dispatches the
+      // scroll event. Check the real offset before restoring the old point.
+      if (!replaced && readerMoved(view, recovery)) {
+        if (recovery.first && previousBefore !== wire.history?.before) compensatePrepend(view, recovery.first)
+        stopLooking()
+      } else if (restoreBookmark(view, recovery.bookmark)) {
         recovering.current = null
         setPlaceNotice(null)
       } else if (!recovery.pending && !reconnecting &&
           (recovery.failed || recovery.pages >= HISTORY_RECOVERY_PAGES || !wire.history?.before)) {
         useEarliest(view)
       } else {
+        recovery.scroll = view.scrollTop
+        recovery.first = firstLoadedRow(view)
         setPlaceNotice('looking')
       }
     } else if (target.current && target.current.before !== wire.history?.before) {
@@ -387,7 +401,16 @@ function Viewer({wire, onEarlier, onRetry, connection, snapshotRevision = 0, ini
         }}
         onScroll={() => {
           const v = viewport.current
-          if (!v || recovering.current) return
+          if (!v) return
+          const recovery = recovering.current
+          if (recovery) {
+            // Native scrollbar drags may send only a scroll event (no
+            // usable pointer event). Ignore a delayed own scroll or the
+            // browser clamping against the replacement's current extent.
+            if (readerMoved(v, recovery)) stopLooking()
+            else recovery.scroll = v.scrollTop
+            return
+          }
           if (following) {
             if (v.scrollHeight - v.clientHeight - v.scrollTop > 40) pauseReading()
           } else {

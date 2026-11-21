@@ -9,6 +9,14 @@ const LF = 10;
 const CR = 13;
 const MAX_LINE_BYTES = MAX_FRAME_BYTES + 7; // "data: " plus optional CR.
 const MAX_RECORD_LINES = 8; // Fixture records are data-only, or id + data, or a comment.
+const BOOTSTRAP_MS = 15_000;
+const INACTIVITY_MS = 45_000; // Three normal 15s gateway/fixture heartbeat intervals.
+const HISTORY_MS = 10_000;
+type Schedule = (ms: number, expire: () => void) => () => void;
+const timeout: Schedule = (ms, expire) => {
+  const timer = setTimeout(expire, ms);
+  return () => clearTimeout(timer);
+};
 
 export type Applied = { readonly generation: Id; readonly cursor: Sequence };
 export type HistoryRequest = { readonly generation: Id; readonly at: Sequence; readonly before: PageToken };
@@ -18,6 +26,7 @@ export type ConnectionOptions = {
   readonly onFrame: (frame: Frame) => void;
   readonly onStatus?: (status: ConnectionStatus) => void;
   readonly fetch?: typeof fetch;
+  readonly schedule?: Schedule; // deterministic test clock; not a public setting
 };
 type Attempt = {
   controller: AbortController;
@@ -26,6 +35,8 @@ type Attempt = {
   generation?: Id;
   resnapshotted: boolean;
   ended: boolean;
+  live: boolean;
+  cancelDeadline?: () => void;
 };
 
 function producerFrame(raw: string): Frame {
@@ -86,7 +97,9 @@ async function readJSON(response: Response): Promise<Frame> {
 
 // Only the local fixture SSE dialect: one JSON data line per frame, optional
 // id and comments. Transport ids are deliberately not used for reconnect.
-async function readEvents(response: Response, receive: (frame: Frame) => boolean): Promise<void> {
+async function readEvents(
+  response: Response, receive: (frame: Frame) => boolean, activity: () => void,
+): Promise<void> {
   const reader = response.body!.getReader();
   const decoder = utf8();
   let scratch: Uint8Array | undefined;
@@ -101,10 +114,15 @@ async function readEvents(response: Response, receive: (frame: Frame) => boolean
       if (data === undefined) return true;
       const ready = data;
       data = undefined;
-      return receive(producerFrame(ready));
+      const keepReading = receive(producerFrame(ready));
+      if (keepReading) activity();
+      return keepReading;
     }
     if (++lines > MAX_RECORD_LINES) throw new Error("Guest SSE record too large");
-    if (line.startsWith(":") || line.startsWith("id:")) return true;
+    // Complete SSE comments are keepalives (the two producers need not
+    // spell theirs the same). A partial line or a bare id is not activity.
+    if (line.startsWith(":")) { activity(); return true; }
+    if (line.startsWith("id:")) return true;
     if (!line.startsWith("data:") || data !== undefined) throw new Error("Invalid guest SSE record");
     data = line.slice(line[5] === " " ? 6 : 5);
     return true;
@@ -142,6 +160,7 @@ async function readEvents(response: Response, receive: (frame: Frame) => boolean
 
 export function createDemoConnection(options: ConnectionOptions) {
   const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const schedule = options.schedule ?? timeout;
   let current: Attempt | undefined;
   const owned = (attempt: Attempt) => current === attempt && !attempt.controller.signal.aborted;
   const open = (attempt: Attempt) => owned(attempt) && !attempt.ended;
@@ -149,10 +168,32 @@ export function createDemoConnection(options: ConnectionOptions) {
     if (owned(attempt)) options.onStatus?.(value);
   };
 
+  function clearDeadline(attempt: Attempt) {
+    attempt.cancelDeadline?.();
+    attempt.cancelDeadline = undefined;
+  }
+
+  function abort(attempt: Attempt | undefined) {
+    if (!attempt) return;
+    clearDeadline(attempt);
+    attempt.controller.abort();
+    attempt.history?.abort();
+  }
+
+  function watch(attempt: Attempt, ms: number) {
+    clearDeadline(attempt);
+    attempt.cancelDeadline = schedule(ms, () => {
+      if (!open(attempt)) return;
+      status(attempt, "offline"); // Retain the reducer's last applied rows/cursor.
+      abort(attempt);
+    });
+  }
+
   function deliver(attempt: Attempt, frame: Frame): boolean {
     if (!open(attempt)) return false;
     if (frame.type === "ended") {
       attempt.ended = true;
+      clearDeadline(attempt);
       attempt.history?.abort();
       attempt.applied = undefined;
     }
@@ -162,6 +203,7 @@ export function createDemoConnection(options: ConnectionOptions) {
       if (owned(attempt)) attempt.controller.abort();
     } else if (frame.type === "caught_up" && attempt.applied?.cursor === frame.cursor) {
       // 'live' means replay complete, not merely HTTP headers received.
+      attempt.live = true;
       status(attempt, "live");
     }
     return open(attempt);
@@ -200,22 +242,23 @@ export function createDemoConnection(options: ConnectionOptions) {
             throw new Error("Invalid guest stream");
           }
           return deliver(attempt, frame);
-        });
+        }, () => { if (open(attempt) && attempt.live) watch(attempt, INACTIVITY_MS); });
         break;
       }
     } catch {
       // No automatic retry loop. A later explicit reconnect supplies the
       // current reducer-applied cursor, never an SSE id or received cursor.
     }
+    clearDeadline(attempt);
     if (open(attempt)) status(attempt, "offline");
   }
 
   function start(applied?: Applied, resnapshotted = false): Promise<void> {
-    current?.controller.abort();
-    current?.history?.abort();
+    abort(current);
     const attempt: Attempt = { controller: new AbortController(), applied,
-      generation: applied?.generation, resnapshotted, ended: false };
+      generation: applied?.generation, resnapshotted, ended: false, live: false };
     current = attempt;
+    watch(attempt, BOOTSTRAP_MS);
     status(attempt, "connecting");
     return run(attempt);
   }
@@ -235,13 +278,21 @@ export function createDemoConnection(options: ConnectionOptions) {
       attempt.history?.abort();
       const controller = new AbortController();
       attempt.history = controller;
-      const relevant = () => open(attempt) && attempt.history === controller && !controller.signal.aborted;
+      const stillOwnsPage = () => open(attempt) && attempt.history === controller;
+      const relevant = () => stillOwnsPage() && !controller.signal.aborted;
+      let timedOut = false;
+      const cancelDeadline = schedule(HISTORY_MS, () => {
+        timedOut = true;
+        controller.abort();
+      });
+      controller.signal.addEventListener("abort", cancelDeadline, { once: true });
+      const pageFailure = () => relevant() || (timedOut && stillOwnsPage()) ? "retry" : "cancelled";
       try {
         const query = new URLSearchParams(request);
         const response = await fetchResponse(fetcher, "/history?" + query, controller.signal, MIME_JSON);
         if (!relevant()) {
           await response?.body?.cancel();
-          return "cancelled";
+          return pageFailure();
         }
         if (!response) {
           if (attempt.resnapshotted) return "retry";
@@ -249,7 +300,7 @@ export function createDemoConnection(options: ConnectionOptions) {
           return "reset";
         }
         const frame = await readJSON(response);
-        if (!relevant()) return "cancelled";
+        if (!relevant()) return pageFailure();
         if (frame.generation !== request.generation || (frame.type !== "ended" &&
             (frame.type !== "page" || frame.at !== request.at || frame.for_before !== request.before))) {
           throw new Error("Invalid guest history response");
@@ -257,16 +308,16 @@ export function createDemoConnection(options: ConnectionOptions) {
         deliver(attempt, frame);
         return "delivered";
       } catch {
-        return relevant() ? "retry" : "cancelled";
+        return pageFailure();
       } finally {
+        cancelDeadline();
         if (attempt.history === controller) attempt.history = undefined;
       }
     },
     close(): void {
       const attempt = current;
       current = undefined;
-      attempt?.controller.abort();
-      attempt?.history?.abort();
+      abort(attempt);
     },
   };
 }

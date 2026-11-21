@@ -238,3 +238,159 @@ test('history 409 performs one fresh bootstrap, not an unbounded reset loop', as
   assert.equal(attempts, 2);
   network.close();
 });
+
+function manualClock() {
+  let serial = 0;
+  const armed = new Map();
+  return {
+    schedule(ms, fire) {
+      const key = ++serial;
+      armed.set(key, {ms,fire});
+      return () => { armed.delete(key); };
+    },
+    timers: () => [...armed].map(([key,{ms}]) => ({key,ms})),
+    expire(ms) {
+      const entry = [...armed].find(([,timer]) => timer.ms === ms);
+      assert.ok(entry, 'deadline armed: ' + ms);
+      armed.delete(entry[0]);
+      entry[1].fire();
+    },
+  };
+}
+
+const abortableWait = signal => new Promise((_,reject) => {
+  signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+});
+function heldResponse(signal, contentType) {
+  let controller;
+  return {
+    response: new Response(new ReadableStream({
+      start(sink) {
+        controller = sink;
+        signal.addEventListener('abort', () => sink.error(signal.reason), {once:true});
+      },
+    }), {headers:{'Content-Type':contentType}}),
+    send(raw) { controller.enqueue(bytes(raw)); },
+  };
+}
+
+test('absolute bootstrap expiry includes stalled headers/body and a stream never caught up', async () => {
+  for (const stop of ['headers','snapshot-body','catch-up']) {
+    const clock = manualClock();
+    const events = [];
+    let connection, fetched = false, snapshotApplied = false;
+    connection = createDemoConnection({
+      schedule:clock.schedule,
+      fetch: async (path,{signal}) => {
+        fetched = true;
+        if (stop === 'headers') return abortableWait(signal);
+        if (path.endsWith('/snapshot')) {
+          if (stop === 'snapshot-body') return heldResponse(signal,'application/json').response;
+          return json(snapshot);
+        }
+        const stream = heldResponse(signal,'text/event-stream');
+        stream.send(': heartbeat\n\n'); // Cannot turn a stalled replay into Live.
+        return stream.response;
+      },
+      onStatus:status => events.push(status),
+      onFrame:frame => {
+        assert.equal(frame.type,'snapshot');
+        snapshotApplied = true;
+        connection.setApplied({generation:frame.generation,cursor:frame.cursor});
+      },
+    });
+    const running = connection.connect();
+    await waitFor(() => fetched && (stop !== 'catch-up' || snapshotApplied), 'stall reached');
+    assert.deepEqual(clock.timers().map(timer => timer.ms),[15_000]);
+    clock.expire(15_000);
+    await running;
+    assert.deepEqual(events,['connecting','offline']);
+    assert.deepEqual(clock.timers(),[]);
+  }
+});
+
+test('complete gateway heartbeat resets only live inactivity; explicit retry resumes durable cursor', async () => {
+  const clock = manualClock();
+  const health = [];
+  let wire = empty(), epoch = 'one', stream, connection;
+  const requests = [];
+  const sampleRow = {id:'kept',turn:'turn',order:'1',rev:'1',kind:'message',role:'assistant',text:'last durable row'};
+  connection = createDemoConnection({
+    schedule: clock.schedule,
+    fetch: async (path,{signal}) => {
+      requests.push(path);
+      if (path.endsWith('/snapshot')) return json({...snapshot,rows:[sampleRow]});
+      stream = heldResponse(signal,'text/event-stream');
+      stream.send(data(baseline) + data(caughtUp));
+      return stream.response;
+    },
+    onStatus(value) { health.push(value); },
+    onFrame(frame) {
+      if (wire.generation === null) wire = reduce(wire,{type:'connect',generation:frame.generation,attempt:epoch});
+      wire = reduce(wire,{type:'frame',attempt:epoch,frame});
+      if (wire.cursor !== null) connection.setApplied({generation:wire.generation,cursor:wire.cursor});
+    },
+  });
+  let running = connection.connect();
+  await waitFor(() => clock.timers()[0]?.ms === 45_000,'live deadline');
+  assert.deepEqual(health,['connecting','live']);
+  const old = clock.timers()[0].key;
+  stream.send('id: 1000\n: keep');
+  await new Promise(setImmediate);
+  assert.equal(clock.timers()[0].key,old,'no complete heartbeat/frame yet');
+  stream.send('-alive\n\n');
+  await waitFor(() => clock.timers()[0]?.key !== old,'heartbeat renews live deadline');
+  clock.expire(45_000);
+  await running;
+  assert.equal(health.at(-1),'offline');
+  assert.equal(wire.cursor,'1');
+  assert.equal(wire.rows[0].text,'last durable row');
+
+  epoch = 'two';
+  wire = reduce(wire,{type:'connect',attempt:epoch,generation:wire.generation});
+  running = connection.connect({generation:wire.generation,cursor:wire.cursor});
+  await waitFor(() => health.at(-1) === 'live','explicit retry caught up');
+  assert.equal(requests.filter(path => path.endsWith('/snapshot')).length,1);
+  assert.match(requests.at(-1),/after=1$/);
+  stream.send(data(ended));
+  await running;
+  assert.equal(health.at(-1),'ended');
+  assert.equal(wire.cursor,null);
+  assert.deepEqual(wire.rows,[]);
+  assert.deepEqual(clock.timers(),[]);
+});
+
+test('history deadline is absolute, retryable, and does not retire a healthy stream', async () => {
+  const clock = manualClock();
+  const events = [];
+  let connection, historySignal;
+  connection = createDemoConnection({
+    schedule:clock.schedule,
+    fetch:async (path,{signal}) => {
+      if (path.endsWith('/snapshot')) return json({...snapshot,before:'earlier'});
+      if (path.includes('/history?')) {
+        historySignal = signal;
+        return heldResponse(signal,'application/json').response;
+      }
+      const live = heldResponse(signal,'text/event-stream');
+      live.send(data(baseline) + data(caughtUp));
+      return live.response;
+    },
+    onStatus:next => events.push(next),
+    onFrame:frame => {
+      if (frame.type === 'snapshot') connection.setApplied({generation:frame.generation,cursor:frame.cursor});
+    },
+  });
+  const running = connection.connect();
+  await waitFor(() => events.at(-1) === 'live','healthy stream');
+  const page = connection.history({generation:'share_A',at:'1',before:'earlier'});
+  await waitFor(() => historySignal,'history body held');
+  clock.expire(10_000);
+  assert.equal(await page,'retry');
+  assert.equal(historySignal.aborted,true);
+  assert.deepEqual(events,['connecting','live']);
+  assert.deepEqual(clock.timers().map(timer=>timer.ms),[45_000]);
+  connection.close();
+  await running;
+  assert.deepEqual(clock.timers(),[]);
+});

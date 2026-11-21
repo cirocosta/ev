@@ -39,11 +39,18 @@ the last transaction accepted by the reducer. For deterministic end/replay
 checks, tests control the fixture in process, not over HTTP. Do not expose the
 fixture beyond localhost.
 
+The browser bounds bootstrap (snapshot and initial SSE catch-up) to 15 s and
+a history request to 10 s. A live stream may go 45 s without a complete frame
+or SSE keepalive comment (the local fixture and Iroh gateway send keepalives
+every 15 s). These timeouts are not terminal authorization events. An expired
+stream leaves the last applied activity and offers explicit Retry, with no
+automatic retry loop; a history timeout leaves the live stream alone.
+
 When the retained SSE cursor ages out, the viewer takes one fresh snapshot.
 A paused viewer tries to keep its stable row and viewport offset within the
 same share generation: first from the replacement, then using at most two
 ordinary earlier pages. While checking, the refreshed feed is marked busy
-and the reader can stop. If the row still isn't found, an explicit message
+and the reader can stop by scrolling, including moving the scrollbar. If the row still isn't found, an explicit message
 explains the move to the earliest loaded activity; Follow stays paused.
 For a much older position a production endpoint could load bounded history
 around that row directly. The prototype deliberately does not walk history

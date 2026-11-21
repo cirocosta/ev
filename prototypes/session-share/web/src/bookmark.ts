@@ -27,3 +27,19 @@ export function restoreBookmark(view: HTMLElement, bookmark: Bookmark): boolean 
   view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top - bookmark.offset
   return true
 }
+
+
+// Coordinates relative to the scroll origin, rather than its current offset.
+// Used only while waiting for a bounded earlier-page reply.
+export function firstLoadedRow(view: HTMLElement): Bookmark | null {
+  const first = view.querySelector('ol.timeline > [data-row]')
+  const id = first?.getAttribute('data-row')
+  return first && id ? {id, offset:first.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop} : null
+}
+
+export function compensatePrepend(view: HTMLElement, first: Bookmark) {
+  const row = view.querySelector(`[data-row="${first.id}"]`)
+  if (!row) return
+  const displacement = row.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop - first.offset
+  view.scrollTop += displacement
+}
