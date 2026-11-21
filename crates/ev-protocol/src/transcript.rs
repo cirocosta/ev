@@ -1447,20 +1447,18 @@ impl Transcript {
                 source_item = attach_result(turn, seq, time, m);
                 if let Some(item) = source_item {
                     self.changes.mark(entry, Some(item));
-                }
-                if let Some(item) = source_item
-                    && let Item::Tool(tool) = &turn.items[item]
-                    && let Some(result) = &tool.result
-                {
-                    self.shells.result((entry, item), seq, &tool.call, result);
+                    if let Item::Tool(tool) = &turn.items[item]
+                        && let Some(result) = &tool.result
+                    {
+                        self.shells.result((entry, item), seq, &tool.call, result);
+                    }
                 }
             }
             ROLE_ASSISTANT => {
-                let first = (has_text || !m.tool_calls.is_empty()).then_some(turn.items.len());
                 if !m.human_shell {
                     turn.calls.push(Response {
                         time,
-                        item: first,
+                        item: source_item,
                         call: m.call,
                     });
                 }

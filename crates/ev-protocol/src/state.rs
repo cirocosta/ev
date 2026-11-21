@@ -250,23 +250,7 @@ impl State {
         };
         result.map_err(fail)?;
         self.last_seq = e.seq;
-        let human_shell = match e.kind.as_str() {
-            TYPE_INPUT => e
-                .input
-                .as_ref()
-                .is_some_and(|i| i.from == crate::INPUT_FROM_HUMAN_SHELL),
-            TYPE_MESSAGE => e.message.as_ref().is_some_and(|m| m.human_shell),
-            TYPE_TURN_START => e.turn_start.as_ref().is_some_and(|t| t.human_shell),
-            TYPE_TURN_END => e.turn_end.as_ref().is_some_and(|t| t.human_shell),
-            TYPE_DISCARD => e.discard.as_ref().is_some_and(|d| {
-                matches!(
-                    d.reason.as_str(),
-                    crate::HUMAN_SHELL_CONSUMED | crate::HUMAN_SHELL_UNSTARTED
-                )
-            }),
-            _ => false,
-        };
-        if !human_shell
+        if !human_shell(e)
             && matches!(
                 e.kind.as_str(),
                 TYPE_INPUT
@@ -851,6 +835,26 @@ pub fn title(text: &str) -> String {
         .flat_map(|(i, word)| (i != 0).then_some(' ').into_iter().chain(word.chars()))
         .take(TITLE_CHARS)
         .collect()
+}
+
+/// Whether `e` belongs to a direct shell command rather than a conversation.
+fn human_shell(e: &Event) -> bool {
+    match e.kind.as_str() {
+        TYPE_INPUT => e
+            .input
+            .as_ref()
+            .is_some_and(|i| i.from == crate::INPUT_FROM_HUMAN_SHELL),
+        TYPE_MESSAGE => e.message.as_ref().is_some_and(|m| m.human_shell),
+        TYPE_TURN_START => e.turn_start.as_ref().is_some_and(|t| t.human_shell),
+        TYPE_TURN_END => e.turn_end.as_ref().is_some_and(|t| t.human_shell),
+        TYPE_DISCARD => e.discard.as_ref().is_some_and(|d| {
+            matches!(
+                d.reason.as_str(),
+                crate::HUMAN_SHELL_CONSUMED | crate::HUMAN_SHELL_UNSTARTED
+            )
+        }),
+        _ => false,
+    }
 }
 
 fn check_file_edit(edit: &crate::EditFacts) -> Result<(), String> {
