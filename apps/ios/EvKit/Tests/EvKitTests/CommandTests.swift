@@ -1,0 +1,55 @@
+@testable import EvKit
+import Foundation
+import Testing
+
+func json(_ c: Command) throws -> [String: JSONValue] {
+    let data = try JSONEncoder().encode(c)
+    guard case let .object(o) = try JSONDecoder().decode(JSONValue.self, from: data) else {
+        Issue.record("not an object")
+        return [:]
+    }
+    return o
+}
+
+/// the server refuses unknown fields, so each body must hold exactly the
+/// fields of its command in crates/ev-protocol/src/command.rs.
+@Test func commandBodiesMatchTheWire() throws {
+    #expect(try json(.claimControl) == ["type": .string("control.claim")])
+    #expect(try json(.submit(id: "a", text: "hi", mode: .queue)) == [
+        "type": .string("input.submit"), "id": .string("a"), "text": .string("hi"), "mode": .string("queue"),
+    ])
+    #expect(try json(.interrupt(turn: "t1")) == ["type": .string("turn.interrupt"), "expect": .object(["turn": .string("t1")])])
+    #expect(try json(.interrupt(turn: nil)) == ["type": .string("turn.interrupt")])
+    #expect(try json(.decide(approval: "ap", approved: false)) == [
+        "type": .string("approval.decide"), "approval": .string("ap"), "approved": .bool(false),
+    ])
+    #expect(try json(.answer(question: "q1", answers: [Reply(options: [0]), Reply(options: [0, 2], text: "keep it small")])) == [
+        "type": .string("question.answer"), "question": .string("q1"),
+        "answers": .array([
+            .object(["options": .array([.number(0)])]),
+            .object(["options": .array([.number(0), .number(2)]), "text": .string("keep it small")]),
+        ]),
+    ])
+    #expect(try json(.answer(question: "q1", answers: [], reason: "not now")) == [
+        "type": .string("question.answer"), "question": .string("q1"), "reason": .string("not now"),
+    ])
+}
+
+@Test func idsAre32LowercaseHex() {
+    let id = EvID.make()
+    #expect(id.count == 32)
+    #expect(id.allSatisfy { "0123456789abcdef".contains($0) })
+}
+
+@Test func sessionEntryDecodes() throws {
+    let s = try JSONDecoder().decode(SessionInfo.self, from: Data(#"""
+    {"id":"22222222222222222222222222222222","cwd":"/tmp/work","title":"first input","status":"approval",
+     "updated":"2026-10-18T18:00:00Z","meta":{"title":{"text":"Mine","client":"c"}},
+     "approval":{"id":"ap","call_id":"c1","tool":"shell","effect":"run ls"},"future_field":{"x":1}}
+    """#.utf8))
+    #expect(s.displayTitle == "Mine")
+    #expect(s.place == "work")
+    #expect(s.needsAttention)
+    #expect(s.approval?.effect == "run ls")
+    #expect(!s.archived)
+}

@@ -1,0 +1,242 @@
+import Foundation
+
+/// The API version this client speaks; see crates/ev-protocol/src/lib.rs.
+public let evAPIVersion = 9
+
+/// Where a server listens and how to prove who we are.
+public struct Endpoint: Codable, Hashable, Sendable {
+    /// For example `http://127.0.0.1:7448` or a tailnet address.
+    public var baseURL: URL
+    /// The contents of `$EV_STATE/server-token`; empty on the tailnet.
+    public var token: String
+
+    public init(baseURL: URL, token: String) {
+        self.baseURL = baseURL
+        self.token = token
+    }
+}
+
+public struct EvError: Error, LocalizedError, Sendable {
+    public var status: Int
+    /// The stable code to branch on, such as `not_controller`.
+    public var code: String
+    public var message: String
+
+    public var errorDescription: String? {
+        message.isEmpty ? "HTTP \(status)" : message
+    }
+
+    public static func incompatible(_ api: Int) -> EvError {
+        EvError(status: 0, code: "incompatible", message: "the server speaks API \(api); this app speaks \(evAPIVersion)")
+    }
+}
+
+/// A client of one ev server's HTTP API.
+public final class EvClient: Sendable {
+    public let endpoint: Endpoint
+    /// Names this process to the server, which records it on what we do
+    /// and holds session control by it.
+    public let clientName: String
+    private let session: URLSession
+    private let streams: URLSession
+
+    public init(endpoint: Endpoint, clientName: String = EvClient.makeName()) {
+        self.endpoint = endpoint
+        self.clientName = clientName
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.waitsForConnectivity = false
+        session = URLSession(configuration: config)
+        let streamConfig = URLSessionConfiguration.default
+        // the server pings every 15 seconds; the official client treats 45
+        // seconds of silence as a lost connection.
+        streamConfig.timeoutIntervalForRequest = 45
+        streamConfig.timeoutIntervalForResource = 7 * 24 * 3600
+        streamConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+        streams = URLSession(configuration: streamConfig)
+    }
+
+    /// `<program>-<pid hex>-<time hex>`, as the official clients name
+    /// themselves.
+    public static func makeName() -> String {
+        let pid = String(ProcessInfo.processInfo.processIdentifier, radix: 16)
+        let time = String(UInt64(Date().timeIntervalSince1970 * 1000), radix: 16)
+        return "ev-ios-\(pid)-\(time)"
+    }
+
+    // MARK: requests
+
+    func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil, contentType: String = "application/json") -> URLRequest {
+        var components = URLComponents(url: endpoint.baseURL, resolvingAgainstBaseURL: false)!
+        components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + path
+        if !query.isEmpty {
+            components.queryItems = query
+        }
+        var r = URLRequest(url: components.url!)
+        r.httpMethod = method
+        r.setValue(clientName, forHTTPHeaderField: "X-Ev-Client")
+        if !endpoint.token.isEmpty {
+            r.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            r.httpBody = body
+            r.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        return r
+    }
+
+    private func send<T: Decodable>(_ r: URLRequest, as _: T.Type) async throws -> T {
+        let (data, response) = try await session.data(for: r)
+        try Self.check(response, data)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func check(_ response: URLResponse, _ data: Data) throws {
+        guard let http = response as? HTTPURLResponse else { return }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            struct Body: Decodable { var error: String?; var code: String? }
+            let body = try? JSONDecoder().decode(Body.self, from: data)
+            throw EvError(status: http.statusCode, code: body?.code ?? "", message: body?.error ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+        }
+    }
+
+    // MARK: routes
+
+    /// `GET /v1/info`, checking that the server speaks our API version.
+    public func info() async throws -> ServerInfo {
+        let info = try await send(request("/v1/info"), as: ServerInfo.self)
+        guard info.api == evAPIVersion else { throw EvError.incompatible(info.api) }
+        return info
+    }
+
+    /// `GET /v1/projects`: the names that group sessions.
+    public func projects() async throws -> [Project] {
+        try await send(request("/v1/projects"), as: [Project].self)
+    }
+
+    public func sessions() async throws -> [SessionInfo] {
+        try await send(request("/v1/sessions"), as: [SessionInfo].self)
+    }
+
+    public func session(_ id: String) async throws -> SessionInfo {
+        try await send(request("/v1/sessions/\(id)"), as: SessionInfo.self)
+    }
+
+    /// Creates a session in `cwd` on the server's machine.
+    public func createSession(id: String = EvID.make(), cwd: String, permissions: String? = nil, model: String? = nil) async throws -> SessionInfo {
+        var body: [String: String] = ["id": id, "cwd": cwd]
+        if let permissions, !permissions.isEmpty {
+            body["permissions"] = permissions
+        }
+        if let model, !model.isEmpty {
+            body["model"] = model
+        }
+        let data = try JSONEncoder().encode(body)
+        return try await send(request("/v1/sessions", method: "POST", body: data), as: SessionInfo.self)
+    }
+
+    /// Runs one command; the answer is the log's length when the server
+    /// recorded it, not the end of the work it starts.
+    @discardableResult
+    public func command(_ session: String, _ command: Command) async throws -> UInt64 {
+        struct Receipt: Decodable { var seq: UInt64? }
+        let data = try JSONEncoder().encode(command)
+        let r = request("/v1/sessions/\(session)/commands", method: "POST", body: data)
+        return try await send(r, as: Receipt.self).seq ?? 0
+    }
+
+    /// Takes control first when another client holds it, then runs the
+    /// command: a phone acts for the same person as the desktop.
+    @discardableResult
+    public func commandClaiming(_ session: String, _ command: Command) async throws -> UInt64 {
+        do {
+            return try await self.command(session, command)
+        } catch let e as EvError where e.code == "not_controller" {
+            try await self.command(session, .claimControl)
+            return try await self.command(session, command)
+        }
+    }
+
+    /// Uploads an image for `input.submit`.
+    public func uploadBlob(_ session: String, data: Data, mime: String, name: String) async throws -> Attachment {
+        var a = try await send(request("/v1/sessions/\(session)/blobs", method: "POST", body: data, contentType: mime), as: Attachment.self)
+        a.name = name
+        return a
+    }
+
+    public func archive(_ session: String) async throws {
+        let r = request("/v1/sessions/\(session)/archive", method: "PUT", body: Data("{}".utf8))
+        let (data, response) = try await self.session.data(for: r)
+        try Self.check(response, data)
+    }
+
+    // MARK: event stream
+
+    /// The session's events after `seq` `after`, then new ones as they
+    /// arrive. Reconnects with jittered backoff when the stream ends, and
+    /// restarts from zero when the cursor is past the end of the log
+    /// (signalled by a `.reset` element). Cancel the task to stop.
+    public func follow(_ session: String, after: UInt64 = 0) -> AsyncStream<StreamElement> {
+        AsyncStream { continuation in
+            let task = Task {
+                var cursor = after
+                var wait = 0.2 ... 0.4
+                var attempt = 0
+                while !Task.isCancelled {
+                    if attempt > 0 {
+                        continuation.yield(.disconnected)
+                        try? await Task.sleep(for: .seconds(Double.random(in: wait)))
+                        wait = min(wait.lowerBound * 2, 2.5) ... min(wait.upperBound * 2, 5)
+                    }
+                    attempt += 1
+                    do {
+                        var r = request("/v1/sessions/\(session)/events", query: [URLQueryItem(name: "after", value: String(cursor))])
+                        // keep the stream unbuffered: gzip would hold lines back.
+                        r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                        r.timeoutInterval = 45
+                        let (bytes, response) = try await streams.bytes(for: r)
+                        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                            var data = Data()
+                            for try await b in bytes {
+                                data.append(b)
+                            }
+                            try Self.check(response, data)
+                        }
+                        continuation.yield(.connected)
+                        wait = 0.2 ... 0.4
+                        for try await line in bytes.lines {
+                            guard !line.isEmpty, let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { continue }
+                            if event.seq > 0 {
+                                cursor = max(cursor, event.seq)
+                            }
+                            continuation.yield(.event(event))
+                        }
+                    } catch let e as EvError where e.code == "cursor" {
+                        cursor = 0
+                        continuation.yield(.reset)
+                    } catch let e as EvError where e.status == 401 || e.status == 403 || e.status == 404 {
+                        continuation.yield(.failed(e))
+                        break
+                    } catch {
+                        if Task.isCancelled {
+                            break
+                        }
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public enum StreamElement: Sendable {
+        case connected
+        case disconnected
+        /// The log is shorter than our cursor: drop what we hold, the
+        /// replay starts from the first record.
+        case reset
+        case event(Event)
+        /// A failure that a reconnect cannot fix, such as a bad token.
+        case failed(EvError)
+    }
+}

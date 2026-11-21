@@ -1,0 +1,508 @@
+import Foundation
+
+// wire types of the session event stream, mirroring
+// crates/ev-protocol/src/event.rs. the server leaves out fields that hold
+// their default value and adds fields over time, so every field decodes
+// leniently: absent or malformed reads as the default.
+
+extension KeyedDecodingContainer {
+    func lenient<T: Decodable>(_ key: Key, _ fallback: T) -> T {
+        (try? decodeIfPresent(T.self, forKey: key)) ?? fallback
+    }
+}
+
+/// One line of `GET /v1/sessions/{id}/events`: a durable record when
+/// `seq` is nonzero, a transient frame otherwise.
+public struct Event: Decodable, Sendable {
+    public var seq: UInt64
+    public var time: String
+    public var type: String
+    public var payload: Payload
+
+    public enum Payload: Sendable {
+        case session(SessionStart)
+        case input(Input)
+        case discard(Discard)
+        case turnStart(TurnStart)
+        case message(Message)
+        case approval(Approval)
+        case decision(Decision)
+        case question(Question)
+        case answer(Answer)
+        case turnEnd(TurnEnd)
+        case settings(SettingsChange)
+        case text(TextDelta)
+        case live(Live)
+        case status(Status)
+        case control(Control)
+        case ping
+        case other
+    }
+
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? {
+            nil
+        }
+
+        init(_ s: String) {
+            stringValue = s
+        }
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+        }
+
+        init?(intValue _: Int) {
+            nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        seq = c.lenient(AnyKey("seq"), 0)
+        time = c.lenient(AnyKey("time"), "")
+        type = try c.decode(String.self, forKey: AnyKey("type"))
+        let key = AnyKey(type.replacingOccurrences(of: ".", with: "_"))
+        func p<T: Decodable>(_: T.Type) -> T? {
+            try? c.decodeIfPresent(T.self, forKey: key)
+        }
+        let decoded: Payload? = switch type {
+        case "session": p(SessionStart.self).map(Payload.session)
+        case "input": p(Input.self).map(Payload.input)
+        case "discard": p(Discard.self).map(Payload.discard)
+        case "turn.start": p(TurnStart.self).map(Payload.turnStart)
+        case "message": p(Message.self).map(Payload.message)
+        case "approval": p(Approval.self).map(Payload.approval)
+        case "decision": p(Decision.self).map(Payload.decision)
+        case "question": p(Question.self).map(Payload.question)
+        case "answer": p(Answer.self).map(Payload.answer)
+        case "turn.end": p(TurnEnd.self).map(Payload.turnEnd)
+        case "settings": p(SettingsChange.self).map(Payload.settings)
+        case "text": p(TextDelta.self).map(Payload.text)
+        case "live": p(Live.self).map(Payload.live)
+        case "status": p(Status.self).map(Payload.status)
+        case "control": p(Control.self).map(Payload.control)
+        case "ping": .ping
+        default: nil
+        }
+        payload = decoded ?? .other
+    }
+
+    public var date: Date? {
+        EvTime.parse(time)
+    }
+}
+
+public struct SessionStart: Decodable, Sendable {
+    public var id: String
+    public var cwd: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        cwd = c.lenient(.cwd, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case id, cwd }
+}
+
+public struct Attachment: Codable, Hashable, Sendable {
+    public var ref: String
+    public var name: String
+    public var mime: String
+    public var size: UInt64
+    public var width: Int
+    public var height: Int
+
+    public init(ref: String, name: String = "", mime: String = "", size: UInt64 = 0, width: Int = 0, height: Int = 0) {
+        self.ref = ref
+        self.name = name
+        self.mime = mime
+        self.size = size
+        self.width = width
+        self.height = height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ref = c.lenient(.ref, "")
+        name = c.lenient(.name, "")
+        mime = c.lenient(.mime, "")
+        size = c.lenient(.size, 0)
+        width = c.lenient(.width, 0)
+        height = c.lenient(.height, 0)
+    }
+
+    enum CodingKeys: String, CodingKey { case ref, name, mime, size, width, height }
+}
+
+public struct Input: Decodable, Sendable {
+    public var id: String
+    public var text: String
+    public var mode: String
+    public var attachments: [Attachment]
+    /// Who wrote the text when a person did not, such as `parent` or `goal`.
+    public var from: String
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        text = c.lenient(.text, "")
+        mode = c.lenient(.mode, "")
+        attachments = c.lenient(.attachments, [])
+        from = c.lenient(.from, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case id, text, mode, attachments, from }
+}
+
+public struct Discard: Decodable, Sendable {
+    public var input: String
+    public var reason: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        input = c.lenient(.input, "")
+        reason = c.lenient(.reason, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case input, reason }
+}
+
+public struct TurnStart: Decodable, Sendable {
+    public var id: String
+    public var notice: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        notice = c.lenient(.notice, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case id, notice }
+}
+
+public struct ToolCall: Decodable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var arguments: JSONValue
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        name = c.lenient(.name, "")
+        arguments = c.lenient(.arguments, .null)
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, arguments }
+}
+
+public struct Message: Decodable, Sendable {
+    public var role: String
+    public var text: String
+    public var toolCalls: [ToolCall]
+    public var toolCallID: String
+    public var input: String
+    public var failed: Bool
+    public var interrupted: Bool
+    public var skipped: Bool
+    public var attachments: [Attachment]
+    /// Set on a user message that delivered peer mail rather than a
+    /// person's request.
+    public var mail: String
+    /// The child session a delegated message belongs to; empty for the
+    /// session's own.
+    public var delegation: String
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = c.lenient(.role, "")
+        text = c.lenient(.text, "")
+        toolCalls = c.lenient(.toolCalls, [])
+        toolCallID = c.lenient(.toolCallID, "")
+        input = c.lenient(.input, "")
+        failed = c.lenient(.failed, false)
+        interrupted = c.lenient(.interrupted, false)
+        skipped = c.lenient(.skipped, false)
+        attachments = c.lenient(.attachments, [])
+        mail = c.lenient(.mail, "")
+        delegation = c.lenient(.delegation, "")
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case role, text, input, failed, interrupted, skipped, attachments, mail, delegation
+        case toolCalls = "tool_calls"
+        case toolCallID = "tool_call_id"
+    }
+}
+
+public struct Approval: Decodable, Hashable, Sendable {
+    public var id: String
+    public var callID: String
+    public var tool: String
+    public var effect: String
+    /// A person must decide even in full-access.
+    public var required: Bool
+    public var delegation: String
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        callID = c.lenient(.callID, "")
+        tool = c.lenient(.tool, "")
+        effect = c.lenient(.effect, "")
+        required = c.lenient(.required, false)
+        delegation = c.lenient(.delegation, "")
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, tool, effect, required, delegation
+        case callID = "call_id"
+    }
+}
+
+public struct Decision: Decodable, Sendable {
+    public var approval: String
+    public var approved: Bool
+    public var reason: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        approval = c.lenient(.approval, "")
+        approved = c.lenient(.approved, false)
+        reason = c.lenient(.reason, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case approval, approved, reason }
+}
+
+public struct QueryOption: Decodable, Hashable, Sendable {
+    public var title: String
+    public var description: String
+    /// A suggestion, never an implicit selection.
+    public var recommended: Bool
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = c.lenient(.title, "")
+        description = c.lenient(.description, "")
+        recommended = c.lenient(.recommended, false)
+    }
+
+    enum CodingKeys: String, CodingKey { case title, description, recommended }
+}
+
+public struct Query: Decodable, Hashable, Sendable {
+    public var question: String
+    public var hint: String
+    public var options: [QueryOption]
+    public var multiple: Bool
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        question = c.lenient(.question, "")
+        hint = c.lenient(.hint, "")
+        options = c.lenient(.options, [])
+        multiple = c.lenient(.multiple, false)
+    }
+
+    enum CodingKeys: String, CodingKey { case question, hint, options, multiple }
+}
+
+public struct Question: Decodable, Hashable, Sendable {
+    public var id: String
+    public var callID: String
+    public var questions: [Query]
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        callID = c.lenient(.callID, "")
+        questions = c.lenient(.questions, [])
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, questions
+        case callID = "call_id"
+    }
+}
+
+/// One reply per query: chosen option indexes and the person's own words.
+public struct Reply: Codable, Hashable, Sendable {
+    public var options: [Int]
+    public var text: String
+
+    public init(options: [Int] = [], text: String = "") {
+        self.options = options
+        self.text = text
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        options = c.lenient(.options, [])
+        text = c.lenient(.text, "")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if !options.isEmpty {
+            try c.encode(options, forKey: .options)
+        }
+        if !text.isEmpty {
+            try c.encode(text, forKey: .text)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case options, text }
+}
+
+public struct Answer: Decodable, Sendable {
+    public var question: String
+    /// Empty when the question was withdrawn.
+    public var answers: [Reply]
+    public var reason: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        question = c.lenient(.question, "")
+        answers = c.lenient(.answers, [])
+        reason = c.lenient(.reason, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case question, answers, reason }
+}
+
+public struct Usage: Decodable, Hashable, Sendable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var cachedInputTokens: Int
+    public var reasoningTokens: Int
+    public var costUSD: Double
+
+    public init() {
+        inputTokens = 0
+        outputTokens = 0
+        cachedInputTokens = 0
+        reasoningTokens = 0
+        costUSD = 0
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        inputTokens = c.lenient(.inputTokens, 0)
+        outputTokens = c.lenient(.outputTokens, 0)
+        cachedInputTokens = c.lenient(.cachedInputTokens, 0)
+        reasoningTokens = c.lenient(.reasoningTokens, 0)
+        costUSD = c.lenient(.costUSD, 0)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case cachedInputTokens = "cached_input_tokens"
+        case reasoningTokens = "reasoning_tokens"
+        case costUSD = "cost_usd"
+    }
+}
+
+public struct TurnEnd: Decodable, Sendable {
+    public var id: String
+    /// `done`, `interrupted`, or `error`.
+    public var status: String
+    public var error: String
+    /// A repair the session waits for: `compaction` or `credentials`.
+    public var reason: String
+    public var usage: Usage
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id, "")
+        status = c.lenient(.status, "")
+        error = c.lenient(.error, "")
+        reason = c.lenient(.reason, "")
+        usage = c.lenient(.usage, Usage())
+    }
+
+    enum CodingKeys: String, CodingKey { case id, status, error, reason, usage }
+}
+
+public struct SettingsChange: Decodable, Sendable {
+    public var provider: String
+    public var model: String
+    public var effort: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = c.lenient(.provider, "")
+        model = c.lenient(.model, "")
+        effort = c.lenient(.effort, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case provider, model, effort }
+}
+
+/// Continues the streamed text of turn `turn`: `delta` starts at UTF-8
+/// byte `offset` of the current model call's text.
+public struct TextDelta: Decodable, Sendable {
+    public var turn: String
+    public var offset: Int
+    public var delta: String
+    public init(turn: String, offset: Int, delta: String) {
+        self.turn = turn
+        self.offset = offset
+        self.delta = delta
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        turn = c.lenient(.turn, "")
+        offset = c.lenient(.offset, 0)
+        delta = c.lenient(.delta, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case turn, offset, delta }
+}
+
+public struct Status: Decodable, Sendable {
+    /// What the running turn does now, such as `responding`.
+    public var activity: String
+    public init(activity: String = "") {
+        self.activity = activity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activity = c.lenient(.activity, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case activity }
+}
+
+/// Ends the replay with state no record holds, including the text the
+/// current model call streamed so far.
+public struct Live: Decodable, Sendable {
+    public var status: Status
+    public var controller: String
+    public var text: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = c.lenient(.status, Status())
+        controller = c.lenient(.controller, "")
+        text = c.lenient(.text, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case status, controller, text }
+}
+
+public struct Control: Decodable, Sendable {
+    public var client: String
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        client = c.lenient(.client, "")
+    }
+
+    enum CodingKeys: String, CodingKey { case client }
+}
+
+/// RFC 3339 times as the server writes them, with up to nanosecond
+/// fractions and a numeric offset.
+public enum EvTime {
+    public static func parse(_ s: String) -> Date? {
+        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        if let d = try? fractional.parse(s) {
+            return d
+        }
+        return try? Date.ISO8601FormatStyle().parse(s)
+    }
+}
