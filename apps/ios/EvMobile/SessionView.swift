@@ -35,6 +35,10 @@ struct SessionView: View {
                 atBottom = near
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: model.replayed) {
+                // a long replay outgrows the bottom anchor; land on the end.
+                Task { @MainActor in proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             .onChange(of: model.transcript.items.count) {
                 if atBottom {
                     withAnimation(.smooth) { proxy.scrollTo("bottom", anchor: .bottom) }
