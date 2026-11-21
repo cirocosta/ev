@@ -198,9 +198,9 @@ enum Reach {
     Down(Arc<str>),
 }
 
-/// Waits for this target to move or disappear, not for an unrelated
-/// registry update. Check before waiting to cover a change just before
-/// this future's first poll.
+/// Waits for this target's route, presence or local discovery error to
+/// change, not for an unrelated registry update. Check before waiting
+/// to cover a change just before this future's first poll.
 async fn target_changed(
     registry: &Registry,
     name: &str,
@@ -413,3 +413,6 @@ async fn convert(
         Err(_) => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod tests;

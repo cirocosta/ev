@@ -80,6 +80,15 @@ pub(super) struct State {
     found_once: bool,
 }
 
+impl State {
+    fn listing_error(&self, known: &Known) -> Option<&Arc<str>> {
+        known
+            .local
+            .then_some(self.discovery_error.as_ref())
+            .flatten()
+    }
+}
+
 /// The identity of a listing endpoint, across discovery and forgetting.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ListingRoute {
@@ -196,19 +205,20 @@ impl Registry {
                 generation: known.generation,
             },
             missing_since: known.missing_since,
-            error: known.local.then(|| state.discovery_error.clone()).flatten(),
+            error: state.listing_error(known).cloned(),
         })
     }
 
-    /// Applies a nonblocking publication only to the same registration,
-    /// endpoint and presence. The registry cannot move between the check
-    /// and enqueuing an update in an already reserved channel slot.
+    /// Applies a nonblocking publication only while the target's endpoint,
+    /// presence and local discovery error still match. The registry cannot
+    /// change them between the check and enqueuing in a reserved channel slot.
     pub(super) fn for_target(&self, machine: &str, target: &Target, apply: impl FnOnce()) -> bool {
         let state = self.state.lock();
         let current = state.machines.get(machine).is_some_and(|known| {
             known.registration == target.route.registration
                 && known.generation == target.route.generation
                 && known.missing_since == target.missing_since
+                && state.listing_error(known) == target.error.as_ref()
         });
         if current {
             apply();
