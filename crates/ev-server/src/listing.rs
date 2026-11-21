@@ -28,6 +28,10 @@ const CHECKING: chrono::Duration = chrono::Duration::minutes(10);
 pub(crate) struct Cache {
     kept: Mutex<Kept>,
     gzip_slot: Arc<tokio::sync::Mutex<()>>,
+    /// Admits one listing request to the blocking workers at a time. The
+    /// others would only wait for `kept` there, so they queue here first,
+    /// holding no worker that other routes need.
+    pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
 }
 #[derive(Default)]
 struct Kept {
@@ -356,6 +360,7 @@ mod perf;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::fixture;
     #[test]
     fn decorated_encodes_as_a_decorated_copy() {
         let infos = [
@@ -425,5 +430,69 @@ mod tests {
             verdict(&goal, Some(&result), false, now).unwrap()["verdict"],
             "checking"
         );
+    }
+
+    fn get(app: &App, path: &str) -> crate::routes::Pending {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::builder()
+            .uri(path)
+            .header("X-Ev-Client", "test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let router = crate::router(app.clone());
+        Box::pin(async move { Ok(router.oneshot(request).await.unwrap()) })
+    }
+
+    #[tokio::test]
+    #[expect(clippy::await_holding_lock, reason = "a rebuild in progress")]
+    async fn queued_listings_leave_workers_to_other_routes() {
+        let (_root, mut app) = fixture(true);
+        // one worker for the listing that builds, one for everything else.
+        app.shared_mut().handlers = Arc::new(tokio::sync::Semaphore::new(2));
+        let building = app.listing.kept.lock().unwrap();
+        // the trailing slash names the same route, and queues the same way.
+        let listings: Vec<_> = ["/v1/sessions", "/v1/sessions/", "/v1/sessions"]
+            .into_iter()
+            .map(|path| tokio::spawn(get(&app, path)))
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // a session's own row does not wait for the catalogue.
+        let row = format!("/v1/sessions/{}", "a".repeat(32));
+        let row = tokio::time::timeout(Duration::from_secs(5), get(&app, &row))
+            .await
+            .expect("a free worker")
+            .unwrap();
+        assert_eq!(row.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(app.handlers.available_permits(), 1);
+        drop(building);
+        for listing in listings {
+            let listing = listing.await.unwrap().unwrap();
+            assert_eq!(listing.status(), axum::http::StatusCode::OK);
+        }
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_listing_canceled_before_a_worker_frees_its_turn() {
+        let (_root, app) = fixture(true);
+        let all = u32::try_from(crate::api::BLOCKING_HANDLERS).unwrap();
+        let busy = app.handlers.clone().acquire_many_owned(all).await.unwrap();
+        for path in ["/v1/sessions", "/v1/sessions/"] {
+            let mut waiting = get(&app, path);
+            let polled =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx))).await;
+            assert!(polled.is_pending());
+            assert!(app.listing.turn.try_lock().is_err(), "{path} owns the turn");
+            drop(waiting);
+            // freed with every worker still taken: nothing else releases it.
+            assert!(app.listing.turn.try_lock().is_ok(), "{path} released it");
+            assert_eq!(app.handlers.available_permits(), 0);
+        }
+        // neither canceled request started a listing.
+        assert!(app.listing.kept.lock().unwrap().listed.is_none());
+        drop(busy);
+        let listing = get(&app, "/v1/sessions").await.unwrap();
+        assert_eq!(listing.status(), axum::http::StatusCode::OK);
+        app.sessions.shutdown().unwrap();
     }
 }

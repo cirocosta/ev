@@ -1145,7 +1145,7 @@ async fn a_session_reads_as_its_listing_row_without_loading() {
     app.sessions.shutdown().unwrap();
 }
 
-fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
+pub(crate) fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
     let root = tempfile::tempdir().unwrap();
     let config = crate::Config::new(
         root.path().join("state"),

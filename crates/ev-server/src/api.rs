@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Method, Request};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -86,12 +86,19 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
     let (reply, histogram) = match route.handler {
         Handler::Blocking(handler) => {
             // waiting here holds no thread, and a caller that leaves
-            // while waiting never starts its work.
+            // while waiting never starts its work. listings take their
+            // turn first, so a burst of polls holds one worker, not all.
+            let turn = if route.method == Method::GET && route.path == "/v1/sessions" {
+                Some(call.app.listing.turn.clone().lock_owned().await)
+            } else {
+                None
+            };
             let permit = call.app.handlers.clone().acquire_owned().await;
             let histogram = call.app.requests.histogram(Some(route));
             let reply = tokio::task::spawn_blocking(move || {
                 // held until the work ends, even if the caller has left.
                 let _permit = permit;
+                let _turn = turn;
                 handler(&call)
             })
             .await
@@ -197,4 +204,4 @@ pub(crate) fn activity(call: &Call) -> Reply {
 #[cfg(all(test, feature = "perf"))]
 mod perf;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
