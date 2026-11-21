@@ -57,6 +57,7 @@ final class SessionModel {
     }
 
     private var infoRefresh: Task<Void, Never>?
+    private var infoDirty = false
     var error: String?
 
     enum Connection: Equatable {
@@ -74,7 +75,7 @@ final class SessionModel {
 
     /// Follows the stream until the task is cancelled.
     func follow() async {
-        async let entry: Void = refreshInfo()
+        scheduleInfoRefresh(delay: .zero)
         for await element in client.follow(id, after: transcript.cursor) {
             switch element {
             case .connected:
@@ -114,7 +115,6 @@ final class SessionModel {
                 connection = .failed(e.localizedDescription)
             }
         }
-        _ = await entry
     }
 
     private func publish(rows: Bool) {
@@ -144,20 +144,28 @@ final class SessionModel {
 
     /// Refreshes the entry once for a burst of records, off the event
     /// loop, so a replay never waits on a request per record.
-    private func scheduleInfoRefresh() {
+    ///
+    /// One fetch runs at a time; a change that arrives during it marks
+    /// the entry dirty, so another fetch follows and no change is missed.
+    private func scheduleInfoRefresh(delay: Duration = .milliseconds(400)) {
+        infoDirty = true
         guard infoRefresh == nil else { return }
         infoRefresh = Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            await refreshInfo()
+            try? await Task.sleep(for: delay)
+            while infoDirty, !Task.isCancelled {
+                infoDirty = false
+                if var s = try? await client.session(id) {
+                    s.projectName = info?.projectName ?? ""
+                    info = s
+                }
+            }
             infoRefresh = nil
         }
     }
 
     func refreshInfo() async {
-        if var s = try? await client.session(id) {
-            s.projectName = info?.projectName ?? ""
-            info = s
-        }
+        scheduleInfoRefresh(delay: .zero)
+        await infoRefresh?.value
     }
 
     var title: String {
@@ -217,12 +225,25 @@ final class SessionModel {
 
     @discardableResult
     func answer(_ question: Question, replies: [Reply]) async -> Bool {
-        await run(.answer(question: question.id, answers: replies))
+        guard stillWaiting(question) else { return false }
+        return await run(.answer(question: question.id, answers: replies))
     }
 
     @discardableResult
     func withdraw(_ question: Question) async -> Bool {
-        await run(.answer(question: question.id, answers: [], reason: "declined from ev mobile"))
+        guard stillWaiting(question) else { return false }
+        return await run(.answer(question: question.id, answers: [], reason: "declined from ev mobile"))
+    }
+
+    /// A sheet opened earlier may outlive its question: another client
+    /// answered it or the stream dropped. Check before sending anything,
+    /// including the control claim.
+    private func stillWaiting(_ question: Question) -> Bool {
+        guard caughtUp, transcript.pendingQuestion?.id == question.id else {
+            error = caughtUp ? "This question is no longer waiting." : "Reconnecting; try again in a moment."
+            return false
+        }
+        return true
     }
 
     func discard(_ input: Input) async {
