@@ -111,6 +111,13 @@ macro_rules! facts {
 impl Desk {
     /// Declares the window for one frame.
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
+        if self
+            .tab_menu
+            .as_ref()
+            .is_some_and(|menu| !self.resource_exists(menu.target))
+        {
+            self.tab_menu = None;
+        }
         self.marks.clear();
         self.mark_clips.clear();
         self.strip_spans.clear();
