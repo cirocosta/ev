@@ -68,53 +68,72 @@ final class SessionModel {
         case failed(String)
     }
 
-    init(client: EvClient, id: String, info: SessionInfo?) {
+    /// Sends one command to this session; production uses the client,
+    /// tests hold receipts or fail them.
+    typealias Submit = @MainActor (Command) async throws -> Void
+    private let submit: Submit
+
+    init(client: EvClient, id: String, info: SessionInfo?, submit: Submit? = nil) {
         self.client = client
         self.id = id
         self.info = info
+        self.submit = submit ?? { try await client.commandClaiming(id, $0) }
     }
 
     /// Follows the stream until the task is cancelled.
     func follow() async {
         scheduleInfoRefresh(delay: .zero)
         for await element in client.follow(id, after: transcript.cursor) {
-            switch element {
-            case .connected:
-                // the stream is open, but live only once it has caught up.
-                break
-            case .disconnected:
-                connection = .reconnecting
-                caughtUp = false
-            case .reset:
-                transcript = Transcript()
-                caughtUp = false
-                publish(rows: true)
-            case let .event(e):
-                let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
-                transcript.apply(e)
-                switch e.payload {
-                case .text, .live, .status, .control, .ping:
-                    publish(rows: false)
-                default:
-                    publish(rows: true)
-                }
-                switch e.payload {
-                case .live:
-                    replayed = true
-                    caughtUp = true
-                    connection = .live
-                case .turnEnd, .settings:
-                    scheduleInfoRefresh()
-                default:
-                    break
-                }
-                let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
-                if caughtUp, let now, now != waiting {
-                    attentionTick += 1
-                }
-            case let .failed(e):
-                connection = .failed(e.localizedDescription)
-            }
+            receive(element)
+        }
+    }
+
+    /// Folds one element of the event stream into the session.
+    func receive(_ element: EvClient.StreamElement) {
+        switch element {
+        case .connected:
+            // the stream is open, but live only once it has caught up.
+            break
+        case .disconnected:
+            connection = .reconnecting
+            caughtUp = false
+        case .reset:
+            transcript = Transcript()
+            caughtUp = false
+            publish(rows: true)
+        case let .event(e):
+            apply(e)
+        case let .failed(e):
+            connection = .failed(e.localizedDescription)
+        }
+    }
+
+    private func apply(_ e: Event) {
+        let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+        transcript.apply(e)
+        switch e.payload {
+        case .text, .live, .status, .control, .ping:
+            publish(rows: false)
+        default:
+            publish(rows: true)
+        }
+        switch e.payload {
+        case .live:
+            replayed = true
+            caughtUp = true
+            connection = .live
+        case let .input(input):
+            // the journal owns acceptance: a recorded input settles its
+            // send even when the receipt was lost, so it is never retried.
+            outgoing.removeAll { $0.id == input.id }
+        case .turnEnd, .settings:
+            scheduleInfoRefresh()
+        default:
+            break
+        }
+        let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
+        if caughtUp, let now, now != waiting {
+            attentionTick += 1
         }
     }
 
@@ -207,7 +226,7 @@ final class SessionModel {
 
     private func deliver(_ item: Outgoing) async {
         do {
-            try await client.commandClaiming(id, .submit(
+            try await submit(.submit(
                 id: item.id,
                 text: item.text,
                 mode: item.mode,

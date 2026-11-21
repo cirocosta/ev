@@ -3,6 +3,7 @@ included:
   - EvKit/Sources
   - EvKit/Tests
   - EvMobile
+  - EvMobileTests
   - EvMobileUITests
 excluded:
   - build
