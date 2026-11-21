@@ -414,6 +414,7 @@ pub struct Desk {
     pub(crate) preview: Option<(crate::preview::Preview, Option<crate::pane_ops::Origin>)>,
     /// Where the last frame declared the preview and where it drew it.
     pub(crate) preview_frame: crate::preview::Placed,
+    pub(crate) svg_detail_admission: std::sync::Weak<()>,
     /// The command palette, while it is open.
     pub(crate) palette: Option<crate::palette::Palette>,
     /// The folders the palette asked the data plane to list for its
@@ -826,6 +827,7 @@ impl Desk {
             notice: None,
             preview: None,
             preview_frame: crate::preview::Placed::default(),
+            svg_detail_admission: std::sync::Weak::new(),
             palette: None,
             palette_dir: 0,
             palette_folders: 0,

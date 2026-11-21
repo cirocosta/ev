@@ -147,6 +147,13 @@ enum Kind {
     Evicted,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopedWatch {
+    None,
+    Failure,
+    Ready,
+}
+
 struct Entry {
     kind: Kind,
     class: Class,
@@ -164,7 +171,7 @@ struct Entry {
     /// Zero for persistent registrations.
     owners: usize,
     /// A scoped placement can be noted after its change has been drained.
-    scoped_watched: bool,
+    scoped_watch: ScopedWatch,
 }
 
 impl Entry {
@@ -183,7 +190,7 @@ impl Entry {
             watched: false,
             pinned: false,
             owners: 0,
-            scoped_watched: false,
+            scoped_watch: ScopedWatch::None,
         }
     }
 }
@@ -538,7 +545,9 @@ impl Shared {
             }
         };
         let started = Instant::now();
-        let made = match (kept, loader) {
+        // keep the loader alive through upload and publication, even if its
+        // registration was removed. A scoped caller can track worker retirement.
+        let made = match (kept, &loader) {
             (Some(pixels), _) => Ok((pixels, true)),
             (None, Some(loader)) => {
                 let ctx = LoadCtx { shared: self, job };
@@ -576,6 +585,7 @@ impl Shared {
             let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             self.load_nanos.fetch_add(nanos, Ordering::Relaxed);
         }
+        drop(loader);
         self.notify();
     }
 
@@ -617,7 +627,11 @@ impl Shared {
         if entry.owners != 0 {
             self.scoped_ready.fetch_add(1, Ordering::Release);
         }
-        if moved {
+        let ready = entry.scoped_watch == ScopedWatch::Ready;
+        if ready {
+            entry.scoped_watch = ScopedWatch::Failure;
+        }
+        if moved || ready {
             table.changed_watched(key);
         }
         if again {
@@ -987,7 +1001,9 @@ impl ImageStore {
     pub fn watch(&self, key: ImageKey) {
         if let Some(entry) = self.shared().table.write().map.get_mut(&key) {
             entry.watched = true;
-            entry.scoped_watched |= entry.owners != 0;
+            if entry.owners != 0 && entry.scoped_watch == ScopedWatch::None {
+                entry.scoped_watch = ScopedWatch::Failure;
+            }
         }
     }
 

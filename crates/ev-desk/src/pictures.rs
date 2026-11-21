@@ -642,9 +642,14 @@ impl Pictures {
         registration: &ImageRegistration,
         session: &SessionKey,
         row: u64,
+        expand: bool,
     ) {
         self.note(registration.key(), session, row);
-        registration.watch_failure();
+        if expand {
+            registration.watch_ready();
+        } else {
+            registration.watch_failure();
+        }
     }
 
     pub(crate) fn take_svg_redraw(&self) -> bool {
@@ -768,7 +773,7 @@ mod tests {
             assert!(pictures.changed().is_empty(), "no row was recorded yet");
 
             let session = SessionKey::new("local", "feed");
-            pictures.note_pending_svg(&registration, &session, 7);
+            pictures.note_pending_svg(&registration, &session, 7, false);
             assert_eq!(pictures.changed(), [(session, 7)]);
             assert_eq!(pictures.changed(), Vec::<(SessionKey, u64)>::new());
             assert!(

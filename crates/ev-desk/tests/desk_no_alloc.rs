@@ -85,6 +85,57 @@ fn where_it_was() -> String {
 }
 
 #[test]
+fn a_warm_svg_crop_pose_frame_allocates_nothing() {
+    use ev_desk::feed::hit::Hit;
+    use ev_host::{Scroll, ScrollUnit};
+
+    let answer = "```svg\n<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24'/></svg>\n```";
+    let mut rig = Rig::with_journal(&common::journal(&[("draw", answer)]));
+    let expand = |desk: &mut ev_desk::app::Desk| {
+        desk.feed()?.view().surface().shown_rows().find_map(|row| {
+            let hit = row.chunk?.hit_rect(Hit::ExpandSvg.id())?;
+            Some((
+                row.rect.x + hit.x + hit.w / 2.0,
+                row.rect.y + hit.y + hit.h / 2.0,
+            ))
+        })
+    };
+    rig.settle("ready SVG", |desk| expand(desk).is_some());
+    let (x, y) = expand(rig.desk()).unwrap();
+    rig.click(x, y);
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(5)));
+    rig.nudge();
+    for _ in 0..4 {
+        rig.click_label("+");
+    }
+    let started = std::time::Instant::now();
+    while rig.images.stats().ready < 3 {
+        rig.pump();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    rig.nudge();
+    let image = rig.desk().preview_drawn().unwrap().1;
+    let center = (image.x + image.w / 2.0, image.y + image.h / 2.0);
+    let window = rig.window;
+    let before = rig.images.stats().loads;
+    for delta in [0.01, -0.01].into_iter().cycle().take(20) {
+        // a subpixel pan changes the UVs while keeping the same integer crop.
+        rig.script.send(
+            window,
+            Event::Scroll(Scroll::new((delta, 0.0), ScrollUnit::Pixels).with_position(center)),
+        );
+        let mut drew = false;
+        let count = allocations(|| {
+            drew = rig.script.frame(window);
+        });
+        assert!(drew, "measure a pose frame, not an idle poll");
+        assert_eq!(count, 0, "{}", where_it_was());
+    }
+    assert_eq!(rig.images.stats().loads, before);
+}
+
+#[test]
 fn a_steady_frame_allocates_nothing() {
     let mut rig = rig();
     let window = rig.window;

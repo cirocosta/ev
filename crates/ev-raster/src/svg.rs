@@ -52,6 +52,36 @@ impl Svg {
         (self.prepared.width, self.prepared.height)
     }
 
+    /// The intrinsic pixel grid before applying a region scale.
+    pub fn tree_size(&self) -> (f32, f32) {
+        let size = self.prepared.tree().size();
+        (size.width(), size.height())
+    }
+
+    /// Caps a requested scale to the full-canvas limit, returning the exact
+    /// rounded canvas size that `render_region` will use.
+    pub fn region_scale(&self, requested: f32) -> Option<(f32, (u32, u32))> {
+        if !requested.is_finite() || requested <= 0.0 {
+            return None;
+        }
+        if let Some(size) = self.prepared.region_canvas(requested) {
+            return Some((requested, size));
+        }
+        // positive finite floats are ordered by their bits; use the same
+        // ceil and area checks as the renderer at the boundary.
+        let (mut lo, mut hi) = (0, requested.to_bits());
+        while hi - lo > 1 {
+            let mid = lo.midpoint(hi);
+            if self.prepared.region_canvas(f32::from_bits(mid)).is_some() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let scale = f32::from_bits(lo);
+        Some((scale, self.prepared.region_canvas(scale)?))
+    }
+
     /// Renders an in-bounds crop on the uniformly scaled tree-pixel grid.
     /// This renders the whole canvas first, so even a small crop fails if
     /// the scaled canvas exceeds 1,600 pixels per side or 2,000,000 total.

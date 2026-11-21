@@ -108,6 +108,19 @@ impl Desk {
                     self.open_preview_in(preview, origin);
                 }
             }
+            Hit::ExpandSvg => {
+                if let RowBody::Text(block) = &*row.body
+                    && matches!(&block.kind, ev_live::row::model::BlockKind::Code { lang, first_line: 1 } if lang.as_ref() == "svg")
+                    && let Some(key) = tab.data.ready_svg_hit(&click.hit, self.pictures.store())
+                {
+                    let resource = crate::panes::Resource::Session(tab.serial);
+                    let session = tab.key.clone();
+                    let source = block.text.clone();
+                    if !self.covered() && self.resource_visible(resource) {
+                        self.open_svg_preview(session, source, key);
+                    }
+                }
+            }
             Hit::Fit => tab.data.fit_diagram(index),
             Hit::Source => tab.data.toggle_source(index),
             Hit::Pan(right) => tab

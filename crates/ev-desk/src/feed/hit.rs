@@ -32,6 +32,8 @@ pub enum Hit {
     /// Opens the attachment at this index of an attachments row in the
     /// preview over the window.
     Preview(u32),
+    /// Expands a ready SVG fence in the shared image preview.
+    ExpandSvg,
     /// Switches the diagram or picture of the row between its drawing and
     /// its source.
     Source,
@@ -72,6 +74,7 @@ impl Hit {
             Self::Decide(approved) => (12, u64::from(approved)),
             Self::Prompt => (13, 0),
             Self::Fit => (15, 0),
+            Self::ExpandSvg => (17, 0),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -97,6 +100,7 @@ impl Hit {
             12 => Self::Decide(payload != 0),
             13 => Self::Prompt,
             15 => Self::Fit,
+            17 if payload == 0 => Self::ExpandSvg,
             _ => return None,
         })
     }
@@ -127,6 +131,7 @@ mod tests {
             Hit::Decide(true),
             Hit::Prompt,
             Hit::Fit,
+            Hit::ExpandSvg,
         ] {
             assert_eq!(Hit::decode(hit.id()), Some(hit));
             assert_ne!(hit.id() & LINK, 0, "{hit:?} shows the hand");

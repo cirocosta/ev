@@ -134,6 +134,7 @@ fn a_selection_copies_displayed_fallback_source_even_after_it_scrolls_away() {
                 && diagram_row(desk, false).is_some()
                 && text_visible(desk, "After.")
         });
+        assert!(svg_hit(rig.desk(), broken_svg, Hit::ExpandSvg).is_none());
         let first = common::text_point(feed_text(rig.desk(), "Before.").unwrap(), 0);
         let last = common::text_point(feed_text(rig.desk(), "After.").unwrap(), 5);
         let (from, to) = if reverse {
@@ -189,6 +190,185 @@ fn settle_images(rig: &mut Rig, what: &str, done: impl Fn(&ev_draw::image::Image
     }
 }
 
+fn svg_hit(desk: &mut Desk, source: &str, hit: Hit) -> Option<Point> {
+    let row = feed_text(desk, source)?;
+    let hit = row.chunk?.hit_rect(hit.id())?;
+    Some(Point::new(
+        row.rect.x + hit.x + hit.w / 2.0,
+        row.rect.y + hit.y + hit.h / 2.0,
+    ))
+}
+
+#[test]
+fn ready_feed_svg_opens_the_shared_preview() {
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24' opacity='.5'/></svg>";
+    let answer = format!("```svg\n{source}\n```");
+    let mut rig = Rig::with_journal(&journal(&[("draw it", &answer)]));
+    rig.settle("SVG Expand is presented", |desk| {
+        svg_hit(desk, source, Hit::ExpandSvg).is_some()
+    });
+    let point = svg_hit(rig.desk(), source, Hit::ExpandSvg).unwrap();
+    let stale = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .view()
+        .surface()
+        .hit(point)
+        .unwrap();
+    let toggle = svg_hit(rig.desk(), source, Hit::Source).unwrap();
+    rig.click(toggle.x, toggle.y);
+    rig.desk().feed_click(&ev_ui::Click {
+        hit: stale,
+        double: false,
+    });
+    assert!(rig.desk().preview().is_none(), "stale recorded hit");
+    rig.nudge();
+    assert!(svg_hit(rig.desk(), source, Hit::ExpandSvg).is_none());
+    rig.click(point.x, point.y);
+    assert!(rig.desk().preview().is_none());
+    let toggle = svg_hit(rig.desk(), source, Hit::Source).unwrap();
+    rig.click(toggle.x, toggle.y);
+    rig.settle("Expand returns with the diagram", |desk| {
+        svg_hit(desk, source, Hit::ExpandSvg).is_some()
+    });
+    let point = svg_hit(rig.desk(), source, Hit::ExpandSvg).unwrap();
+    rig.click(point.x, point.y);
+    settle_images(&mut rig, "the SVG overview", |stats| stats.loads >= 2);
+    rig.nudge();
+    assert!(rig.desk().preview_drawn().is_some());
+    assert!(rig.rect_of("100%").is_some());
+    assert!(rig.rect_of("1:1").is_none());
+    assert!(rig.rect_of("Annotate").is_none());
+}
+
+#[test]
+fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use ev_desk::app::Setup;
+    use ev_draw::image::{ImageKey, ImageStore, Pixels, TextureFactory};
+    use ev_draw::render::Drawn;
+    use ev_live::{Firehose, Params, SessionKey};
+
+    type Hold = (mpsc::Sender<()>, mpsc::Receiver<()>);
+    #[derive(Default)]
+    struct Gate(Mutex<Option<Hold>>);
+    impl TextureFactory for Gate {
+        fn create(&self, _: &Pixels) -> Result<Box<dyn std::any::Any + Send + Sync>, String> {
+            let hold = self.0.lock().unwrap().take();
+            if let Some((entered, release)) = hold {
+                entered.send(()).unwrap();
+                release
+                    .recv_timeout(Duration::from_secs(10))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(Box::new(()))
+        }
+    }
+
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'><rect width='48' height='24' opacity='.5'/></svg>";
+    let answer = format!("```svg\n{source}\n```");
+    let store = ImageStore::new();
+    let gate = Arc::new(Gate::default());
+    store.attach_textures(gate.clone());
+    let mut setup = Setup::new(Arc::new(common::Fixture::parse(&journal(&[(
+        "draw", &answer,
+    )]))));
+    setup.images = Some(store.clone());
+    setup.open = vec![SessionKey::new("alpha", "fixture")];
+    let mut rig = Rig::with_setup(
+        setup,
+        Arc::new(Firehose::new(Params {
+            sessions: 1,
+            ..common::calm()
+        })),
+    );
+    let open = |rig: &mut Rig, loads| {
+        rig.settle("ready SVG", |desk| {
+            svg_hit(desk, source, Hit::ExpandSvg).is_some()
+        });
+        let p = svg_hit(rig.desk(), source, Hit::ExpandSvg).unwrap();
+        rig.click(p.x, p.y);
+        settle_images(rig, "preview overview", |s| s.loads >= loads);
+        rig.nudge();
+        rig.desk().preview_overview_key().unwrap()
+    };
+    let images = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved_all()
+            .into_iter()
+            .filter_map(|draw| match draw {
+                Drawn::Image(image, slot, key) if (image.opacity - 1.0).abs() < f32::EPSILON => {
+                    Some((image, slot.clip, key))
+                }
+                _ => None,
+            })
+            .collect::<Vec<(_, _, ImageKey)>>()
+    };
+    let zoom = |rig: &mut Rig| {
+        for _ in 0..4 {
+            rig.click_label("+");
+        }
+    };
+    let old = open(&mut rig, 2);
+    let (entered, waiting) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    *gate.0.lock().unwrap() = Some((entered, held));
+    zoom(&mut rig);
+    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(images(&rig).iter().any(|(_, _, key)| *key == old));
+    let image = rig.desk().preview_drawn().unwrap().1;
+    let center = (image.x + image.w / 2.0, image.y + image.h / 2.0);
+    rig.send(Event::Scroll(
+        Scroll::new((8.0, 0.0), ScrollUnit::Pixels).with_position(center),
+    ));
+    rig.nudge();
+    assert!(images(&rig).iter().any(|(_, _, key)| *key == old));
+    rig.click_label("Fit");
+    assert!(images(&rig).iter().any(|(_, _, key)| *key == old));
+    rig.click_label("Close");
+    assert!(!store.contains(old));
+
+    let new = open(&mut rig, 3);
+    assert_ne!(new, old);
+    let clip = images(&rig)
+        .iter()
+        .find(|(_, _, key)| *key == new)
+        .unwrap()
+        .1;
+    zoom(&mut rig);
+    assert_eq!(store.stats().loads, 3, "no second crop before retirement");
+    assert!(images(&rig).iter().any(|(_, _, key)| *key == new));
+    release.send(()).unwrap();
+    settle_images(&mut rig, "the current crop after stale worker exits", |s| {
+        s.loads == 4
+    });
+    rig.nudge();
+    let rendered = images(&rig);
+    let [(crop, _, key)] = rendered
+        .iter()
+        .filter(|(_, c, _)| *c == clip)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("the translucent picture must draw exactly once: {rendered:?}");
+    };
+    assert_ne!(*key, new);
+    assert!(crop.fallback.is_none());
+    assert!(store.size(*key).unwrap().0 > store.size(new).unwrap().0);
+    for _ in 0..4 {
+        rig.nudge();
+    }
+    assert_eq!(store.stats().loads, 4, "warm frames do not rerasterize");
+    rig.click_label("Close");
+    assert!(rig.desk().preview().is_none());
+    assert!(!store.contains(new) && !store.contains(*key));
+}
+
 #[test]
 fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
     use std::sync::{Arc, Mutex, mpsc};
@@ -200,7 +380,7 @@ fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
 
     struct HeldUpload {
         entered: mpsc::Sender<()>,
-        release: Mutex<mpsc::Receiver<()>>,
+        release: Mutex<mpsc::Receiver<Result<(), String>>>,
     }
 
     impl TextureFactory for HeldUpload {
@@ -210,7 +390,7 @@ fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
                 .lock()
                 .unwrap()
                 .recv_timeout(Duration::from_secs(10))
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())??;
             Ok(Box::new(()))
         }
     }
@@ -241,7 +421,7 @@ fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
         let feed = rig.desk().feed().unwrap();
         feed.row_rev(feed.index_of(id).unwrap())
     };
-    let before = revision(&mut rig);
+    let mut before = revision(&mut rig);
     for load in 1..=2 {
         waiting
             .recv_timeout(Duration::from_secs(10))
@@ -250,14 +430,20 @@ fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
         assert_eq!(rig.pump(), 0, "the pane is idle while the texture is held");
         assert_eq!(store.stats().pending, 1);
         assert_eq!(rig.script.handler().stats().render.images, 0);
-        release.send(()).unwrap();
+        release.send(Ok(())).unwrap();
         assert!(store.wait_idle(Duration::from_secs(10)));
         assert_eq!(store.stats().loads, load);
         assert!(rig.script.wake_pending(), "the worker notified the host");
         assert!(rig.script.frame(rig.window), "publication requests a frame");
         assert_eq!(rig.script.handler().stats().render.images, 1);
-        assert_eq!(revision(&mut rig), before, "no row reprepare");
         if load == 1 {
+            assert_ne!(revision(&mut rig), before, "prepare once to add Expand");
+            rig.settle("Expand is presented", |desk| {
+                diagram_row(desk, false)
+                    .and_then(|row| row.chunk?.hit_rect(Hit::ExpandSvg.id()))
+                    .is_some()
+            });
+            before = revision(&mut rig);
             store.set_budgets(Budgets {
                 decoded: 0,
                 textures: 0,
@@ -268,8 +454,34 @@ fn an_idle_svg_pane_presents_known_size_loads_and_reloads_on_the_worker_wake() {
             assert_eq!(store.stats().ready, 0, "the raster was evicted");
             // the retained chunk starts a reload on its first draw after eviction
             rig.nudge();
+        } else {
+            assert_eq!(revision(&mut rig), before, "reload keeps the prepared row");
         }
     }
+    for _ in 0..3 {
+        store.advance_frame();
+    }
+    rig.nudge();
+    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    release.send(Err("test reload failed".into())).unwrap();
+    assert!(store.wait_idle(Duration::from_secs(10)));
+    rig.settle("failed reload replaces the row with source", |desk| {
+        diagram_row(desk, false).is_none()
+            && desk
+                .feed()
+                .unwrap()
+                .view()
+                .surface()
+                .shown_rows()
+                .any(|row| {
+                    row.chunk.is_some_and(|chunk| {
+                        chunk
+                            .texts()
+                            .iter()
+                            .any(|text| text.selection_start == Some(0))
+                    })
+                })
+    });
 }
 
 #[test]

@@ -3,7 +3,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-use super::{Class, Entry, Handle, Image, ImageKey, ImageStore, Kind, LoadCtx, Pixels};
+use super::{
+    Class, Entry, Handle, Image, ImageKey, ImageStore, Kind, LoadCtx, Pixels, ScopedWatch,
+};
 
 pub(super) const OWNERSHIP_CONFLICT: &str = "Image key uses a different registration lifetime";
 
@@ -31,10 +33,19 @@ impl ImageRegistration {
     /// Arms a row's watch after the application recorded it, and reports an
     /// earlier failure if the worker finished before that record was ready.
     pub fn watch_failure(&self) {
+        self.watch_result(false);
+    }
+
+    /// Also reports readiness, for a row with a control that requires pixels.
+    pub fn watch_ready(&self) {
+        self.watch_result(true);
+    }
+
+    fn watch_result(&self, ready: bool) {
         let Some(handle) = self.handle.upgrade() else {
             return;
         };
-        let failed = {
+        let finished = {
             let mut table = handle.shared.table.write();
             let Some(entry) = table.map.get_mut(&self.key) else {
                 return;
@@ -43,14 +54,18 @@ impl ImageRegistration {
                 return;
             }
             entry.watched = true;
-            entry.scoped_watched = true;
-            let failed = entry.kind == Kind::Failed;
-            if failed {
+            let finished = entry.kind == Kind::Failed || (ready && entry.kind == Kind::Ready);
+            if ready && !finished {
+                entry.scoped_watch = ScopedWatch::Ready;
+            } else if entry.scoped_watch == ScopedWatch::None {
+                entry.scoped_watch = ScopedWatch::Failure;
+            }
+            if finished {
                 table.changed_watched(self.key);
             }
-            failed
+            finished
         };
-        if failed {
+        if finished {
             handle.shared.notify();
         }
     }
@@ -94,7 +109,7 @@ impl ImageRegistration {
             if entry.owners != 0 {
                 return (false, None);
             }
-            let notify = entry.scoped_watched;
+            let notify = entry.scoped_watch != ScopedWatch::None;
             let loading = entry.kind == Kind::Loading;
             if notify {
                 // A watcher can discard its notes even if a load never

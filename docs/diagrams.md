@@ -20,6 +20,13 @@ The fence must be closed. While the model is still streaming a fence, the
 viewer shows it as an ordinary code block and switches to the drawing when
 the closing fence arrives. The language name is not case-sensitive.
 
+In the conversation feed, **Expand** opens a ready SVG in the image preview.
+**100%** maps one logical SVG unit to one window point. Zoom can request a
+sharper raster for the visible area, but the renderer still bounds the full
+scaled canvas to 1,600 pixels per side and 2,000,000 pixels total. If it cannot
+produce sharper detail within its limits, the preview keeps the overview.
+**Source** still shows the fence text inline.
+
 ## How the pieces fit
 
 ```mermaid
