@@ -585,3 +585,42 @@ fn a_later_child_leaves_an_ended_child_alone() {
         );
     }
 }
+
+#[test]
+fn resume_and_delivery_relabel_a_paused_child_in_place() {
+    let a = child_id("parent", "a");
+    let mut events = a_then_b();
+    let next = events.len() as u64 + 1;
+    for (seq, (kind, payload)) in (next..).zip([
+        ("delegation", json!({"action":"pause"})),
+        ("input", json!({"id":"in1","text":"go on","mode":"queue"})),
+        ("delegation", json!({"action":"pause"})),
+        (
+            "message",
+            json!({"role":"user","delegation":a,"text":format!("Subagent {a} on this machine (done):\nra")}),
+        ),
+    ]) {
+        events.push(raw(seq, kind, payload));
+    }
+    no_errors(&events);
+    let ended = events[4].time;
+    let a_row = Touched {
+        entry: 0,
+        item: Some(0),
+    };
+    let mut t = Transcript::default();
+    let touched = touched_by_each(&mut t, &events[..8]);
+    assert_eq!(spawn_result(&t, 0).text, "done (paused)\n\nra");
+    assert!(touched[7].contains(&a_row), "the pause relabels A");
+    assert_eq!(spawn_result(&t, 0).time, ended, "the pause keeps A's end");
+    // the pause between them folds before the delivery.
+    let mut next = 8;
+    for (at, label) in [(8, "resume"), (10, "delivery")] {
+        touched_by_each(&mut t, &events[next..at]);
+        next = at + 1;
+        let touched = touched_by_each(&mut t, &events[at..=at]);
+        assert_eq!(spawn_result(&t, 0).text, "done\n\nra", "{label}");
+        assert_eq!(spawn_result(&t, 0).time, ended, "{label} keeps A's end");
+        assert!(touched[0].contains(&a_row), "{label} touches A");
+    }
+}

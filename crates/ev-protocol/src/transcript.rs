@@ -41,6 +41,8 @@ pub struct Transcript {
     /// The call of each delegation in the state, which every tool result
     /// looks up.
     delegation_calls: rustc_hash::FxHashSet<String>,
+    /// Whether a pause came since input last resumed the delegations.
+    paused: bool,
     /// Evidence navigation indexes, derived alongside visible message items.
     sources: Vec<Option<(usize, usize)>>,
     /// Locations of incoming notes, retained so delivery updates the receipt.
@@ -749,7 +751,10 @@ impl Transcript {
             crate::TYPE_WORKSPACE_BASE
             | crate::TYPE_WORKSPACE_READY
             | crate::TYPE_WORKSPACE_ERROR => self.update_setup(e),
-            TYPE_INPUT => self.input_evidence(e.seq),
+            TYPE_INPUT => {
+                self.input_evidence(e.seq);
+                self.resume(e.time);
+            }
             TYPE_VOICE => {
                 if let Some(voice) = &e.voice {
                     self.voice_event(e.time, voice);
@@ -1216,12 +1221,17 @@ impl Transcript {
             .map(|facts| (m.tool_call_id.clone(), facts.clone()));
         // a spawn's result shows its delegation's latest state.
         let spawn = m.role == ROLE_TOOL && self.delegation_calls.contains(&m.tool_call_id);
+        // a delivered report is no longer paused.
+        let delivered = !m.delegation.is_empty();
         self.add_message(seq, time, m);
         if !recall.is_empty() || result.is_some() {
             self.index_memory(recall, result);
         }
         if spawn {
-            self.overlay_delegations(time);
+            self.overlay_delegations(time, false);
+        }
+        if delivered {
+            self.overlay_delegations(time, true);
         }
     }
 
@@ -1509,10 +1519,23 @@ impl Transcript {
         if let Some(d) = e.delegation.as_ref().filter(|d| d.action == "start") {
             self.delegation_calls.insert(d.call.clone());
         }
-        self.overlay_delegations(e.time);
+        let pause = e.delegation.as_ref().is_some_and(|d| d.action == "pause");
+        self.paused |= pause;
+        self.overlay_delegations(e.time, pause);
     }
 
-    fn overlay_delegations(&mut self, time: Time) {
+    /// Clears the pause marks after input that resumes the delegations;
+    /// a compaction request resumes none, as [`State`] folds it.
+    fn resume(&mut self, time: Time) {
+        if self.paused && self.state.queue().last().is_some_and(|i| !i.compact) {
+            self.paused = false;
+            self.overlay_delegations(time, true);
+        }
+    }
+
+    /// Shows the delegations on their calls. `relabel` says the event
+    /// changed only whether they are paused, which keeps their times.
+    fn overlay_delegations(&mut self, time: Time, relabel: bool) {
         if self.state.delegations.is_empty() {
             return;
         }
@@ -1533,7 +1556,7 @@ impl Transcript {
             let Some(Item::Tool(tool)) = turn.items.get_mut(spawn.item) else {
                 continue;
             };
-            if overlay_spawn(delegations, spawn, tool, time) {
+            if overlay_spawn(delegations, spawn, tool, time, relabel) {
                 self.changes.mark(spawn.entry, Some(spawn.item));
             }
         }
@@ -1677,6 +1700,7 @@ fn overlay_spawn(
     spawn: &mut Spawn,
     tool: &mut ToolCallItem,
     time: Time,
+    relabel: bool,
 ) -> bool {
     let fresh = delegations.get(spawn.checked..).unwrap_or_default();
     spawn.checked = delegations.len();
@@ -1713,6 +1737,11 @@ fn overlay_spawn(
     match &mut tool.result {
         Some(result) if shows(result, d) => {}
         result => {
+            // a pause mark comes and goes without a change to the child.
+            let time = match result {
+                Some(old) if relabel && old.seq == 0 => old.time,
+                _ => time,
+            };
             changed = true;
             *result = Some(ToolResult {
                 seq: 0,
@@ -2297,15 +2326,20 @@ mod tests {
                     "status": "done", "text": format!("result {turn}")}]));
             }
         }
-        // a pause, input that resumes, and the last child ending after.
+        // a pause, input that resumes, and the last child ending and
+        // delivered after another pause.
         let last = child_id("parent", "spawn3");
         log.extend([
             json!(["delegation", {"action": "pause"}]),
             json!(["delegation", {"action": "update", "child": last, "status": "unreachable"}]),
             json!(["input", {"id": "in", "text": "go on", "mode": "queue"}]),
             json!(["turn.start", {"id": "t4"}]),
+            json!(["delegation", {"action": "pause"}]),
             json!(["delegation", {"action": "update", "child": last, "status": "done",
                 "text": "result 3"}]),
+            // a delivered report is no longer paused.
+            json!(["message", {"role": "user", "delegation": last,
+                "text": format!("Subagent {last} on xps (done):\nresult 3")}]),
         ]);
         log.into_iter()
             .enumerate()
