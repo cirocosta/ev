@@ -206,3 +206,44 @@ fn editing_through_the_split_ends_in_the_composer_with_exactly_the_text() {
     assert!(rig.desk().keyboard_in_composer());
     common::barrier::nothing_was_sent(&mut rig, &bus);
 }
+
+#[test]
+fn changing_a_shell_draft_in_the_editor_requires_a_fresh_takeover() {
+    use ev_live::Command;
+
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    let journal = text.lines().take(10).collect::<Vec<_>>().join("\n");
+    let (mut rig, bus) = Rig::with_control(&journal, "terminal-1");
+    rig.cmd('l', code::L);
+    rig.type_text("!printf hi");
+    rig.enter(false);
+    assert!(rig.desk().feed().unwrap().composer.confirming());
+
+    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    rig.settle("the draft editor has the keyboard", |desk| {
+        desk.keyboard_in_draft()
+    });
+    keys(&mut rig, "0i");
+    rig.type_text(" ");
+    escape(&mut rig);
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    rig.settle("the saved message returned to the composer", |desk| {
+        desk.keyboard_in_composer() && desk.feed().is_some_and(|f| f.composer.draft.is_none())
+    });
+    assert_eq!(composer_text(&mut rig), " !printf hi");
+
+    rig.enter(false);
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert!(composer.confirming(), "the first Enter must ask again");
+    assert!(!composer.sending());
+    assert!(bus.sent().is_empty());
+
+    rig.enter(false);
+    rig.settle("claim and message reached the source", |_| {
+        bus.sent().len() >= 2
+    });
+    assert!(matches!(
+        bus.sent().as_slice(),
+        [Command::Claim, Command::Submit { text, .. }] if text == " !printf hi"
+    ));
+}
