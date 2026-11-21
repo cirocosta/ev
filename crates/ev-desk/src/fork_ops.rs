@@ -8,7 +8,7 @@ use ev_protocol::Attachment;
 use ev_ui::{Id, Role, Sizing, Style, Ui};
 
 use crate::app::{Desk, NoticeHost};
-use crate::panes::{PaneId, Resource};
+use crate::panes::Resource;
 use crate::record::{Drafts, ForkIntent, atomic};
 use crate::wiring::Mail;
 
@@ -19,7 +19,7 @@ pub(crate) struct Forks {
     saved: Vec<ForkIntent>,
     active: Option<Attempt>,
     removed: bool,
-    open: Option<(PaneId, SessionKey)>,
+    open: Option<(SessionKey, SessionKey)>,
     // only the original in-memory capture proves draft identity; matching
     // saved contents could identify a later edit with the same bytes.
     captures: Vec<(String, Capture)>,
@@ -33,7 +33,6 @@ struct Capture {
 
 struct Attempt {
     source: SessionKey,
-    origin: PaneId,
     target: String,
 }
 
@@ -187,9 +186,6 @@ impl Desk {
             .into_iter()
             .filter_map(|id| composer.attach.ready_image(id).map(|(_, image)| image))
             .collect();
-        let Some(origin) = self.panes.placement(Resource::Session(serial)) else {
-            return;
-        };
         let target = ev_client::new_input_id();
         let input = (!prompt.is_empty() || !attachments.is_empty()).then(ev_client::new_input_id);
         let mut intent = ForkIntent::new(
@@ -262,11 +258,7 @@ impl Desk {
                         images,
                     },
                 ));
-                self.forks.active = Some(Attempt {
-                    source,
-                    origin,
-                    target,
-                });
+                self.forks.active = Some(Attempt { source, target });
             }
             Err(error) => self.fork_notice(&source, format!("Could not prepare fork: {error}")),
         }
@@ -293,9 +285,6 @@ impl Desk {
             return;
         }
         let source = tab.key.clone();
-        let Some(origin) = self.panes.placement(Resource::Session(tab.serial)) else {
-            return;
-        };
         let Some(dir) = self.forks.directory.clone() else {
             return;
         };
@@ -336,11 +325,7 @@ impl Desk {
                 });
                 match result {
                     Ok(()) => {
-                        self.forks.active = Some(Attempt {
-                            source,
-                            origin,
-                            target,
-                        });
+                        self.forks.active = Some(Attempt { source, target });
                     }
                     Err(error) => {
                         self.fork_notice(&source, format!("Could not recover fork: {error}"))
@@ -376,7 +361,6 @@ impl Desk {
         };
         let source = active.source.clone();
         let target = active.target.clone();
-        let origin = active.origin;
         let dir = self
             .forks
             .directory
@@ -388,24 +372,38 @@ impl Desk {
                 self.forks.saved.retain(|old| old.target != target);
                 let created = intent.created;
                 self.forks.saved.push(intent);
-                // creation and first input are separate requests, with an outbox
-                // checkpoint between them. A crash never changes either id.
-                if !created {
-                    request.input = None;
+                // validate before splitting off the create request: that request
+                // no longer carries the frozen input for the transport to check.
+                if let Some(input) = &request.input
+                    && let Err(error) = input.validate()
+                {
+                    if created {
+                        self.forks.open =
+                            Some((source.clone(), SessionKey::new(&source.machine, &target)));
+                        format!("Fork created, but its saved first input is invalid: {error}.")
+                    } else {
+                        format!("Could not create fork: {error}.")
+                    }
+                } else {
+                    // checkpoint creation before sending the first input. A crash
+                    // never changes either id.
+                    if !created {
+                        request.input = None;
+                    }
+                    let inbox = Arc::clone(&self.inbox);
+                    let waker = self.cx.waker.clone();
+                    self.wiring.hub().fork(&source, request, move |answer| {
+                        inbox.push(Mail::Fork(Event::Sent(answer)), &waker);
+                    });
+                    return;
                 }
-                let inbox = Arc::clone(&self.inbox);
-                let waker = self.cx.waker.clone();
-                self.wiring.hub().fork(&source, request, move |answer| {
-                    inbox.push(Mail::Fork(Event::Sent(answer)), &waker);
-                });
-                return;
             }
             Event::Prepared(Err(error)) => format!("Could not prepare saved fork: {error}"),
             Event::Sent(Err(error)) => {
                 format!("Fork creation was not confirmed: {error}. Use Retry saved fork.")
             }
             Event::Sent(Ok(forked)) => {
-                self.forks.open = Some((origin, forked.target));
+                self.forks.open = Some((source.clone(), forked.target));
                 let Some(mut intent) = self
                     .forks
                     .saved
@@ -473,9 +471,14 @@ impl Desk {
     }
 
     pub(crate) fn place_completed_fork(&mut self) {
-        if let Some((origin, target)) = self.forks.open.take() {
+        if let Some((source, target)) = self.forks.open.take() {
+            let source = self
+                .tabs
+                .find(&source)
+                .and_then(|i| self.tabs.get(i))
+                .map(|tab| Resource::Session(tab.serial));
             let resource = self.ensure_tab(&target);
-            self.panes.open_fork(origin, resource);
+            self.panes.open_fork(source, resource);
             self.tabs_changed();
         }
     }

@@ -255,6 +255,20 @@ pub struct ForkInput {
     pub images: Vec<ForkImage>,
 }
 
+impl ForkInput {
+    /// Checks the frozen input locally before any fork creation or upload.
+    pub fn validate(&self) -> Result<(), RequestError> {
+        if !ev_protocol::peer::valid_session(&self.id)
+            || self.images.len() > 8
+            || self.text.len() > ev_protocol::MAX_INPUT_TEXT
+            || (self.text.trim().is_empty() && self.images.is_empty())
+        {
+            return Err(RequestError::new("invalid first input for the fork"));
+        }
+        Ok(())
+    }
+}
+
 /// A source attachment and its exact bytes, staged by the caller before sending.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkImage {
