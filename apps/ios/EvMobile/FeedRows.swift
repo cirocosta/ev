@@ -199,14 +199,12 @@ struct ApprovalCard: View {
     let model: SessionModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ToolLine(tool: tool)
-            if let approval = tool.approval {
-                ApprovalPrompt(approval: approval, model: model)
-            }
-        }
-        .padding(12)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
+        // the decision itself lives in the bottom bar, always in reach;
+        // here the call is only marked as the one that waits.
+        ToolLine(tool: tool)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.orange.opacity(0.1), in: .rect(cornerRadius: 12))
     }
 }
 
@@ -283,16 +281,24 @@ struct MonoBox: View {
 }
 
 /// Approve or deny inline, where the call is.
+/// The step-in card for a call that waits: what it would do, and the
+/// two answers, in the bottom bar where they cannot scroll away.
 struct ApprovalPrompt: View {
     let approval: Approval
     let model: SessionModel
     @State private var working = false
+    @State private var approved = 0
+    @State private var denied = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Label("Wants to use \(approval.tool)", systemImage: "hand.raised.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
             if !approval.effect.isEmpty {
                 Text(approval.effect)
-                    .font(.callout)
+                    .font(.callout.monospaced())
+                    .lineLimit(5)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
@@ -317,6 +323,10 @@ struct ApprovalPrompt: View {
             // further on; act only on the one that waits now.
             .disabled(working || !live)
         }
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .sensoryFeedback(.success, trigger: approved)
+        .sensoryFeedback(.impact(weight: .medium), trigger: denied)
     }
 
     private var live: Bool {
@@ -326,6 +336,11 @@ struct ApprovalPrompt: View {
     private func decide(_ approved: Bool) {
         guard live else { return }
         working = true
+        if approved {
+            self.approved += 1
+        } else {
+            denied += 1
+        }
         Task {
             await model.decide(approval, approved: approved)
             working = false
