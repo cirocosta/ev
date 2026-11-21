@@ -25,11 +25,11 @@ struct MarkdownText: View {
     private func view(_ block: MarkdownBlock) -> some View {
         switch block {
         case let .heading(level, text):
-            inline(text)
+            prose(text)
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .padding(.top, 4)
         case let .paragraph(text):
-            inline(text)
+            prose(text)
         case let .list(items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -37,13 +37,13 @@ struct MarkdownText: View {
                         Text(item.marker)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
-                        inline(item.text)
+                        prose(item.text)
                     }
                     .padding(.leading, CGFloat(item.depth) * 16)
                 }
             }
         case let .quote(text):
-            inline(text)
+            prose(text)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -53,6 +53,16 @@ struct MarkdownText: View {
             CodeBlock(language: language, code: code)
         case .rule:
             Divider()
+        }
+    }
+
+    /// Prose, its new words easing in while it streams.
+    @ViewBuilder
+    private func prose(_ text: String) -> some View {
+        if streaming {
+            RevealText(text: inline(text), key: text)
+        } else {
+            inline(text)
         }
     }
 
