@@ -3443,6 +3443,79 @@ async fn missing_files_and_blobs_are_not_found() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
+async fn both_file_listings_keep_the_row_cap_and_defer_git() {
+    let (root, app) = fixture(true);
+    // the skill's directory is inside the workspace, so one directory
+    // answers both routes.
+    let skill = root.path().join(".agents/skills/probe");
+    let dir = skill.join("rows");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: probe\n---\n").unwrap();
+    let files: Vec<String> = (0..2000).map(|i| format!("f{i:04}")).collect();
+    for name in &files {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    std::fs::create_dir(dir.join(".GiT")).unwrap();
+    std::os::unix::fs::symlink("f0000", dir.join("link")).unwrap();
+    let id = "f".repeat(32);
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    request(app.clone(), "POST", "/v1/sessions", &create).await;
+    let location = std::fs::canonicalize(skill.join("SKILL.md")).unwrap();
+    // each route echoes the path it was asked for, relative to its root.
+    let routes = [
+        (
+            format!("/v1/sessions/{id}/files?path=.agents/skills/probe/rows"),
+            ".agents/skills/probe/rows",
+        ),
+        (
+            format!(
+                "/v1/sessions/{id}/skill/files?skill={}&path=rows",
+                location.display()
+            ),
+            "rows",
+        ),
+    ];
+    let list = async |route: &str, path: &str| {
+        let raw = value(request(app.clone(), "GET", route, "").await).await;
+        // desk schedules badge work from this bit, so it must be on the wire.
+        assert_eq!(raw["git_deferred"], true, "{route}");
+        // the member set, not the wire order, is the contract.
+        let keys = |v: &Value| {
+            let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&raw), ["entries", "git_deferred", "path", "truncated"]);
+        // rows carry no git status until desk asks for it.
+        let rows = raw["entries"].as_array().unwrap();
+        assert!(rows.iter().all(|row| keys(row) == ["directory", "name"]));
+        let listing: ev_protocol::DirectoryListing = serde_json::from_value(raw).unwrap();
+        assert_eq!(listing.path, path, "{route}");
+        let rows: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|e| (e.name.clone(), e.directory))
+            .collect();
+        (listing.truncated, rows)
+    };
+    let mut expected: Vec<_> = files.iter().map(|name| (name.clone(), false)).collect();
+    for (route, path) in &routes {
+        assert_eq!(
+            list(route, path).await,
+            (false, expected.clone()),
+            "{route}"
+        );
+    }
+    // a directory sorts first and pushes the last file past the cap.
+    std::fs::create_dir(dir.join("zzzz-folder")).unwrap();
+    expected.pop();
+    expected.insert(0, ("zzzz-folder".to_owned(), true));
+    for (route, path) in &routes {
+        assert_eq!(list(route, path).await, (true, expected.clone()), "{route}");
+    }
+    app.sessions.shutdown().unwrap();
+}
+#[tokio::test]
 async fn the_blob_body_limit_is_the_sessions_blob_cap() {
     let (root, app) = fixture(true);
     let id = "f".repeat(32);
