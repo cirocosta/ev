@@ -8,7 +8,33 @@ final class SessionModel {
     let client: EvClient
     let id: String
     private(set) var info: SessionInfo?
-    private(set) var transcript = Transcript()
+    /// The fold of the stream. Views read the derived values below, so a
+    /// streamed token does not re-render the whole history.
+    @ObservationIgnored private(set) var transcript = Transcript()
+    /// The feed's rows, rebuilt only when a durable record changes them.
+    private(set) var blocks: [FeedBlock] = []
+    /// The text the current model call streamed so far.
+    private(set) var streamedText = ""
+    /// Bumps with each change to `streamedText`, a cheap scroll trigger.
+    private(set) var streamRevision = 0
+    private(set) var state = State()
+
+    /// What the session is doing now, published only when it changes.
+    struct State: Equatable {
+        var runningTurn: String?
+        var pendingApproval: Approval?
+        var pendingQuestion: Question?
+        var activity = ""
+        var endedTurns = 0
+        var itemCount = 0
+        /// A running tool already shows progress on its own line.
+        var toolRuns = false
+
+        var isRunning: Bool {
+            runningTurn != nil
+        }
+    }
+
     private(set) var connection: Connection = .connecting
     /// Bumps when an approval or question starts waiting, for haptics.
     private(set) var attentionTick = 0
@@ -51,9 +77,16 @@ final class SessionModel {
             case .reset:
                 transcript = Transcript()
                 caughtUp = false
+                publish(rows: true)
             case let .event(e):
                 let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
                 transcript.apply(e)
+                switch e.payload {
+                case .text, .live, .status, .control, .ping:
+                    publish(rows: false)
+                default:
+                    publish(rows: true)
+                }
                 switch e.payload {
                 case .live:
                     replayed = true
@@ -73,6 +106,31 @@ final class SessionModel {
             }
         }
         _ = await entry
+    }
+
+    private func publish(rows: Bool) {
+        if rows {
+            blocks = transcript.blocks
+        }
+        let text = transcript.streamed.text
+        if text != streamedText {
+            streamedText = text
+            streamRevision += 1
+        }
+        var next = State(
+            runningTurn: transcript.runningTurn,
+            pendingApproval: transcript.pendingApproval,
+            pendingQuestion: transcript.pendingQuestion,
+            activity: transcript.activity,
+            endedTurns: transcript.endedTurns,
+            itemCount: transcript.items.count,
+        )
+        if case let .tool(tool)? = transcript.items.last?.kind {
+            next.toolRuns = tool.isRunning && !tool.isBackground
+        }
+        if next != state {
+            state = next
+        }
     }
 
     /// Refreshes the entry once for a burst of records, off the event

@@ -317,7 +317,7 @@ struct ApprovalPrompt: View {
     }
 
     private var live: Bool {
-        model.caughtUp && model.transcript.pendingApproval?.id == approval.id
+        model.caughtUp && model.state.pendingApproval?.id == approval.id
     }
 
     private func decide(_ approved: Bool) {

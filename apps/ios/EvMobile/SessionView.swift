@@ -16,7 +16,7 @@ struct SessionView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(model.transcript.blocks) { block in
+                ForEach(model.blocks) { block in
                     switch block {
                     case let .item(item):
                         FeedRow(item: item, model: model)
@@ -49,12 +49,12 @@ struct SessionView: View {
                 }
             }
         }
-        .onChange(of: model.transcript.items.count) {
+        .onChange(of: model.state.itemCount) {
             if atBottom {
                 withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
             }
         }
-        .onChange(of: model.transcript.streamed.text) {
+        .onChange(of: model.streamRevision) {
             if atBottom {
                 position.scrollTo(edge: .bottom)
             }
@@ -76,7 +76,7 @@ struct SessionView: View {
         .animation(.smooth, value: atBottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if model.caughtUp, let q = model.transcript.pendingQuestion {
+                if model.caughtUp, let q = model.state.pendingQuestion {
                     AttentionBanner(text: q.questions.first?.question ?? "The model has a question", symbol: "questionmark.bubble.fill") {
                         answering = q
                     }
@@ -93,7 +93,7 @@ struct SessionView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
-            .animation(.smooth, value: model.transcript.pendingQuestion?.id)
+            .animation(.smooth, value: model.state.pendingQuestion?.id)
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -123,11 +123,11 @@ struct LiveTail: View {
     let model: SessionModel
 
     var body: some View {
-        let t = model.transcript
-        if !t.streamed.isEmpty {
-            MarkdownText(source: t.streamed.text + " ▍")
+        let t = model.state
+        if !model.streamedText.isEmpty {
+            MarkdownText(source: model.streamedText + " ▍")
                 .transition(.opacity)
-        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !toolRuns {
+        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !t.toolRuns {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
                 Text(t.activity.isEmpty ? "Working" : t.activity.sentenceCased)
@@ -138,14 +138,6 @@ struct LiveTail: View {
             .transition(.opacity)
         }
     }
-
-    /// A running tool already shows progress on its own line.
-    private var toolRuns: Bool {
-        if case let .tool(tool)? = model.transcript.items.last?.kind {
-            return tool.isRunning && !tool.isBackground
-        }
-        return false
-    }
 }
 
 struct ConnectionLine: View {
@@ -155,8 +147,8 @@ struct ConnectionLine: View {
         HStack(spacing: 4) {
             switch model.connection {
             case .live:
-                StatusDot(status: model.transcript.pendingApproval != nil || model.transcript.pendingQuestion != nil
-                    ? "approval" : model.transcript.isRunning ? "running" : "idle")
+                StatusDot(status: model.state.pendingApproval != nil || model.state.pendingQuestion != nil
+                    ? "approval" : model.state.isRunning ? "running" : "idle")
                     .scaleEffect(0.7)
                 Text(detail)
             case .connecting:
@@ -176,11 +168,11 @@ struct ConnectionLine: View {
         // and how many turns ended, which lazy feed rows cannot tell.
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session-state")
-        .accessibilityValue("\(state) \(model.transcript.endedTurns)")
+        .accessibilityValue("\(state) \(model.state.endedTurns)")
     }
 
     private var state: String {
-        let t = model.transcript
+        let t = model.state
         if t.pendingApproval != nil {
             return "approval"
         }
@@ -233,7 +225,7 @@ struct Composer: View {
     @State private var sent = 0
 
     var body: some View {
-        let running = model.transcript.isRunning
+        let running = model.state.isRunning
         VStack(alignment: .leading, spacing: 8) {
             if !attachments.isEmpty || uploading {
                 HStack {
@@ -400,7 +392,7 @@ struct SessionMenu: View {
             Button("Copy session ID", systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = model.id
             }
-            if model.transcript.isRunning {
+            if model.state.isRunning {
                 Button("Interrupt turn", systemImage: "stop.circle", role: .destructive) {
                     Task { await model.interrupt() }
                 }
