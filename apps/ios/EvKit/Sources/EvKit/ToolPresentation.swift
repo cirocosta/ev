@@ -17,6 +17,15 @@ public struct ToolPresentation: Sendable, Equatable {
         verb = Self.verb(tool, kind.words, outcome)
     }
 
+    /// A call in a few words, without reading its result: for a glance,
+    /// where the row that opens says exactly how it went.
+    public static func headline(_ tool: ToolItem) -> String {
+        let kind = Kind(tool.call)
+        let verb = tool.isRunning ? kind.words.active : kind.words.done
+        let subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first ?? ""
+        return subject.isEmpty ? verb : "\(verb) \(subject)"
+    }
+
     /// The infinitive, active, and completed wording of a call.
     struct Words {
         var attempt: String
