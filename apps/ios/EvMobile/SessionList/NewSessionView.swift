@@ -17,7 +17,7 @@ struct NewSessionView: View {
     @State private var text = ""
     /// nil picks the least busy machine when Start is tapped.
     @State private var machine: URL?
-    @State private var place: EvClient.Place = .ownFolder
+    @State private var place: Workplace = .ownFolder
     /// A project by name: ids belong to a server, resolved at Start.
     @State private var project: String?
     @State private var modelName = ""
@@ -26,6 +26,11 @@ struct NewSessionView: View {
     @State private var catalog: Catalog?
     @State private var starting = false
     @State private var error: String?
+    /// What the server does while it prepares a session from a repository.
+    @State private var progress: String?
+    @State private var addingRepository = false
+    /// Repositories started from before, one `url#branch` a line.
+    @AppStorage("repositories") private var savedRepositories = ""
     @State private var started = 0
     static let composerID = "composer"
     @FocusState private var focused: Bool
@@ -36,6 +41,17 @@ struct NewSessionView: View {
             // a calm empty state: one line to say, one line of where.
             Text("What would you like to do?")
                 .font(.title3.weight(.semibold))
+            if let progress {
+                // the slow part of starting from a repository, said as it
+                // happens: a fetch, or a copy from another machine.
+                Text(progress)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .shimmering()
+                    .contentTransition(.opacity)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("progress")
+            }
             Spacer()
             if let error {
                 Text(error)
@@ -55,6 +71,13 @@ struct NewSessionView: View {
                     .matchedTransitionSource(id: Self.composerID, in: hero)
             }
         }
+        .sheet(isPresented: $addingRepository) {
+            RepositorySheet { repository in
+                remember(repository)
+                place = .repository(repository)
+            }
+        }
+        .animation(.smooth, value: progress)
         .navigationBarTitleDisplayMode(.inline)
         // one soft tap as the idea leaves the composer.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
@@ -144,13 +167,23 @@ struct NewSessionView: View {
                 }
                 Menu {
                     Picker("Folder", selection: $place) {
-                        Text("Own folder").tag(EvClient.Place.ownFolder)
+                        Text("Own folder").tag(Workplace.ownFolder)
                         ForEach(shortcuts, id: \.path) { d in
-                            Text(d.name).tag(EvClient.Place.directory(d.path))
+                            Text(d.name).tag(Workplace.directory(d.path))
                         }
                     }
+                    // a repository gives the session a checkout of its own,
+                    // on any machine: nothing has to be there beforehand.
+                    Section("Repository") {
+                        Picker("Repository", selection: $place) {
+                            ForEach(repositories, id: \.self) { r in
+                                Text("\(r.name) · \(r.branch)").tag(Workplace.repository(r))
+                            }
+                        }
+                        Button("Add Repository…", systemImage: "plus") { addingRepository = true }
+                    }
                 } label: {
-                    chip(placeName, symbol: "externaldrive")
+                    chip(placeName, symbol: placeSymbol)
                 }
             }
             .padding(.horizontal, 16)
@@ -244,7 +277,28 @@ struct NewSessionView: View {
         switch place {
         case .ownFolder: "Own folder"
         case let .directory(path): URL(fileURLWithPath: path).lastPathComponent
+        case let .repository(r): r.name
         }
+    }
+
+    private var placeSymbol: String {
+        if case .repository = place {
+            return "arrow.triangle.branch"
+        }
+        return "externaldrive"
+    }
+
+    private var repositories: [EvClient.Repository] {
+        savedRepositories.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "#", maxSplits: 1).map(String.init)
+            return parts.count == 2 ? EvClient.Repository(url: parts[0], branch: parts[1]) : nil
+        }
+    }
+
+    private func remember(_ repository: EvClient.Repository) {
+        let others = repositories.filter { $0 != repository }
+        savedRepositories = ([repository] + others).prefix(8)
+            .map { "\($0.url)#\($0.branch)" }.joined(separator: "\n")
     }
 
     private func loadCatalog() async {
@@ -264,12 +318,13 @@ struct NewSessionView: View {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         starting = true
         error = nil
-        defer { starting = false }
+        defer {
+            starting = false
+            progress = nil
+        }
         do {
             let projectID = project.flatMap { name in model.projects(on: target.id).first { $0.name == name }?.id }
-            let session = try await target.client.createSession(
-                place: place, project: projectID, permissions: permissions, model: modelName, effort: effort
-            )
+            let session = try await create(on: target, project: projectID)
             // the session sends its first message itself, shown at once and
             // retried under one id like any other; the list catches up
             // behind the transition.
@@ -280,5 +335,98 @@ struct NewSessionView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+private extension NewSessionView {
+    func create(on target: Machine, project: String?) async throws -> SessionInfo {
+        let place: EvClient.Place
+        switch self.place {
+        case .ownFolder: place = .ownFolder
+        case let .directory(path): place = .directory(path)
+        case let .repository(repository):
+            // the server tells each slow step; the last frame is the session.
+            let steps = target.client.createSession(
+                from: repository, project: project, permissions: permissions, model: modelName, effort: effort
+            )
+            for try await step in steps {
+                switch step {
+                case let .progress(message): progress = message
+                case let .created(session): return session
+                }
+            }
+            // the stream throws when it ends without a session.
+            throw URLError(.badServerResponse)
+        }
+        return try await target.client.createSession(
+            place: place, project: project, permissions: permissions, model: modelName, effort: effort
+        )
+    }
+}
+
+/// Where a new session works.
+enum Workplace: Hashable {
+    /// A folder of its own that the server makes.
+    case ownFolder
+    /// A directory already on the machine.
+    case directory(String)
+    /// A checkout of a repository, in a volume of the session's own.
+    case repository(EvClient.Repository)
+}
+
+/// Names a repository to start sessions from.
+private struct RepositorySheet: View {
+    let add: (EvClient.Repository) -> Void
+    @State private var url = ""
+    @State private var branch = "main"
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("github.com/owner/name", text: $url)
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("repository-url")
+                    TextField("Branch", text: $branch)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("repository-branch")
+                } footer: {
+                    Text(
+                        "Each session gets its own checkout of the branch. The machine needs access to the repository."
+                    )
+                }
+            }
+            .navigationTitle("Add Repository")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        add(EvClient.Repository(url: endpoint, branch: branch.trimmingCharacters(in: .whitespaces)))
+                        dismiss()
+                    }
+                    .disabled(endpoint.isEmpty || branch.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    /// The address as the server takes it: `owner/name` and bare hosts
+    /// become HTTPS URLs; SSH forms pass as written.
+    private var endpoint: String {
+        let raw = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || raw.contains("://") || raw.hasPrefix("git@") {
+            return raw
+        }
+        let path = raw.split(separator: "/").count == 2 ? "github.com/\(raw)" : raw
+        return "https://\(path)"
     }
 }

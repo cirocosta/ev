@@ -76,6 +76,7 @@ final class DriverTests: XCTestCase {
         case "press": press(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "back": tap(app.navigationBars.buttons.firstMatch, "back")
         case "field": type(app, arg)
+        case "fill": fill(app, arg)
         case "swipe": swipe(app, arg)
         case "pinch": pinch(app, Double(arg) ?? 2)
         case "wait": wait(app, for: arg)
@@ -139,6 +140,21 @@ final class DriverTests: XCTestCase {
         field.tap()
         field.typeText(text)
         return "typed\n"
+    }
+
+    /// `fill IDENTIFIER TEXT` replaces the text of the field with that
+    /// accessibility identifier, as a form with several fields needs.
+    private func fill(_ app: XCUIApplication, _ arg: String) -> String {
+        let id = String(arg.prefix { $0 != " " })
+        let text = String(arg.dropFirst(id.count + 1))
+        let field = app.textFields[id]
+        guard field.waitForExistence(timeout: 10) else { return "error: no field \(id)\n" }
+        field.tap()
+        if let old = field.value as? String, !old.isEmpty, old != field.placeholderValue {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        }
+        field.typeText(text)
+        return "filled\n"
     }
 
     /// A scale above 1 spreads two fingers, below 1 brings them together.
