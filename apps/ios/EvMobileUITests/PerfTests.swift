@@ -14,6 +14,10 @@ final class PerfTests: XCTestCase {
     /// 10 ms per second a problem people notice.
     private let good = 5.0
 
+    /// A long answer; the model may think a while before it starts.
+    private static let longAnswer =
+        "Without tools, write a 900-word essay on tides in ten paragraphs, with a list in the middle."
+
     @MainActor
     private func open(frames: String = "1") throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
@@ -105,8 +109,9 @@ final class PerfTests: XCTestCase {
     private func result(_ app: XCUIApplication, _ name: String) throws -> Double {
         let value = app.descendants(matching: .any)["frame-meter"].value as? String ?? ""
         let parts = value.split(separator: " ")
-        guard parts.count == 6, parts[0] == name, let count = Double(parts[1]), let late = Double(parts[2]),
-              let lateTime = Double(parts[3]), let total = Double(parts[4]), let worst = Double(parts[5]), total > 0
+        guard parts.count == 7, parts[0] == name, let count = Double(parts[1]), let late = Double(parts[2]),
+              let lateTime = Double(parts[3]), let total = Double(parts[4]), let worst = Double(parts[5]),
+              let worstAt = Double(parts[6]), total > 0
         else {
             XCTFail("no \(name) result from the app: \(value)")
             throw XCTSkip("no result")
@@ -114,8 +119,8 @@ final class PerfTests: XCTestCase {
         let ratio = lateTime / (total / 1000)
         print(String(
             format: "FRAMES %@: %.0f frames in %.1f s (%.1f fps), %.0f late, "
-                + "hitch time ratio %.2f ms/s, worst gap %.0f ms",
-            name, count, total / 1000, count / (total / 1000), late, ratio, worst
+                + "hitch time ratio %.2f ms/s, worst gap %.0f ms at %.1f s",
+            name, count, total / 1000, count / (total / 1000), late, ratio, worst, worstAt / 1000
         ))
         return ratio
     }
@@ -137,10 +142,30 @@ final class PerfTests: XCTestCase {
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         composer.tap()
-        composer
-            .typeText("Without tools, write a 900-word essay on tides in ten paragraphs, with a list in the middle.")
+        composer.typeText(Self.longAnswer)
         app.buttons["Send"].firstMatch.tap()
-        sleep(30)
+        // the answer may take a while to start; the window is ten seconds
+        // from its first token. nothing touches the app meanwhile.
+        sleep(70)
+        let ratio = try result(app, "stream")
+        XCTAssertLessThan(ratio, good, "streaming hitched")
+    }
+
+    /// The second answer of one app run: without what the app pays once
+    /// after launch for its first streamed text.
+    @MainActor
+    func testStreamingASecondAnswer() throws {
+        let app = try open(frames: "stream2")
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        composer.typeText("Without tools, reply with one short sentence about the sea.")
+        app.buttons["Send"].firstMatch.tap()
+        sleep(20)
+        composer.tap()
+        composer.typeText(Self.longAnswer)
+        app.buttons["Send"].firstMatch.tap()
+        sleep(70)
         let ratio = try result(app, "stream")
         XCTAssertLessThan(ratio, good, "streaming hitched")
     }
