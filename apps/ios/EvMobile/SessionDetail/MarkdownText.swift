@@ -126,6 +126,7 @@ struct CodeBlock: View {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .contentTransition(.symbolEffect(.replace))
                         .font(.caption)
+                        .hitTarget()
                 }
                 .buttonStyle(.borderless)
                 .sensoryFeedback(.success, trigger: copied)
@@ -149,4 +150,17 @@ struct CodeBlock: View {
 func inlineMarkdown(_ text: String) -> AttributedString {
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
     return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+}
+
+extension View {
+    /// Grows what a tap reaches to 44 points without growing the layout:
+    /// the feed keeps its tight rhythm and small controls stay reachable.
+    /// It goes on a button's label, which is what the button hit-tests.
+    func hitTarget(_ alignment: Alignment = .center) -> some View {
+        background(alignment: alignment) {
+            Color.clear
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+    }
 }
