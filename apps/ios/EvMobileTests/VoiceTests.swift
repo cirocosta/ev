@@ -342,6 +342,29 @@ func aMutedRoomHearsNothing() {
     #expect(room.listener.captures == 2)
 }
 
+/// The room's level rises at once, is not cut by a quieter sound right
+/// after a loud one, and falls away by itself.
+@Test
+func aLevelRisesAtOnceAndFallsAway() {
+    let loudness = Loudness()
+    #expect(loudness.value(at: 10) == 0)
+    loudness.feed(0.8, at: 10)
+    #expect(loudness.value(at: 10) == 0.8)
+    // quieter than what still sounds: ignored.
+    loudness.feed(0.2, at: 10.02)
+    #expect(loudness.value(at: 10.02) > 0.6)
+    // louder: taken.
+    loudness.feed(1.4, at: 10.03)
+    #expect(loudness.value(at: 10.03) == 1)
+    #expect(loudness.value(at: 10.03 + Loudness.fall) < 0.4)
+    #expect(loudness.value(at: 12) < 0.001)
+    // silence is none, a loud voice is full, and between they are ordered.
+    #expect(Loudness.level(rms: 0) == 0)
+    #expect(Loudness.level(rms: 0.001) == 0)
+    #expect(Loudness.level(rms: 0.5) == 1)
+    #expect(Loudness.level(rms: 0.02) < Loudness.level(rms: 0.08))
+}
+
 // MARK: the microphone's owner
 
 /// A recognizer under the test's control.

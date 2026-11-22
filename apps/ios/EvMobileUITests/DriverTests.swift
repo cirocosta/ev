@@ -23,6 +23,7 @@ import XCTest
 ///     state          the session-state value
 ///     shot NAME      save a screenshot as NAME.png
 ///     app BUNDLE     turn to another app by bundle id; `app` comes back
+///     value ID       the accessibility value of the element with that id
 ///     quit           end the test
 ///
 /// On a real phone the test cannot read the Mac's files. With
@@ -45,7 +46,7 @@ final class DriverTests: XCTestCase {
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
         // passed through when set: a session to open, and a spoken file
         // for dictation to hear in place of the microphone.
-        for name in ["EV_OPEN", "EV_DICTATE_FILE", "EV_DICTATE_NETWORK"] {
+        for name in ["EV_OPEN", "EV_DICTATE_FILE", "EV_DICTATE_NETWORK", "EV_FRAMES"] {
             if let value = env[name] {
                 app.launchEnvironment[name] = value
             }
@@ -97,6 +98,9 @@ final class DriverTests: XCTestCase {
                 arg
             )
         case "button": button(app, arg)
+        // the accessibility value of the element with this identifier, such
+        // as the frame meter's totals.
+        case "value": (app.descendants(matching: .any)[arg].firstMatch.value as? String ?? "") + "\n"
         // by accessibility identifier, such as `session-<id>`: titles change
         // as the server relabels a session, an id does not.
         case "id": tap(app.descendants(matching: .any).matching(identifier: arg).firstMatch, arg)
