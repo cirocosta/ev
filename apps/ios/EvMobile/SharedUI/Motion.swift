@@ -166,7 +166,13 @@ struct Reveal: TextRenderer {
                     let e = 1 - (1 - p) * (1 - p)
                     var glyph = ctx
                     glyph.opacity = e
-                    glyph.addFilter(.blur(radius: (1 - e) * 1.2))
+                    // each filter is a pass off screen for one glyph: a
+                    // blur too small to see is not worth one, and that
+                    // is the second half of every glyph's fade.
+                    let blur = (1 - e) * 1.2
+                    if blur > 0.3 {
+                        glyph.addFilter(.blur(radius: blur))
+                    }
                     glyph.translateBy(x: 0, y: (1 - e) * 1.5)
                     glyph.draw(slice)
                 }
