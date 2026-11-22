@@ -6,6 +6,8 @@ import Testing
 /// A recognizer under the test's control.
 final class FakeSpeech: SpeechRecognizing, @unchecked Sendable {
     var supportsOnDevice = true
+    /// The microphone's start throws, as an engine that cannot start does.
+    var failsToStart = false
     private(set) var began = 0
     private(set) var onDevice: Bool?
     private(set) var canceled = 0
@@ -13,6 +15,9 @@ final class FakeSpeech: SpeechRecognizing, @unchecked Sendable {
 
     func begin(onDevice: Bool, heard: @escaping @Sendable (String?, Bool, String?) -> Void) throws {
         began += 1
+        if failsToStart {
+            throw URLError(.cannotConnectToHost)
+        }
         self.onDevice = onDevice
         self.heard = heard
     }
@@ -259,5 +264,30 @@ struct DictationTests {
         #expect(await capture(10, fails: true) == true)
         Dictation.networkAllowed = false
         #expect(await capture(11, fails: false) == true)
+    }
+
+    /// A start that throws part way has taken the audio session or more:
+    /// it is given back, once, and the capture ends as a failure that
+    /// says why (#1295).
+    @Test
+    func aStartThatThrowsGivesBackWhatItTook() async {
+        let speech = FakeSpeech()
+        speech.failsToStart = true
+        let capture = Capture(speech)
+        await until { !capture.outcomes.isEmpty }
+        #expect(speech.began == 1)
+        #expect(speech.canceled == 1)
+        #expect(capture.dictation.owner == nil)
+        #expect(capture.dictation.problem?.hasPrefix("The microphone could not start") == true)
+        if case .failed = capture.outcomes[0] {} else {
+            Issue.record("not a failure: \(capture.outcomes)")
+        }
+        // and the next capture starts clean.
+        speech.failsToStart = false
+        let next = Capture(speech, on: capture.dictation)
+        await until { speech.began == 2 }
+        speech.report("Compare the two", final: true)
+        await until { !next.outcomes.isEmpty }
+        #expect(next.outcomes == [.final("Compare the two")])
     }
 }
