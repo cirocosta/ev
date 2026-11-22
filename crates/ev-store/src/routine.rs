@@ -22,6 +22,8 @@ pub struct RunResult {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
+const RESULT_LIMIT: usize = 4 << 20;
+
 /// How many of one routine's latest written targets `changes` recalls.
 const RECALLED: usize = 256;
 struct Results {
@@ -111,7 +113,7 @@ impl Store {
     pub fn put(&self, result: RunResult) -> Result<()> {
         let path = self.path(&result.routine, &result.target)?;
         let bytes = serde_json::to_vec(&result)?;
-        if bytes.len() > 4 << 20 {
+        if bytes.len() > RESULT_LIMIT {
             return Err(invalid("routine result exceeds 4 MiB"));
         }
         fs::private_dir(&self.directory)?;
@@ -121,15 +123,17 @@ impl Store {
         )?;
         let _disk = self.lock_disk()?;
         let key = (result.routine.clone(), result.target.clone());
-        let cold = !self.lock_committed()?.cache.contains_key(&key);
-        // save the previous view before rename makes it unreachable by path.
-        // an unreadable old result must not prevent a fresh write from repairing it.
-        let previous = cold.then(|| read_result(&path).ok().flatten());
-        let parent = fs::rename_replacement(&path, &bytes)?;
+        let (parent, previous) = fs::rename_replacement(&path, &bytes)?;
         if let Err(error) = fs::sync(parent) {
-            // keep the last usable result (or its absence) visible after a failed sync.
-            if let Some(previous) = previous {
-                self.lock_committed()?.cache.insert(key, previous);
+            let cold = !self.lock_committed()?.cache.contains_key(&key);
+            if cold {
+                // the retained descriptor still refers to the old inode, not the
+                // renamed result. cache absence if the old result is unusable.
+                let result = previous.and_then(|file| {
+                    let bytes = fs::read_from_file(file, RESULT_LIMIT as u64).ok()?;
+                    serde_json::from_slice(&bytes).ok()
+                });
+                self.lock_committed()?.cache.insert(key, result);
             }
             return Err(error);
         }
@@ -167,7 +171,7 @@ impl Store {
     }
 }
 fn read_result(path: &Path) -> Result<Option<RunResult>> {
-    match fs::read(path, 4 << 20) {
+    match fs::read(path, RESULT_LIMIT as u64) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
