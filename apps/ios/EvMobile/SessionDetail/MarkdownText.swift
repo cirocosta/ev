@@ -21,6 +21,21 @@ struct MarkdownText: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// The blocks as separate views, for a lazy stack to build one at a
+    /// time. A long answer as a single row is laid out whole in the frame
+    /// it scrolls into view, which a frame has no room for; block by
+    /// block, the work per frame stays small however long the answer.
+    @ViewBuilder
+    func rows(spacing: CGFloat) -> some View {
+        let blocks = streaming ? MarkdownBlock.growing(source) : MarkdownBlock.cached(source)
+        ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
+            view(block)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // the stack spaces rows wider than blocks sit in an answer.
+                .padding(.top, i == 0 ? 0 : 10 - spacing)
+        }
+    }
+
     @ViewBuilder
     private func view(_ block: MarkdownBlock) -> some View {
         switch block {

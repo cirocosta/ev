@@ -49,7 +49,7 @@ struct SessionView: View {
 
     private var feed: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: FeedRow.spacing) {
                 ForEach(model.blocks) { block in
                     switch block {
                     case let .item(item):

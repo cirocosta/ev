@@ -2,6 +2,9 @@ import EvKit
 import SwiftUI
 
 struct FeedRow: View {
+    /// The space between rows of the feed.
+    static let spacing: CGFloat = 14
+
     let item: FeedItem
     let model: SessionModel
 
@@ -10,9 +13,10 @@ struct FeedRow: View {
         case let .user(u):
             UserBubble(item: u, discard: { Task { await model.discard(u.input) } })
         case let .assistant(text):
+            // each block its own row of the feed's lazy stack.
             MarkdownText(source: text)
+                .rows(spacing: FeedRow.spacing)
                 .textSelection(.enabled)
-                .padding(.vertical, 2)
         case let .tool(t):
             ApprovalCard(tool: t, model: model)
         case let .question(q):
