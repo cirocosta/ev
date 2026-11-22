@@ -64,6 +64,9 @@ final class Dictation {
     /// recognizer's callback, a timer.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var partial = ""
+    /// Counts the recognitions of this capture: a second one, over the
+    /// network, retires the callbacks of the first.
+    @ObservationIgnored private var attempt = 0
     /// The audio ended and the recognizer is asked for what it heard.
     @ObservationIgnored private var finishing = false
     @ObservationIgnored private var write: ((String) -> Void)?
@@ -88,6 +91,7 @@ final class Dictation {
         self.write = write
         self.ended = ended
         partial = ""
+        attempt = 0
         finishing = false
         problem = nil
         generation += 1
@@ -147,15 +151,25 @@ final class Dictation {
             asksForNetwork = true
             return end(.failed(partial: "", reason: "not available on this device"))
         }
+        self.speech = speech
+        listen(mine, onDevice: speech.supportsOnDevice)
+    }
+
+    /// Starts a recognition for the capture `mine`.
+    private func listen(_ mine: Int, onDevice: Bool) {
+        attempt += 1
+        let this = attempt
         do {
-            try speech.begin(onDevice: speech.supportsOnDevice) { [weak self] words, final, failure in
-                Task { @MainActor in self?.heard(mine, words, final: final, failure: failure) }
+            try speech?.begin(onDevice: onDevice) { [weak self] words, final, failure in
+                Task { @MainActor in
+                    guard let self, this == self.attempt else { return }
+                    self.heard(mine, words, final: final, failure: failure)
+                }
             }
         } catch {
             problem = "The microphone could not start: \(error.localizedDescription)"
             return end(.failed(partial: "", reason: error.localizedDescription))
         }
-        self.speech = speech
         restartPause(mine)
     }
 
@@ -173,9 +187,17 @@ final class Dictation {
                 // answers with an error: no one spoke, and nothing failed.
                 return end(.empty)
             }
-            if partial.isEmpty, speech?.supportsOnDevice == true, !Self.networkAllowed {
-                // the device claims it can recognize speech and cannot
-                // start: its speech model is not there yet.
+            // the device claims it can recognize speech and cannot start:
+            // its speech model is not there yet.
+            let localFailed = partial.isEmpty && speech?.supportsOnDevice == true && attempt == 1
+            if localFailed, Self.networkAllowed {
+                // the person already chose apple's servers for when the
+                // device cannot: this is that case. once, and only before
+                // a word was heard.
+                speech?.cancel()
+                return listen(mine, onDevice: false)
+            }
+            if localFailed {
                 asksForNetwork = true
             } else {
                 problem = "Dictation stopped: \(failure)"
