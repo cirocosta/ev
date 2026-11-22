@@ -14,7 +14,7 @@ struct SessionView: View {
     @State private var reading: Reading?
     @Environment(\.openSession) private var openSession
     @State private var forked = 0
-    @State private var forks: [UInt64: String] = [:]
+    @State private var forks = Forks()
     @State private var atBottom = true
     /// The message sent from this page that is held near the top of the
     /// screen while its reply grows into the room below (see `floor`), by
@@ -81,9 +81,11 @@ struct SessionView: View {
             Task {
                 // the fork opens over this session, as a page of its own.
                 // one id for each place: a second try makes no second fork.
-                let id = forks[seq] ?? EvID.make()
-                forks[seq] = id
-                if let fork = await model.fork(at: seq, as: id) {
+                guard let id = forks.begin(at: seq) else { return }
+                let fork = await model.fork(at: seq, as: id)
+                // not over another page: this one may have been left
+                // while the answer was on its way.
+                if forks.end(at: seq, made: fork != nil), let fork {
                     forked += 1
                     openSession?(SessionRef(server: model.client.endpoint.baseURL, id: fork.id))
                 }
@@ -96,7 +98,11 @@ struct SessionView: View {
         .task { await model.follow() }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
-        .onDisappear { live.end() }
+        .onAppear { forks.shown = true }
+        .onDisappear {
+            forks.shown = false
+            live.end()
+        }
     }
 
     /// Starts a conversation by voice with this session.
