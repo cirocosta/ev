@@ -82,10 +82,6 @@ struct SessionView: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
-        // growth is followed only from the end. away from it, the older,
-        // lazy part of the feed changes its guess of its height as it is
-        // scrolled into, and following that pulled the feed back to the
-        // end under the finger that had just left it.
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .onScrollGeometryChange(for: Bool.self) { g in
