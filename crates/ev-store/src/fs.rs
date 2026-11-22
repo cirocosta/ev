@@ -131,6 +131,12 @@ pub fn before_next_replace_sync(hook: impl FnOnce() + 'static) {
 /// The parent directory must already exist. A failed publication leaves the old
 /// file intact; a successful rename followed by fsync failure remains an error.
 pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
+    sync(rename_replacement(path, data)?)
+}
+
+/// Renames a synced temporary file over `path` and returns its parent, which
+/// the caller must sync before treating the replacement as durable.
+pub(crate) fn rename_replacement<'a>(path: &'a Path, data: &[u8]) -> Result<&'a Path> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("store file needs a parent directory"))?;
@@ -153,7 +159,7 @@ pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
         if let Some(hook) = BEFORE_REPLACE_SYNC.take() {
             hook();
         }
-        sync(parent)
+        Ok(parent)
     })();
     let _ = fs::remove_file(&temporary);
     result
