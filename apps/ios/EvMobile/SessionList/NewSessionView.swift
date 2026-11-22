@@ -322,12 +322,12 @@ struct NewSessionView: View {
             let projectID = project.flatMap { name in model.projects(on: target.id).first { $0.name == name }?.id }
             let session = try await create(on: target, project: projectID)
             // the session sends its first message itself, shown at once and
-            // retried under one id like any other; the list catches up
-            // behind the transition.
+            // retried under one id like any other. the list catches up
+            // when it is next in view: a refresh now would redraw it
+            // beneath the transition.
             started += 1
             open(Started(ref: SessionRef(server: target.id, id: session.id), message: message))
             text = ""
-            Task { await model.refresh() }
         } catch {
             self.error = error.localizedDescription
         }

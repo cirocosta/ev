@@ -190,6 +190,7 @@ final class SessionModel {
 
     private func publish(rows: Bool) {
         if rows {
+            FrameMeter.note("rows")
             blocks = transcript.blocks
         }
         let text = transcript.streamed.text
@@ -218,6 +219,7 @@ final class SessionModel {
             next.toolRuns = tool.isRunning && !tool.isBackground
         }
         if next != state {
+            FrameMeter.note("state")
             state = next
         }
     }
@@ -236,6 +238,7 @@ final class SessionModel {
                 infoDirty = false
                 if var s = try? await client.session(id) {
                     s.projectName = info?.projectName ?? ""
+                    FrameMeter.note("info")
                     info = s
                 }
             }

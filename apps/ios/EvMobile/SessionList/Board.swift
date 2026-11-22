@@ -64,11 +64,15 @@ struct Board: View {
                             initial: model.session(started.ref), first: started.message
                         )
                         .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
+                        .onAppear { model.sessionOpened() }
+                        .onDisappear { model.sessionClosed() }
                     }
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
                     if let client = model.client(for: ref.server) {
                         SessionView(client: client, id: ref.id, initial: model.session(ref))
+                            .onAppear { model.sessionOpened() }
+                            .onDisappear { model.sessionClosed() }
                     }
                 }
         }

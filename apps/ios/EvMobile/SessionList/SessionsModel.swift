@@ -60,6 +60,7 @@ final class SessionsModel {
     /// the newest response applied; an older response arrives too late.
     private var started: [URL: Int] = [:]
     private var accepted: [URL: Int] = [:]
+    @ObservationIgnored private var openSessions = 0
     /// When each machine last answered; kept apart from `machines` so a
     /// poll does not redraw every view that lists them.
     @ObservationIgnored private var seen: [URL: Date] = [:]
@@ -123,6 +124,7 @@ final class SessionsModel {
         let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
         // an unchanged poll leaves the list alone, so nothing redraws.
         if next != sessions {
+            FrameMeter.note("list")
             sessions = next
         }
         let failing = machines.filter { $0.error != nil }
@@ -234,8 +236,27 @@ final class SessionsModel {
     /// Polls while the list shows; the list route is cheap and has no stream.
     func poll() async {
         while !Task.isCancelled {
-            await refresh()
+            // an open session follows its own stream and hides the lists.
+            // polling under it would publish its changing entry every few
+            // seconds and redraw the lists beneath, dropping frames of the
+            // answer on screen.
+            if openSessions == 0 || !loaded {
+                await refresh()
+            }
             try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// A session came on screen, over the lists.
+    func sessionOpened() {
+        openSessions += 1
+    }
+
+    /// The session left: the lists are in view again, and catch up at once.
+    func sessionClosed() {
+        openSessions = max(0, openSessions - 1)
+        if openSessions == 0 {
+            Task { await refresh() }
         }
     }
 
