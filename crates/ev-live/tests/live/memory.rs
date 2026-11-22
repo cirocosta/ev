@@ -198,6 +198,7 @@ fn a_watch_delivers_versions_in_order_and_connects_again_from_the_last_one() {
             MemoryEvent::Version(v) => format!("v{} {}", v.seq, v.fact.id),
             MemoryEvent::Ready => "ready".into(),
             MemoryEvent::Lost(_) => "lost".into(),
+            MemoryEvent::Failed(why) => panic!("unexpected terminal failure: {why}"),
         })
         .collect();
     assert_eq!(
@@ -229,6 +230,49 @@ fn a_watch_delivers_versions_in_order_and_connects_again_from_the_last_one() {
             "only the end of the connection in flight: {event:?}"
         );
     }
+    hub.shutdown();
+}
+
+#[test]
+fn a_watch_stops_at_the_same_cursor_after_repeated_decode_failures() {
+    let (server, hub) = rig();
+    for first in [vec![version(1, "a")], vec![], vec![]] {
+        let mut frames = first;
+        frames.extend([
+            json!({"id": "b", "seq": 2, "text": 42}),
+            version(3, "c"),
+            json!({"type": "ready"}),
+        ]);
+        server.push_stream("/v1/memory/watch", &frames);
+    }
+    let (tx, rx) = mpsc::channel();
+    let _watch = hub.watch_memory("local", 0, move |event| {
+        let _ = tx.send(event);
+    });
+    let recv = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(recv(), MemoryEvent::Version(v) if v.seq == 1));
+    assert!(matches!(recv(), MemoryEvent::Lost(_)));
+    assert!(matches!(recv(), MemoryEvent::Lost(_)));
+    assert!(
+        matches!(recv(), MemoryEvent::Failed(why) if why.contains("unreadable memory watch record"))
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    let paths: Vec<_> = server
+        .seen_where("GET", "/v1/memory/watch")
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/v1/memory/watch?after=0",
+            "/v1/memory/watch?after=1",
+            "/v1/memory/watch?after=1"
+        ]
+    );
     hub.shutdown();
 }
 

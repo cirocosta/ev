@@ -1748,6 +1748,18 @@ fn async_memory_watch_rejects_missing_sequence() {
 }
 
 #[test]
+fn blocking_memory_watch_rejects_a_version_without_a_fact_id() {
+    assert_memory_watch_rejects(false, r#"{"seq":2}"#);
+    assert_memory_watch_rejects(false, r#"{"id":"","seq":2}"#);
+}
+
+#[test]
+fn async_memory_watch_rejects_a_version_without_a_fact_id() {
+    assert_memory_watch_rejects(true, r#"{"seq":2}"#);
+    assert_memory_watch_rejects(true, r#"{"id":"","seq":2}"#);
+}
+
+#[test]
 fn memory_watches_reject_invalid_json_sequences_and_controls() {
     for asynchronous in [false, true] {
         for line in [

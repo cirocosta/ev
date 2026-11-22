@@ -230,6 +230,9 @@ pub enum MemoryEvent {
     /// The connection ended or failed, with why; the watch connects again
     /// after a delay, from the last sequence it delivered.
     Lost(Arc<str>),
+    /// The replay repeatedly failed to decode at the same cursor. The
+    /// watch stopped without skipping the unreadable record.
+    Failed(Arc<str>),
 }
 
 /// An image to upload to a session.
@@ -408,6 +411,8 @@ pub enum RequestError {
     /// The command was refused or could not be sent, with the server's
     /// words or ours.
     Failed(Arc<str>),
+    /// A memory-watch frame could not be decoded.
+    MemoryWatchDecode(Arc<str>),
     /// Another client controls the session, so the server refused the
     /// command. Nothing was claimed and the command was not sent again:
     /// taking control from that client is the user's decision, made
@@ -444,7 +449,9 @@ impl RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Failed(message) | Self::Uncertain(message) => f.write_str(message),
+            Self::Failed(message) | Self::Uncertain(message) | Self::MemoryWatchDecode(message) => {
+                f.write_str(message)
+            }
             Self::NotController { controller } if controller.is_empty() => {
                 f.write_str("another client controls this session")
             }

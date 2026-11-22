@@ -1361,9 +1361,9 @@ impl Hub {
     /// changed, [`MemoryEvent::Ready`] when the replay of what was
     /// missed ends, [`MemoryEvent::Lost`] when the connection ends. It
     /// connects again by itself, after a delay that doubles from half a
-    /// second to half a minute and starts over once a version arrives,
-    /// from the last sequence it delivered, so no version is missed or
-    /// repeated. It returns at once. The watch ends when the returned
+    /// second to half a minute and starts over once the cursor advances.
+    /// Repeated decode errors at the same cursor end the watch with
+    /// [`MemoryEvent::Failed`]. It returns at once. The watch also ends when the returned
     /// [`MemoryWatch`] is stopped or dropped, or the hub shuts down.
     pub fn watch_memory(
         &self,
@@ -2719,12 +2719,15 @@ pub(crate) async fn follow_bound_memory(
     mut on_event: Box<dyn FnMut(MemoryEvent) + Send>,
     cancel: CancellationToken,
 ) {
+    const MAX_DECODE_FAILURES: u8 = 3;
+    let mut decode_failures = 0;
     let mut delay = WATCH_BACKOFF.0;
     loop {
+        let checkpoint = after;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let stream = connection.watch(after, tx);
         tokio::pin!(stream);
-        let (mut ready, mut delivered) = (false, false);
+        let mut ready = false;
         let mut deliver = |version: Version, after: &mut u64| {
             if version.seq == 0 {
                 // the replay's end, or a keep-alive on a quiet stream.
@@ -2734,7 +2737,6 @@ pub(crate) async fn follow_bound_memory(
                 return;
             }
             *after = (*after).max(version.seq);
-            delivered = true;
             on_event(MemoryEvent::Version(Box::new(version)));
         };
         let ended = loop {
@@ -2752,11 +2754,20 @@ pub(crate) async fn follow_bound_memory(
         while let Ok(version) = rx.try_recv() {
             deliver(version, &mut after);
         }
-        if delivered {
+        if after > checkpoint {
             delay = WATCH_BACKOFF.0;
+            decode_failures = 0;
         }
         let why: Arc<str> = match ended {
             Ok(()) => "the memory watch ended".into(),
+            Err(RequestError::MemoryWatchDecode(why)) => {
+                decode_failures += 1;
+                if decode_failures == MAX_DECODE_FAILURES {
+                    on_event(MemoryEvent::Failed(why));
+                    return;
+                }
+                why
+            }
             Err(error) => error.to_string().into(),
         };
         on_event(MemoryEvent::Lost(why));
