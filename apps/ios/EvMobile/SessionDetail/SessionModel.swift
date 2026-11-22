@@ -16,6 +16,7 @@ final class SessionModel {
     /// The feed's rows, one element for each: made here once for each
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
+    @ObservationIgnored private var projection = FeedProjection()
     /// What the session's server can run it on, once asked for.
     private(set) var catalog: Catalog?
     /// The message this page last sent, and a count that goes up with each
@@ -183,7 +184,7 @@ final class SessionModel {
         } else if caughtUp {
             // only what the event changed: a setting, a ping or a record
             // already held projects no row and decodes no text.
-            publish(rows: change.contains(.rows), text: change.contains(.text))
+            publish(rows: change.contains(.rows), text: change.contains(.text), touched: transcript.touched)
         }
         switch e.payload {
         case .live:
@@ -222,11 +223,15 @@ final class SessionModel {
         }
     }
 
-    private func publish(rows: Bool, text: Bool = true) {
+    /// `touched` is the first item the event changed, when the rows are
+    /// published for one event; without it they are all made anew.
+    private func publish(rows: Bool, text: Bool = true, touched: Int? = nil) {
         if rows {
             FrameMeter.note("rows")
             blocks = transcript.blocks
-            lines = FeedLine.lines(of: blocks)
+            // the lines before the turn that changed are kept.
+            projection.update(blocks, touched: touched)
+            lines = projection.lines
         }
         if text {
             // decoded once, and only when the fold said it changed.

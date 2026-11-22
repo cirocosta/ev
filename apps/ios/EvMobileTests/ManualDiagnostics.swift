@@ -76,5 +76,29 @@ func whatProjectingALongHistoryCosts(records: Int) throws {
             lines = FeedLine.lines(of: t.blocks).count
         }
     }
+    // which half costs what: the blocks of the items, then their lines.
+    let blocks = t.blocks
+    let folding = clock.measure {
+        for _ in 0 ..< 10 {
+            _ = t.blocks
+        }
+    }
+    let lining = clock.measure {
+        for _ in 0 ..< 10 {
+            _ = FeedLine.lines(of: blocks)
+        }
+    }
     print("ROWS \(seq) records, \(lines) lines: cold \(cold), warm \(warm / 10) per projection")
+    print("ROWS \(seq) split: blocks \(folding / 10), lines \(lining / 10)")
+    // what a real append costs now: one more answer on a history whose
+    // lines are kept.
+    var kept = FeedProjection()
+    kept.update(t.blocks, touched: nil)
+    var appends = Duration.zero
+    for n in 0 ..< 10 {
+        try apply(#""type":"message","message":{"role":"assistant","text":"One more answer, number \#(n)."}"#)
+        let now = t.blocks
+        appends += clock.measure { kept.update(now, touched: t.touched) }
+    }
+    print("ROWS \(seq) kept lines: \(appends / 10) per append")
 }
