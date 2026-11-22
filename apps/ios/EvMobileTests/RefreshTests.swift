@@ -23,6 +23,11 @@ final class Lists {
         waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [s], projects: [:]))
     }
 
+    /// Answers request `n` with no session at all.
+    func answerEmpty(_ n: Int) {
+        waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [], projects: [:]))
+    }
+
     func fail(_ n: Int) {
         waiting.removeValue(forKey: n)?.resume(throwing: URLError(.cannotConnectToHost))
     }
@@ -418,4 +423,43 @@ func aTurnsEndStaysOnItsOwnLine() throws {
     let after = FeedLine.lines(of: t.blocks)
     #expect(after.first { $0.isOutput }?.endsTurn == "t1")
     #expect(after.count == lines.count + 1)
+}
+
+/// One machine with no sessions and one that fails is not an outage: a
+/// session can start on the one that answered. Until every machine has
+/// answered or failed, the page waits rather than guess (#1271).
+@MainActor
+@Test
+func oneMachineThatAnswersIsNotAnOutage() async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let b = try #require(URL(string: "http://b.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(
+        clients: [a, b].map { EvClient(endpoint: Endpoint(baseURL: $0, token: "")) },
+        fetch: lists.fetch
+    )
+    let refresh = Task { await model.refresh() }
+    await lists.settle(requests: 2)
+    let (toA, toB) = try (#require(lists.requests.firstIndex(of: a)), #require(lists.requests.firstIndex(of: b)))
+
+    lists.fail(toB)
+    for _ in 0 ..< 1000 where !model.loaded {
+        await Task.yield()
+    }
+    // b failed and a has not said anything yet.
+    #expect(model.reach == .waiting)
+
+    lists.answerEmpty(toA)
+    await refresh.value
+    #expect(model.sessions.isEmpty)
+    #expect(model.reach == .some)
+    #expect(model.error?.contains("b.test") == true)
+
+    // both fail: now it is an outage.
+    let again = Task { await model.refresh() }
+    await lists.settle(requests: 4)
+    lists.fail(2)
+    lists.fail(3)
+    await again.value
+    #expect(model.reach == .none)
 }
