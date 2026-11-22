@@ -41,6 +41,10 @@ struct FeedLine: Identifiable {
         let seq: UInt64
     }
 
+    /// The rows of a table in one row of the feed at most: a row of a
+    /// table can be a paragraph in each cell.
+    static let tableRows = 3
+
     /// The items of a list in one row at most.
     static let listItems = 8
 
@@ -161,6 +165,46 @@ struct FeedLine: Identifiable {
         }
     }
 
+    /// One row of the rows a block of an answer becomes: what its id ends
+    /// with, and the space above it when that is not the block's own.
+    private struct Piece {
+        var suffix = ""
+        var content: Content
+        var gap: CGFloat?
+    }
+
+    /// A block of an answer as the rows it takes. Most take one. A
+    /// paragraph of a page or more, a long list and a long table are
+    /// several, so that no row of the feed is screens tall.
+    private static func pieces(of part: MarkdownBlock) -> [Piece] {
+        switch part {
+        case let .paragraph(whole) where mayBeLong(whole):
+            // parts that follow each other like lines of one paragraph.
+            let some = parts(ofParagraph: whole)
+            guard some.count > 1 else { break }
+            return some.enumerated().map { j, piece in
+                Piece(suffix: "-\(j)", content: .text(piece), gap: j == 0 ? nil : 0)
+            }
+        case let .list(items) where items.count > listItems:
+            // each part as far from the last as one item is from the next.
+            return stride(from: 0, to: items.count, by: listItems).map { start in
+                let some = Array(items[start ..< min(start + listItems, items.count)])
+                return Piece(suffix: "-\(start)", content: .prose(.list(some)), gap: start == 0 ? nil : Space.item)
+            }
+        case let .table(header, rows, _) where rows.count > tableRows:
+            return stride(from: 0, to: rows.count, by: tableRows).map { start in
+                let some = Array(rows[start ..< min(start + tableRows, rows.count)])
+                return Piece(
+                    suffix: "-\(start)", content: .prose(.table(header: header, rows: some, first: start == 0)),
+                    gap: start == 0 ? nil : Space.block
+                )
+            }
+        default:
+            break
+        }
+        return [Piece(content: .prose(part))]
+    }
+
     /// The rows of `blocks`, in order. The parse of an answer is cached,
     /// so this costs a lookup per answer once each was parsed.
     static func lines(of blocks: [FeedBlock]) -> [FeedLine] {
@@ -196,26 +240,9 @@ struct FeedLine: Identifiable {
                 }
                 answer = Answer(id: item.id, text: text, seq: item.seq)
                 for (i, part) in MarkdownBlock.cached(text).enumerated() {
-                    if case let .paragraph(whole) = part, mayBeLong(whole) {
-                        // a paragraph of a page or more, in parts that
-                        // follow each other like lines of one.
-                        let some = parts(ofParagraph: whole)
-                        if some.count > 1 {
-                            for (j, piece) in some.enumerated() {
-                                add("\(item.id)-\(i)-\(j)", .text(piece), .prose, gap: j == 0 ? nil : 0)
-                            }
-                            continue
-                        }
-                    }
-                    guard case let .list(items) = part, items.count > listItems else {
-                        add("\(item.id)-\(i)", .prose(part), .prose)
-                        continue
-                    }
-                    // a long list in parts, each as far from the last as
-                    // one item of a list is from the next.
-                    for start in stride(from: 0, to: items.count, by: listItems) {
-                        let some = Array(items[start ..< min(start + listItems, items.count)])
-                        add("\(item.id)-\(i)-\(start)", .prose(.list(some)), .prose, gap: start == 0 ? nil : Space.item)
+                    // a block that is one row keeps the id it always had.
+                    for piece in pieces(of: part) {
+                        add("\(item.id)-\(i)" + piece.suffix, piece.content, .prose, gap: piece.gap)
                     }
                 }
             }
