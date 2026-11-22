@@ -218,19 +218,39 @@ struct SessionRow: View {
                             .monospacedDigit()
                     }
                 }
-                Text(subtitle)
+                // where it runs, on a line of its own, and under it what
+                // it does or needs. what a session at work does changes
+                // every few seconds: as part of one wrapping line it made
+                // the row a line taller and shorter by turns, and every
+                // row below moved with it. now it is always one line.
+                Text(place)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if isAtWork {
+                    Text(detail ?? "Working")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                } else if let detail {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, Space.hair)
     }
 
-    private var subtitle: String {
-        let place = showsMachine && !session.machine.isEmpty ? "\(session.machine) · \(session.place)" : session.place
-        guard let detail else { return place }
-        return "\(place) · \(detail)"
+    private var isAtWork: Bool {
+        session.status == "running" || session.status == "provisioning"
+    }
+
+    private var place: String {
+        showsMachine && !session.machine.isEmpty ? "\(session.machine) · \(session.place)" : session.place
     }
 
     /// The time for today, as Mail shows it; the day otherwise.
