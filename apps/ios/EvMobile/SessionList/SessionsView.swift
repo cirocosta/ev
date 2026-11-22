@@ -108,11 +108,11 @@ struct SessionsView: View {
                     .contextMenu {
                         decisions(for: s)
                         if s.status == "running", !s.turn.isEmpty {
-                            Button("Stop turn", systemImage: "stop.circle", role: .destructive) {
+                            Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
                                 Task { await model.interrupt(s) }
                             }
                         }
-                        Button("Copy session ID", systemImage: "doc.on.doc") {
+                        Button("Copy Session ID", systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = s.id
                         }
                         // a swipe is a shortcut: the menu offers it too.
@@ -150,7 +150,7 @@ struct SessionsView: View {
             }
         } else if s.question != nil {
             NavigationLink(value: s.ref) {
-                Label("Open to answer", systemImage: "questionmark.bubble")
+                Label("Open to Answer", systemImage: "questionmark.bubble")
             }
         }
     }
