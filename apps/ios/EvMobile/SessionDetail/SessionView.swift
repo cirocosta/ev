@@ -9,6 +9,7 @@ struct SessionView: View {
     @State private var answering: Question?
     @State private var atBottom = true
     @State private var position = ScrollPosition(edge: .bottom)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil) {
         _model = State(initialValue: SessionModel(client: client, id: id, info: initial, first: first))
@@ -82,7 +83,8 @@ struct SessionView: View {
         .overlay(alignment: .bottomTrailing) {
             if !atBottom, model.replayed {
                 Button("Scroll to the end", systemImage: "arrow.down") {
-                    withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
+                    // a long feed sliding past is the motion to spare.
+                    withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(edge: .bottom) }
                 }
                 .labelStyle(.iconOnly)
                 .font(.body.weight(.semibold))
@@ -90,7 +92,7 @@ struct SessionView: View {
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
                 .padding(16)
-                .transition(.scale.combined(with: .opacity))
+                .transition(.grow(reduced: reduceMotion))
             }
         }
         // only the button animates, not the feed beneath it.
@@ -106,12 +108,13 @@ private struct SessionBar: View {
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 8) {
             if model.caughtUp, let approval = model.state.pendingApproval {
                 ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.rise(reduced: reduceMotion))
             }
             if model.caughtUp, let q = model.state.pendingQuestion {
                 AttentionBanner(
@@ -120,7 +123,7 @@ private struct SessionBar: View {
                 ) {
                     answering = q
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.rise(reduced: reduceMotion))
             }
             if let error = model.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -135,7 +138,7 @@ private struct SessionBar: View {
                         draft = draft.isEmpty ? taken.text : taken.text + "\n\n" + draft
                     }
                 })
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.rise(reduced: reduceMotion))
             }
             Composer(model: model, draft: $draft)
         }
@@ -181,6 +184,20 @@ private struct PendingBubbles: View {
 }
 
 extension Question: @retroactive Identifiable {}
+
+/// How the session's controls arrive: with travel, or as a plain fade
+/// for someone who asked the system to reduce motion.
+extension AnyTransition {
+    /// A row of the bar rising into place.
+    static func rise(reduced: Bool) -> AnyTransition {
+        reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
+
+    /// A round control growing into place.
+    static func grow(reduced: Bool) -> AnyTransition {
+        reduced ? .opacity : .scale.combined(with: .opacity)
+    }
+}
 
 /// A message on its way, drawn as the bubble it is about to become.
 struct PendingBubble: View {
