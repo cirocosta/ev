@@ -217,8 +217,8 @@ struct CodeBlock: View {
         .sheet(isPresented: $showingAll) {
             FullText(title: language.isEmpty ? "Code" : language, text: code)
         }
-        .background(Theme.fill, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+        .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card).strokeBorder(.quaternary))
     }
 }
 

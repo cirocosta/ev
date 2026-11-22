@@ -238,7 +238,7 @@ struct ForwardSheet: View {
                             .lineLimit(2)
                     }
                     .padding(14)
-                    .background(Theme.raised, in: .rect(cornerRadius: 20))
+                    .background(Theme.raised, in: .rect(cornerRadius: Radius.panel))
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }

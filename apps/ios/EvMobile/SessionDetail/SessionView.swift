@@ -441,7 +441,7 @@ struct AttentionBanner: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.tint(Theme.waiting.opacity(0.15)).interactive(), in: .rect(cornerRadius: 20))
+        .glassEffect(.regular.tint(Theme.waitingGlass).interactive(), in: .rect(cornerRadius: Radius.panel))
     }
 }
 

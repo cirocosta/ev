@@ -45,7 +45,7 @@ struct Composer: View {
                         if uploading {
                             ProgressView()
                                 .frame(width: 52, height: 52)
-                                .background(Theme.fill, in: .rect(cornerRadius: 10))
+                                .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
                         }
                     }
                     .padding(.horizontal, 6)
@@ -83,7 +83,7 @@ struct Composer: View {
                         .overlay(alignment: .bottomTrailing) {
                             DictationButton(text: $draft) { model.error = $0 }
                         }
-                        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
 
                     if running, draft.isEmpty, attachments.isEmpty {
                         Button {
@@ -267,7 +267,7 @@ struct UnsentRow: View {
         .font(.footnote)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(title): \(summary)")
     }
@@ -300,7 +300,7 @@ struct Thumbnail: View {
         }
         .frame(width: 52, height: 52)
         .background(Theme.fill)
-        .clipShape(.rect(cornerRadius: 10))
+        .clipShape(.rect(cornerRadius: Radius.card))
         .overlay(alignment: .topTrailing) {
             Button(action: remove) {
                 // the reach grows into the image, not past the strip's
