@@ -463,3 +463,26 @@ func oneMachineThatAnswersIsNotAnOutage() async throws {
     await again.value
     #expect(model.reach == .none)
 }
+
+/// The phrases kept on disk are read off the main actor, and the model is
+/// asked nothing until they are in: a run whose phrase is on disk gets it
+/// from there, and a run without one can still be put into words (#1297).
+@Test @MainActor
+func keptPhrasesAreReadBeforeTheModelIsAsked() async throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "phrases-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try JSONEncoder().encode(["a": "Read the first files"]).write(to: file)
+    let engine = Scripted()
+    let phrases = ToolSummaries(engine: engine, file: file)
+    // asked at once, before the file can have been read.
+    #expect(await phrases.phrase(for: run("a")) == "Read the first files")
+    #expect(await engine.asked.isEmpty)
+
+    async let made = phrases.phrase(for: run("b"))
+    while await engine.asked.isEmpty {
+        await Task.yield()
+    }
+    await engine.answer("b", "Read last.swift again")
+    #expect(await made == "Read last.swift again")
+    #expect(await engine.asked == ["b"])
+}

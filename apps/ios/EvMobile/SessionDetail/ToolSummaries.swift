@@ -32,6 +32,7 @@ final class ToolSummaries {
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var saving: Task<Void, Never>?
+    private var loading: Task<Void, Never>?
 
     /// The phrases kept on disk.
     static let kept = 2000
@@ -39,11 +40,23 @@ final class ToolSummaries {
     init(engine: any PhraseEngine, file: URL? = nil) {
         self.engine = engine
         self.file = file
-        if let file, let data = try? Data(contentsOf: file),
-           let saved = try? JSONDecoder().decode([String: String].self, from: data)
-        {
-            known = saved
+        guard let file else { return }
+        // read off the main actor: the file is not worth a frame of the
+        // first feed. a phrase made meanwhile is the newer one and stays.
+        loading = Task {
+            let saved = await Task.detached(priority: .userInitiated) {
+                (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+            }.value
+            known.merge(saved ?? [:]) { made, _ in made }
+            loading = nil
         }
+    }
+
+    /// Returns once the phrases kept on disk are in. Nothing is asked of
+    /// the model before then: a history whose phrases are on disk would
+    /// have them all made again.
+    func loaded() async {
+        await loading?.value
     }
 
     /// The phrase a run already has.
@@ -60,6 +73,7 @@ final class ToolSummaries {
     /// which may be after other runs. Nil when the model has no phrase, or
     /// the asking task was cancelled while it waited.
     func phrase(for digest: ToolDigest, began: () -> Void = {}) async -> String? {
+        await loaded()
         if let hit = known[digest.key] {
             return hit
         }
