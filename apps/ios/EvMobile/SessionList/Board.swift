@@ -16,12 +16,21 @@ enum Route: Hashable {
     case new(Scope)
 }
 
+/// A session just started from the new session page, with the message
+/// that started it, which the session sends.
+struct Started: Hashable {
+    let ref: SessionRef
+    let message: String
+}
+
 /// The app's navigation, as the mac app thinks of it: starting a session
 /// is home; back leads to all sessions and then to the library of
 /// projects and machines, where machines are only where things run.
 struct Board: View {
     @State private var model: SessionsModel
     @State private var path = NavigationPath()
+    /// Ties a started session to the composer it grew out of.
+    @Namespace private var hero
 
     init(clients: [EvClient]) {
         _model = State(initialValue: SessionsModel(clients: clients))
@@ -40,14 +49,21 @@ struct Board: View {
                         )
                     case let .new(scope):
                         NewSessionView(
-                            model: model, scope: scope,
-                            // the session replaces the page that started it.
-                            open: { ref in
-                                path.removeLast()
-                                path.append(ref)
-                            },
+                            model: model, scope: scope, hero: hero,
+                            // the page stays beneath, so back returns the
+                            // session into the composer it came from.
+                            open: { path.append($0) },
                             showSessions: { path.removeLast() }
                         )
+                    }
+                }
+                .navigationDestination(for: Started.self) { started in
+                    if let client = model.client(for: started.ref.server) {
+                        SessionView(
+                            client: client, id: started.ref.id,
+                            initial: model.session(started.ref), first: started.message
+                        )
+                        .navigationTransition(.zoom(sourceID: NewSessionView.composerID, in: hero))
                     }
                 }
                 .navigationDestination(for: SessionRef.self) { ref in

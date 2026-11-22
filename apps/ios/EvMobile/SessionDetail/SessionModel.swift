@@ -73,15 +73,37 @@ final class SessionModel {
     typealias Submit = @MainActor (Command) async throws -> Void
     private let submit: Submit
 
-    init(client: EvClient, id: String, info: SessionInfo?, submit: Submit? = nil) {
+    /// A first message waits here until the view follows the session:
+    /// SwiftUI may build models it then discards, which must send nothing.
+    @ObservationIgnored private var first: Outgoing?
+    @ObservationIgnored private var firstSent = false
+
+    /// `first`, when given, shows at once as sent and goes out once the
+    /// session is followed, with the same retry identity as any message.
+    init(client: EvClient, id: String, info: SessionInfo?, first: String? = nil, submit: Submit? = nil) {
         self.client = client
         self.id = id
         self.info = info
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
+        if let text = first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            let item = Outgoing(id: EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
+            self.first = item
+            outgoing = [item]
+        }
+    }
+
+    /// A new session holds nothing to replay: its feed can show at once.
+    var isNew: Bool {
+        first != nil
     }
 
     /// Follows the stream until the task is cancelled.
     func follow() async {
+        // once: the follow task restarts whenever the view reappears.
+        if let first, !firstSent {
+            firstSent = true
+            Task { await deliver(first) }
+        }
         scheduleInfoRefresh(delay: .zero)
         for await element in client.follow(id, after: transcript.cursor) {
             receive(element)
