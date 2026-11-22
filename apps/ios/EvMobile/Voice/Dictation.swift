@@ -12,6 +12,11 @@ enum Heard: Equatable, Sendable {
     case canceled(partial: String)
     /// A silence: nothing was said.
     case empty
+    /// The recognizer could not start where it was tried, and the next
+    /// capture is tried elsewhere. Nothing of this capture is kept: what
+    /// the microphone took before the failure is lost, so anything heard
+    /// later would be the end of an utterance, not the utterance.
+    case again
 }
 
 /// One recognition of speech: the system's, or a stand-in under test.
@@ -64,9 +69,12 @@ final class Dictation {
     /// recognizer's callback, a timer.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var partial = ""
-    /// Counts the recognitions of this capture: a second one, over the
-    /// network, retires the callbacks of the first.
-    @ObservationIgnored private var attempt = 0
+    /// This capture is recognized on the device.
+    @ObservationIgnored private var local = false
+    /// The device said it could recognize speech and then could not
+    /// start. While the app runs, and where the person chose the network
+    /// for that case, captures start over the network.
+    @ObservationIgnored static var localUnavailable = false
     /// The audio ended and the recognizer is asked for what it heard.
     @ObservationIgnored private var finishing = false
     @ObservationIgnored private var write: ((String) -> Void)?
@@ -91,7 +99,6 @@ final class Dictation {
         self.write = write
         self.ended = ended
         partial = ""
-        attempt = 0
         finishing = false
         problem = nil
         generation += 1
@@ -151,25 +158,16 @@ final class Dictation {
             asksForNetwork = true
             return end(.failed(partial: "", reason: "not available on this device"))
         }
-        self.speech = speech
-        listen(mine, onDevice: speech.supportsOnDevice)
-    }
-
-    /// Starts a recognition for the capture `mine`.
-    private func listen(_ mine: Int, onDevice: Bool) {
-        attempt += 1
-        let this = attempt
+        local = speech.supportsOnDevice && !(Self.localUnavailable && Self.networkAllowed)
         do {
-            try speech?.begin(onDevice: onDevice) { [weak self] words, final, failure in
-                Task { @MainActor in
-                    guard let self, this == self.attempt else { return }
-                    self.heard(mine, words, final: final, failure: failure)
-                }
+            try speech.begin(onDevice: local) { [weak self] words, final, failure in
+                Task { @MainActor in self?.heard(mine, words, final: final, failure: failure) }
             }
         } catch {
             problem = "The microphone could not start: \(error.localizedDescription)"
             return end(.failed(partial: "", reason: error.localizedDescription))
         }
+        self.speech = speech
         restartPause(mine)
     }
 
@@ -189,13 +187,17 @@ final class Dictation {
             }
             // the device claims it can recognize speech and cannot start:
             // its speech model is not there yet.
-            let localFailed = partial.isEmpty && speech?.supportsOnDevice == true && attempt == 1
+            let localFailed = partial.isEmpty && local
             if localFailed, Self.networkAllowed {
                 // the person already chose apple's servers for when the
-                // device cannot: this is that case. once, and only before
-                // a word was heard.
-                speech?.cancel()
-                return listen(mine, onDevice: false)
+                // device cannot: this is that case. not within this
+                // capture, though: the microphone may have taken the start
+                // of what was said before the failure, and a recognition
+                // begun now would hear the rest as if it were the whole.
+                // this capture ends with nothing; the next one starts over
+                // the network from its first sound.
+                Self.localUnavailable = true
+                return end(.again)
             }
             if localFailed {
                 asksForNetwork = true
@@ -331,6 +333,33 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
     }
 }
 
+extension DictationButton {
+    private func capture() {
+        field = DictatedField(before: text)
+        dictation.start(
+            owner: owner,
+            write: { heard in
+                if let next = field?.write(heard, current: text) {
+                    text = next
+                } else {
+                    dictation.cancel(owner: owner)
+                }
+            },
+            // whatever was heard stays in the field, to edit or send.
+            ended: { outcome in
+                field = nil
+                // the device could not start: once more, the other way.
+                if outcome == .again {
+                    return capture()
+                }
+                if let problem = dictation.problem {
+                    report(problem)
+                }
+            }
+        )
+    }
+}
+
 /// The microphone in a composer's field: tap to dictate, tap again when
 /// done. It is dimmed while something else in the app holds the microphone.
 struct DictationButton: View {
@@ -352,24 +381,7 @@ struct DictationButton: View {
             if listening {
                 dictation.finish(owner: owner)
             } else {
-                field = DictatedField(before: text)
-                dictation.start(
-                    owner: owner,
-                    write: { heard in
-                        if let next = field?.write(heard, current: text) {
-                            text = next
-                        } else {
-                            dictation.cancel(owner: owner)
-                        }
-                    },
-                    // whatever was heard stays in the field, to edit or send.
-                    ended: { _ in
-                        field = nil
-                        if let problem = dictation.problem {
-                            report(problem)
-                        }
-                    }
-                )
+                capture()
             }
         } label: {
             // the microphone itself, filled, while it listens: the waveform
