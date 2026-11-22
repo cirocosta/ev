@@ -10,6 +10,10 @@ public enum MarkdownBlock: Equatable, Sendable {
     case quote(String)
     case code(language: String, text: String)
     case rule
+    /// A table: the cells of its header and of each row, as inline text.
+    /// `first` is false for a later part of a table shown in parts, which
+    /// has the header to name its cells by and does not show it again.
+    case table(header: [String], rows: [[String]], first: Bool)
 
     public struct ListItem: Equatable, Sendable {
         public var marker: String
@@ -108,6 +112,8 @@ struct MarkdownParser {
     private var paragraph: [String] = []
     private var items: [MarkdownBlock.ListItem] = []
     private var quote: [String] = []
+    /// Lines that start with a pipe: a table, if the second rules it.
+    private var table: [String] = []
     private var fence: Fence?
 
     private struct Fence {
@@ -117,7 +123,7 @@ struct MarkdownParser {
 
     /// Nothing is being built: no open fence, paragraph, list or quote.
     var isAtRest: Bool {
-        fence == nil && paragraph.isEmpty && items.isEmpty && quote.isEmpty
+        fence == nil && paragraph.isEmpty && items.isEmpty && quote.isEmpty && table.isEmpty
     }
 
     /// The blocks finished so far.
@@ -147,6 +153,16 @@ struct MarkdownParser {
 
     /// A line of a quote, a list, or a paragraph.
     private mutating func feedText(_ raw: String, _ line: String) {
+        if line.hasPrefix("|") {
+            if !paragraph.isEmpty || !items.isEmpty || !quote.isEmpty {
+                flush()
+            }
+            table.append(line)
+            return
+        }
+        if !table.isEmpty {
+            flush()
+        }
         if line.hasPrefix(">") {
             if !paragraph.isEmpty || !items.isEmpty {
                 flush()
@@ -197,9 +213,65 @@ struct MarkdownParser {
         if !quote.isEmpty {
             blocks.append(.quote(quote.joined(separator: "\n")))
         }
+        if !table.isEmpty {
+            blocks.append(Self.table(table))
+        }
         paragraph = []
         items = []
         quote = []
+        table = []
+    }
+
+    /// Lines of pipes as a table, when the second is the rule under a
+    /// header (`| --- | :-: |`); as the paragraph they are otherwise, which
+    /// is also what a table still being written is until its rule arrives.
+    private static func table(_ lines: [String]) -> MarkdownBlock {
+        let rows = lines.map(cells)
+        guard rows.count >= 2, !rows[1].isEmpty,
+              rows[1].allSatisfy({ cell in
+                  cell.contains("-") && cell.allSatisfy { "-: ".contains($0) }
+              })
+        else { return .paragraph(lines.joined(separator: "\n")) }
+        let header = rows[0]
+        // every row as wide as the header: short ones padded, long ones cut.
+        let body = rows.dropFirst(2).map { row in
+            Array((row + Array(repeating: "", count: max(0, header.count - row.count))).prefix(header.count))
+        }
+        return .table(header: header, rows: body, first: true)
+    }
+
+    /// The cells of one line of a table: between its pipes, a pipe that
+    /// is escaped (`\|`) or inside `code` being part of a cell.
+    static func cells(_ line: String) -> [String] {
+        var out: [String] = []
+        var cell = ""
+        var inCode = false
+        var escaped = false
+        for c in line {
+            if escaped {
+                cell.append(c)
+                escaped = false
+            } else if c == "\\" {
+                escaped = true
+            } else if c == "`" {
+                inCode.toggle()
+                cell.append(c)
+            } else if c == "|", !inCode {
+                out.append(cell.trimmingCharacters(in: .whitespaces))
+                cell = ""
+            } else {
+                cell.append(c)
+            }
+        }
+        out.append(cell.trimmingCharacters(in: .whitespaces))
+        // the pipes at the line's ends bound it; they make no cells.
+        if out.first == "" {
+            out.removeFirst()
+        }
+        if out.last == "" {
+            out.removeLast()
+        }
+        return out
     }
 
     private static func heading(_ line: String) -> MarkdownBlock? {
