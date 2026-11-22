@@ -1,0 +1,33 @@
+#!/bin/bash
+# builds the app for the mac (mac catalyst) and opens it: the same app in
+# a window, for trying it at a desk and for the mac's own model and display.
+# usage: ./mac [build]   "build" only builds.
+set -euo pipefail
+cd "$(dirname "$0")"
+spec=catalyst.local.yml
+trap 'rm -rf "$spec" EvCatalyst.xcodeproj' EXIT
+python3 - "$spec" <<'PY'
+import sys
+s = open("project.yml").read()
+s = s.replace("name: EvMobile\n", "name: EvCatalyst\n", 1)
+s = s.replace(
+    "        PRODUCT_NAME: ev\n",
+    "        PRODUCT_NAME: ev\n        SUPPORTS_MACCATALYST: YES\n"
+    "        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO\n",
+    1,
+)
+# the app alone: the test targets are for the phone.
+i = s.index("  # model tests that run in the app without a server.")
+s = s[:i].replace("    scheme:\n      testTargets:\n        - EvMobileTests\n        - EvMobileUITests\n", "")
+open(sys.argv[1], "w").write(s)
+PY
+xcodegen -s "$spec" >/dev/null
+xcodebuild -project EvCatalyst.xcodeproj -scheme EvMobile -configuration Release \
+  -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath build/Catalyst \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build 2>&1 |
+  grep -E " error:|BUILD (SUCCEEDED|FAILED)" | sort -u
+app=build/Catalyst/Build/Products/Release-maccatalyst/ev.app
+[ -d "$app" ] || exit 1
+if [ "${1:-}" != build ]; then
+  open "$app"
+fi

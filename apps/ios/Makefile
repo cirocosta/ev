@@ -2,7 +2,7 @@
 SIMULATOR ?= iPhone 18 Pro
 DESTINATION = platform=iOS Simulator,name=$(SIMULATOR)
 
-.PHONY: fmt lint check test test-app project build
+.PHONY: mac fmt lint check test test-app project build
 
 fmt:
 	swiftformat . --cache ignore
@@ -18,6 +18,10 @@ test:
 # model tests in the app, without a server; the ui tests need one.
 test-app: project
 	xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile -destination '$(DESTINATION)' -only-testing:EvMobileTests
+
+# the same app in a window on this mac (mac catalyst).
+mac:
+	./mac
 
 project:
 	xcodegen generate

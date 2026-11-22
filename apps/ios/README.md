@@ -40,6 +40,19 @@ xcodebuild -project EvMobile.xcodeproj -scheme EvMobile \
 To run on a phone, open the project in Xcode, select the `EvMobile`
 target, and choose your team under Signing & Capabilities.
 
+To run it in a window on the Mac:
+
+```sh
+make mac
+```
+
+This builds the same app for Mac Catalyst, signed to run locally, and
+opens it. It is the phone's app in a window, not a Mac design: the layout
+is the phone's, and scanning a pairing code is not there. It is useful at
+a desk, and it is where the phrases for tool runs can be tried without a
+phone: a simulator has no on-device model, a Mac with Apple Intelligence
+on has one.
+
 ## Connect to a server
 
 The app needs a TCP or tailnet listener; it cannot open the server's Unix
