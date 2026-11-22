@@ -229,70 +229,6 @@ struct SessionView: View {
     }
 }
 
-/// The bar under the feed: what waits on you, failed sends, the composer.
-private struct SessionBar: View {
-    let model: SessionModel
-    let live: LiveVoice
-    @Binding var draft: String
-    @Binding var attachments: [Attachment]
-    @Binding var answering: Question?
-    /// Approvals the server took: the success haptic plays here, since
-    /// the card that asked leaves as its answer arrives.
-    @State private var approvals = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 8) {
-            if live.isOn {
-                LiveVoiceBar(live: live)
-                    .transition(.rise(reduced: reduceMotion))
-            }
-            if model.caughtUp, let approval = model.state.pendingApproval {
-                ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
-                    .transition(.rise(reduced: reduceMotion))
-            }
-            if model.caughtUp, let q = model.state.pendingQuestion {
-                AttentionBanner(
-                    text: q.questions.first?.question ?? "The model has a question",
-                    symbol: "questionmark.bubble.fill"
-                ) {
-                    answering = q
-                }
-                .transition(.rise(reduced: reduceMotion))
-            }
-            if let error = model.error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(Theme.failed)
-                    .padding(.horizontal, 12)
-                    .onTapGesture { model.error = nil }
-            }
-            ForEach(model.outgoing.filter { $0.failure != nil }) { item in
-                UnsentRow(
-                    item: item,
-                    canEdit: draft.isEmpty && attachments.isEmpty,
-                    retry: { model.retry(item) },
-                    edit: {
-                        // whole, into an empty draft: its images with its words.
-                        if let taken = model.takeBack(item) {
-                            draft = taken.text
-                            attachments = taken.attachments
-                        }
-                    }
-                )
-                .transition(.rise(reduced: reduceMotion))
-            }
-            Composer(model: model, draft: $draft, attachments: $attachments)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-        .sensoryFeedback(.success, trigger: approvals)
-        .animation(.smooth, value: model.state.pendingQuestion?.id)
-        .animation(.smooth, value: model.state.pendingApproval?.id)
-        .animation(.smooth, value: live.isOn)
-    }
-}
-
 /// Haptics and VoiceOver for what a sighted person would glance at.
 private struct Announcer: View {
     let model: SessionModel
@@ -466,7 +402,7 @@ private extension LiveTail {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text(TurnEndRow.duration(context.date.timeIntervalSince(started)))
                     .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.faint)
             }
         }
     }
@@ -517,34 +453,6 @@ private struct ConnectionSubtitle: ViewModifier {
     private var detail: String {
         guard let info = model.info else { return "" }
         return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-}
-
-struct AttentionBanner: View {
-    let text: String
-    let symbol: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .foregroundStyle(Theme.waiting)
-                    // once on arrival; color and place carry it after.
-                    .symbolEffect(.bounce, value: text)
-                Text(inlineMarkdown(text))
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                Spacer()
-                Text("Answer").font(.subheadline.weight(.semibold))
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.tint(Theme.waitingGlass).interactive(), in: .rect(cornerRadius: Radius.panel))
     }
 }
 

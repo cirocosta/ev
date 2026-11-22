@@ -52,7 +52,7 @@ struct MarkdownText: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.marker)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.inkDim)
                             .monospacedDigit()
                         prose(item.text, settled: settled)
                     }
@@ -61,10 +61,10 @@ struct MarkdownText: View {
             }
         case let .quote(text):
             prose(text, settled: settled)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.inkDim)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(.secondary).frame(width: 3)
+                    Capsule().fill(Theme.faint).frame(width: 3)
                 }
         case let .code(language, code):
             CodeBlock(language: language, code: code)
@@ -146,7 +146,7 @@ private enum Inline {
             // a step smaller than the prose, so code sits in the line
             // instead of shouting over it.
             attributed[run.range].font = .callout.monospaced()
-            attributed[run.range].backgroundColor = Color.secondary.opacity(0.08)
+            attributed[run.range].backgroundColor = Theme.fill
         }
         if useCache {
             cache.setObject(Box(attributed), forKey: text as NSString, cost: text.utf8.count)
@@ -183,7 +183,7 @@ struct CodeBlock: View {
             HStack {
                 Text(language.isEmpty ? "code" : language)
                     .font(.eyebrow)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
                 Spacer()
                 CopyButton(title: "Copy code", text: code)
             }
@@ -211,7 +211,7 @@ struct CodeBlock: View {
             FullText(title: language.isEmpty ? "Code" : language, text: code)
         }
         .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
-        .overlay(RoundedRectangle(cornerRadius: Radius.card).strokeBorder(.quaternary))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card).strokeBorder(Theme.border))
     }
 }
 

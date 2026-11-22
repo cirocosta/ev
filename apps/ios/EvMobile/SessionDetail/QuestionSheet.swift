@@ -132,7 +132,7 @@ private struct OptionLabel: View {
         HStack(alignment: .firstTextBaseline) {
             if multiple {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.faint))
                     .contentTransition(.symbolEffect(.replace))
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -144,10 +144,10 @@ private struct OptionLabel: View {
                     // act, so it stays neutral.
                     Text("Suggested")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.secondary)
+                        .foregroundStyle(Theme.inkDim)
                 }
                 if !option.description.isEmpty {
-                    Text(option.description).font(.caption).foregroundStyle(Color.secondary)
+                    Text(option.description).font(.caption).foregroundStyle(Theme.inkDim)
                 }
             }
             if !multiple {
@@ -163,57 +163,42 @@ private struct OptionLabel: View {
 }
 
 /// A question in the feed: what was asked, and what was answered.
-/// A question in the feed. While it waits it is a card on the wash that
-/// means "this waits for you". Once answered it is part of the record: a
-/// quiet line with the question and, under it, what was said.
+/// A question in the feed: part of the record, and quiet. What waits for a
+/// person is in the bottom bar, once, where it can be acted on; the feed
+/// only marks where it was asked, and afterwards what was said. Shown as
+/// a card too, right above its own banner, the same question read twice.
 struct QuestionRow: View {
     let item: QuestionItem
 
     var body: some View {
-        if item.answer == nil {
-            content
-                .padding(Space.block)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.waitingWash, in: .rect(cornerRadius: Radius.card))
-        } else {
-            content
-        }
-    }
-
-    private var content: some View {
-        let waits = item.answer == nil
-        return VStack(alignment: .leading, spacing: Space.close) {
-            if waits {
-                Label("Question", systemImage: "questionmark.bubble")
-                    .font(.eyebrow)
-                    .foregroundStyle(Theme.waiting)
-            }
-            ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
-                VStack(alignment: .leading, spacing: Space.hair) {
-                    // quiet to the eye once answered, but still said as
-                    // what they are: a question, and its answer.
-                    Text(inlineMarkdown(q.question))
-                        .font(waits ? .subheadline.weight(.medium) : .aside)
-                        .foregroundStyle(waits ? .primary : .secondary)
-                        .accessibilityLabel("Question: \(String(inlineMarkdown(q.question).characters))")
-                    if let answer = item.answer, i < answer.answers.count {
-                        Text(describe(q, answer.answers[i]))
-                            .font(.aside)
-                            .accessibilityLabel("Answer: \(describe(q, answer.answers[i]))")
+        HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+            Image(systemName: "questionmark.bubble")
+                .font(.aside)
+                .foregroundStyle(item.answer == nil ? AnyShapeStyle(Theme.waiting) : AnyShapeStyle(Theme.inkDim))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.item) {
+                ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
+                    VStack(alignment: .leading, spacing: Space.hair) {
+                        // quiet to the eye, but still said as what they
+                        // are: a question, and its answer.
+                        Text(inlineMarkdown(q.question))
+                            .foregroundStyle(Theme.inkDim)
+                            .accessibilityLabel("Question: \(String(inlineMarkdown(q.question).characters))")
+                        if let answer = item.answer, i < answer.answers.count {
+                            Text(describe(q, answer.answers[i]))
+                                .accessibilityLabel("Answer: \(describe(q, answer.answers[i]))")
+                        }
                     }
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
-            }
-            if let answer = item.answer, answer.answers.isEmpty {
-                Text(answer.reason.isEmpty ? "Withdrawn" : "Withdrawn: \(answer.reason)")
-                    .font(.aside)
-                    .foregroundStyle(.secondary)
-            } else if waits {
-                Text("Waiting for your answer")
-                    .font(.meta)
-                    .foregroundStyle(Theme.waiting)
+                if let answer = item.answer, answer.answers.isEmpty {
+                    Text(answer.reason.isEmpty ? "Withdrawn" : "Withdrawn: \(answer.reason)")
+                        .foregroundStyle(Theme.inkDim)
+                }
             }
         }
+        .font(.aside)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func describe(_ q: Query, _ r: Reply) -> String {

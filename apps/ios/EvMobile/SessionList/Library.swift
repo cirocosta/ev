@@ -121,7 +121,7 @@ struct MachineCard: View {
             }
             Text(detail)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.inkDim)
             if let host = machine.info?.host, host.cpus > 0 {
                 stats {
                     stat("CPU", host.cpuPressure)
@@ -163,7 +163,7 @@ struct MachineCard: View {
     private func stat(_ label: String, _ value: Double, warns: Bool = false) -> some View {
         Text("\(label) \(value, format: .percent.precision(.fractionLength(0)))")
             .foregroundStyle(warns && value > 0.9 ? AnyShapeStyle(Theme.failed) : warns && value > 0.75
-                ? AnyShapeStyle(Theme.waiting) : AnyShapeStyle(.secondary))
+                ? AnyShapeStyle(Theme.waiting) : AnyShapeStyle(Theme.inkDim))
     }
 }
 

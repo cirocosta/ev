@@ -102,7 +102,7 @@ struct SessionsView: View {
     @ViewBuilder
     private func section(_ title: String, _ list: [SessionInfo], prominent: Bool = false) -> some View {
         if !list.isEmpty {
-            Section(title) {
+            Section {
                 // ids repeat across machines; the server makes a row unique.
                 ForEach(list, id: \.ref) { s in
                     NavigationLink(value: s.ref) {
@@ -141,6 +141,10 @@ struct SessionsView: View {
                             .tint(.indigo)
                     }
                 }
+            } header: {
+                // the palette's quiet text: the system's header gray falls
+                // short of the contrast small text needs on this paper.
+                Text(title).foregroundStyle(Theme.inkDim)
             }
         }
     }
@@ -219,7 +223,7 @@ struct SessionRow: View {
                     if let date = session.updatedDate {
                         Text(Self.when(date))
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.inkDim)
                             .monospacedDigit()
                     }
                 }
@@ -230,19 +234,19 @@ struct SessionRow: View {
                 // row below moved with it. now it is always one line.
                 Text(place)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if isAtWork {
                     Text(detail ?? "Working")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.inkDim)
                         .lineLimit(1)
                         .contentTransition(.opacity)
                 } else if let detail {
                     Text(detail)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.inkDim)
                         .lineLimit(2)
                 }
             }
@@ -336,27 +340,27 @@ struct SessionPeek: View {
                     .font(.subheadline.weight(.medium))
                 Text(approval.effect)
                     .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
                     .lineLimit(6)
             } else if let question = session.question {
                 ForEach(Array(question.questions.enumerated()), id: \.offset) { _, query in
                     Text(inlineMarkdown(query.question))
                         .font(.subheadline.weight(.medium))
                     if !query.hint.isEmpty {
-                        Text(query.hint).font(.footnote).foregroundStyle(.secondary)
+                        Text(query.hint).font(.footnote).foregroundStyle(Theme.inkDim)
                     }
                 }
             } else if let said = session.said {
                 // where it stands, in the server's words.
                 Text(inlineMarkdown(said))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
                     .lineLimit(8)
             } else {
                 Text(session.status == "running" && !session.activity.isEmpty
                     ? session.activity.sentenceCased : session.place)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
             }
         }
         .padding(16)

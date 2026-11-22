@@ -138,7 +138,7 @@ struct Composer: View {
             // with nothing to send it is plain glass with a faint arrow, as
             // the home page's start is: the accent appears with the message.
             Button { submit(.queue) } label: {
-                label.foregroundStyle(empty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.onAccent))
+                label.foregroundStyle(empty ? AnyShapeStyle(Theme.faint) : AnyShapeStyle(Theme.onAccent))
             }
             .glassEffect(empty ? .regular : .regular.tint(.accentColor).interactive(), in: .circle)
             .disabled(empty || uploading)
@@ -242,13 +242,13 @@ struct UnsentRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: item.rejected ? "exclamationmark.circle.fill" : "questionmark.circle.fill")
-                .foregroundStyle(item.rejected ? AnyShapeStyle(Theme.failed) : AnyShapeStyle(.secondary))
+                .foregroundStyle(item.rejected ? AnyShapeStyle(Theme.failed) : AnyShapeStyle(Theme.inkDim))
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.footnote.weight(.semibold))
                 Text(summary)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -295,7 +295,7 @@ struct Thumbnail: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Image(systemName: "photo").foregroundStyle(.secondary)
+                Image(systemName: "photo").foregroundStyle(Theme.inkDim)
             }
         }
         .frame(width: 52, height: 52)

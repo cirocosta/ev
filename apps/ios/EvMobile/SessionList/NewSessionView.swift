@@ -227,12 +227,12 @@ struct NewSessionView: View {
         HStack(spacing: 5) {
             Image(systemName: symbol)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.inkDim)
             Text(title)
                 .lineLimit(1)
             Image(systemName: "chevron.down")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.faint)
         }
         .font(.footnote)
         .foregroundStyle(.primary)
@@ -378,7 +378,7 @@ private extension NewSessionView {
                     } else {
                         Image(systemName: "arrow.up")
                             .font(Theme.circleGlyph)
-                            .foregroundStyle(canStart ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(.tertiary))
+                            .foregroundStyle(canStart ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(Theme.faint))
                     }
                 }
                 .frame(width: 44, height: 44)

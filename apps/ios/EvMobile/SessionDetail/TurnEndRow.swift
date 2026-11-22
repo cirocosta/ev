@@ -28,7 +28,7 @@ struct TurnEndRow: View {
             Spacer(minLength: Space.close)
             outcome
                 .font(.meta)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.inkDim)
                 .multilineTextAlignment(.trailing)
         }
         // the buttons are 44 points wide; their glyphs line up with the
