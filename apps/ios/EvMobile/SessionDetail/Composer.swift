@@ -7,6 +7,7 @@ struct Composer: View {
     let model: SessionModel
     @Binding var draft: String
     @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var photos: [PhotosPickerItem] = []
     @State private var attachments: [Attachment] = []
     @State private var uploading = false
@@ -29,7 +30,7 @@ struct Composer: View {
                 .pickerStyle(.segmented)
                 .controlSize(.small)
                 .frame(maxWidth: 280)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.rise(reduced: reduceMotion))
             }
             if !attachments.isEmpty || uploading {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -48,7 +49,7 @@ struct Composer: View {
                     .padding(.horizontal, 6)
                     .padding(.top, 6)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.rise(reduced: reduceMotion))
             }
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
@@ -88,10 +89,10 @@ struct Composer: View {
                         }
                         .glassEffect(.regular.tint(Theme.failed).interactive(), in: .circle)
                         .accessibilityLabel("Stop")
-                        .transition(.scale.combined(with: .opacity))
+                        .transition(.grow(reduced: reduceMotion))
                     } else {
                         sendButton(running: running)
-                            .transition(.scale.combined(with: .opacity))
+                            .transition(.grow(reduced: reduceMotion))
                     }
                 }
             }
