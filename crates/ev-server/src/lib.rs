@@ -535,8 +535,13 @@ fn network_settings(config: &Config) -> (bool, bool) {
     let settings = match read_network_settings(&path) {
         Ok(settings) => settings,
         Err(error) => {
-            eprintln!("ev: {}: {error}; LAN discovery disabled", path.display());
-            return (config.tailscale.unwrap_or(false), false);
+            if eligible && config.mdns != Some(false) {
+                eprintln!(
+                    "ev: {}: {error}; mDNS advertisement disabled",
+                    path.display()
+                );
+            }
+            return (config.tailscale.unwrap_or(true), false);
         }
     };
     let enabled = |key| settings.get(key).and_then(Value::as_bool).unwrap_or(true);
@@ -751,8 +756,23 @@ mod tests {
         assert_eq!(network_settings(&config), (true, false));
         std::fs::write(&settings, "{").unwrap();
         config.mdns = None;
+        assert_eq!(network_settings(&config), (true, false));
+        config.tailscale = Some(false);
         assert_eq!(network_settings(&config), (false, false));
-        config.tailscale = Some(true);
+    }
+
+    #[test]
+    fn unreadable_settings_keep_tailscale_on_by_default_and_disable_mdns() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::new(
+            root.path().join("state"),
+            root.path().into(),
+            root.path().into(),
+        );
+        // a directory at the settings path fails even for a privileged user.
+        std::fs::create_dir(root.path().join("settings.json")).unwrap();
+        assert_eq!(network_settings(&config), (true, false));
+        config.listen = Some("0.0.0.0:0".parse().unwrap());
         assert_eq!(network_settings(&config), (true, false));
     }
 

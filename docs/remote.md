@@ -159,6 +159,11 @@ authentication unchanged.
 Unix sockets, loopback-only listeners, and the separate Tailscale listener
 are not advertised.
 
+If the server needs `settings.json` and cannot read or parse it, it skips
+mDNS and warns if it would otherwise advertise a `--listen` socket. The
+TCP listener stays up. Tailscale still defaults to on in this case, unless
+`--tailscale=false` is set.
+
 ## Machines on your tailnet
 
 [Tailscale](https://tailscale.com) is a private network (a tailnet)
