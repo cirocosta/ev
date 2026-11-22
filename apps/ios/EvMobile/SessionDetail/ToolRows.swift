@@ -7,6 +7,8 @@ struct ToolGroupRow: View {
     @State private var expanded = false
     /// The phrase that arrived while this row was shown, and for which run.
     @State private var arrived: (key: String, text: String)?
+    /// A phrase found on disk after the row was drawn.
+    @State private var known: String?
     /// The tally is on its way out, the phrase about to be written.
     @State private var leaving = false
     /// The model is putting this run into words.
@@ -19,7 +21,7 @@ struct ToolGroupRow: View {
         let failed = tools.count { $0.failed || $0.interrupted }
         let key = ToolDigest.key(of: tools)
         let fresh = arrived.flatMap { $0.key == key ? $0.text : nil }
-        let phrase = fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:))
+        let phrase = fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:)) ?? (key == nil ? nil : known)
         let tally = ToolSummary.describe(tools)
         VStack(alignment: .leading, spacing: Space.item) {
             Button {
@@ -108,7 +110,15 @@ struct ToolGroupRow: View {
     private func put(intoWords key: String?) async {
         forming = false
         leaving = false
-        guard let key, ToolSummaries.shared.mayAsk(key) else { return }
+        guard let key else { return }
+        // a phrase kept on disk may land after the row was first drawn:
+        // it is shown as one that was always there, not written in.
+        await ToolSummaries.shared.loaded()
+        if let kept = ToolSummaries.shared.phrase(of: key) {
+            known = kept
+            return
+        }
+        guard ToolSummaries.shared.mayAsk(key) else { return }
         // a row passed in a scroll does not ask: only one that stays.
         try? await Task.sleep(for: .milliseconds(400))
         guard !Task.isCancelled else { return }
