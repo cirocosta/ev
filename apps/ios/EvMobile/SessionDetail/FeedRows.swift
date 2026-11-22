@@ -21,7 +21,7 @@ struct FeedRow: View {
         case let .turnEnd(summary):
             TurnEndRow(summary: summary, session: SessionRef(server: model.client.endpoint.baseURL, id: model.id))
         case let .notice(text):
-            Text(text).font(.aside).foregroundStyle(.secondary)
+            Text(text).font(.aside).foregroundStyle(Theme.inkDim)
         }
     }
 }
@@ -36,7 +36,7 @@ struct UserBubble: View {
                 if !item.input.from.isEmpty {
                     Label(fromLabel, systemImage: "arrow.turn.down.right")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.inkDim)
                 }
                 MessageBubble(text: item.input.text, withdrawn: isDiscarded)
                 if !item.input.attachments.isEmpty {
@@ -45,7 +45,7 @@ struct UserBubble: View {
                         systemImage: "photo"
                     )
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
                 }
                 stateLabel
             }
@@ -80,13 +80,13 @@ struct UserBubble: View {
                     .buttonStyle(.borderless)
             }
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Theme.inkDim)
         case let .discarded(reason):
             // the server's own words for a message its sender took back
             // read as a log line; anything else it says is kept.
             Text(reason.isEmpty || reason == "discarded by user" ? "Withdrawn" : reason.sentenceCased)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.inkDim)
         case .delivered:
             EmptyView()
         }
@@ -143,7 +143,7 @@ struct MessageBubble: View {
                 }
                 .font(.caption2)
                 .buttonStyle(.borderless)
-                .tint(.secondary)
+                .tint(Theme.inkDim)
             }
         }
     }
@@ -177,7 +177,7 @@ struct ToolGroupRow: View {
                     Spacer(minLength: 0)
                 }
                 .font(.aside)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.inkDim)
                 .contentShape(.rect)
                 .hitTarget()
             }
@@ -230,7 +230,7 @@ struct ToolLine: View {
                     Image(systemName: p.symbol)
                         .font(.caption)
                         .frame(width: 16)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.inkDim)
                     Text(p.verb)
                         .font(.footnote)
                         .foregroundStyle(.primary)
@@ -238,7 +238,7 @@ struct ToolLine: View {
                     if !p.subject.isEmpty {
                         Text(p.subject)
                             .font(.footnote.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.inkDim)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -269,11 +269,9 @@ struct ApprovalCard: View {
 
     var body: some View {
         // the decision itself lives in the bottom bar, always in reach;
-        // here the call is only marked as the one that waits.
+        // here the call is a line of the record, marked by its raised
+        // hand as the one that waits.
         ToolLine(tool: tool)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Theme.waitingWash, in: .rect(cornerRadius: Radius.card))
     }
 }
 
@@ -291,7 +289,7 @@ struct ToolState: View {
             } else if tool.approved == false || tool.failed || tool.interrupted {
                 Image(systemName: "xmark").foregroundStyle(Theme.failed)
             } else if outcome.isBackground {
-                Image(systemName: "play").foregroundStyle(.secondary)
+                Image(systemName: "play").foregroundStyle(Theme.inkDim)
                     .accessibilityLabel("Started in the background")
             } else if let code = outcome.exitCode, code != 0 {
                 Text("exit \(code)").font(.caption2.monospaced()).foregroundStyle(Theme.waiting)
@@ -309,7 +307,7 @@ struct ToolDetails: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let effect = tool.approval?.effect, !effect.isEmpty {
-                Text(effect).font(.caption).foregroundStyle(.secondary)
+                Text(effect).font(.caption).foregroundStyle(Theme.inkDim)
             }
             if tool.call.arguments != .null {
                 MonoBox(title: "Input", text: argumentsText)
@@ -369,7 +367,7 @@ struct MonoBox: View {
             HStack {
                 Text(title.uppercased())
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.faint)
                 Spacer()
                 if long {
                     Button { showingAll = true } label: { Text("Show All \(lines.count) Lines").hitTarget() }

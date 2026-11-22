@@ -192,7 +192,7 @@ struct ForwardSheet: View {
                         if sessions.sessions.count > 6 {
                             HStack(spacing: 8) {
                                 Image(systemName: "magnifyingglass")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Theme.inkDim)
                                     .accessibilityHidden(true)
                                 TextField("Find a session", text: $query)
                                     .textInputAutocapitalization(.never)
@@ -234,7 +234,7 @@ struct ForwardSheet: View {
                         Divider()
                         Text(forwarded.preview)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.inkDim)
                             .lineLimit(2)
                     }
                     .padding(14)
@@ -307,7 +307,7 @@ private struct Delivery: View {
                             + "Trying again sends the same message, which arrives once."
                     )
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.inkDim)
                 }
                 Button("Try Again") { forwards.retry(attempt.id) }
                 Button("Give Up", role: .destructive) { forwards.drop(attempt.id) }
@@ -316,7 +316,7 @@ private struct Delivery: View {
                     Text("Another client controls the session").font(.headline)
                     Text("Nothing was sent to \(attempt.place). Sending takes control from the other client.")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.inkDim)
                 }
                 Button("Take Control and Send") { forwards.retry(attempt.id, claiming: true) }
                 Button("Don't Send", role: .cancel) { forwards.drop(attempt.id) }

@@ -97,7 +97,7 @@ struct GhostButton: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)
-        .tint(.secondary)
+        .tint(Theme.inkDim)
         .accessibilityLabel(title)
     }
 }

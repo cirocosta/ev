@@ -8,8 +8,13 @@ enum Theme {
     static let surface = Color("Surface")
     /// Cards and rows that sit above the page.
     static let raised = Color("Raised")
-    /// Body text; secondary levels derive from it.
+    /// Body text.
     static let ink = Color("Ink")
+    /// Quiet text: asides, captions, what stands beside the main thing.
+    /// The palette's own, not the system's secondary, which on this paper
+    /// falls just short of the contrast small text needs.
+    static let inkDim = Color("InkDim")
+    /// The faintest text and marks: a timer, a placeholder glyph.
     static let faint = Color("Faint")
     static let border = Color("Border")
     /// A faint wash for user messages and code, as the desktop uses.

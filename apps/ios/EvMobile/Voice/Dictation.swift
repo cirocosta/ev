@@ -354,7 +354,7 @@ struct DictationButton: View {
                 // to say so.
                 .symbolEffect(.variableColor.iterative, isActive: listening)
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(listening ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .foregroundStyle(listening ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.inkDim))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
