@@ -15,12 +15,16 @@ final class FrameMeter: NSObject {
     /// probes the app between drags, and those probes show up as hitches.
     static let scrollsItself = ProcessInfo.processInfo.environment["EV_FRAMES"] == "scroll"
     /// Or it measures itself while an answer streams in.
-    static let watchesStream = ProcessInfo.processInfo.environment["EV_FRAMES"] == "stream"
+    static let watchesStream = ProcessInfo.processInfo.environment["EV_FRAMES"]?.hasPrefix("stream") == true
+    /// Skips the first answer of the run, which pays what the app pays
+    /// once after launch, and measures the second.
+    static let skipsFirstStream = ProcessInfo.processInfo.environment["EV_FRAMES"] == "stream2"
     static let idles = ProcessInfo.processInfo.environment["EV_FRAMES"] == "idle"
     static let shared = FrameMeter()
 
-    /// What `measure` counted, as `name frames late lateMs totalMs worstMs`;
-    /// empty until a measurement ends.
+    /// What `measure` counted, as `name frames late lateMs totalMs worstMs
+    /// worstAtMs`, the last being when in the measurement the worst gap
+    /// fell; empty until a measurement ends.
     private(set) var result = ""
 
     /// `frames late lateMilliseconds totalMilliseconds worstMilliseconds`.
@@ -32,16 +36,18 @@ final class FrameMeter: NSObject {
     @ObservationIgnored private var lateTime = 0.0
     @ObservationIgnored private var total = 0.0
     @ObservationIgnored private var worst = 0.0
+    @ObservationIgnored private var worstAt = 0.0
 
     /// Counts frames while `work` runs and publishes the totals.
     func measure(_ name: String, _ work: () async -> Void) async {
         start()
         let before = (frames, late, lateTime, total)
         worst = 0
+        worstAt = 0
         await work()
         let ms = { (seconds: Double) in Int(seconds * 1000) }
         result = "\(name) \(frames - before.0) \(late - before.1) "
-            + "\(ms(lateTime - before.2)) \(ms(total - before.3)) \(ms(worst))"
+            + "\(ms(lateTime - before.2)) \(ms(total - before.3)) \(ms(worst)) \(ms(worstAt - before.3))"
     }
 
     func start() {
@@ -66,7 +72,10 @@ final class FrameMeter: NSObject {
         if gap > interval * 1.5 {
             late += 1
             lateTime += gap - interval
-            worst = max(worst, gap)
+            if gap > worst {
+                worst = gap
+                worstAt = total
+            }
         }
         // published a few times a second: publishing every frame would
         // itself be work on the thread it measures.

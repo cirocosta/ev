@@ -89,9 +89,16 @@ struct SessionView: View {
                 }
             }
             guard FrameMeter.watchesStream else { return }
-            while model.streamedText.isEmpty {
-                try? await Task.sleep(for: .milliseconds(50))
+            let untilText = { (present: Bool) in
+                while model.streamedText.isEmpty == present {
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
             }
+            if FrameMeter.skipsFirstStream {
+                await untilText(true)
+                await untilText(false)
+            }
+            await untilText(true)
             await FrameMeter.shared.measure("stream") {
                 try? await Task.sleep(for: .seconds(10))
             }
