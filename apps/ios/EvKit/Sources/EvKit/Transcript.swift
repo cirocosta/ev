@@ -37,6 +37,9 @@ public struct TurnSummary: Sendable {
     public var seconds: Double?
     /// Distinct files that its write and edit calls named.
     public var editedFiles: Int
+    /// What the turn said at its end: its last prose, nil when it wrote
+    /// none.
+    public var answer: String?
 }
 
 public struct ToolItem: Sendable {
@@ -185,8 +188,22 @@ public struct Transcript: Sendable {
         pendingQuestion = nil
         activity = ""
         let seconds = zip(turnStartedAt, e.date).map { $1.timeIntervalSince($0) }
-        append(e, id: "end-\(e.seq)", .turnEnd(TurnSummary(end: t, seconds: seconds, editedFiles: editedPaths.count)))
+        let summary = TurnSummary(end: t, seconds: seconds, editedFiles: editedPaths.count, answer: lastProse())
+        append(e, id: "end-\(e.seq)", .turnEnd(summary))
         turnStartedAt = nil
+    }
+
+    /// The last prose since the turn before ended: an earlier turn's
+    /// answer is not this turn's.
+    private func lastProse() -> String? {
+        for item in items.reversed() {
+            switch item.kind {
+            case let .assistant(text): return text
+            case .turnEnd: return nil
+            default: break
+            }
+        }
+        return nil
     }
 
     private mutating func message(_ e: Event, _ m: Message) {
