@@ -112,7 +112,7 @@ pub type Located = (Client, SessionInfo, String);
 
 impl App {
     fn serve(&self, input: &[String]) -> Result<()> {
-        let args = Args::plain(input, &["listen"], &["tailscale"])?;
+        let args = Args::plain(input, &["listen"], &["tailscale", "mdns"])?;
         no_words(&args)?;
         let mut config = ev_server::Config::new(
             self.paths.state.clone(),
@@ -121,6 +121,7 @@ impl App {
         );
         BUILD.clone_into(&mut config.build);
         config.tailscale = args.has("tailscale").then(|| args.flag("tailscale"));
+        config.mdns = args.has("mdns").then(|| args.flag("mdns"));
         if !args.get("listen").is_empty() {
             config.listen = Some(
                 args.get("listen")

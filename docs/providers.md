@@ -448,14 +448,14 @@ values and the rules that combine them.
 providers. The provider code ignores it: a `provider` key here has no
 effect. Each reader takes its own keys and ignores the others.
 
-Keep the file valid JSON. When it is not, `ev serve` without a
-`--tailscale` flag refuses to start with `invalid settings JSON`, and
-the session tools that reach other sessions fail with `cannot load
-session approvals from <path>`.
+Keep the file valid JSON. When it is not, `ev serve` refuses to start
+with `invalid settings JSON` if it needs the file to resolve either
+`tailscale` or `mdns`. Cross-session tools report `cannot load session approvals from <path>`.
 
 | Key | Meaning | Default | Guide |
 | --- | --- | --- | --- |
 | `tailscale` | Boolean. Whether the server also serves its API to your Tailscale network. `ev serve --tailscale=false` overrides it. | `true` | [Remote work](remote.md), [HTTP API](http-api.md) |
+| `mdns` | Boolean. Whether to advertise a non-loopback `--listen` listener on the LAN. `ev serve --mdns=false` overrides it. | `true` | [LAN discovery](remote.md#find-a-server-on-your-lan) |
 | `memory` | Boolean. `false` turns durable memory off, as does `EV_MEMORY=off`. | on | [Memory](memory.md) |
 | `approvals.sessions` | Object with `list_machine`, `read_outside_tree`, and `send_outside_tree`, each `allow`, `ask`, or `deny`: what a session may do to sessions outside its own tree | `allow` | [Subagents](subagents.md) |
 | `compute` | Object of named compute pools for pod sessions | none | [Remote work](remote.md) |
