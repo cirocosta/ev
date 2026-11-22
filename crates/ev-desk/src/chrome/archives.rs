@@ -119,6 +119,7 @@ pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library, width: f32) -> O
         footed: false,
         width,
         action: None,
+        secondary_action: None,
         notice: None,
     };
     let list = |ui: &mut Ui, (lib, out): &mut (&mut Library, &mut Out)| {
