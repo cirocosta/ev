@@ -78,6 +78,24 @@ struct SessionView: View {
             atBottom = near
         }
         .scrollDismissesKeyboard(.interactively)
+        .modifier(MeasuredScroll(position: $position))
+        .task {
+            // a measurement run: count frames from the first streamed token.
+            if FrameMeter.idles {
+                // the control: what this machine counts with nothing to do.
+                try? await Task.sleep(for: .seconds(3))
+                await FrameMeter.shared.measure("idle") {
+                    try? await Task.sleep(for: .seconds(10))
+                }
+            }
+            guard FrameMeter.watchesStream else { return }
+            while model.streamedText.isEmpty {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            await FrameMeter.shared.measure("stream") {
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
         // following the end is the bottom anchor's job alone: a scroll on
         // each token would fight a finger and cancel animated scrolls.
         .overlay(alignment: .bottomTrailing) {
