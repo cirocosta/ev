@@ -7,6 +7,7 @@ struct Machine: Identifiable {
     let client: EvClient
     var info: ServerInfo?
     var error: String?
+    /// The last answer before the machine stopped answering.
     var lastSeen: Date?
     var running = 0
     var waiting = 0
@@ -59,6 +60,9 @@ final class SessionsModel {
     /// the newest response applied; an older response arrives too late.
     private var started: [URL: Int] = [:]
     private var accepted: [URL: Int] = [:]
+    /// When each machine last answered; kept apart from `machines` so a
+    /// poll does not redraw every view that lists them.
+    @ObservationIgnored private var seen: [URL: Date] = [:]
 
     /// Fetches one server's list; production asks the server, tests hold
     /// responses or fail them.
@@ -112,6 +116,7 @@ final class SessionsModel {
             // a server that did not answer keeps its last sessions.
             if !(error is CancellationError) {
                 machines[i].error = error.localizedDescription
+                machines[i].lastSeen = seen[id]
             }
         }
         let all = machines.flatMap { snapshots[$0.id] ?? [] }
@@ -135,14 +140,18 @@ final class SessionsModel {
 
     /// Records what server `i` said and labels its sessions with it.
     private func adopt(_ fetched: Fetched, at i: Int) -> [SessionInfo] {
+        // each write to a machine redraws every view that lists machines,
+        // so a poll writes only what changed.
         if let info = fetched.info {
             machines[i].info = info
         }
         if let names = fetched.projects {
             projectNames[machines[i].id] = names
         }
-        machines[i].error = nil
-        machines[i].lastSeen = .now
+        if machines[i].error != nil {
+            machines[i].error = nil
+        }
+        seen[machines[i].id] = .now
         let names = projectNames[machines[i].id] ?? [:]
         let mine = fetched.sessions.map { s in
             var s = s
@@ -151,8 +160,14 @@ final class SessionsModel {
             s.projectName = names[s.projectID] ?? ""
             return s
         }
-        machines[i].running = mine.count { $0.status == "running" }
-        machines[i].waiting = mine.count(where: \.needsAttention)
+        let running = mine.count { $0.status == "running" }
+        let waiting = mine.count(where: \.needsAttention)
+        if machines[i].running != running {
+            machines[i].running = running
+        }
+        if machines[i].waiting != waiting {
+            machines[i].waiting = waiting
+        }
         return mine
     }
 
