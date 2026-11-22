@@ -193,7 +193,7 @@ struct QuestionRow: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.waiting.opacity(0.1), in: .rect(cornerRadius: 14))
+        .background(Theme.waitingWash, in: .rect(cornerRadius: Radius.card))
     }
 
     private func describe(_ q: Query, _ r: Reply) -> String {

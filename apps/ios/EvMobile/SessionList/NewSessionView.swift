@@ -356,7 +356,7 @@ private extension NewSessionView {
                 .overlay(alignment: .bottomTrailing) {
                     DictationButton(text: $text) { error = $0 }
                 }
-                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
             Button {
                 Task { await start() }
             } label: {

@@ -280,7 +280,7 @@ struct LiveVoiceBar: View {
         .padding(.vertical, 12)
         .contentShape(.rect)
         .onTapGesture { live.interrupt() }
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("live-voice")
         .accessibilityValue(label)

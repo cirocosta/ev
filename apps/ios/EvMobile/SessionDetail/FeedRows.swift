@@ -133,7 +133,7 @@ struct MessageBubble: View {
                 .lineLimit(long ? Self.fold : nil)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Theme.fillStrong, in: .rect(cornerRadius: 20))
+                .background(Theme.fillStrong, in: .rect(cornerRadius: Radius.bubble))
                 .opacity(withdrawn ? 0.4 : 1)
                 .strikethrough(withdrawn)
                 .textSelection(.enabled)
@@ -268,7 +268,7 @@ struct ApprovalCard: View {
         ToolLine(tool: tool)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(Theme.waiting.opacity(0.12), in: .rect(cornerRadius: 12))
+            .background(Theme.waitingWash, in: .rect(cornerRadius: Radius.card))
     }
 }
 
@@ -381,7 +381,7 @@ struct MonoBox: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.fill, in: .rect(cornerRadius: 10))
+        .background(Theme.fill, in: .rect(cornerRadius: Radius.card))
         .sheet(isPresented: $showingAll) {
             FullText(title: title, text: text)
         }
@@ -521,7 +521,7 @@ struct ApprovalPrompt: View {
             .disabled(working || !live)
         }
         .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
         .sensoryFeedback(.impact(weight: .medium), trigger: denied)
     }
 
