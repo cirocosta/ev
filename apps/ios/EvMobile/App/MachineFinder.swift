@@ -31,6 +31,12 @@ final class MachineFinder {
     }
 
     private(set) var offers: [Offer] = []
+    /// How the listening and the browsing stand, for a test to read: a
+    /// phone can refuse either, and then nothing is ever found.
+    private(set) var status = "listener: idle, browser: idle"
+    @ObservationIgnored private var listening = "idle"
+    @ObservationIgnored private var browsing = "idle"
+    @ObservationIgnored private var knocked = "none"
     /// The addresses already added: not offered again.
     @ObservationIgnored var known: Set<URL> = []
     @ObservationIgnored private var listener: NWListener?
@@ -58,19 +64,30 @@ final class MachineFinder {
     private func listen() {
         guard let port = NWEndpoint.Port(rawValue: Announcement.port),
               let listener = try? NWListener(using: .tcp, on: port)
-        else { return }
+        else {
+            note(listener: "could not be made")
+            return
+        }
         listener.newConnectionHandler = { [weak self, queue] connection in
             connection.start(queue: queue)
             // one short line, then the server hangs up.
             connection.receive(minimumIncompleteLength: 1, maximumLength: Announcement.limit) { data, _, _, _ in
                 let sender = Self.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
                 connection.cancel()
-                guard let data, let sender,
-                      let line = data.split(separator: 0x0A, maxSplits: 1).first,
-                      let offer = Announcement.offer(line: Data(line), from: sender)
-                else { return }
-                Task { @MainActor in self?.found(offer.name, at: offer.url, place: .tailnet) }
+                let offer = data.flatMap { $0.split(separator: 0x0A, maxSplits: 1).first }.flatMap { line in
+                    sender.flatMap { Announcement.offer(line: Data(line), from: $0) }
+                }
+                Task { @MainActor in
+                    // what the last knock was, for a test to read.
+                    self?.note(knock: "\(sender ?? "?") \(offer == nil ? "dropped" : "taken")")
+                    if let offer {
+                        self?.found(offer.name, at: offer.url, place: .tailnet)
+                    }
+                }
             }
+        }
+        listener.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in self?.note(listener: "\(state)") }
         }
         listener.start(queue: queue)
         self.listener = listener
@@ -111,8 +128,18 @@ final class MachineFinder {
                 connection.start(queue: queue)
             }
         }
+        browser.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in self?.note(browser: "\(state)") }
+        }
         browser.start(queue: queue)
         self.browser = browser
+    }
+
+    private func note(listener: String? = nil, browser: String? = nil, knock: String? = nil) {
+        listening = listener ?? listening
+        browsing = browser ?? browsing
+        knocked = knock ?? knocked
+        status = "listener: \(listening), browser: \(browsing), knock: \(knocked)"
     }
 
     // MARK: a hint becomes an offer
@@ -121,7 +148,12 @@ final class MachineFinder {
     private func found(_ name: String, at url: URL, place: Offer.Place) {
         guard listener != nil || browser != nil, !known.contains(url), !checking.contains(url),
               !offers.contains(where: { $0.url == url })
-        else { return }
+        else {
+            if known.contains(url) {
+                note(knock: "\(url.absoluteString) is already a machine here")
+            }
+            return
+        }
         checking.insert(url)
         Task {
             defer { checking.remove(url) }
@@ -132,6 +164,7 @@ final class MachineFinder {
             } catch let e as EvError where e.status == 401 {
                 wantsToken = true
             } catch {
+                note(knock: "\(url.absoluteString) did not answer as ev: \(error.localizedDescription)")
                 return
             }
             // the page may have closed while the machine was asked.

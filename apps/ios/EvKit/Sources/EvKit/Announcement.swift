@@ -48,12 +48,19 @@ public struct Announcement: Decodable, Equatable, Sendable {
         return (name, address)
     }
 
-    /// Whether two written addresses are one: brackets, a zone and case
-    /// are how the same IPv6 address differs between a URL and a socket.
+    /// Whether two written addresses are one: brackets, a zone, case and
+    /// an IPv4 address wrapped as IPv6 are how the same address differs
+    /// between a URL and a socket.
     static func same(_ a: String, _ b: String) -> Bool {
         func bare(_ s: String) -> String {
             let inner = s.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            return String(inner.prefix { $0 != "%" }).lowercased()
+            let plain = String(inner.prefix { $0 != "%" }).lowercased()
+            // a socket that takes both families reports an IPv4 caller
+            // as an IPv6 address that wraps it.
+            if plain.hasPrefix("::ffff:"), plain.dropFirst(7).contains(".") {
+                return String(plain.dropFirst(7))
+            }
+            return plain
         }
         return bare(a) == bare(b)
     }
