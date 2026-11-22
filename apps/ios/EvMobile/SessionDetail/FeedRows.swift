@@ -145,6 +145,9 @@ struct MessageBubble: View {
         VStack(alignment: .trailing, spacing: 6) {
             Text(text)
                 .lineLimit(long ? Self.fold : nil)
+                // as tall as its words at any text size: never cut short
+                // by the row it is in.
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(Theme.fillStrong, in: .rect(cornerRadius: Radius.bubble))
