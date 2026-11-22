@@ -133,6 +133,13 @@ struct ConnectView: View {
                 finder.start()
             }
             .onDisappear { finder.stop() }
+            .background {
+                // read by tests: whether the phone lets the page look.
+                Color.clear
+                    .accessibilityElement()
+                    .accessibilityIdentifier("finder-status")
+                    .accessibilityValue(finder.status)
+            }
             .task {
                 try? await Task.sleep(for: .seconds(12))
                 withAnimation(Motion.toggle(reduceMotion)) { looking = false }

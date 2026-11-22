@@ -264,6 +264,9 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(offer.url.absoluteString == "http://100.64.0.7:7448")
     // an IPv6 address is written with brackets in a URL and a zone on a socket.
     #expect(Announcement.offer(line: line("http://[fd7a:115c::7]:7449"), from: "FD7A:115C::7%utun4") != nil)
+    // a listener of both families reports an IPv4 caller wrapped as IPv6.
+    #expect(Announcement.offer(line: line("http://100.64.0.7:7448"), from: "::ffff:100.64.0.7") != nil)
+    #expect(Announcement.offer(line: line("http://100.64.0.9:7448"), from: "::ffff:100.64.0.7") == nil)
     // another machine's address, no port, another scheme, another version.
     #expect(Announcement.offer(line: line("http://100.64.0.9:7448"), from: "100.64.0.7") == nil)
     #expect(Announcement.offer(line: line("http://100.64.0.7"), from: "100.64.0.7") == nil)
