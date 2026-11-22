@@ -98,6 +98,8 @@ struct Reading: Identifiable {
     let id = UUID()
     let title: String
     let text: String
+    /// The text is Markdown, to be shown as an answer is.
+    var markdown = false
 }
 
 extension EnvironmentValues {

@@ -189,19 +189,30 @@ func aVeryLongParagraphIsSeveralLines() {
     #expect(pieces.allSatisfy { $0.components(separatedBy: "**").count % 2 == 1 })
 }
 
-/// Text that offers no good place to end a part is cut all the same, so
-/// no row is unbounded: no sentence ends, one span that never closes, no
-/// spaces at all. Each gives back its text exactly.
-@Test(arguments: [
-    Array(repeating: "word", count: 4096).joined(separator: " "),
-    "See `" + Array(repeating: "a long span of code that goes on", count: 300).joined(separator: " "),
-    String(repeating: "x", count: 20000),
-])
-func textWithNoPlaceToEndIsStillCut(text: String) {
-    let parts = FeedLine.parts(ofParagraph: text)
+/// Text is never cut inside a mark or a word: a link whose address runs for
+/// pages, a span of code that never closes and a word with no space each
+/// stay in one part, which the feed shows folded. Text with spaces and no
+/// sentence ends is still cut, at a space.
+@Test
+func aPartNeverEndsInsideAMarkOrAWord() {
+    let address = "https://example.test/" + String(repeating: "x", count: 4096)
+    let link = "See [artifact](\(address)) for the result."
+    #expect(FeedLine.parts(ofParagraph: link) == [link])
+    #expect(ProseRow.long(.paragraph(link)) == link)
+
+    let open = "See `" + Array(repeating: "a long span of code that goes on", count: 300).joined(separator: " ")
+    #expect(FeedLine.parts(ofParagraph: open) == [open])
+
+    let word = String(repeating: "x", count: 20000)
+    #expect(FeedLine.parts(ofParagraph: word) == [word])
+
+    let words = Array(repeating: "word", count: 4096).joined(separator: " ")
+    let parts = FeedLine.parts(ofParagraph: words)
     #expect(parts.count > 1)
-    #expect(parts.joined() == text)
-    #expect(parts.allSatisfy { $0.count <= FeedLine.paragraph * 2 + FeedLine.paragraph / 8 })
+    #expect(parts.joined() == words)
+    #expect(parts.allSatisfy { $0.count <= FeedLine.paragraph + 8 })
+    // a paragraph of ordinary length is not folded.
+    #expect(ProseRow.long(.paragraph("Short.")) == nil)
 }
 
 /// A message of many lines or many characters starts folded, whether it

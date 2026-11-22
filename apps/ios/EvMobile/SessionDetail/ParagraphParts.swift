@@ -4,10 +4,10 @@ import Foundation
 /// keeps the space it ends with. A part ends after a sentence once it is
 /// three quarters of `limit` long, and not inside `code`, *emphasis*,
 /// **strong** text or a [link](address), whose marks style only in one
-/// piece: cut inside one, each half shows its marks as written. Text with
-/// no such place for `limit`
-/// characters is cut at a space all the same, and text with no space at all
-/// at twice that, so no part is longer than a little over twice `limit`.
+/// piece: cut inside one, each half shows its marks as written, and a link
+/// cut in two is no link. So text is never cut inside a mark or a word:
+/// where no place to end a part comes, the part runs on, and the feed
+/// shows a part that long folded (see `FeedLineRow`).
 /// One pass over the text.
 struct ParagraphParts {
     /// Where a part could end, and what it holds up to there.
@@ -31,9 +31,8 @@ struct ParagraphParts {
     private var starBefore = false
     /// Inside a link: 1 in its label, 2 in its address.
     private var link = 0
-    /// The last space where no mark was open, and the last space of all.
+    /// The last space where no mark was open.
     private var whole: Place?
-    private var any: Place?
 
     static func of(_ text: String, limit: Int) -> [String] {
         var split = ParagraphParts(text: text, limit: limit)
@@ -61,19 +60,16 @@ struct ParagraphParts {
         }
         marks(c, after: before)
         let here = Place(after: next, length: length, ticks: ticks, stars: stars, singles: singles)
-        if c == " " {
-            any = here
-            if ticks.isMultiple(of: 2), stars.isMultiple(of: 2), singles.isMultiple(of: 2), link == 0 {
-                whole = here
-                if length >= limit * 3 / 4, ".?!".contains(before) {
-                    return cut(here)
-                }
+        if c == " ", ticks.isMultiple(of: 2), stars.isMultiple(of: 2), singles.isMultiple(of: 2), link == 0 {
+            whole = here
+            if length >= limit * 3 / 4, ".?!".contains(before) {
+                return cut(here)
             }
         }
-        if length >= limit, let whole {
+        // not for a few words: a part that short would stand alone as a
+        // line of its own above the rest.
+        if length >= limit, let whole, whole.length >= limit / 2 {
             cut(whole)
-        } else if length >= limit * 2 {
-            cut(any ?? here)
         }
     }
 
@@ -108,7 +104,6 @@ struct ParagraphParts {
         stars -= place.stars
         singles -= place.singles
         whole = nil
-        any = nil
     }
 
     private mutating func finished() -> [String] {
