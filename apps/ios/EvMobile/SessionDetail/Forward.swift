@@ -28,8 +28,16 @@ struct Forwarded: Identifiable {
 
     /// Where an answer can go: every other session. The same id on
     /// another server is another session.
-    static func targets(among sessions: [SessionInfo], from source: SessionRef) -> [SessionInfo] {
-        sessions.filter { $0.ref != nil && $0.ref != source }
+    static func targets(
+        among sessions: [SessionInfo], from source: SessionRef, matching query: String = ""
+    ) -> [SessionInfo] {
+        let words = query.lowercased().split(separator: " ")
+        return sessions.filter { session in
+            guard session.ref != nil, session.ref != source else { return false }
+            // every word, anywhere in what the row shows.
+            let shown = "\(session.displayTitle) \(session.machine) \(session.place)".lowercased()
+            return words.allSatisfy { shown.contains($0) }
+        }
     }
 
     /// The message the other session gets: the person's note, then the
@@ -163,6 +171,7 @@ struct ForwardSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
     @State private var sent = false
+    @State private var query = ""
 
     var body: some View {
         let forwards = sessions.forwards
@@ -195,12 +204,28 @@ struct ForwardSheet: View {
                             .listRowBackground(Theme.raised)
                         }
                     } header: {
-                        Text("Send to")
+                        // with many sessions the one wanted is screens
+                        // away: a few letters of its name find it.
+                        HStack {
+                            Text("Send to")
+                            Spacer()
+                            if sessions.sessions.count > 6 {
+                                TextField("Find", text: $query)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .multilineTextAlignment(.trailing)
+                                    .textCase(nil)
+                                    .font(.subheadline)
+                                    .frame(maxWidth: 200)
+                                    .accessibilityLabel("Find a session")
+                                    .accessibilityIdentifier("forward-find")
+                            }
+                        }
                     } footer: {
                         if case let .refused(why) = outcome {
                             Text(why).foregroundStyle(Theme.failed)
                         } else if targets.isEmpty {
-                            Text("No other session to send to.")
+                            Text(query.isEmpty ? "No other session to send to." : "No session matches.")
                         }
                     }
                 }
@@ -235,7 +260,7 @@ struct ForwardSheet: View {
     }
 
     private var targets: [SessionInfo] {
-        Forwarded.targets(among: sessions.sessions, from: forwarded.answer.session)
+        Forwarded.targets(among: sessions.sessions, from: forwarded.answer.session, matching: query)
     }
 
     private func send(to session: SessionInfo) {
