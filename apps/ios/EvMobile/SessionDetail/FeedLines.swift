@@ -329,3 +329,21 @@ struct DrawAside: ViewModifier {
             )
     }
 }
+
+/// The room kept under a held message, as a rule on its own: tested apart
+/// from the view that measures.
+enum HeldPlace {
+    /// The least height of the feed's content that puts the held message
+    /// `peek` below the top of a feed `visible` tall. Nothing without a
+    /// target, or while the only place measured is another message's: a
+    /// place measured for one message never sets the room for the next.
+    static func floor(
+        target: String?,
+        measured: (id: String, y: CGFloat)?,
+        visible: CGFloat,
+        peek: CGFloat
+    ) -> CGFloat {
+        guard let target, let measured, measured.id == target, visible > 0 else { return 0 }
+        return measured.y + visible - peek
+    }
+}

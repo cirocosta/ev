@@ -275,3 +275,18 @@ func aParagraphOfManyShortLinesIsCutByItsHeight() throws {
     #expect(try feed(tall).count > 1)
     #expect(try feed(String(repeating: "x", count: 255)).count == 1)
 }
+
+/// The room under a held message comes only from that message's own place:
+/// after a second send, the first message's place, still the only one
+/// measured, gives none, until the second reports.
+@Test
+func aPlaceMeasuredForOneMessageNeverServesAnother() {
+    let stale = (id: "a", y: CGFloat(1200))
+    #expect(HeldPlace.floor(target: "a", measured: stale, visible: 670, peek: 40) == 1830)
+    #expect(HeldPlace.floor(target: "b", measured: stale, visible: 670, peek: 40) == 0)
+    #expect(HeldPlace.floor(target: "b", measured: (id: "b", y: 1900), visible: 670, peek: 40) == 2530)
+    // no target, as after a send that failed; no measure yet; no feed.
+    #expect(HeldPlace.floor(target: nil, measured: stale, visible: 670, peek: 40) == 0)
+    #expect(HeldPlace.floor(target: "a", measured: nil, visible: 670, peek: 40) == 0)
+    #expect(HeldPlace.floor(target: "a", measured: stale, visible: 0, peek: 40) == 0)
+}
