@@ -53,6 +53,22 @@ enum HangWatch {
         lock.unlock()
     }
 
+    /// Writes the last notes to the report now, for something that is not
+    /// a hang but is as hard to catch: a thing that happens once in many
+    /// runs, such as a sent message that moves.
+    static func dump(_ why: String) {
+        guard enabled else { return }
+        lock.lock()
+        let out = "NOTED: \(why) at \(Date())\nLAST NOTES (\(total) in all):\n"
+            + ring.suffix(60).joined(separator: "\n") + "\n\n"
+        lock.unlock()
+        if let handle = try? FileHandle(forWritingTo: file) {
+            handle.seekToEndOfFile()
+            handle.write(Data(out.utf8))
+            try? handle.close()
+        }
+    }
+
     /// Call once, on the main thread, as the app starts.
     static func start() {
         guard enabled else { return }

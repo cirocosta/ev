@@ -455,6 +455,10 @@ enum HeldPlace {
 /// queued meanwhile, so the remake starts one boundary earlier than the
 /// change.
 struct FeedProjection {
+    /// `EV_KEPT_LINES`: the session keeps its lines across records. Off
+    /// otherwise, until a sent message that moved once is explained.
+    static let isUsed = ProcessInfo.processInfo.environment["EV_KEPT_LINES"] != nil
+
     private(set) var lines: [FeedLine] = []
     /// Where a message follows output.
     private var bounds: [Bound] = []
