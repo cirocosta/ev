@@ -234,3 +234,21 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(try !session(touched + #","ended":{"status":"error","time":"2026-11-22T09:00:00Z"}"#)
         .finished(on: now, in: calendar))
 }
+
+/// A machine's name alone is the ten ports an ev server takes on a
+/// tailnet; an address that names a port, a path or https is itself.
+@Test func aBareNameIsEveryTailnetPort() {
+    let found = Address.candidates(" xps ")
+    #expect(found.count == 10)
+    #expect(found.first?.absoluteString == "http://xps:7448")
+    #expect(found.last?.absoluteString == "http://xps:7457")
+    #expect(Address.candidates("xps.tail1234.ts.net").count == 10)
+    #expect(Address.candidates("http://100.64.0.7").first?.absoluteString == "http://100.64.0.7:7448")
+    #expect(Address.candidates("xps:7450").map(\.absoluteString) == ["http://xps:7450"])
+    #expect(Address.candidates("http://10.0.0.5:7448").map(\.absoluteString) == ["http://10.0.0.5:7448"])
+    #expect(Address.candidates("https://ev.example.com").map(\.absoluteString) == ["https://ev.example.com"])
+    #expect(Address.candidates("http://host/ev").map(\.absoluteString) == ["http://host/ev"])
+    #expect(Address.candidates("[fd7a::1]").first?.absoluteString == "http://[fd7a::1]:7448")
+    #expect(Address.candidates("").isEmpty)
+    #expect(Address.candidates("not a url").isEmpty)
+}

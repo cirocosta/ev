@@ -50,6 +50,47 @@ final class AppModel {
         return info
     }
 
+    /// Adds the first of `candidates` that answers as an ev server: a
+    /// machine's bare name is ten ports, tried at once (see `Address`).
+    /// When none answers, the error is the first candidate's, which is the
+    /// port a server takes unless it was taken.
+    func add(candidates: [URL], token: String, within limit: Duration = .seconds(6)) async throws -> URL {
+        guard let first = candidates.first else { throw URLError(.badURL) }
+        if candidates.count == 1 {
+            _ = try await add(url: first, token: token)
+            return first
+        }
+        let found = await withTaskGroup(of: URL?.self) { group -> URL? in
+            for url in candidates {
+                group.addTask {
+                    let client = EvClient(endpoint: Endpoint(baseURL: url, token: token))
+                    return await (try? client.info()) == nil ? nil : url
+                }
+            }
+            // a port nothing listens on may never answer: not waited for.
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            var answers = 0
+            for await url in group {
+                answers += 1
+                if let url {
+                    group.cancelAll()
+                    return url
+                }
+                // the timer, or every port, said no.
+                if answers > candidates.count {
+                    break
+                }
+            }
+            group.cancelAll()
+            return nil
+        }
+        _ = try await add(url: found ?? first, token: token)
+        return found ?? first
+    }
+
     /// Stores one pairing, then shows it. Only this endpoint's credential
     /// is touched, and a failed write leaves the list as it was.
     func keep(_ endpoint: Endpoint) throws {

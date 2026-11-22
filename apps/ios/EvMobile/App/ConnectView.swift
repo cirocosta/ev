@@ -40,7 +40,7 @@ struct ConnectView: View {
                     }
                 }
                 Section {
-                    TextField("Address", text: $address, prompt: Text("mac.tailnet:7448"))
+                    TextField("Name or address", text: $address, prompt: Text("xps"))
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
@@ -58,8 +58,8 @@ struct ConnectView: View {
                     // tailscale first: it encrypts and needs no token.
                     Text(paired
                         ? "Filled in from a pairing code. Connect to add this machine."
-                        : "On the machine, run `apps/ios/pair` to show a code, or type its address. "
-                        + "On your tailnet, the address is all it takes.")
+                        : "On your tailnet, the machine's name is all it takes. "
+                        + "Elsewhere, type its address, or run `ev pair` there and scan the code.")
                 }
                 .listRowBackground(Theme.raised)
                 Section {
@@ -153,20 +153,21 @@ struct ConnectView: View {
     }
 
     private func connect() async {
-        var raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.contains("://") {
-            raw = "http://" + raw
-        }
-        guard let url = URL(string: raw), url.host != nil else {
-            error = "That address is not a URL."
+        // a name alone, such as a machine of the tailnet, is searched
+        // for on the ports a server takes there.
+        let candidates = Address.candidates(address)
+        guard !candidates.isEmpty else {
+            error = "That is not a machine's name or address."
             return
         }
         connecting = true
         error = nil
         defer { connecting = false }
         do {
-            try await model.add(url: url, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
-            address = raw
+            let url = try await model.add(
+                candidates: candidates, token: token.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            address = url.absoluteString
             added?()
         } catch let e as EvError where e.status == 401 {
             error = token.isEmpty ? "This server asks for a token." : "The server refused the token."
