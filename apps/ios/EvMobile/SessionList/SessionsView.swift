@@ -18,8 +18,9 @@ struct SessionsView: View {
                     .foregroundStyle(Theme.failed)
                     .listRowBackground(Color.clear)
             }
-            section("Needs you", filtered(model.attention))
-            section("Running", filtered(model.running))
+            // live sessions get the weight Mail gives unread mail, without a dot.
+            section("Needs you", filtered(model.attention), prominent: true)
+            section("Running", filtered(model.running), prominent: true)
             section("Recent", filtered(model.rest))
         }
         .listStyle(.insetGrouped)
@@ -90,14 +91,18 @@ struct SessionsView: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, _ list: [SessionInfo]) -> some View {
+    private func section(_ title: String, _ list: [SessionInfo], prominent: Bool = false) -> some View {
         if !list.isEmpty {
             Section(title) {
                 // ids repeat across machines; the server makes a row unique.
                 ForEach(list, id: \.ref) { s in
                     NavigationLink(value: s.ref) {
                         // a machine's own list need not repeat its name.
-                        SessionRow(session: s, showsMachine: !isMachineScope && model.machines.count > 1)
+                        SessionRow(
+                            session: s,
+                            showsMachine: !isMachineScope && model.machines.count > 1,
+                            prominent: prominent
+                        )
                     }
                     .listRowBackground(Theme.raised)
                     .contextMenu {
@@ -171,17 +176,29 @@ struct SessionRow: View {
     let session: SessionInfo
     /// With several servers, the row says which machine runs it.
     var showsMachine = false
+    /// A session at work or waiting: its title carries more weight.
+    var prominent = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // at accessibility sizes the time goes under the title, as in Mail,
+        // rather than squeeze the title to a few characters a line.
+        let stacked = typeSize.isAccessibilitySize
+        let line = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         // a fixed status column beside both lines, so text stays aligned
         // as states change; idle leaves it empty.
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             StatusGlyph(status: session.status)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                line {
                     Text(session.displayTitle)
+                        .font(prominent ? .headline : .body)
                         .lineLimit(2)
-                    Spacer(minLength: 8)
+                    if !stacked {
+                        Spacer(minLength: 8)
+                    }
                     if let date = session.updatedDate {
                         Text(Self.when(date))
                             .font(.footnote)
@@ -264,6 +281,9 @@ struct SessionPeek: View {
             }
         }
         .padding(16)
-        .frame(width: 320, alignment: .leading)
+        // a width to aim for, not a fixed one: large text may take more
+        // lines, and a narrow screen less room.
+        .frame(idealWidth: 320, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
