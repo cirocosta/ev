@@ -83,11 +83,14 @@ final class FrameMeter: NSObject {
         fflush(stdout)
     }
 
-    /// Whether a frame that came `gap` after the one before it is late,
-    /// for a display that allowed `budget` between them: well over it,
-    /// since a callback's own timing wobbles by a little.
-    nonisolated static func isLate(gap: Double, budget: Double) -> Bool {
-        gap > budget * 1.5
+    /// How much later than it should a frame came, `gap` after the one
+    /// before it, or nil when it was on time. The display allowed
+    /// `interval` for the next frame and `previous` for this one; a frame
+    /// is judged by the longer, and is late only well over it, since a
+    /// callback's own timing wobbles a little.
+    nonisolated static func lateness(gap: Double, interval: Double, previous: Double) -> Double? {
+        let budget = max(interval, previous)
+        return gap > budget * 1.5 ? gap - budget : nil
     }
 
     /// Says what the app just did, in measurement runs: a late frame is
@@ -132,11 +135,11 @@ final class FrameMeter: NSObject {
         // a display that speeds up hands out a short interval right after a
         // long one: the gap since the last frame is then the old, longer
         // interval, met on time. judged by the longer of the two.
-        let budget = max(interval, lastInterval)
+        let previous = lastInterval
         lastInterval = interval
-        if Self.isLate(gap: gap, budget: budget) {
+        if let over = Self.lateness(gap: gap, interval: interval, previous: previous) {
             late += 1
-            lateTime += gap - budget
+            lateTime += over
             if gap > worst {
                 worst = gap
                 worstAt = total
