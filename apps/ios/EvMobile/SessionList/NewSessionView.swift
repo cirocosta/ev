@@ -65,7 +65,9 @@ struct NewSessionView: View {
         .frame(maxWidth: .infinity)
         .background(Theme.background)
         .safeAreaBar(edge: .bottom) {
-            VStack(spacing: 10) {
+            // the chips' touch region reaches 6pt past the capsule, so less
+            // spacing keeps the drawn gap at 10pt.
+            VStack(spacing: 4) {
                 chips
                 composer
                     .matchedTransitionSource(id: Self.composerID, in: hero)
@@ -209,7 +211,9 @@ struct NewSessionView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(Theme.fillStrong, in: .capsule)
-        .contentShape(.capsule)
+        // the capsule stays small; the touch region is the 44pt a finger needs.
+        .frame(minHeight: 44)
+        .contentShape(.rect)
     }
 
     // MARK: composer
