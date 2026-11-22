@@ -61,6 +61,8 @@ struct Composer: View {
                             .font(.body.weight(.semibold))
                             .frame(width: 44, height: 44)
                     }
+                    // the accent is send's; attaching is neutral.
+                    .tint(.primary)
                     .glassEffect(.regular.interactive(), in: .circle)
                     .disabled(uploading || attachments.count >= 8)
                     .accessibilityLabel("Attach images")
