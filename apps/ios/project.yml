@@ -37,7 +37,7 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: ev connects to your ev server on the local network.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: ev finds and connects to your ev servers on the local network.
     scheme:
       testTargets:
         - EvMobileTests
@@ -61,6 +61,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.cirocosta.ev.mobile
             CFBundleURLSchemes: [ev]
+        # the service ev servers advertise on the local network; without
+        # it the system refuses to browse for them.
+        NSBonjourServices: [_ev._tcp]
         NSSpeechRecognitionUsageDescription: ev turns what you say into the text of a message.
   # model tests that run in the app without a server.
   EvMobileTests:
