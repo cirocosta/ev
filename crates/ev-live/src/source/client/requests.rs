@@ -960,7 +960,10 @@ async fn watch_memory_at(
             }
         })
         .await;
-    ended.map_err(|error| RequestError::new(&client_error_text(&error)))
+    ended.map_err(|error| match error {
+        Error::Decode(message) => RequestError::MemoryWatchDecode(message.into()),
+        other => RequestError::new(&client_error_text(&other)),
+    })
 }
 
 #[cfg(test)]

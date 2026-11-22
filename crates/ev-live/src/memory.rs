@@ -168,6 +168,8 @@ pub struct MemorySnap {
     /// Why the store could not be listed, with the rows of the last
     /// listing kept.
     pub error: Option<Arc<str>>,
+    /// Why live updates stopped. A relist does not restart the watch.
+    pub watch_error: Option<Arc<str>>,
     /// The session's project, or the project of the page; empty for none.
     pub project: Arc<str>,
     /// The machine's name as its store says it.
@@ -698,6 +700,7 @@ struct Builder {
     uses: Arc<[MemoryUse]>,
     listing: Option<Listing>,
     proposals: Vec<Proposal>,
+    watch_error: Option<Arc<str>>,
     error: Option<Arc<str>>,
     built: u64,
 }
@@ -710,6 +713,7 @@ impl Builder {
             uses: Arc::from(Vec::new()),
             listing: None,
             proposals: Vec::new(),
+            watch_error: None,
             error: None,
             built: 0,
         }
@@ -861,6 +865,7 @@ impl Builder {
             rows: rows.into(),
             suggestions,
             error: self.error.clone(),
+            watch_error: self.watch_error.clone(),
             project,
             machine,
             built: self.built,
@@ -1174,6 +1179,12 @@ impl Task {
                 }
             }
             MemoryEvent::Lost(_) => self.reconnecting = true,
+            MemoryEvent::Failed(why) => {
+                self.builder.watch_error = Some(format!(
+                    "Live memory updates stopped: {why}. This list may be out of date. Reopen memory to retry."
+                ).into());
+                self.publish();
+            }
         }
     }
 

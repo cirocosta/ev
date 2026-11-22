@@ -246,9 +246,11 @@ fn memory_watch_frame(line: &[u8]) -> Result<Option<Version>, Error> {
         let control: LegacyControl = serde_json::from_slice(line).map_err(|_| unreadable())?;
         debug_assert_eq!(control.seq, 0);
     } else if head.seq.is_some() {
-        return serde_json::from_slice(line)
-            .map(Some)
-            .map_err(|_| unreadable());
+        let version: Version = serde_json::from_slice(line).map_err(|_| unreadable())?;
+        if version.fact.id.is_empty() {
+            return Err(unreadable());
+        }
+        return Ok(Some(version));
     } else {
         return Err(unreadable());
     }
