@@ -29,6 +29,7 @@ struct FeedRow: View {
 struct UserBubble: View {
     let item: UserItem
     let discard: () -> Void
+    @Environment(\.forkFrom) private var fork
     var body: some View {
         HStack {
             Spacer(minLength: 48)
@@ -39,6 +40,14 @@ struct UserBubble: View {
                         .foregroundStyle(Theme.inkDim)
                 }
                 MessageBubble(text: item.input.text, withdrawn: isDiscarded)
+                    // any message a turn took is a place to branch from:
+                    // the fork holds the conversation through it.
+                    .contextMenu {
+                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.input.text }
+                        if let fork, let seq = item.messageSeq {
+                            Button("Fork from Here", systemImage: "arrow.triangle.branch") { fork(seq) }
+                        }
+                    }
                 if !item.input.attachments.isEmpty {
                     Label(
                         "\(item.input.attachments.count) image\(item.input.attachments.count == 1 ? "" : "s")",
@@ -103,6 +112,11 @@ struct Reading: Identifiable {
 extension EnvironmentValues {
     /// Opens text whole in a sheet; nil where there is none to open.
     @Entry var readWhole: (@MainActor (Reading) -> Void)?
+    /// Starts a new session from this one's conversation through the
+    /// message recorded at a seq; nil where that cannot be done.
+    @Entry var forkFrom: (@MainActor (UInt64) -> Void)?
+    /// Opens another session, as one just forked from this one.
+    @Entry var openSession: (@MainActor (SessionRef) -> Void)?
 }
 
 /// The words of a message in their bubble, the same whether the message
@@ -136,7 +150,6 @@ struct MessageBubble: View {
                 .background(Theme.fillStrong, in: .rect(cornerRadius: Radius.bubble))
                 .opacity(withdrawn ? 0.4 : 1)
                 .strikethrough(withdrawn)
-                .textSelection(.enabled)
             if long, let read {
                 Button { read(Reading(title: "Message", text: text)) } label: {
                     Text("Show All").hitTarget()

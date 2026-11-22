@@ -234,6 +234,19 @@ public final class EvClient: Sendable {
         return a
     }
 
+    /// Creates session `id` as a fork of `session`, holding its
+    /// conversation through the message recorded at `seq`. The fork works
+    /// in the origin's directory: the conversation is copied, the files
+    /// are shared. Asking again with the same id and seq returns the fork.
+    public func fork(_ session: String, id: String, at seq: UInt64) async throws -> SessionInfo {
+        struct Body: Encodable { var id: String; var seq: UInt64 }
+        let body = try JSONEncoder().encode(Body(id: id, seq: seq))
+        return try await send(
+            request("/v1/sessions/\(session)/forks", method: "POST", body: body),
+            as: SessionInfo.self
+        )
+    }
+
     public func archive(_ session: String) async throws {
         let r = request("/v1/sessions/\(session)/archive", method: "PUT", body: Data("{}".utf8))
         let (data, response) = try await self.session.data(for: r)
