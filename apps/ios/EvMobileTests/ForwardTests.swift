@@ -201,3 +201,30 @@ func theOriginIsLeftOutByServerAndId() throws {
     let found = Forwarded.targets(among: all + [named], from: SessionRef(server: here, id: "same"), matching: "7VHL")
     #expect(found.map(\.id) == ["named"])
 }
+
+/// A fork is asked for once per place however often it is tapped, under
+/// one id across tries, and opens only over the page that asked (#1278).
+@Test
+func aForkIsAskedOnceAndOpensOverItsOwnPage() {
+    var forks = Forks()
+    var made = 0
+    let make = { made += 1; return "f\(made)" }
+    let first = forks.begin(at: 7, make: make)
+    // a second tap while the first is on its way.
+    let again = forks.begin(at: 7, make: make)
+    // another place is another fork.
+    let other = forks.begin(at: 9, make: make)
+    #expect([first, again, other] == ["f1", nil, "f2"])
+    let opens = forks.end(at: 7, made: true)
+    #expect(opens)
+    // a try after a lost answer keeps the id.
+    let retry = forks.begin(at: 7, make: make)
+    let lost = forks.end(at: 7, made: false)
+    #expect(retry == "f1")
+    #expect(!lost)
+    // the page was left before the answer came: nothing opens over
+    // whatever is shown now.
+    forks.shown = false
+    let late = forks.end(at: 9, made: true)
+    #expect(!late)
+}
