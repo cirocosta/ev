@@ -545,7 +545,7 @@ struct SessionMenu: View {
                 Button("Live Voice", systemImage: "waveform", action: startLive)
             }
             if model.state.isRunning {
-                Button("Interrupt Turn", systemImage: "stop.circle", role: .destructive) {
+                Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
                     Task { await model.interrupt() }
                 }
             }
