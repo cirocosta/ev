@@ -82,7 +82,7 @@ final class PerfTests: XCTestCase {
     @MainActor
     func testScrollingALongFeed() throws {
         let app = try open(frames: "scroll")
-        sleep(32)
+        sleep(34)
         let ratio = try result(app, "scroll")
         XCTAssertLessThan(ratio, good, "scrolling hitched")
     }

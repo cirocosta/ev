@@ -106,22 +106,11 @@ struct SessionView: View {
         // following the end is the bottom anchor's job alone: a scroll on
         // each token would fight a finger and cancel animated scrolls.
         .overlay(alignment: .bottomTrailing) {
-            if !atBottom, model.replayed {
-                Button("Scroll to the end", systemImage: "arrow.down") {
-                    // a long feed sliding past is the motion to spare.
-                    withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(edge: .bottom) }
-                }
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .controlSize(.large)
-                .padding(16)
-                .transition(.grow(reduced: reduceMotion))
+            ScrollToEnd(hidden: atBottom || !model.replayed) {
+                // a long feed sliding past is the motion to spare.
+                withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(edge: .bottom) }
             }
         }
-        // only the button animates, not the feed beneath it.
-        .animation(.smooth, value: atBottom)
     }
 }
 
@@ -209,6 +198,30 @@ private struct PendingBubbles: View {
 }
 
 extension Question: @retroactive Identifiable {}
+
+/// Returns to the end of the feed. It is always in the hierarchy and only
+/// fades: inserting a glass button builds its effect on the spot, which
+/// dropped frames the first time a feed was scrolled away from its end.
+private struct ScrollToEnd: View {
+    let hidden: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button("Scroll to the end", systemImage: "arrow.down", action: action)
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .padding(16)
+            .opacity(hidden ? 0 : 1)
+            .scaleEffect(hidden && !reduceMotion ? 0.6 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .animation(.smooth, value: hidden)
+    }
+}
 
 /// How the session's controls arrive: with travel, or as a plain fade
 /// for someone who asked the system to reduce motion.
