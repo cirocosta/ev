@@ -195,7 +195,7 @@ async fn follow(app: App) -> Result<Response, ServerError> {
     let center = app.notifications.clone();
     let subscription = tokio::task::spawn_blocking(move || center.subscribe()).await??;
     Ok(crate::stream::values(
-        app,
+        &app,
         crate::stream::Source::Notifications(subscription),
     ))
 }

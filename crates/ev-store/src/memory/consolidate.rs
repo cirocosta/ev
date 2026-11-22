@@ -183,6 +183,7 @@ impl Store {
         if bytes.len() > MAX_BATCH_LINE {
             return Err(invalid("memory consolidation batch exceeds 1 MiB"));
         }
+        inner.replay.stage(&versions)?;
         if let Err(error) = fs::append(&path, &bytes) {
             inner.failed = true;
             return Err(error);
