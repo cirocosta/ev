@@ -77,6 +77,58 @@ final class FeedTests: XCTestCase {
         XCTAssertTrue(shows(end, within: 5), "the feed did not return to the end of its last turn")
     }
 
+    /// A sent message is held near the top of the screen and stands still
+    /// while its reply is written under it: nothing a session says moves
+    /// what the person is reading. `EV_OPEN` names any session at rest;
+    /// the test adds one short turn to it.
+    func testASentMessageHoldsStill() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL, TEST_RUNNER_EV_TOKEN and TEST_RUNNER_EV_OPEN")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+        app.launch()
+        XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 60), "the session did not open")
+
+        // unique, so the bubble is found by its words.
+        let message = "Say three short sentences about ledgers, no tools. Mark \(Int(Date().timeIntervalSince1970))."
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        composer.tap()
+        composer.typeText(message)
+        app.buttons["Send"].firstMatch.tap()
+
+        let bubble = app.staticTexts[message]
+        XCTAssertTrue(bubble.waitForExistence(timeout: 10), "the message did not show")
+        // it glides to the upper part of the screen and settles there.
+        let screen = app.windows.firstMatch.frame.height
+        var settled: CGFloat?
+        for _ in 0 ..< 20 where settled == nil {
+            let before = bubble.frame.minY
+            usleep(400_000)
+            if before < screen * 0.4, abs(bubble.frame.minY - before) < 0.5 {
+                settled = before
+            }
+        }
+        let top = try XCTUnwrap(settled, "the message did not come to rest near the top")
+
+        // through the whole turn, steps and answer, it does not move.
+        let state = app.descendants(matching: .any)["session-state"].firstMatch
+        var samples = 0
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline {
+            XCTAssertEqual(bubble.frame.minY, top, accuracy: 1, "the message moved while the reply was written")
+            samples += 1
+            if samples > 6, (state.value as? String ?? "").hasPrefix("idle") {
+                break
+            }
+            usleep(400_000)
+        }
+        XCTAssertGreaterThan(samples, 6)
+        // and the reply did arrive under it.
+        XCTAssertEqual(bubble.frame.minY, top, accuracy: 1)
+    }
+
     /// Whether `element` can be hit, without touching the screen to find
     /// out.
     private func shows(_ element: XCUIElement, within seconds: TimeInterval) -> Bool {
