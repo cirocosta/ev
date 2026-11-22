@@ -521,3 +521,35 @@ func aGenericAnswerDoesNotTurnTheModelOff() async {
     #expect(await phrases.phrase(for: run("i")) == nil)
     #expect(await engine.asked.count == 8)
 }
+
+/// An archive that fails says so as what it is, and a refresh that then
+/// succeeds does not take the message away; the machines' own trouble is
+/// a separate message that the refresh does rewrite.
+@MainActor
+@Test
+func aFailedActionOutlivesTheNextRefresh() async throws {
+    // nothing listens here: the archive itself fails at once.
+    let a = try #require(URL(string: "http://127.0.0.1:9"))
+    let lists = Lists()
+    let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: a, token: ""))], fetch: lists.fetch)
+    let first = Task { await model.refresh() }
+    await lists.settle(requests: 1)
+    try lists.answer(0, title: "kept")
+    await first.value
+    let session = try #require(model.sessions.first)
+
+    let archive = Task { await model.archive(session) }
+    await lists.settle(requests: 2)
+    try lists.answer(1, title: "kept")
+    await archive.value
+    #expect(model.failure?.hasPrefix("Could not archive the session") == true)
+    #expect(model.error == nil)
+    // the session is back: the archive did not happen.
+    #expect(model.sessions.map(\.displayTitle) == ["kept"])
+
+    let again = Task { await model.refresh() }
+    await lists.settle(requests: 3)
+    try lists.answer(2, title: "kept")
+    await again.value
+    #expect(model.failure != nil)
+}
