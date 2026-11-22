@@ -1,3 +1,4 @@
+import Network
 import XCTest
 
 /// Lets a person or an agent operate the app step by step from outside
@@ -22,14 +23,21 @@ import XCTest
 ///     state          the session-state value
 ///     shot NAME      save a screenshot as NAME.png
 ///     quit           end the test
+///
+/// On a real phone the test cannot read the Mac's files. With
+/// `TEST_RUNNER_EV_DRIVE_HOST` set to `address:port` of a bridge on the
+/// Mac, commands, results and screenshots go over that connection instead,
+/// under the same names.
 @MainActor
 final class DriverTests: XCTestCase {
     func testDrive() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let url = env["EV_URL"], let dir = env["EV_DRIVE"] else {
-            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_DRIVE")
+        guard let url = env["EV_URL"], env["EV_DRIVE"] != nil || env["EV_DRIVE_HOST"] != nil else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_DRIVE or TEST_RUNNER_EV_DRIVE_HOST")
         }
-        let root = URL(fileURLWithPath: dir)
+        let bridge = env["EV_DRIVE_HOST"].flatMap(Bridge.init)
+        // with a bridge, files are written here first and then sent.
+        let root = env["EV_DRIVE"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
         let fm = FileManager.default
         try fm.createDirectory(at: root.appendingPathComponent("out"), withIntermediateDirectories: true)
         let app = XCUIApplication()
@@ -42,13 +50,15 @@ final class DriverTests: XCTestCase {
             }
         }
         app.launch()
+        bridge?.greet()
         try "ready\n".write(to: root.appendingPathComponent("out/0.txt"), atomically: true, encoding: .utf8)
 
         var n = 1
         let deadline = Date().addingTimeInterval(4 * 3600)
         while Date() < deadline {
             let input = root.appendingPathComponent("in/\(n).cmd")
-            guard let line = try? String(contentsOf: input, encoding: .utf8) else {
+            let sent = bridge.map { $0.text("in/\(n).cmd") } ?? (try? String(contentsOf: input, encoding: .utf8))
+            guard let line = sent else {
                 usleep(300_000)
                 continue
             }
@@ -56,6 +66,7 @@ final class DriverTests: XCTestCase {
             let op = String(trimmed.prefix { $0 != " " })
             let arg = trimmed.count > op.count ? String(trimmed.dropFirst(op.count + 1)) : ""
             let result = run(app, op, arg, root)
+            bridge?.answer(n, op: op, arg: arg, result: result)
             try result.write(to: root.appendingPathComponent("out/\(n).txt"), atomically: true, encoding: .utf8)
             if op == "quit" {
                 return
@@ -237,5 +248,110 @@ final class DriverTests: XCTestCase {
         // whole run: the driver answers that there is none.
         let element = app.descendants(matching: .any)["session-state"].firstMatch
         return element.exists ? element.value as? String ?? "" : "(no session open)"
+    }
+}
+
+/// A connection per request to the bridge on the Mac. Plain TCP, which a
+/// test runner may open to a local address without changes to its
+/// Info.plist.
+private struct Bridge {
+    let host: NWEndpoint.Host
+    let port: NWEndpoint.Port
+
+    init?(_ address: String) {
+        let parts = address.split(separator: ":")
+        guard parts.count == 2, let port = NWEndpoint.Port(String(parts[1])) else { return nil }
+        host = NWEndpoint.Host(String(parts[0]))
+        self.port = port
+    }
+
+    /// The first connection asks the person for the local network, once;
+    /// the prompt is the system's. Then says the driver is ready.
+    @MainActor
+    func greet() {
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        // until the Mac answers: the first tries are refused while the
+        // prompt is up.
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for _ in 0 ..< 30 where exchange(Data("GET in/0.cmd\n".utf8)) == nil {
+            // said in the test's log, which the Mac has: without the
+            // network this is the only word from the phone.
+            print(
+                "DRIVER no answer from the bridge; alerts:",
+                board.alerts.allElementsBoundByIndex.map(\.label),
+                "buttons:",
+                board.alerts.buttons.allElementsBoundByIndex.map(\.label)
+            )
+            if allow.waitForExistence(timeout: 2) {
+                allow.tap()
+            }
+        }
+        put("out/0.txt", Data("ready\n".utf8))
+    }
+
+    /// Sends the result of command `n`; a screenshot goes first, so that
+    /// it is there when the answer names it.
+    func answer(_ n: Int, op: String, arg: String, result: String) {
+        let path = result.trimmingCharacters(in: .newlines)
+        if op == "shot", let shot = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+            put("\(arg.isEmpty ? "shot" : arg).png", shot)
+        }
+        put("out/\(n).txt", Data(result.utf8))
+    }
+
+    /// The text of the file `name` on the Mac, nil when it is not there.
+    func text(_ name: String) -> String? {
+        get(name).flatMap { String(bytes: $0, encoding: .utf8) }
+    }
+
+    /// The file `name` on the Mac, nil when it is not there.
+    func get(_ name: String) -> Data? {
+        let answer = exchange(Data("GET \(name)\n".utf8))
+        guard let answer, let end = answer.firstIndex(of: 0x0A),
+              String(bytes: answer[..<end], encoding: .utf8)?.hasPrefix("OK") == true
+        else { return nil }
+        return answer[answer.index(after: end)...]
+    }
+
+    func put(_ name: String, _ data: Data) {
+        _ = exchange(Data("PUT \(name) \(data.count)\n".utf8) + data)
+    }
+
+    /// Sends `request` and returns all the other side says before it
+    /// closes; nil when the connection failed.
+    private func exchange(_ request: Data) -> Data? {
+        let connection = NWConnection(host: host, port: port, using: .tcp)
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var answer: Data?
+        nonisolated(unsafe) var gathered = Data()
+        @Sendable func read() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, complete, error in
+                if let data {
+                    gathered.append(data)
+                }
+                if complete || error != nil {
+                    answer = error == nil ? gathered : nil
+                    done.signal()
+                } else {
+                    read()
+                }
+            }
+        }
+        connection.stateUpdateHandler = { state in
+            print("DRIVER bridge connection:", state)
+            switch state {
+            case .ready:
+                connection.send(content: request, completion: .contentProcessed { _ in read() })
+            // not `.waiting`: a connection waits while the phone asks
+            // the person for the local network, and then goes on.
+            case .failed, .cancelled:
+                done.signal()
+            default: break
+            }
+        }
+        connection.start(queue: .global())
+        _ = done.wait(timeout: .now() + 8)
+        connection.cancel()
+        return answer
     }
 }

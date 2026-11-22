@@ -83,4 +83,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile.uitests
         GENERATE_INFOPLIST_FILE: YES
+        # the driver, run on a real phone, takes its commands from a bridge
+        # on the Mac; without a reason to show, the phone refuses the local
+        # network to the test runner without asking.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The driver takes its commands from your Mac.
         TEST_TARGET_NAME: EvMobile
