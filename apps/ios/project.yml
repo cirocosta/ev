@@ -24,6 +24,7 @@ targets:
       - path: EvMobile
     dependencies:
       - package: EvKit
+      - target: EvWidget
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile
@@ -68,6 +69,23 @@ targets:
         # it the system refuses to browse for them.
         NSBonjourServices: [_ev._tcp]
         NSSpeechRecognitionUsageDescription: ev turns what you say into the text of a message.
+  # the home screen widget: a way into the app, with nothing live in it.
+  EvWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: EvWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cirocosta.ev.mobile.widget
+        PRODUCT_NAME: EvWidget
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ev
+    info:
+      path: EvWidget/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   # model tests that run in the app without a server.
   EvMobileTests:
     type: bundle.unit-test
