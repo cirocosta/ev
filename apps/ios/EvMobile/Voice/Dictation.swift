@@ -173,6 +173,8 @@ final class Dictation {
                 Task { @MainActor in self?.heard(mine, words, final: final, failure: failure) }
             }
         } catch {
+            // a start that failed part way took something: give it back.
+            speech.cancel()
             problem = "The microphone could not start: \(error.localizedDescription)"
             return end(.failed(partial: "", reason: error.localizedDescription))
         }
@@ -300,19 +302,27 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
         } else {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
             let engine = AVAudioEngine()
-            let input = engine.inputNode
-            // appending to a request is safe from the audio thread.
-            nonisolated(unsafe) let sink = request
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-                sink.append(buffer)
-                // how loud it is, for whoever shows the microphone at work.
-                Loudness.shared.hear(buffer)
-            }
-            engine.prepare()
-            try engine.start()
+            // owned from here: whatever fails next, `cancel` finds the
+            // engine and gives back all that was taken, the tap and the
+            // audio session with it.
             self.engine = engine
+            do {
+                try session.setActive(true, options: .notifyOthersOnDeactivation)
+                let input = engine.inputNode
+                // appending to a request is safe from the audio thread.
+                nonisolated(unsafe) let sink = request
+                input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+                    sink.append(buffer)
+                    // how loud it is, for whoever shows the microphone at work.
+                    Loudness.shared.hear(buffer)
+                }
+                engine.prepare()
+                try engine.start()
+            } catch {
+                cancel()
+                throw error
+            }
         }
         task = recognizer.recognitionTask(with: request) { result, error in
             heard(
