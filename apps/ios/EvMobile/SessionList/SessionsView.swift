@@ -43,8 +43,12 @@ struct SessionsView: View {
         .searchable(text: $search, prompt: "Search sessions")
         .refreshable { await model.refresh() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("New session", systemImage: "square.and.pencil", action: new)
+            // compose sits beside search at the bottom, under the thumb, as
+            // in Mail; the top bar is left to back and the title.
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button("New Session", systemImage: "square.and.pencil", action: new)
             }
         }
     }
@@ -150,7 +154,7 @@ struct SessionsView: View {
             } description: {
                 Text("Start one here or from the ev CLI.")
             } actions: {
-                Button("New session", action: new)
+                Button("New Session", action: new)
                     .buttonStyle(.glassProminent)
             }
         }
