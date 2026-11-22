@@ -351,6 +351,8 @@ struct PendingBubble: View {
 /// What the turn is doing now: the text streaming in, or the activity.
 struct LiveTail: View {
     let model: SessionModel
+    @Environment(\.accessibilityReduceMotion) fileprivate var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let t = model.state
@@ -365,22 +367,26 @@ struct LiveTail: View {
             // also while a tool runs: taking the line away for the length of a
             // command and bringing it back moved the whole feed down and up.
         } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil {
-            let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
+            // the call that runs now, when one does: one line that changes
+            // its words in place, not a second line that pushes this one.
+            let activity = t.runningTool ?? (t.activity.isEmpty ? "Working" : t.activity.sentenceCased)
             HStack(alignment: .firstTextBaseline, spacing: Space.close) {
                 // the dot a running session has in the list, so "at work"
                 // looks the same in both places.
                 StatusGlyph(status: "running")
-                // on one line where both fit; at large text sizes the time
-                // goes under the activity instead of squeezing it.
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.close) {
-                        activityText(activity)
-                        elapsed(since: t.startedAt)
-                    }
+                // one line: long words give way in the middle and the time
+                // keeps its place, so the line never changes height as the
+                // words do. at accessibility sizes the time goes under.
+                if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: Space.hair) {
                         activityText(activity)
                         elapsed(since: t.startedAt)
                     }
+                } else {
+                    activityText(activity)
+                    elapsed(since: t.startedAt)
+                        .fixedSize()
+                        .layoutPriority(1)
                 }
             }
             .font(.subheadline)
@@ -401,6 +407,11 @@ private extension LiveTail {
     func activityText(_ activity: String) -> some View {
         Text(activity)
             .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            // the words cross-fade as what the session does changes.
+            .contentTransition(.opacity)
+            .animation(Motion.arrive(reduceMotion), value: activity)
             .shimmering()
     }
 
