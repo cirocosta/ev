@@ -160,8 +160,14 @@ pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 pub fn append(path: &Path, bytes: &[u8]) -> Result<()> {
+    append_at(path, bytes).map(|_| ())
+}
+
+/// Append durably and return the byte offset and metadata of the same inode.
+pub(crate) fn append_at(path: &Path, bytes: &[u8]) -> Result<(u64, std::fs::Metadata)> {
     use std::io::{Seek, SeekFrom};
     let mut file = open_file(path, OpenMode::ReadWriteCreate)?;
+    let metadata = file.metadata()?;
     let boundary = file.seek(SeekFrom::End(0))?;
     let written = (|| {
         file.write_all(bytes)?;
@@ -183,7 +189,7 @@ pub fn append(path: &Path, bytes: &[u8]) -> Result<()> {
         file.sync_all()?;
         return Err(error);
     }
-    Ok(())
+    Ok((boundary, metadata))
 }
 
 /// Reject duplicate keys recursively instead of silently accepting the last one.

@@ -73,6 +73,7 @@ pub(crate) fn values(app: &App, source: Source) -> Response {
                             return;
                         }
                         // only the disk cursor belongs to the blocking job.
+                        let seq = replay.next_seq();
                         let mut job = tokio::task::spawn_blocking(move || {
                             let page = replay.next_page();
                             (replay, page)
@@ -85,8 +86,16 @@ pub(crate) fn values(app: &App, source: Source) -> Response {
                             }
                             result = &mut job => result,
                         };
-                        let Ok((next, Ok(page))) = result else {
-                            return;
+                        let (next, page) = match result {
+                            Ok((next, Ok(page))) => (next, page),
+                            Ok((_, Err(error))) => {
+                                eprintln!("ev: memory replay page from sequence {seq}: {error}");
+                                return;
+                            }
+                            Err(error) => {
+                                eprintln!("ev: memory replay worker at sequence {seq}: {error}");
+                                return;
+                            }
                         };
                         replay = next;
                         for event in page {
