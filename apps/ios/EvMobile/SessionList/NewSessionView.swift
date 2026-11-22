@@ -34,7 +34,6 @@ struct NewSessionView: View {
     /// A session that finished starting after this page left the screen.
     @State private var waiting: Started?
     @State private var visible = false
-    @State private var dictation = Dictation()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
@@ -102,15 +101,7 @@ struct NewSessionView: View {
         }
         .animation(.smooth, value: progress)
         .onAppear { visible = true }
-        .onDisappear {
-            visible = false
-            dictation.stop()
-        }
-        .onChange(of: dictation.problem) { _, problem in
-            if let problem {
-                error = problem
-            }
-        }
+        .onDisappear { visible = false }
         // the model is the session's main setting, so it is the title, as
         // chat apps put it; effort and permissions live in the title's menu.
         // the system draws the chevron, scales the text, and speaks it.
@@ -351,7 +342,7 @@ struct NewSessionView: View {
 private extension NewSessionView {
     var composer: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField(dictation.listening ? "Listening" : "Describe the task", text: $text, axis: .vertical)
+            TextField((Dictation.shared.owner != nil) ? "Listening" : "Describe the task", text: $text, axis: .vertical)
                 .lineLimit(1 ... 8)
                 .focused($focused)
                 .submitLabel(.send)
@@ -363,7 +354,7 @@ private extension NewSessionView {
                 .padding(.vertical, 12)
                 .frame(minHeight: 44)
                 .overlay(alignment: .bottomTrailing) {
-                    DictationButton(dictation: dictation, text: $text)
+                    DictationButton(text: $text) { error = $0 }
                 }
                 .glassEffect(.regular, in: .rect(cornerRadius: 22))
             Button {

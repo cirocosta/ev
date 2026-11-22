@@ -40,7 +40,17 @@ struct SessionView: View {
         .modifier(ConnectionSubtitle(model: model))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model, live: live)
+                SessionMenu(model: model, live: live) {
+                    live.start(with: VoiceSession(
+                        // while a turn runs, what is said steers it.
+                        send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
+                        reply: { model.reply(to: $0) },
+                        failed: { id in model.outgoing.contains { $0.id == id && $0.failure != nil } },
+                        // after what is typed, never in its place.
+                        keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
+                        report: { model.error = $0 }
+                    ))
+                }
             }
         }
         .sheet(item: $answering) { q in
@@ -191,6 +201,12 @@ private struct Announcer: View {
 
     var body: some View {
         Color.clear
+            // a send that failed frees a room that waits on it.
+            .onChange(of: model.outgoing) {
+                if live.isOn {
+                    live.sessionChanged()
+                }
+            }
             .sensoryFeedback(.warning, trigger: model.attentionTick)
             .onChange(of: model.attentionTick) {
                 AccessibilityNotification.Announcement(
@@ -200,13 +216,11 @@ private struct Announcer: View {
             .onChange(of: model.state.endedTurns) { old, new in
                 guard model.caughtUp, new > old else { return }
                 AccessibilityNotification.Announcement("Turn finished").post()
-                // a voice conversation says the turn's answer: its last message.
-                live.turnEnded(answer: model.blocks.reversed().lazy.compactMap { block -> String? in
-                    if case let .item(item) = block, case let .assistant(text) = item.kind {
-                        return text
-                    }
-                    return nil
-                }.first)
+                // only the reply to what a voice conversation sent is
+                // spoken; with none on, nothing is looked up.
+                if live.isOn {
+                    live.sessionChanged()
+                }
             }
     }
 }
@@ -390,6 +404,7 @@ struct AttentionBanner: View {
 struct SessionMenu: View {
     let model: SessionModel
     let live: LiveVoice
+    let startLive: () -> Void
 
     var body: some View {
         Menu {
@@ -412,7 +427,7 @@ struct SessionMenu: View {
             if live.isOn {
                 Button("End Live Voice", systemImage: "waveform.slash") { live.end() }
             } else {
-                Button("Live Voice", systemImage: "waveform") { live.start(with: model) }
+                Button("Live Voice", systemImage: "waveform", action: startLive)
             }
             Button("Copy Session ID", systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = model.id

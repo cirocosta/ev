@@ -1,0 +1,441 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+/// A microphone under the test's control: it records each capture and ends
+/// it with whatever outcome the test gives.
+@MainActor
+final class FakeListener: Listening {
+    private(set) var captures = 0
+    private(set) var canceled = 0
+    private var write: ((String) -> Void)?
+    private var ended: ((Heard) -> Void)?
+    /// Kept after an end, to call back late as a retired capture would.
+    private(set) var retired: [(Heard) -> Void] = []
+
+    func start(owner _: String, write: @escaping (String) -> Void, ended: @escaping (Heard) -> Void) -> Bool {
+        captures += 1
+        self.write = write
+        self.ended = ended
+        return true
+    }
+
+    func cancel(owner _: String) {
+        canceled += 1
+        if let ended {
+            retired.append(ended)
+        }
+        ended = nil
+    }
+
+    func say(_ words: String) {
+        write?(words)
+    }
+
+    func end(_ outcome: Heard) {
+        let ended = ended
+        self.ended = nil
+        if let ended {
+            retired.append(ended)
+        }
+        ended?(outcome)
+    }
+}
+
+final class FakeSpeaker: Speaking, @unchecked Sendable {
+    private(set) var spoken: [String] = []
+    private(set) var stops = 0
+    private var done: (@Sendable () -> Void)?
+
+    func speak(_ text: String, done: @escaping @Sendable () -> Void) {
+        spoken.append(text)
+        self.done = done
+    }
+
+    func stop() {
+        stops += 1
+        done = nil
+    }
+
+    func finish() {
+        let done = done
+        self.done = nil
+        done?()
+    }
+}
+
+/// A session under the test's control: what was sent, kept and reported.
+@MainActor
+final class FakeSession {
+    var sent: [String] = []
+    var kept: [String] = []
+    var reports: [String] = []
+    var replies: [String: InputReply] = [:]
+    var failures: Set<String> = []
+
+    var voice: VoiceSession {
+        VoiceSession(
+            send: { [self] text in
+                sent.append(text)
+                return "input-\(sent.count)"
+            },
+            reply: { [self] in replies[$0] ?? .pending },
+            failed: { [self] in failures.contains($0) },
+            keep: { [self] in kept.append($0) },
+            report: { [self] in reports.append($0) }
+        )
+    }
+}
+
+/// A room with stand-ins for the microphone, the voice and the session.
+@MainActor
+private struct Room {
+    let listener = FakeListener()
+    let speaker = FakeSpeaker()
+    let session = FakeSession()
+    let live: LiveVoice
+
+    init() {
+        live = LiveVoice(listener: listener, speaker: speaker)
+        live.start(with: session.voice)
+    }
+}
+
+/// Lets the room's tasks run until `done` holds.
+@MainActor
+private func until(_ done: () -> Bool) async {
+    for _ in 0 ..< 10000 where !done() {
+        await Task.yield()
+    }
+}
+
+@MainActor
+@Test
+func aWholeUtteranceIsSentOnce() {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let session = room.session
+    listener.say("Compare the two")
+    #expect(live.heard == "Compare the two")
+    listener.end(.final("Compare the two branches"))
+    #expect(session.sent == ["Compare the two branches"])
+    #expect(live.phase == .working)
+    // a recognizer that reports its end twice does not send twice.
+    listener.retired.last?(.final("Compare the two branches"))
+    #expect(session.sent.count == 1)
+}
+
+/// Words from a capture that failed or was cut short are not the person's
+/// whole instruction: they are kept as text to edit, and nothing is sent.
+@MainActor
+@Test(arguments: [
+    Heard.failed(partial: "Compare the", reason: "recognizer error"),
+    Heard.canceled(partial: "Compare the"),
+])
+func anUnfinishedUtteranceIsKeptAndNeverSent(outcome: Heard) {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let session = room.session
+    listener.say("Compare the")
+    listener.end(outcome)
+    #expect(session.sent.isEmpty)
+    #expect(session.kept == ["Compare the"])
+    #expect(live.phase == .off)
+}
+
+@MainActor
+@Test
+func aSilenceSendsNothingAndListensAgain() {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let session = room.session
+    listener.end(.empty)
+    #expect(session.sent.isEmpty)
+    #expect(live.phase == .listening)
+    #expect(listener.captures == 2)
+}
+
+/// A capture that outlived the room: its late end sends nothing.
+@MainActor
+@Test
+func aRetiredCaptureCannotSend() {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let session = room.session
+    live.end()
+    #expect(listener.canceled == 1)
+    listener.retired.last?(.final("Delete everything"))
+    #expect(session.sent.isEmpty)
+    #expect(live.phase == .off)
+}
+
+/// Only the reply to what was sent is spoken, once; then it listens again.
+@MainActor
+@Test
+func theReplyToWhatWasSentIsSpokenOnce() async {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let speaker = room.speaker
+    let session = room.session
+    listener.end(.final("What is two plus two"))
+    live.sessionChanged()
+    #expect(speaker.spoken.isEmpty, "its turn still runs")
+
+    session.replies["input-1"] = .text("**Four.**")
+    live.sessionChanged()
+    await until { !speaker.spoken.isEmpty }
+    #expect(speaker.spoken == ["Four."])
+    #expect(live.phase == .speaking)
+    // another change of the session does not say it again.
+    live.sessionChanged()
+    #expect(speaker.spoken.count == 1)
+
+    speaker.finish()
+    await until { live.phase == .listening }
+    #expect(listener.captures == 2)
+}
+
+/// A turn that was interrupted, failed, or said nothing has no answer: the
+/// room says nothing, least of all an earlier answer, and listens again.
+@MainActor
+@Test
+func aTurnWithoutAnAnswerSaysNothing() {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let speaker = room.speaker
+    let session = room.session
+    listener.end(.final("Stop that"))
+    session.replies["input-1"] = InputReply.none
+    live.sessionChanged()
+    #expect(speaker.spoken.isEmpty)
+    #expect(live.phase == .listening)
+}
+
+/// A send that failed must not leave the room waiting on an answer.
+@MainActor
+@Test
+func aFailedSendDoesNotStrandTheRoom() {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let speaker = room.speaker
+    let session = room.session
+    listener.end(.final("Run the tests"))
+    session.failures = ["input-1"]
+    live.sessionChanged()
+    #expect(live.phase == .off)
+    #expect(speaker.spoken.isEmpty)
+    #expect(session.sent.count == 1, "it is not sent again under a new id")
+}
+
+/// Ending while an answer is prepared or spoken says nothing afterwards.
+@MainActor
+@Test
+func endingStopsSpeechAndNothingIsSaidLate() async {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let speaker = room.speaker
+    let session = room.session
+    listener.end(.final("Explain"))
+    session.replies["input-1"] = .text("A long answer.")
+    live.sessionChanged()
+    live.end()
+    for _ in 0 ..< 200 {
+        await Task.yield()
+    }
+    #expect(speaker.spoken.isEmpty)
+    #expect(speaker.stops == 1)
+    #expect(live.phase == .off)
+}
+
+// MARK: the microphone's owner
+
+/// A recognizer under the test's control.
+final class FakeSpeech: SpeechRecognizing, @unchecked Sendable {
+    var supportsOnDevice = true
+    private(set) var began = 0
+    private(set) var onDevice: Bool?
+    private(set) var canceled = 0
+    private var heard: (@Sendable (String?, Bool, String?) -> Void)?
+
+    func begin(onDevice: Bool, heard: @escaping @Sendable (String?, Bool, String?) -> Void) throws {
+        began += 1
+        self.onDevice = onDevice
+        self.heard = heard
+    }
+
+    func endAudio() {}
+
+    func cancel() {
+        canceled += 1
+    }
+
+    func report(_ words: String?, final: Bool = false, failure: String? = nil) {
+        heard?(words, final, failure)
+    }
+}
+
+/// A gate the test opens: permission that is still being asked.
+actor Gate {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var open = false
+
+    func pass() async {
+        if !open {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+    }
+
+    func release() {
+        open = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
+/// A capture by "test", with what it wrote and how it ended.
+@MainActor
+private final class Capture {
+    let dictation: Dictation
+    private(set) var outcomes: [Heard] = []
+    private(set) var text = ""
+
+    init(_ speech: FakeSpeech, gate: Gate? = nil) {
+        dictation = Dictation(permitted: {
+            await gate?.pass()
+            return true
+        }, makeSpeech: { speech })
+        dictation.start(owner: "test", write: { self.text = $0 }, ended: { self.outcomes.append($0) })
+    }
+}
+
+/// One after another: two of these set the shared choice about the network.
+@MainActor
+@Suite(.serialized)
+struct DictationTests {
+    @Test
+    func wordsThenAnErrorIsAFailureNotAnUtterance() async {
+        let speech = FakeSpeech()
+        let capture = Capture(speech)
+        let dictation = capture.dictation
+        await until { speech.began == 1 }
+        speech.report("Compare the")
+        await until { capture.text == "Compare the" }
+        speech.report(nil, failure: "recognizer error")
+        await until { !capture.outcomes.isEmpty }
+        #expect(capture.outcomes == [.failed(partial: "Compare the", reason: "recognizer error")])
+        #expect(dictation.owner == nil)
+        // words and an error on one callback are a failure too.
+        let both = FakeSpeech()
+        let more = Capture(both)
+        await until { both.began == 1 }
+        both.report("Compare", failure: "cut off")
+        await until { !more.outcomes.isEmpty }
+        #expect(more.outcomes == [.failed(partial: "Compare", reason: "cut off")])
+    }
+
+    @Test
+    func aFinishedRecognitionIsTheUtteranceOnce() async {
+        let speech = FakeSpeech()
+        let capture = Capture(speech)
+        await until { speech.began == 1 }
+        speech.report("Compare the two branches", final: true)
+        await until { !capture.outcomes.isEmpty }
+        // a late callback of the retired recognition changes nothing.
+        speech.report("Compare the two branches again", final: true)
+        for _ in 0 ..< 100 {
+            await Task.yield()
+        }
+        #expect(capture.outcomes == [.final("Compare the two branches")])
+    }
+
+    /// A recognizer asked to finish a silence reports an error, not an empty
+    /// result: that is no one speaking, not a failure to show the person.
+    @Test
+    func aSilenceThatEndsInAnErrorIsASilence() async {
+        let speech = FakeSpeech()
+        let capture = Capture(speech)
+        let dictation = capture.dictation
+        await until { speech.began == 1 }
+        dictation.finish(owner: "test")
+        speech.report(nil, failure: "No speech detected")
+        await until { !capture.outcomes.isEmpty }
+        #expect(capture.outcomes == [.empty])
+        #expect(dictation.problem == nil)
+        #expect(!dictation.asksForNetwork)
+    }
+
+    /// Ended while permission is still asked: the microphone never starts.
+    @Test
+    func cancelingDuringPermissionNeverStartsTheMicrophone() async {
+        let (speech, gate) = (FakeSpeech(), Gate())
+        let capture = Capture(speech, gate: gate)
+        let dictation = capture.dictation
+        dictation.cancel(owner: "test")
+        #expect(capture.outcomes == [.canceled(partial: "")])
+        await gate.release()
+        for _ in 0 ..< 200 {
+            await Task.yield()
+        }
+        #expect(speech.began == 0)
+        #expect(dictation.owner == nil)
+    }
+
+    /// One capture at a time: a second owner is refused while the first holds
+    /// the microphone.
+    @Test
+    func aSecondOwnerIsRefused() async {
+        let speech = FakeSpeech()
+        let capture = Capture(speech)
+        let dictation = capture.dictation
+        await until { speech.began == 1 }
+        #expect(!dictation.start(owner: "other", write: { _ in }, ended: { _ in }))
+        #expect(dictation.owner == "test")
+        #expect(speech.began == 1)
+    }
+
+    /// A device that cannot recognize speech itself does not turn to the
+    /// network on its own: the person is asked, and nothing starts.
+    @Test
+    func withoutOnDeviceSpeechThePersonIsAsked() async {
+        let speech = FakeSpeech()
+        speech.supportsOnDevice = false
+        Dictation.networkAllowed = false
+        let capture = Capture(speech)
+        let dictation = capture.dictation
+        await until { !capture.outcomes.isEmpty }
+        #expect(speech.began == 0)
+        #expect(dictation.asksForNetwork)
+        // once the person allows it, a capture starts, and not on the device.
+        Dictation.networkAllowed = true
+        defer { Dictation.networkAllowed = false }
+        let allowed = FakeSpeech()
+        allowed.supportsOnDevice = false
+        _ = Capture(allowed)
+        await until { allowed.began == 1 }
+        #expect(allowed.onDevice == false)
+    }
+
+    /// A device that claims on-device speech but cannot start it asks too; it
+    /// does not retry over the network by itself.
+    @Test
+    func aLocalStartFailureAsksAndDoesNotRetry() async {
+        let speech = FakeSpeech()
+        Dictation.networkAllowed = false
+        let capture = Capture(speech)
+        let dictation = capture.dictation
+        await until { speech.began == 1 }
+        speech.report(nil, failure: "Failed to initialize recognizer")
+        await until { !capture.outcomes.isEmpty }
+        #expect(dictation.asksForNetwork)
+        #expect(speech.began == 1)
+    }
+}
