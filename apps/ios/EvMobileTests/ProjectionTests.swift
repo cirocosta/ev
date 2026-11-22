@@ -1,0 +1,85 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+/// A history built record by record, with the feed's lines kept across
+/// records beside the lines made anew: the two must always agree.
+private struct Told {
+    var transcript = Transcript()
+    var kept = FeedProjection()
+    var seq = 0
+    var checked = 0
+
+    static func show(_ lines: [FeedLine]) -> [String] {
+        lines.map { "\($0.id)|\($0.gap)|\($0.stamp ?? "-")|\($0.endsTurn ?? "-")|\($0.answer?.id ?? "-")" }
+    }
+
+    mutating func apply(_ body: String) throws {
+        seq += 1
+        let time = String(format: "2026-11-22T%02d:%02d:%02dZ", seq / 3600 % 24, seq / 60 % 60, seq % 60)
+        let line = #"{"seq":\#(seq),"time":"\#(time)",\#(body)}"#
+        let change = try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+        guard change.contains(.rows) else { return }
+        kept.update(transcript.blocks, touched: transcript.touched)
+        let (a, b) = (Self.show(kept.lines), Self.show(FeedLine.lines(of: transcript.blocks)))
+        if a != b {
+            let at = zip(a, b).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(a.count, b.count)
+            let (was, should) = (at < a.count ? a[at] : "(none)", at < b.count ? b[at] : "(none)")
+            Issue.record("record \(seq): \(a.count) kept, \(b.count) anew; at \(at): \(was) vs \(should)")
+        }
+        checked += 1
+    }
+
+    mutating func input(_ n: Int) throws {
+        try apply(#""type":"input","input":{"id":"i\#(n)","text":"message \#(n)","mode":"queue"}"#)
+    }
+
+    mutating func call(_ id: String) throws {
+        let c = #"{"id":"\#(id)","name":"read_file","arguments":{"path":"/a/\#(id).swift"}}"#
+        try apply(#""type":"message","message":{"role":"assistant","text":"","tool_calls":[\#(c)]}"#)
+    }
+
+    mutating func result(_ id: String) throws {
+        try apply(#""type":"message","message":{"role":"tool","tool_call_id":"\#(id)","text":"ok"}"#)
+    }
+
+    mutating func say(_ text: String) throws {
+        try apply(#""type":"message","message":{"role":"assistant","text":"\#(text)"}"#)
+    }
+}
+
+/// The lines kept from event to event are the lines made anew, after
+/// every event of a history with all that reaches back: tool results
+/// that edit a row, messages queued while a turn runs, a turn's end that
+/// marks output before those messages, turns with no output at all.
+@Test
+func keptLinesAreTheLinesMadeAnew() throws {
+    var told = Told()
+    for turn in 0 ..< 12 {
+        try told.input(turn * 10)
+        try told.apply(#""type":"turn.start","turn_start":{"id":"t\#(turn)"}"#)
+        if turn % 4 != 3 {
+            // calls whose results arrive later and out of order.
+            try told.call("c\(turn)a")
+            try told.call("c\(turn)b")
+            try told.call("c\(turn)c")
+            try told.result("c\(turn)b")
+            try told.result("c\(turn)a")
+            try told.say("Answer \(turn) with **words**.\\n\\n- one\\n- two")
+            try told.result("c\(turn)c")
+        }
+        // messages queued while the turn still runs, then its end.
+        if turn % 2 == 0 {
+            try told.input(turn * 10 + 1)
+            try told.input(turn * 10 + 2)
+        }
+        let status = turn % 5 == 4 ? "interrupted" : "done"
+        try told.apply(#""type":"turn.end","turn_end":{"id":"t\#(turn)","status":"\#(status)"}"#)
+    }
+    #expect(told.checked > 80)
+    // and from nothing, as after a replay.
+    var fresh = FeedProjection()
+    fresh.update(told.transcript.blocks, touched: nil)
+    #expect(Told.show(fresh.lines) == Told.show(FeedLine.lines(of: told.transcript.blocks)))
+}

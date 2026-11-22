@@ -210,9 +210,20 @@ struct FeedLine: Identifiable {
     static func lines(of blocks: [FeedBlock]) -> [FeedLine] {
         var out: [FeedLine] = []
         out.reserveCapacity(blocks.count)
-        var before: Space.Kind?
-        // adds a line under what came before it.
+        append(blocks, from: 0, to: &out)
+        return out
+    }
+
+    /// Adds the lines of `blocks[start...]` to `out`, which holds the
+    /// lines of the blocks before them.
+    /// `reached` is told each block's place and the lines made before it.
+    fileprivate static func append(
+        _ blocks: [FeedBlock], from start: Int, to out: inout [FeedLine],
+        reached: (Int, [FeedLine]) -> Void = { _, _ in }
+    ) {
+        var before = out.last.map(Space.kind(of:))
         var answer: Answer?
+        // adds a line under what came before it.
         func add(_ id: String, _ content: Content, _ kind: Space.Kind, gap: CGFloat? = nil) {
             out.append(FeedLine(
                 id: id, gap: gap ?? Space.between(before, kind), content: content,
@@ -220,8 +231,9 @@ struct FeedLine: Identifiable {
             ))
             before = kind
         }
-        for (n, block) in blocks.enumerated() {
-            switch block {
+        for n in start ..< blocks.count {
+            reached(n, out)
+            switch blocks[n] {
             case let .tools(id, tools):
                 add(id, .tools(tools, after: said(after: n, in: blocks)), .aside)
             case let .item(item):
@@ -247,7 +259,6 @@ struct FeedLine: Identifiable {
                 }
             }
         }
-        return out
     }
 }
 
@@ -428,5 +439,89 @@ enum HeldPlace {
     ) -> CGFloat {
         guard let target, let measured, measured.id == target, visible > 0 else { return 0 }
         return measured.y + visible - peek
+    }
+}
+
+/// The feed's lines, kept from one event to the next.
+///
+/// Making them anew for every record walks the whole history: 4 ms for
+/// 5,000 records and 16 ms, a frame, for 20,000, on a fast machine. Nearly
+/// every record touches the end only. So the lines before the turn that
+/// changed are kept, and only the rest are made again.
+///
+/// What is kept ends at a person's message that follows the session's
+/// own output: a boundary nothing later reaches across. A turn's end
+/// marks the last output before it, which may lie before the messages
+/// queued meanwhile, so the remake starts one boundary earlier than the
+/// change.
+struct FeedProjection {
+    private(set) var lines: [FeedLine] = []
+    /// Where a message follows output.
+    private var bounds: [Bound] = []
+
+    private struct Bound {
+        /// The message's block, and its place among the items.
+        var block: Int
+        var item: Int
+        /// The lines before it.
+        var lines: Int
+        /// The last line of output before it, and that line's marks as
+        /// they stood when the message was reached: a turn's end that
+        /// comes after the message may mark that line later, and is run
+        /// again when the lines are remade from here.
+        var output: Int?
+        var stamp: String?
+        var endsTurn: String?
+    }
+
+    /// Projects `blocks`. `touched` is the first item that changed since
+    /// the lines were last made (`Transcript.touched`); nil makes them all
+    /// anew, as after a reset or a replay.
+    mutating func update(_ blocks: [FeedBlock], touched: Int?) {
+        var start = 0
+        var item = 0
+        if let touched {
+            // the last boundary at or before the change, and one before it.
+            let at = bounds.lastIndex { $0.item <= touched } ?? -1
+            if at >= 1 {
+                let from = bounds[at - 1]
+                (start, item) = (from.block, from.item)
+                lines.removeSubrange(from.lines...)
+                if let output = from.output {
+                    lines[output].stamp = from.stamp
+                    lines[output].endsTurn = from.endsTurn
+                }
+                bounds.removeSubrange((at - 1)...)
+            }
+        }
+        if start == 0 {
+            lines = []
+            bounds = []
+        }
+        var afterOutput = lines.last.map { !$0.isMessage } ?? true
+        var found: [Bound] = []
+        FeedLine.append(blocks, from: start, to: &lines) { n, made in
+            var count = 1
+            switch blocks[n] {
+            case let .tools(_, tools):
+                count = tools.count
+                afterOutput = true
+            case let .item(it):
+                if case .user = it.kind {
+                    if afterOutput {
+                        let output = made.lastIndex { !$0.isMessage }
+                        found.append(Bound(
+                            block: n, item: item, lines: made.count, output: output,
+                            stamp: output.flatMap { made[$0].stamp }, endsTurn: output.flatMap { made[$0].endsTurn }
+                        ))
+                    }
+                    afterOutput = false
+                } else {
+                    afterOutput = true
+                }
+            }
+            item += count
+        }
+        bounds += found
     }
 }
