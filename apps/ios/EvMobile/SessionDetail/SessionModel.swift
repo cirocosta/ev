@@ -27,6 +27,8 @@ final class SessionModel {
         var pendingQuestion: Question?
         var activity = ""
         var endedTurns = 0
+        /// Inputs withdrawn before a turn took them.
+        var discards = 0
         var itemCount = 0
         /// A running tool already shows progress on its own line.
         var toolRuns = false
@@ -60,6 +62,10 @@ final class SessionModel {
         /// this, a lost connection or a timeout, leaves delivery unknown:
         /// the server may hold it, so it can only be retried as itself.
         var rejected = false
+        /// An attempt ended without the server's word. From then on a
+        /// refusal proves nothing either: the first attempt may be the
+        /// one recorded.
+        var uncertain = false
         /// The server took it. It stays on screen, with nothing to retry,
         /// until its journal record shows as a row: a receipt can arrive
         /// before that record does.
@@ -70,6 +76,8 @@ final class SessionModel {
     @ObservationIgnored private var preparation: Task<Void, Never>?
     /// Sends a replay has recorded, which leave when its rows are published.
     @ObservationIgnored private var recorded: Set<String> = []
+    /// Inputs sent again under a new id, by the id they had.
+    @ObservationIgnored private var replaced: [String: String] = [:]
     private var infoDirty = false
     var error: String?
 
@@ -220,6 +228,7 @@ final class SessionModel {
             pendingQuestion: transcript.pendingQuestion,
             activity: transcript.activity,
             endedTurns: transcript.endedTurns,
+            discards: transcript.discardedInputs,
             itemCount: transcript.items.count
         )
         // the newest tool call, even when a queued message came after it.
@@ -291,11 +300,6 @@ final class SessionModel {
         return item.id
     }
 
-    /// What the session answered to the input `id`.
-    func reply(to id: String) -> InputReply {
-        transcript.reply(toInput: id)
-    }
-
     func retry(_ item: Outgoing) {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
         outgoing[i].failure = nil
@@ -334,13 +338,17 @@ final class SessionModel {
             // the turn it steered ended first, so the server recorded
             // nothing; queue it for the next turn under a new id.
             outgoing.removeAll { $0.id == item.id }
-            send(item.text, mode: .queue, attachments: item.attachments)
+            // whoever waits on the old id finds the new one.
+            replaced[item.id] = send(item.text, mode: .queue, attachments: item.attachments)
         } catch {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 outgoing[i].failure = error.localizedDescription
-                // an answer from the server is a refusal; anything else
-                // says nothing about whether it arrived.
-                outgoing[i].rejected = error is EvError
+                // only the server's own refusal, with no doubtful attempt
+                // before it, says nothing was recorded. a gateway's error
+                // or a lost connection leaves delivery unknown.
+                let refused = (error as? EvError)?.isRefusal == true
+                outgoing[i].uncertain = outgoing[i].uncertain || !refused
+                outgoing[i].rejected = refused && !outgoing[i].uncertain
             }
         }
     }
@@ -423,5 +431,29 @@ private extension SessionModel {
         preparation = Task.detached(priority: .utility) { [sources] in
             await MarkdownText.prepare(sources)
         }
+    }
+}
+
+extension SessionModel {
+    /// What the session answered to the input `id`, or to the input that
+    /// took its place.
+    func reply(to id: String) -> InputReply {
+        transcript.reply(toInput: latest(id))
+    }
+
+    /// The send of `id`, or of what took its place, failed.
+    func failed(_ id: String) -> Bool {
+        let id = latest(id)
+        return outgoing.contains { $0.id == id && $0.failure != nil }
+    }
+
+    /// The input that stands for `id` now: a steer whose turn ended first
+    /// is sent again under a new id.
+    func latest(_ id: String) -> String {
+        var id = id
+        while let next = replaced[id] {
+            id = next
+        }
+        return id
     }
 }

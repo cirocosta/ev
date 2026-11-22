@@ -32,6 +32,14 @@ public struct EvError: Error, LocalizedError, Sendable {
         message.isEmpty ? "HTTP \(status)" : message
     }
 
+    /// The server itself refused the request, and so recorded nothing: a
+    /// client error that carries one of its codes. A gateway's 502 or 504,
+    /// a page of HTML, or a server error says nothing of the kind: the
+    /// request may have been recorded before the answer was lost.
+    public var isRefusal: Bool {
+        (400 ..< 500).contains(status) && !code.isEmpty
+    }
+
     public static func incompatible(_ api: Int) -> EvError {
         EvError(
             status: 0,
