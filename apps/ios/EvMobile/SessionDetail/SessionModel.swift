@@ -38,6 +38,9 @@ final class SessionModel {
         var pendingApproval: Approval?
         var pendingQuestion: Question?
         var activity = ""
+        /// The call that runs now, in words: "Running gh pr view 1268".
+        /// The status line says this in place of a general "Working".
+        var runningTool: String?
         var endedTurns = 0
         /// Inputs withdrawn before a turn took them.
         var discards = 0
@@ -228,12 +231,11 @@ final class SessionModel {
             blocks = transcript.blocks
             lines = FeedLine.lines(of: blocks)
         }
-        let text = transcript.streamed.text
-        if text != streamedText {
-            streamedText = text
+        if transcript.streamed.text != streamedText {
+            streamedText = transcript.streamed.text
             streamRevision += 1
         }
-        let next = State(
+        var next = State(
             runningTurn: transcript.runningTurn,
             startedAt: transcript.turnStartedAt,
             pendingApproval: transcript.pendingApproval,
@@ -244,6 +246,7 @@ final class SessionModel {
             itemCount: transcript.items.count
         )
         // the newest tool call, even when a queued message came after it.
+        next.runningTool = runningTool
         if next != state {
             FrameMeter.note("state")
             state = next
@@ -422,6 +425,15 @@ final class SessionModel {
 }
 
 private extension SessionModel {
+    /// The call that runs now, in words, when the newest record is one.
+    var runningTool: String? {
+        guard transcript.runningTurn != nil, case let .tool(tool)? = transcript.items.last?.kind,
+              tool.isRunning, !tool.isBackground, !tool.awaitsDecision
+        else { return nil }
+        let shown = ToolPresentation(tool)
+        return shown.subject.isEmpty ? shown.verb : "\(shown.verb) \(shown.subject)"
+    }
+
     /// Styles the replayed messages before their rows exist, in the
     /// background, so the first scroll back through history builds rows
     /// without parsing Markdown on the main actor.

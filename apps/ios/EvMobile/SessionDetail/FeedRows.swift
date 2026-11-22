@@ -197,18 +197,6 @@ struct ToolGroupRow: View {
                 }
                 .padding(.leading, 2)
                 .transition(.opacity)
-            } else if let running {
-                // what runs now, so a glance shows progress without detail.
-                let p = ToolPresentation(running)
-                // shimmering, as everything at work does: no spinner of
-                // its own at the far edge.
-                Text("\(p.verb) \(p.subject)")
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(.primary)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .truncationMode(.middle)
-                    .contentTransition(.opacity)
-                    .shimmering()
             }
         }
     }
