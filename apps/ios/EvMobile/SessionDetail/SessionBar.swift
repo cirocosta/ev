@@ -9,7 +9,7 @@ struct SessionBar: View {
     @Binding var attachments: [Attachment]
     @Binding var answering: Question?
     /// Starts a conversation by voice with this session.
-    var startLive: (() -> Void)?
+    let startLive: () -> Void
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
