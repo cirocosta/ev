@@ -52,6 +52,8 @@ final class SessionsModel {
     private(set) var loaded = false
     /// Which of the machines have answered, once the first has.
     private(set) var reach = Reach.waiting
+    /// How often the fleet's list was put in order again, for tests.
+    @ObservationIgnored private(set) var arranges = 0
 
     enum Reach {
         /// Some machine has neither answered nor failed yet.
@@ -148,9 +150,13 @@ final class SessionsModel {
         // request than the one shown would bring back stale rows.
         guard generation > accepted[id, default: 0], let i = machines.firstIndex(where: { $0.id == id }) else { return }
         accepted[id] = generation
+        // whether this machine's sessions, as the list shows them, changed.
+        var changed = false
         switch result {
         case let .success(fetched):
-            snapshots[id] = adopt(fetched, at: i)
+            let mine = adopt(fetched, at: i)
+            changed = mine != snapshots[id]
+            snapshots[id] = mine
         case let .failure(error):
             // a server that did not answer keeps its last sessions.
             if !(error is CancellationError) {
@@ -158,12 +164,17 @@ final class SessionsModel {
                 machines[i].lastSeen = seen[id]
             }
         }
-        let all = machines.flatMap { snapshots[$0.id] ?? [] }
-        let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
-        // an unchanged poll leaves the list alone, so nothing redraws.
-        if next != sessions {
-            FrameMeter.note("list")
-            sessions = next
+        // the fleet's list is filtered and sorted again only for a machine
+        // whose sessions changed: most polls of most machines bring what
+        // was there, and a failed one brings nothing.
+        if changed {
+            arranges += 1
+            let all = machines.flatMap { snapshots[$0.id] ?? [] }
+            let next = arrange(all.filter { !$0.archived && $0.parent == nil && $0.status != "closed" })
+            if next != sessions {
+                FrameMeter.note("list")
+                sessions = next
+            }
         }
         let failing = machines.filter { $0.error != nil }
         error = failing.isEmpty ? nil : failing.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
