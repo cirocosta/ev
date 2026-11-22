@@ -22,7 +22,7 @@ struct FeedRow: View {
         case let .question(q):
             QuestionRow(item: q)
         case let .turnEnd(summary):
-            TurnEndRow(summary: summary)
+            TurnEndRow(summary: summary, session: model.id)
         case let .notice(text):
             Text(text).font(.caption).foregroundStyle(.secondary)
         }
@@ -519,59 +519,5 @@ struct ApprovalPrompt: View {
             }
             working = false
         }
-    }
-}
-
-struct TurnEndRow: View {
-    let summary: TurnSummary
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Rectangle().fill(.quaternary).frame(height: 1)
-            Group {
-                switch summary.end.status {
-                case "error":
-                    Label(
-                        summary.end.error.isEmpty ? "Turn failed" : summary.end.error,
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .foregroundStyle(Theme.failed)
-                case "interrupted":
-                    Label("Stopped", systemImage: "stop.circle")
-                        .fixedSize()
-                default:
-                    // short enough to keep whole; the rules give way.
-                    Text(done)
-                        .fixedSize()
-                }
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
-            Rectangle().fill(.quaternary).frame(height: 1)
-        }
-        .padding(.vertical, 4)
-    }
-
-    /// What a person asks of a finished turn: how long, and what changed.
-    private var done: String {
-        var parts = [summary.seconds.map { "Worked for \(Self.duration($0))" } ?? "Done"]
-        switch summary.editedFiles {
-        case 0: break
-        case 1: parts.append("edited 1 file")
-        default: parts.append("edited \(summary.editedFiles) files")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    /// "45s", "2m 13s", or "1h 4m": short enough for one line.
-    static func duration(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
-        let (h, m, s) = (total / 3600, total / 60 % 60, total % 60)
-        if h > 0 {
-            return "\(h)h \(m)m"
-        }
-        return m > 0 ? "\(m)m \(s)s" : "\(s)s"
     }
 }

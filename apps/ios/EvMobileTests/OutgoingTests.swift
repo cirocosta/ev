@@ -302,3 +302,11 @@ func anUnconfirmedSendIsRetriedAsItselfOrSettledByTheRecord() async throws {
     #expect(userRows(model) == [a])
     receipts.deliver(a)
 }
+
+/// What is handed to another session: the note first, then the words as
+/// they were said; no note adds nothing.
+@Test
+func aForwardedAnswerCarriesTheNoteFirst() {
+    #expect(Forwarded.message(note: " A review. \n", text: "P1: a bug") == "A review.\n\nP1: a bug")
+    #expect(Forwarded.message(note: "  ", text: "P1: a bug") == "P1: a bug")
+}

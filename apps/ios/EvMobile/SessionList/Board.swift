@@ -76,6 +76,8 @@ struct Board: View {
                     }
                 }
         }
+        // a session reaches the others through it, to hand them an answer.
+        .environment(model)
         .task { await model.poll() }
         .onAppear {
             guard path.isEmpty else { return }
