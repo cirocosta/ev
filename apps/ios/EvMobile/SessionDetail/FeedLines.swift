@@ -11,8 +11,10 @@ import SwiftUI
 struct FeedLine: Identifiable {
     enum Content {
         case item(FeedItem)
-        /// One block of an answer, or a part of one.
+        /// One block of an answer.
         case prose(MarkdownBlock)
+        /// A part of a long paragraph, already styled.
+        case text(AttributedString)
         case tools([ToolItem])
     }
 
@@ -24,23 +26,23 @@ struct FeedLine: Identifiable {
     /// The items of a list in one row at most.
     static let listItems = 8
 
-    /// The characters of a paragraph that still make one row, about a
-    /// screen and a half of text. A longer one is split.
+    /// What a paragraph may weigh and still be one row, about a screen and
+    /// a half of text (see `ParagraphParts.weight`). A heavier one is split.
     nonisolated static let paragraph = 1600
 
-    /// The parts of a long paragraph (see `ParagraphParts`), split once
-    /// for each text.
-    nonisolated static func parts(ofParagraph text: String) -> [String] {
+    /// The parts of a long paragraph, styled once for each text: the
+    /// feed's lines are made again with every row the history gains.
+    static func parts(ofParagraph text: String) -> [AttributedString] {
         if let hit = partsCache.object(forKey: text as NSString) {
             return hit.parts
         }
-        let parts = ParagraphParts.of(text, limit: paragraph)
+        let styled = MarkdownText.styled(text)
+        let parts = ParagraphParts.weight(of: styled) > paragraph
+            ? ParagraphParts.of(styled, limit: paragraph) : [styled]
         partsCache.setObject(Parts(parts), forKey: text as NSString, cost: text.utf8.count)
         return parts
     }
 
-    /// The parts of paragraphs already split: the feed's lines are made
-    /// again with every row the history gains.
     private nonisolated(unsafe) static let partsCache: NSCache<NSString, Parts> = {
         let cache = NSCache<NSString, Parts>()
         cache.totalCostLimit = 1 << 20
@@ -48,8 +50,8 @@ struct FeedLine: Identifiable {
     }()
 
     private final class Parts {
-        let parts: [String]
-        init(_ parts: [String]) {
+        let parts: [AttributedString]
+        init(_ parts: [AttributedString]) {
             self.parts = parts
         }
     }
@@ -75,13 +77,17 @@ struct FeedLine: Identifiable {
                     continue
                 }
                 for (i, part) in MarkdownBlock.cached(text).enumerated() {
-                    if case let .paragraph(whole) = part, whole.count > paragraph {
+                    if case let .paragraph(whole) = part, whole.utf8.count > paragraph / 4 {
                         // a paragraph of a page or more, in parts that
-                        // follow each other like lines of one.
-                        for (j, some) in parts(ofParagraph: whole).enumerated() {
-                            add("\(item.id)-\(i)-\(j)", .prose(.paragraph(some)), .prose, gap: j == 0 ? nil : 0)
+                        // follow each other like lines of one. only text
+                        // long enough to be one is styled here to find out.
+                        let some = parts(ofParagraph: whole)
+                        if some.count > 1 {
+                            for (j, piece) in some.enumerated() {
+                                add("\(item.id)-\(i)-\(j)", .text(piece), .prose, gap: j == 0 ? nil : 0)
+                            }
+                            continue
                         }
-                        continue
                     }
                     guard case let .list(items) = part, items.count > listItems else {
                         add("\(item.id)-\(i)", .prose(part), .prose)
@@ -147,44 +153,8 @@ extension Space {
     static func kind(of line: FeedLine) -> Kind {
         switch line.content {
         case let .item(item): kind(of: item)
-        case .prose: .prose
+        case .prose, .text: .prose
         case .tools: .aside
-        }
-    }
-}
-
-/// One block of an answer. A paragraph that could not be split, because a
-/// link or a span of code runs through all of it, is shown folded and
-/// opens whole in a sheet, with its link still a link: no row of the feed
-/// is screens tall, and none is cut where a cut would break it.
-struct ProseRow: View {
-    let block: MarkdownBlock
-    @Environment(\.readWhole) private var read
-
-    /// The lines a paragraph too long for a row shows.
-    static let fold = 24
-
-    /// The paragraph's source when it is longer than any row should be.
-    nonisolated static func long(_ block: MarkdownBlock) -> String? {
-        guard case let .paragraph(text) = block, text.utf8.count > FeedLine.paragraph * 2 else { return nil }
-        return text
-    }
-
-    var body: some View {
-        let long = Self.long(block)
-        VStack(alignment: .leading, spacing: Space.item) {
-            MarkdownText.row(block)
-                .lineLimit(long == nil ? nil : Self.fold)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-            if let long, let read {
-                Button { read(Reading(title: "Paragraph", text: long, markdown: true)) } label: {
-                    Text("Show All").hitTarget()
-                }
-                .font(.meta)
-                .buttonStyle(.borderless)
-                .tint(.secondary)
-            }
         }
     }
 }
@@ -200,7 +170,13 @@ struct FeedLineRow: View {
             case let .item(item):
                 FeedRow(item: item, model: model)
             case let .prose(block):
-                ProseRow(block: block)
+                MarkdownText.row(block)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            case let .text(part):
+                Text(part)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
             case let .tools(tools):
                 ToolGroupRow(tools: tools)
             }

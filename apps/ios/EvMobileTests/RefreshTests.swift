@@ -167,52 +167,69 @@ func aLongBlockOfCodeStartsFolded() {
     #expect(head?.text.hasSuffix("line 30") == true)
 }
 
-/// A paragraph of a page or more is several lines: nothing is lost, each
-/// part ends with a sentence, and marks that style text stay in one part.
+/// A paragraph of a page or more is several lines, cut after it is styled:
+/// the parts together show the same characters as the whole, each ends
+/// with a sentence, and none is heavier than a row may be.
 @Test
+@MainActor
 func aVeryLongParagraphIsSeveralLines() {
     let sentence = "The walk along the wall takes about as long as it takes to stop thinking about the shop."
     let text = Array(repeating: sentence, count: 40).joined(separator: " ")
     let parts = FeedLine.parts(ofParagraph: text)
+    let shown = parts.map { String($0.characters) }
     #expect(parts.count > 1)
-    #expect(parts.joined() == text)
-    #expect(parts.dropLast().allSatisfy { $0.hasSuffix(". ") })
-    #expect(parts.allSatisfy { $0.count <= FeedLine.paragraph })
-
-    // a part does not end inside code or strong text.
-    let marked = Array(repeating: "Run `make test. Then` look. Keep **this. And this** whole.", count: 60)
-        .joined(separator: " ")
-    let pieces = FeedLine.parts(ofParagraph: marked)
-    #expect(pieces.count > 1)
-    #expect(pieces.joined() == marked)
-    #expect(pieces.allSatisfy { $0.count(where: { $0 == "`" }).isMultiple(of: 2) })
-    #expect(pieces.allSatisfy { $0.components(separatedBy: "**").count % 2 == 1 })
+    #expect(shown.joined() == text)
+    #expect(shown.dropLast().allSatisfy { $0.hasSuffix(". ") })
+    #expect(parts.allSatisfy { ParagraphParts.weight(of: $0) <= FeedLine.paragraph })
+    // a paragraph of ordinary length stays one.
+    #expect(FeedLine.parts(ofParagraph: sentence).count == 1)
 }
 
-/// Text is never cut inside a mark or a word: a link whose address runs for
-/// pages, a span of code that never closes and a word with no space each
-/// stay in one part, which the feed shows folded. Text with spaces and no
-/// sentence ends is still cut, at a space.
+/// A link stays a link on both sides of a cut, whatever its address looks
+/// like in the source: a page-long address, a title with a bracket in it.
+/// The same for strong text and code. Nothing of the source's marks shows.
 @Test
-func aPartNeverEndsInsideAMarkOrAWord() {
+@MainActor
+func aCutLeavesLinksAndStylesWhole() throws {
+    let label = Array(repeating: "a long label that goes on.", count: 120).joined(separator: " ")
     let address = "https://example.test/" + String(repeating: "x", count: 4096)
-    let link = "See [artifact](\(address)) for the result."
-    #expect(FeedLine.parts(ofParagraph: link) == [link])
-    #expect(ProseRow.long(.paragraph(link)) == link)
+    let source = "See [\(label)](\(address) \"note ) end\") and **\(label)** and `\(label)`."
+    let parts = FeedLine.parts(ofParagraph: source)
+    #expect(parts.count > 3)
+    let url = try #require(URL(string: address))
+    var linked = 0
+    var strong = 0
+    var code = 0
+    for part in parts {
+        #expect(!String(part.characters).contains("]("))
+        #expect(!String(part.characters).contains("**"))
+        for run in part.runs {
+            if let link = run.link {
+                #expect(link == url)
+                linked += 1
+            }
+            strong += run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true ? 1 : 0
+            code += run.inlinePresentationIntent?.contains(.code) == true ? 1 : 0
+        }
+    }
+    // each style runs through more than one part.
+    #expect(linked > 1 && strong > 1 && code > 1)
+}
 
-    let open = "See `" + Array(repeating: "a long span of code that goes on", count: 300).joined(separator: " ")
-    #expect(FeedLine.parts(ofParagraph: open) == [open])
-
-    let word = String(repeating: "x", count: 20000)
-    #expect(FeedLine.parts(ofParagraph: word) == [word])
-
-    let words = Array(repeating: "word", count: 4096).joined(separator: " ")
-    let parts = FeedLine.parts(ofParagraph: words)
+/// Text that offers no good place to end a part is cut all the same, since
+/// a cut harms nothing once the text is styled: no sentence ends, no
+/// spaces at all, hundreds of short lines.
+@Test(arguments: [
+    Array(repeating: "word", count: 4096).joined(separator: " "),
+    String(repeating: "x", count: 20000),
+    Array(repeating: "line", count: 500).joined(separator: "\n"),
+])
+@MainActor
+func textWithNoPlaceToEndIsStillCut(text: String) {
+    let parts = FeedLine.parts(ofParagraph: text)
     #expect(parts.count > 1)
-    #expect(parts.joined() == words)
-    #expect(parts.allSatisfy { $0.count <= FeedLine.paragraph + 8 })
-    // a paragraph of ordinary length is not folded.
-    #expect(ProseRow.long(.paragraph("Short.")) == nil)
+    #expect(parts.map { String($0.characters) }.joined() == text)
+    #expect(parts.allSatisfy { ParagraphParts.weight(of: $0) <= FeedLine.paragraph * 2 + FeedLine.paragraph / 8 })
 }
 
 /// A message of many lines or many characters starts folded, whether it
@@ -222,25 +239,6 @@ func aLongMessageStartsFolded() {
     #expect(!MessageBubble.isLong("Fix the test."))
     #expect(MessageBubble.isLong(Array(repeating: "line", count: 40).joined(separator: "\n")))
     #expect(MessageBubble.isLong(String(repeating: "word ", count: 200)))
-}
-
-/// The parts of a split paragraph read as the paragraph does: styled each
-/// on its own and put together, they show the same words as the whole,
-/// with no mark left over as written. A cut inside emphasis, strong text,
-/// code or a link would leave its marks in both halves.
-@Test
-@MainActor
-func aSplitParagraphReadsAsTheWhole() {
-    let sentence = "Keep *this phrase. And this* whole, and **that. One too**, with `code. In it` "
-        + "and [a link. With a stop](https://example.com/a.b) to follow."
-    let text = Array(repeating: sentence, count: 40).joined(separator: " ")
-    let parts = FeedLine.parts(ofParagraph: text)
-    #expect(parts.count > 1)
-    #expect(parts.joined() == text)
-    let shown = { (source: String) in String(inlineMarkdown(source).characters) }
-    #expect(parts.map(shown).joined() == shown(text))
-    #expect(!parts.map(shown).joined().contains("*"))
-    #expect(!parts.map(shown).joined().contains("]("))
 }
 
 /// The feed's rhythm: text of one answer sits close, an aside about tools

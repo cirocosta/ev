@@ -73,6 +73,11 @@ struct MarkdownText: View {
         }
     }
 
+    /// Inline Markdown as styled text, as a paragraph of an answer shows.
+    static func styled(_ text: String) -> AttributedString {
+        Inline.styled(text, cache: true)
+    }
+
     /// Prose, its new words easing in while it streams.
     @ViewBuilder
     private func prose(_ text: String, settled: Bool) -> some View {
