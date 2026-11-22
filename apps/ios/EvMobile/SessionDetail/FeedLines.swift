@@ -25,35 +25,34 @@ enum FeedLine: Identifiable {
     /// The items of a list in one row at most.
     static let listItems = 8
 
-    /// The characters of a paragraph in one row at most, about a screen
-    /// and a half of text.
-    static let paragraph = 1600
+    /// The characters of a paragraph that still make one row, about a
+    /// screen and a half of text. A longer one is split.
+    nonisolated static let paragraph = 1600
 
-    /// A long paragraph as parts of about three quarters of that, each ending with a
-    /// sentence and none ending inside `code` or **strong** text, whose
-    /// marks have to stay in one piece to be styled.
-    static func parts(ofParagraph text: String) -> [String] {
-        var out: [String] = []
-        var part = ""
-        for sentence in text.split(separator: " ", omittingEmptySubsequences: false) {
-            part += part.isEmpty ? sentence : " " + sentence
-            let ends = sentence.hasSuffix(".") || sentence.hasSuffix("?") || sentence.hasSuffix("!")
-            let whole = part.count(where: { $0 == "`" }).isMultiple(of: 2)
-                && part.components(separatedBy: "**").count % 2 == 1
-            if ends, whole, part.count >= paragraph * 3 / 4 {
-                out.append(part)
-                part = ""
-            }
+    /// The parts of a long paragraph (see `ParagraphParts`), split once
+    /// for each text.
+    nonisolated static func parts(ofParagraph text: String) -> [String] {
+        if let hit = partsCache.object(forKey: text as NSString) {
+            return hit.parts
         }
-        if !part.isEmpty {
-            // a short remainder joins the part before it.
-            if let last = out.last, part.count < paragraph / 8 {
-                out[out.count - 1] = last + " " + part
-            } else {
-                out.append(part)
-            }
+        let parts = ParagraphParts.of(text, limit: paragraph)
+        partsCache.setObject(Parts(parts), forKey: text as NSString, cost: text.utf8.count)
+        return parts
+    }
+
+    /// The parts of paragraphs already split: the feed's lines are made
+    /// again with every row the history gains.
+    private nonisolated(unsafe) static let partsCache: NSCache<NSString, Parts> = {
+        let cache = NSCache<NSString, Parts>()
+        cache.totalCostLimit = 1 << 20
+        return cache
+    }()
+
+    private final class Parts {
+        let parts: [String]
+        init(_ parts: [String]) {
+            self.parts = parts
         }
-        return out
     }
 
     /// The rows of `blocks`, in order. The parse of an answer is cached,
