@@ -34,47 +34,6 @@ final class PerfTests: XCTestCase {
         return app
     }
 
-    /// The meter's totals: frames, late frames, late ms, total ms, worst ms.
-    @MainActor
-    private func frames(_ app: XCUIApplication) -> [Double] {
-        let value = app.descendants(matching: .any)["frame-meter"].value as? String ?? ""
-        let numbers = value.split(separator: " ").compactMap { Double($0) }
-        return numbers.count == 5 ? numbers : [0, 0, 0, 0, 0]
-    }
-
-    /// Runs `work` and reports what the meter counted meanwhile.
-    @MainActor
-    private func measured(_ app: XCUIApplication, _ name: String, _ work: () -> Void) -> Double {
-        // let the launch and the push settle, and the meter publish.
-        sleep(2)
-        let before = frames(app)
-        work()
-        sleep(1)
-        let after = frames(app)
-        let count = after[0] - before[0]
-        let late = after[1] - before[1]
-        let lateTime = after[2] - before[2]
-        let seconds = (after[3] - before[3]) / 1000
-        let ratio = seconds > 0 ? lateTime / seconds : 0
-        let rate = seconds > 0 ? count / seconds : 0
-        print(String(
-            format: "FRAMES %@: %.0f frames in %.1f s (%.1f fps), %.0f late, "
-                + "hitch time ratio %.2f ms/s, worst gap %.0f ms",
-            name, count, seconds, rate, late, ratio, after[4]
-        ))
-        XCTAssertGreaterThan(count, 100, "the meter did not run")
-        return ratio
-    }
-
-    /// Drags by screen coordinates: a swipe on an element first snapshots
-    /// the app's accessibility tree on the app's main thread.
-    @MainActor
-    private func drag(_ app: XCUIApplication, from: Double, to: Double) {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to))
-        start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
-    }
-
     /// The feed scrolls itself back through history and forth, 20 passes
     /// at the pace of a fast flick, while the app counts its own frames.
     /// The test only waits and reads the result: any probe of the app
@@ -104,23 +63,6 @@ final class PerfTests: XCTestCase {
         app.launch()
         sleep(34)
         _ = try result(app, "list")
-    }
-
-    /// The control: the same drags over the session list, a plain system
-    /// list. What it counts is the floor of this way of measuring.
-    @MainActor
-    func testScrollingTheList() throws {
-        let app = try open()
-        app.navigationBars.buttons.firstMatch.tap()
-        app.navigationBars.buttons.firstMatch.tap()
-        _ = measured(app, "list") {
-            for _ in 0 ..< 5 {
-                drag(app, from: 0.8, to: 0.3)
-                drag(app, from: 0.8, to: 0.3)
-                drag(app, from: 0.3, to: 0.8)
-                drag(app, from: 0.3, to: 0.8)
-            }
-        }
     }
 
     /// Reads the result the app published for the measurement `name`.
