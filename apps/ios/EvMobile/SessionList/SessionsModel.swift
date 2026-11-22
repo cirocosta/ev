@@ -79,6 +79,24 @@ final class SessionsModel {
     }
 
     /// The client of exactly this server: an id means nothing on another.
+    /// Answers on their way from one session to another.
+    var forwards: Forwards {
+        if let forwarding {
+            return forwarding
+        }
+        let made = Forwards { [unowned self] ref, command in
+            guard let client = client(for: ref.server) else {
+                // nothing left this device.
+                throw EvError(status: 400, code: "no_machine", message: "its machine is not connected")
+            }
+            try await client.command(ref.id, command)
+        }
+        forwarding = made
+        return made
+    }
+
+    @ObservationIgnored private var forwarding: Forwards?
+
     func client(for server: URL?) -> EvClient? {
         machines.first { $0.id == server }?.client
     }

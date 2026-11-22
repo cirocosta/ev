@@ -8,6 +8,8 @@ struct SessionView: View {
     @State private var draft = ""
     @State private var attachments: [Attachment] = []
     @State private var answering: Question?
+    /// An answer on its way to another session.
+    @State private var forwarded: Forwarded?
     @State private var atBottom = true
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
@@ -45,7 +47,7 @@ struct SessionView: View {
                         // while a turn runs, what is said steers it.
                         send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
                         reply: { model.reply(to: $0) },
-                        failed: { id in model.outgoing.contains { $0.id == id && $0.failure != nil } },
+                        failed: { model.failed($0) },
                         // after what is typed, never in its place.
                         keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
                         report: { model.error = $0 }
@@ -56,6 +58,8 @@ struct SessionView: View {
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }
+        .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
+        .environment(\.forwardAnswer) { forwarded = $0 }
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
         .onDisappear { live.end() }
@@ -203,6 +207,13 @@ private struct Announcer: View {
         Color.clear
             // a send that failed frees a room that waits on it.
             .onChange(of: model.outgoing) {
+                if live.isOn {
+                    live.sessionChanged()
+                }
+            }
+            // an input withdrawn elsewhere ends no turn, and a room that
+            // waits on its answer would wait for good.
+            .onChange(of: model.state.discards) {
                 if live.isOn {
                     live.sessionChanged()
                 }

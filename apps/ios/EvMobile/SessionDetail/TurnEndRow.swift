@@ -6,7 +6,9 @@ struct TurnEndRow: View {
     let summary: TurnSummary
     /// The session the turn belongs to.
     var session = ""
-    @State private var forwarded: Forwarded?
+    /// Hands the answer on; the session's page owns the sheet, since a
+    /// row of a lazy feed can go while its sheet is up.
+    @Environment(\.forwardAnswer) private var forward
 
     var body: some View {
         HStack(spacing: 6) {
@@ -31,8 +33,10 @@ struct TurnEndRow: View {
                             Button("Copy Answer", systemImage: "doc.on.doc") {
                                 UIPasteboard.general.string = answer
                             }
-                            Button("Send to Session…", systemImage: "arrowshape.turn.up.right") {
-                                forwarded = Forwarded(text: answer, from: session)
+                            if let forward {
+                                Button("Send to Session…", systemImage: "arrowshape.turn.up.right") {
+                                    forward(Forwarded(turn: summary.end.id, text: answer, from: session))
+                                }
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -61,7 +65,6 @@ struct TurnEndRow: View {
             Rectangle().fill(.quaternary).frame(height: 1)
         }
         .padding(.vertical, 4)
-        .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
     }
 
     /// What a person asks of a finished turn: how long, and what changed.
