@@ -23,8 +23,8 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 8) {
             if running, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Picker("Send", selection: $mode) {
-                    Text("Steer now").tag(Command.InputMode.steer)
-                    Text("After this turn").tag(Command.InputMode.queue)
+                    Text("Steer Now").tag(Command.InputMode.steer)
+                    Text("After This Turn").tag(Command.InputMode.queue)
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.small)

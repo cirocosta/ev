@@ -315,7 +315,7 @@ struct MonoBox: View {
                     .foregroundStyle(.tertiary)
                 Spacer()
                 if long {
-                    Button { showingAll = true } label: { Text("Show all \(lines.count) lines").hitTarget() }
+                    Button { showingAll = true } label: { Text("Show All \(lines.count) Lines").hitTarget() }
                         .font(.caption2.weight(.medium))
                         .buttonStyle(.borderless)
                 }
@@ -433,8 +433,10 @@ struct FullText: View {
 struct ApprovalPrompt: View {
     let approval: Approval
     let model: SessionModel
+    /// Called once the server took an approval. the bar plays its haptic,
+    /// since this card may be gone by the time the answer is in.
+    let approved: () -> Void
     @State private var working = false
-    @State private var approved = 0
     @State private var denied = 0
 
     var body: some View {
@@ -474,7 +476,6 @@ struct ApprovalPrompt: View {
         }
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
-        .sensoryFeedback(.success, trigger: approved)
         .sensoryFeedback(.impact(weight: .medium), trigger: denied)
     }
 
@@ -485,13 +486,15 @@ struct ApprovalPrompt: View {
     private func decide(_ approved: Bool) {
         guard live else { return }
         working = true
-        if approved {
-            self.approved += 1
-        } else {
+        if !approved {
             denied += 1
         }
         Task {
             await model.decide(approval, approved: approved)
+            // success is the server's to say, not the tap's.
+            if approved, model.error == nil {
+                self.approved()
+            }
             working = false
         }
     }

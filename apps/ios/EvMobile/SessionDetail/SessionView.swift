@@ -103,11 +103,14 @@ private struct SessionBar: View {
     let model: SessionModel
     @Binding var draft: String
     @Binding var answering: Question?
+    /// Approvals the server took: the success haptic plays here, since
+    /// the card that asked leaves as its answer arrives.
+    @State private var approvals = 0
 
     var body: some View {
         VStack(spacing: 8) {
             if model.caughtUp, let approval = model.state.pendingApproval {
-                ApprovalPrompt(approval: approval, model: model)
+                ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if model.caughtUp, let q = model.state.pendingQuestion {
@@ -138,6 +141,7 @@ private struct SessionBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        .sensoryFeedback(.success, trigger: approvals)
         .animation(.smooth, value: model.state.pendingQuestion?.id)
         .animation(.smooth, value: model.state.pendingApproval?.id)
     }
@@ -322,11 +326,11 @@ struct SessionMenu: View {
                     }
                 }
             }
-            Button("Copy session ID", systemImage: "doc.on.doc") {
+            Button("Copy Session ID", systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = model.id
             }
             if model.state.isRunning {
-                Button("Interrupt turn", systemImage: "stop.circle", role: .destructive) {
+                Button("Interrupt Turn", systemImage: "stop.circle", role: .destructive) {
                     Task { await model.interrupt() }
                 }
             }
