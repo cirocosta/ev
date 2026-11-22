@@ -43,6 +43,28 @@ public enum MarkdownBlock: Equatable, Sendable {
         return cache
     }()
 
+    /// The blocks of text that is still growing, as a streamed answer is:
+    /// everything before its last blank line outside a fence is settled
+    /// and parsed once, so each new token parses only the block it grows.
+    public static func growing(_ source: String) -> [MarkdownBlock] {
+        let utf8 = source.utf8
+        var fenced = false
+        var split: String.Index?
+        var lineStart = utf8.startIndex
+        while lineStart < utf8.endIndex {
+            let lineEnd = utf8[lineStart...].firstIndex(of: UInt8(ascii: "\n")) ?? utf8.endIndex
+            let line = source[lineStart ..< lineEnd].trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                fenced.toggle()
+            } else if line.isEmpty, !fenced, lineEnd < utf8.endIndex {
+                split = utf8.index(after: lineEnd)
+            }
+            lineStart = lineEnd < utf8.endIndex ? utf8.index(after: lineEnd) : utf8.endIndex
+        }
+        guard let split else { return parse(source) }
+        return cached(String(source[..<split])) + parse(String(source[split...]))
+    }
+
     public static func parse(_ source: String) -> [MarkdownBlock] {
         var parser = MarkdownParser()
         for line in source.components(separatedBy: "\n") {
