@@ -17,8 +17,10 @@ struct SessionView: View {
     /// screen while its reply grows into the room below (see `floor`), by
     /// its input id. Tied to that send, not to whichever message is newest.
     @State private var anchor: String?
-    /// Where the newest message sits in the feed, from its top.
-    @State private var anchorY: CGFloat?
+    /// Where the held message sits in the feed, from its top, and which
+    /// message that was measured for: a place measured for one message is
+    /// never used for another.
+    @State private var anchorAt: (id: String, y: CGFloat)?
     /// The next measure of the newest message is of one just sent: the
     /// feed glides to it.
     @State private var justSent = false
@@ -100,8 +102,8 @@ struct SessionView: View {
     private var floor: CGFloat {
         // not for a send that failed: its bubble left the feed, and room
         // kept for it would be a screen of nothing.
-        guard let target, !model.failed(target), let anchorY, visible > 0 else { return 0 }
-        return anchorY + visible - Self.peek
+        guard let target, !model.failed(target), let anchorAt, anchorAt.id == target, visible > 0 else { return 0 }
+        return anchorAt.y + visible - Self.peek
     }
 
     /// The held message as it is known now: a steer whose turn ended is
@@ -111,15 +113,15 @@ struct SessionView: View {
     }
 
     /// Notes where a message sits, if it is the one held.
-    private func mark(_ newest: Bool) -> AnchorMark {
-        AnchorMark(newest: newest) { y in
-            guard anchorY != y else { return }
+    private func mark(_ held: Bool) -> AnchorMark {
+        AnchorMark(held: held) { y in
+            guard let target, anchorAt?.id != target || anchorAt?.y != y else { return }
             // the first time after a send, the feed glides the message up;
             // later corrections, as rows above are measured, are not acted
             // out.
             let glides = justSent && !reduceMotion
             justSent = false
-            withAnimation(glides ? .smooth(duration: 0.35) : nil) { anchorY = y }
+            withAnimation(glides ? .smooth(duration: 0.35) : nil) { anchorAt = (target, y) }
         }
     }
 
@@ -267,20 +269,22 @@ private struct Announcer: View {
     }
 }
 
-/// Reports where a message sits in the feed, when it is the newest one.
-/// On every message row, so that a row keeps its identity whether or not
-/// it is the newest.
+/// Reports where a message sits in the feed, when it is the one held. On
+/// every message row, so that a row keeps its identity whether or not it
+/// is held; and what is measured includes whether it is, so a row that
+/// becomes the held one without moving still reports.
 struct AnchorMark: ViewModifier {
     static let space = "feed"
-    let newest: Bool
+    let held: Bool
     let at: (CGFloat) -> Void
 
     func body(content: Content) -> some View {
-        content.onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { y in
-            if newest {
-                at(y)
+        content
+            .onGeometryChange(for: CGFloat?.self) { held ? $0.frame(in: .named(Self.space)).minY : nil } action: { y in
+                if let y {
+                    at(y)
+                }
             }
-        }
     }
 }
 

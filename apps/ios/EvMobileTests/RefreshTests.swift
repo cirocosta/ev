@@ -255,3 +255,23 @@ func theSpaceBetweenRowsFollowsTheirKinds() {
     #expect(Space.between(.turnEnd, .message) == Space.passage)
     #expect(Space.item < Space.block && Space.block < Space.card && Space.card < Space.passage)
 }
+
+/// A paragraph of many one-letter lines is few bytes and a tall row all the
+/// same: through the feed's own path it comes out as several lines, where
+/// one line of the same bytes stays one.
+@Test
+@MainActor
+func aParagraphOfManyShortLinesIsCutByItsHeight() throws {
+    let feed = { (text: String) throws -> [FeedLine] in
+        let body = try JSONSerialization.data(withJSONObject: [
+            "seq": 1, "type": "message", "message": ["role": "assistant", "text": text],
+        ])
+        var transcript = Transcript()
+        try transcript.apply(JSONDecoder().decode(Event.self, from: body))
+        return FeedLine.lines(of: transcript.blocks)
+    }
+    let tall = Array(repeating: "x", count: 128).joined(separator: "\n")
+    #expect(tall.utf8.count == 255)
+    #expect(try feed(tall).count > 1)
+    #expect(try feed(String(repeating: "x", count: 255)).count == 1)
+}
