@@ -49,3 +49,33 @@ func aLostCaptureIsAskedForAgainAndSentOnce() {
     #expect(session.sent == ["Compare the two branches"])
     #expect(!live.repeats)
 }
+
+/// However text arrives, in one burst or as a steady stream of small
+/// chunks that outruns the fades, no more than a bounded number of glyphs
+/// fade at once; the ones over the bound, the oldest, show whole, and the
+/// newest still fade (#1301).
+@Test
+func theRevealIsBoundedHoweverTextArrives() {
+    let burst = Arrivals()
+    let all = burst.snapshot(total: 5000, at: 0, arrived: 0)
+    #expect(burst.fading == Arrivals.budget)
+    #expect(all.progress(of: 0, at: 0) == 1)
+    #expect(all.progress(of: 5000 - Arrivals.budget - 1, at: 0) == 1)
+    #expect(all.progress(of: 4999, at: 0) < 1)
+
+    // ten glyphs every five milliseconds: each chunk alone is small.
+    let stream = Arrivals()
+    var most = 0
+    for n in 1 ... 200 {
+        let time = Double(n) * 0.005
+        let now = stream.snapshot(total: n * 10, at: time, arrived: time)
+        most = max(most, stream.fading)
+        // the chunk that just arrived is not yet whole.
+        #expect(now.progress(of: n * 10 - 1, at: time) < 1)
+    }
+    #expect(most <= Arrivals.budget)
+    // and a small burst is left as it was: all of it fades.
+    let small = Arrivals()
+    _ = small.snapshot(total: 40, at: 0, arrived: 0)
+    #expect(small.fading == 40)
+}

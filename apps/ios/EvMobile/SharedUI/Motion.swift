@@ -93,6 +93,36 @@ final class Arrivals: @unchecked Sendable {
     /// before any draw.
     var wake: (@MainActor () -> Void)?
 
+    /// The glyphs that may be on their way in at once. Each is drawn by
+    /// itself while it fades, so a burst of text, or a steady stream of
+    /// small chunks that outruns the fades, would have hundreds drawn so.
+    /// What is over the bound is the oldest, nearest to done: it is shown
+    /// at once. Nothing waits to be shown.
+    static let budget = 160
+
+    private static func bound(_ state: inout State) {
+        let floor = state.total - budget
+        guard floor > state.settled else { return }
+        state.settled = floor
+        state.chunks = state.chunks.compactMap { chunk in
+            let end = chunk.start + chunk.count
+            guard end > floor else { return nil }
+            guard chunk.start < floor else { return chunk }
+            // the part still fading keeps the times it had.
+            var rest = chunk
+            let cut = floor - chunk.start
+            rest.time += Double(cut) * chunk.step
+            rest.start = floor
+            rest.count -= cut
+            return rest
+        }
+    }
+
+    /// The glyphs still on their way in.
+    var fading: Int {
+        state.withLock { $0.total - $0.settled }
+    }
+
     /// Glyphs are still on their way in.
     var unsettled: Bool {
         state.withLock { !$0.chunks.isEmpty }
@@ -100,7 +130,9 @@ final class Arrivals: @unchecked Sendable {
 
     /// Notes any glyphs beyond those seen, forgets chunks that are done,
     /// and returns what is left: one lock for a whole draw.
-    func snapshot(total: Int, at now: Double) -> Snapshot {
+    func snapshot(
+        total: Int, at now: Double, arrived: Double = Date.timeIntervalSinceReferenceDate
+    ) -> Snapshot {
         let (snapshot, grew) = state.withLock { state -> (Snapshot, Bool) in
             var grew = false
             if total > state.total {
@@ -109,11 +141,12 @@ final class Arrivals: @unchecked Sendable {
                     start: state.total, count: count,
                     // the wall clock, not the frame's: a paused timeline
                     // hands out the time of its last frame.
-                    time: Date.timeIntervalSinceReferenceDate,
+                    time: arrived,
                     step: min(0.006, Reveal.spread / Double(count))
                 ))
                 state.total = total
                 grew = true
+                Self.bound(&state)
             }
             while let first = state.chunks.first, first.settles <= now {
                 state.settled = first.start + first.count
