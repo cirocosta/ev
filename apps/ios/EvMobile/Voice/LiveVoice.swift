@@ -313,6 +313,8 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
         _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance _: AVSpeechUtterance
     ) {
         lock.withLock { progress }?(range.upperBound)
+        // a beat for each word said: the synthesizer gives no level.
+        Loudness.shared.feed(0.55 + 0.3 * Double(min(range.length, 9)) / 9)
     }
 
     func speechSynthesizer(_: AVSpeechSynthesizer, didFinish _: AVSpeechUtterance) {

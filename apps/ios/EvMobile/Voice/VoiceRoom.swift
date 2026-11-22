@@ -131,9 +131,12 @@ struct VoiceRoom: View {
     }
 }
 
-/// A soft ring of the accent behind the microphone that swells and fades:
-/// the room's breath. It says the microphone is open without asking to be
-/// looked at. A steady faint ring for someone who asked for less motion.
+/// A soft ring of the accent behind the microphone: the room's breath. It
+/// swells slowly while the room listens, and moves with the voice: with the
+/// microphone's level as the person speaks, with each word as the session
+/// does. Drawn once for every frame the display shows, from a level that
+/// nothing observes, so it is as smooth as the screen and redraws nothing
+/// else. A steady faint ring for someone who asked for less motion.
 struct Breath: View {
     enum Liveliness {
         case still, calm, lively
@@ -141,27 +144,42 @@ struct Breath: View {
 
     let liveliness: Liveliness
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var out = false
+    /// Follows the level between frames: quick to rise, slower to settle.
+    @State private var eased = Eased()
+
+    final class Eased {
+        var value = 0.0
+        var at = 0.0
+
+        func step(toward target: Double, at time: Double) -> Double {
+            let dt = min(0.05, max(0, time - at))
+            at = time
+            // rises within a frame or two, settles over a tenth of a second.
+            let rate = target > value ? 38.0 : 9.0
+            value += (target - value) * (1 - exp(-dt * rate))
+            return value
+        }
+    }
 
     var body: some View {
-        let lively = liveliness == .lively
-        Circle()
-            .fill(Color.accentColor.opacity(liveliness == .still ? 0 : out ? 0.06 : 0.22))
-            .scaleEffect(liveliness == .still ? 1 : out ? (lively ? 1.42 : 1.26) : 1.04)
-            .animation(
-                reduceMotion || liveliness == .still
-                    ? .smooth(duration: 0.3)
-                    : .easeInOut(duration: lively ? 0.7 : 1.8).repeatForever(autoreverses: true),
-                value: out
-            )
-            .animation(.smooth(duration: 0.3), value: liveliness)
-            // started anew with each change, so the pace follows the room.
-            .task(id: liveliness) {
-                out = false
-                if !reduceMotion, liveliness != .still {
-                    out = true
-                }
+        if reduceMotion || liveliness == .still {
+            Circle()
+                .fill(Color.accentColor.opacity(liveliness == .still ? 0 : 0.16))
+                .scaleEffect(1.16)
+                .animation(.smooth(duration: 0.3), value: liveliness)
+                .accessibilityHidden(true)
+        } else {
+            TimelineView(.animation) { context in
+                let time = context.date.timeIntervalSinceReferenceDate
+                let voice = eased.step(toward: Loudness.shared.value(), at: time)
+                // a slow breath of its own, so an open microphone in a
+                // quiet room still shows; the voice rides on it.
+                let breath = (sin(time * 2 * .pi / 3.2) + 1) / 2
+                Circle()
+                    .fill(Color.accentColor.opacity(0.10 + 0.05 * breath + 0.22 * voice))
+                    .scaleEffect(1.08 + 0.06 * breath + 0.46 * voice)
             }
             .accessibilityHidden(true)
+        }
     }
 }

@@ -273,6 +273,8 @@ final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
             nonisolated(unsafe) let sink = request
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
                 sink.append(buffer)
+                // how loud it is, for whoever shows the microphone at work.
+                Loudness.shared.hear(buffer)
             }
             engine.prepare()
             try engine.start()
