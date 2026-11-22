@@ -219,6 +219,49 @@ mod tests {
     }
 
     #[test]
+    fn cold_read_waits_for_same_key_write_to_publish() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(root.path().join("results")));
+        let (renamed, at_sync) = mpsc::channel();
+        let (release, resume) = mpsc::channel::<()>();
+        let writer = std::thread::spawn({
+            let store = Arc::clone(&store);
+            move || {
+                fs::before_next_replace_sync(move || {
+                    renamed.send(()).unwrap();
+                    let _ = resume.recv();
+                });
+                store.put(jev("new")).unwrap();
+            }
+        });
+        let bound = Duration::from_secs(5);
+        at_sync.recv_timeout(bound).unwrap();
+
+        // nothing has primed this key; the renamed file is not yet committed.
+        let (starting, started) = mpsc::channel();
+        let (done, observed) = mpsc::channel();
+        let reader = std::thread::spawn({
+            let store = Arc::clone(&store);
+            move || {
+                starting.send(()).unwrap();
+                let marker = store.get("jev", "a").unwrap().unwrap().marker;
+                let changes = store.changes("jev", Some(0)).unwrap();
+                done.send((marker, changes)).unwrap();
+            }
+        });
+        started.recv_timeout(bound).unwrap();
+        let before_sync = observed.recv_timeout(Duration::from_millis(250));
+        drop(release);
+        assert_eq!(before_sync, Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(
+            observed.recv_timeout(bound).unwrap(),
+            ("new".into(), (1, Some(["a".into()].into())))
+        );
+        writer.join().unwrap();
+        reader.join().unwrap();
+    }
+
+    #[test]
     fn same_key_writes_publish_in_disk_order() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("results");
