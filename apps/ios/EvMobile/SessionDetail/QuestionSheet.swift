@@ -105,15 +105,15 @@ struct QuestionSheet: View {
 
     /// Sends, and dismisses only once the server accepted: on a failure
     /// the choices stay and the error shows here.
-    private func submit(_ send: @escaping () async -> Bool) {
+    private func submit(_ send: @escaping () async -> String?) {
         sending = true
         failure = nil
         Task {
-            if await send() {
-                dismiss()
-            } else {
-                failure = model.error ?? "Could not send."
+            if let why = await send() {
+                failure = why
                 sending = false
+            } else {
+                dismiss()
             }
         }
     }

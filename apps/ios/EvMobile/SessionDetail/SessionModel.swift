@@ -368,27 +368,30 @@ final class SessionModel {
         await run(.decide(approval: approval.id, approved: approved, reason: reason))
     }
 
+    /// Answers a question. Nil when the server took it; otherwise why not,
+    /// for the sheet that asked to show: the failure is the sheet's alone
+    /// and is not left in the session's bar after it closes.
     @discardableResult
-    func answer(_ question: Question, replies: [Reply]) async -> Bool {
-        guard stillWaiting(question) else { return false }
-        return await run(.answer(question: question.id, answers: replies))
+    func answer(_ question: Question, replies: [Reply]) async -> String? {
+        await respond(to: question, .answer(question: question.id, answers: replies))
     }
 
-    @discardableResult
-    func withdraw(_ question: Question) async -> Bool {
-        guard stillWaiting(question) else { return false }
-        return await run(.answer(question: question.id, answers: [], reason: "declined from ev mobile"))
+    func withdraw(_ question: Question) async -> String? {
+        await respond(to: question, .answer(question: question.id, answers: [], reason: "declined from ev mobile"))
     }
 
     /// A sheet opened earlier may outlive its question: another client
-    /// answered it or the stream dropped. Check before sending anything,
-    /// including the control claim.
-    private func stillWaiting(_ question: Question) -> Bool {
-        guard caughtUp, transcript.pendingQuestion?.id == question.id else {
-            error = caughtUp ? "This question is no longer waiting." : "Reconnecting; try again in a moment."
-            return false
+    /// answered it or the stream dropped. Checked before anything is
+    /// sent, the control claim included.
+    private func respond(to question: Question, _ command: Command) async -> String? {
+        guard caughtUp else { return "Reconnecting; try again in a moment." }
+        guard transcript.pendingQuestion?.id == question.id else { return "This question is no longer waiting." }
+        do {
+            try await client.commandClaiming(id, command)
+            return nil
+        } catch {
+            return error.localizedDescription
         }
-        return true
     }
 
     func discard(_ input: Input) async {
