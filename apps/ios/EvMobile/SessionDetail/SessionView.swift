@@ -26,42 +26,10 @@ struct SessionView: View {
             }
         }
         .background(Theme.background)
+        // what changes often lives in children, which observe it alone; a
+        // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            VStack(spacing: 8) {
-                if model.caughtUp, let approval = model.state.pendingApproval {
-                    ApprovalPrompt(approval: approval, model: model)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if model.caughtUp, let q = model.state.pendingQuestion {
-                    AttentionBanner(
-                        text: q.questions.first?.question ?? "The model has a question",
-                        symbol: "questionmark.bubble.fill"
-                    ) {
-                        answering = q
-                    }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if let error = model.error {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.failed)
-                        .padding(.horizontal, 12)
-                        .onTapGesture { model.error = nil }
-                }
-                ForEach(model.outgoing.filter { $0.failure != nil }) { item in
-                    UnsentRow(item: item, retry: { model.retry(item) }, edit: {
-                        if let taken = model.takeBack(item) {
-                            draft = draft.isEmpty ? taken.text : taken.text + "\n\n" + draft
-                        }
-                    })
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                Composer(model: model, draft: $draft)
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-            .animation(.smooth, value: model.state.pendingQuestion?.id)
-            .animation(.smooth, value: model.state.pendingApproval?.id)
+            SessionBar(model: model, draft: $draft, answering: $answering)
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -79,18 +47,7 @@ struct SessionView: View {
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }
-        .sensoryFeedback(.warning, trigger: model.attentionTick)
-        // voiceover hears what a sighted person would glance at.
-        .onChange(of: model.attentionTick) {
-            AccessibilityNotification.Announcement(
-                model.state.pendingQuestion != nil ? "The session has a question" : "The session waits for approval"
-            ).post()
-        }
-        .onChange(of: model.state.endedTurns) { old, new in
-            if model.caughtUp, new > old {
-                AccessibilityNotification.Announcement("Turn finished").post()
-            }
-        }
+        .background { Announcer(model: model) }
         .task { await model.follow() }
     }
 
@@ -108,9 +65,7 @@ struct SessionView: View {
                 // sent, not yet in the journal: shown as said, so a message
                 // never waits on a round trip to appear. its journal record
                 // takes its place in the same update.
-                ForEach(model.outgoing.filter { $0.failure == nil }) { item in
-                    PendingBubble(text: item.text)
-                }
+                PendingBubbles(model: model)
                 LiveTail(model: model)
             }
             .padding(.horizontal, 16)
@@ -127,16 +82,8 @@ struct SessionView: View {
             atBottom = near
         }
         .scrollDismissesKeyboard(.interactively)
-        .onChange(of: model.state.itemCount) {
-            if atBottom {
-                withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
-            }
-        }
-        .onChange(of: model.streamRevision) {
-            if atBottom {
-                position.scrollTo(edge: .bottom)
-            }
-        }
+        // following the end is the bottom anchor's job alone: a scroll on
+        // each token would fight a finger and cancel animated scrolls.
         .overlay(alignment: .bottomTrailing) {
             if !atBottom, model.replayed {
                 Button("Scroll to the end", systemImage: "arrow.down") {
@@ -151,7 +98,86 @@ struct SessionView: View {
                 .transition(.scale.combined(with: .opacity))
             }
         }
+        // only the button animates, not the feed beneath it.
         .animation(.smooth, value: atBottom)
+    }
+}
+
+/// The bar under the feed: what waits on you, failed sends, the composer.
+private struct SessionBar: View {
+    let model: SessionModel
+    @Binding var draft: String
+    @Binding var answering: Question?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if model.caughtUp, let approval = model.state.pendingApproval {
+                ApprovalPrompt(approval: approval, model: model)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if model.caughtUp, let q = model.state.pendingQuestion {
+                AttentionBanner(
+                    text: q.questions.first?.question ?? "The model has a question",
+                    symbol: "questionmark.bubble.fill"
+                ) {
+                    answering = q
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Theme.failed)
+                    .padding(.horizontal, 12)
+                    .onTapGesture { model.error = nil }
+            }
+            ForEach(model.outgoing.filter { $0.failure != nil }) { item in
+                UnsentRow(item: item, retry: { model.retry(item) }, edit: {
+                    if let taken = model.takeBack(item) {
+                        draft = draft.isEmpty ? taken.text : taken.text + "\n\n" + draft
+                    }
+                })
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            Composer(model: model, draft: $draft)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .animation(.smooth, value: model.state.pendingQuestion?.id)
+        .animation(.smooth, value: model.state.pendingApproval?.id)
+    }
+}
+
+/// Haptics and VoiceOver for what a sighted person would glance at.
+private struct Announcer: View {
+    let model: SessionModel
+
+    var body: some View {
+        Color.clear
+            .sensoryFeedback(.warning, trigger: model.attentionTick)
+            .onChange(of: model.attentionTick) {
+                AccessibilityNotification.Announcement(
+                    model.state.pendingQuestion != nil ? "The session has a question" : "The session waits for approval"
+                ).post()
+            }
+            .onChange(of: model.state.endedTurns) { old, new in
+                if model.caughtUp, new > old {
+                    AccessibilityNotification.Announcement("Turn finished").post()
+                }
+            }
+    }
+}
+
+/// Messages sent but not yet in the journal, shown as said, so a message
+/// never waits on a round trip to appear; the journal record takes its
+/// place in the same update.
+private struct PendingBubbles: View {
+    let model: SessionModel
+
+    var body: some View {
+        ForEach(model.outgoing.filter { $0.failure == nil }) { item in
+            PendingBubble(text: item.text)
+        }
     }
 }
 
