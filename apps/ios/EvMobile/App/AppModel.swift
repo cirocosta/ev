@@ -8,6 +8,9 @@ import Security
 @MainActor @Observable
 final class AppModel {
     private(set) var clients: [EvClient] = []
+    /// A machine offered by a pairing link or code, until the connect
+    /// page has taken it. Nothing is added without the person's tap.
+    var pairing: Pairing?
     private let store: CredentialStore
     private let defaults: UserDefaults
 

@@ -161,3 +161,24 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(!EvError(status: 404, code: "", message: "Not Found").isRefusal)
     #expect(!EvError(status: 500, code: "internal", message: "").isRefusal)
 }
+
+@Test func aPairingLinkCarriesAddressAndToken() throws {
+    let link = try #require(URL(string: "ev://connect?url=http%3A%2F%2F192.168.1.5%3A7448&token=abc%2B1"))
+    let pairing = try #require(Pairing(link: link))
+    #expect(pairing.url.absoluteString == "http://192.168.1.5:7448")
+    #expect(pairing.token == "abc+1")
+    // and back, as a server prints it.
+    #expect(try Pairing(link: #require(pairing.link)) == pairing)
+    // a tailnet address needs no token.
+    #expect(try Pairing(link: #require(URL(string: "ev://connect?url=http://mac.tailnet:7448")))?.token == "")
+    // anything else is not a pairing.
+    for bad in [
+        "https://example.com",
+        "ev://other?url=http://a",
+        "ev://connect",
+        "ev://connect?url=ftp://a",
+        "ev://connect?url=nonsense",
+    ] {
+        #expect(try Pairing(link: #require(URL(string: bad))) == nil)
+    }
+}

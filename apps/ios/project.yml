@@ -55,6 +55,12 @@ targets:
         # reveal, the start transition and every spring.
         CADisableMinimumFrameDurationOnPhone: true
         NSMicrophoneUsageDescription: ev listens while you dictate a message.
+        NSCameraUsageDescription: ev reads the pairing code a machine shows.
+        # ev://connect?url=…&token=… adds a machine: the link a server
+        # shows as a QR code.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.cirocosta.ev.mobile
+            CFBundleURLSchemes: [ev]
         NSSpeechRecognitionUsageDescription: ev turns what you say into the text of a message.
   # model tests that run in the app without a server.
   EvMobileTests:

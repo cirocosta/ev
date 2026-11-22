@@ -15,6 +15,7 @@ struct EvMobileApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @State private var offered = false
 
     var body: some View {
         Group {
@@ -28,6 +29,18 @@ struct RootView: View {
             }
         }
         .animation(.smooth, value: model.clients.isEmpty)
+        // a pairing link, as from the camera reading a server's QR code.
+        .onOpenURL { link in
+            if let pairing = Pairing(link: link) {
+                model.pairing = pairing
+                offered = !model.clients.isEmpty
+            }
+        }
+        // with machines already there, the offer opens the sheet that
+        // adds one; with none, the connect page is already on screen.
+        .sheet(isPresented: $offered) {
+            ConnectView { offered = false }
+        }
         .background {
             // the app's paper under everything, edge to edge and under the
             // keyboard: wherever a page does not reach, this shows, never
