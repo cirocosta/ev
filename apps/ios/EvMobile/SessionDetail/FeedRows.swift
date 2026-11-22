@@ -438,6 +438,7 @@ struct ApprovalPrompt: View {
     let approved: () -> Void
     @State private var working = false
     @State private var denied = 0
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -445,28 +446,21 @@ struct ApprovalPrompt: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.waiting)
             if !approval.effect.isEmpty {
-                Text(approval.effect)
-                    .font(.callout.monospaced())
+                // a sentence, so set as prose; what it quotes in backticks
+                // still reads as code.
+                Text(inlineMarkdown(approval.effect))
+                    .font(.callout)
                     .lineLimit(5)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 10) {
-                Button(role: .destructive) {
-                    decide(false)
-                } label: {
-                    Label("Deny", systemImage: "xmark")
-                        .frame(maxWidth: .infinity)
+            Group {
+                // side by side the labels truncate at accessibility sizes;
+                // stacked, the answer most often given comes first.
+                if type.isAccessibilitySize {
+                    VStack(spacing: 10) { approve; deny }
+                } else {
+                    HStack(spacing: 10) { deny; approve }
                 }
-                // filled, not glass: glass stays on the card around them.
-                .buttonStyle(.bordered)
-                Button {
-                    decide(true)
-                } label: {
-                    Label("Approve", systemImage: "checkmark")
-                        .foregroundStyle(Theme.onAccent)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
             }
             .buttonBorderShape(.capsule)
             .controlSize(.large)
@@ -477,6 +471,28 @@ struct ApprovalPrompt: View {
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
         .sensoryFeedback(.impact(weight: .medium), trigger: denied)
+    }
+
+    private var deny: some View {
+        Button(role: .destructive) {
+            decide(false)
+        } label: {
+            Label("Deny", systemImage: "xmark")
+                .frame(maxWidth: .infinity)
+        }
+        // filled, not glass: glass stays on the card around them.
+        .buttonStyle(.bordered)
+    }
+
+    private var approve: some View {
+        Button {
+            decide(true)
+        } label: {
+            Label("Approve", systemImage: "checkmark")
+                .foregroundStyle(Theme.onAccent)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     private var live: Bool {
@@ -497,45 +513,6 @@ struct ApprovalPrompt: View {
             }
             working = false
         }
-    }
-}
-
-struct QuestionRow: View {
-    let item: QuestionItem
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Question", systemImage: "questionmark.bubble")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.waiting)
-            ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(inlineMarkdown(q.question)).font(.subheadline.weight(.medium))
-                    if let answer = item.answer, i < answer.answers.count {
-                        Text(describe(q, answer.answers[i]))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if let answer = item.answer, answer.answers.isEmpty {
-                Text(answer.reason.isEmpty ? "Withdrawn" : "Withdrawn: \(answer.reason)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if item.answer == nil {
-                Text("Waiting for your answer")
-                    .font(.caption)
-                    .foregroundStyle(Theme.waiting)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.waiting.opacity(0.1), in: .rect(cornerRadius: 14))
-    }
-
-    private func describe(_ q: Query, _ r: Reply) -> String {
-        let titles = r.options.compactMap { $0 < q.options.count ? q.options[$0].title : nil }
-        return (titles + (r.text.isEmpty ? [] : [r.text])).joined(separator: ", ")
     }
 }
 
