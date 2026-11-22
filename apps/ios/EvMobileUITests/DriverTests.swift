@@ -78,6 +78,9 @@ final class DriverTests: XCTestCase {
                 arg
             )
         case "button": button(app, arg)
+        // by accessibility identifier, such as `session-<id>`: titles change
+        // as the server relabels a session, an id does not.
+        case "id": tap(app.descendants(matching: .any).matching(identifier: arg).firstMatch, arg)
         // a button of a system alert, such as a permission prompt, which
         // belongs to the system and not to the app.
         case "system": tap(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[arg].firstMatch, arg)

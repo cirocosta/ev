@@ -184,16 +184,6 @@ struct ForwardSheet: View {
                     Delivery(attempt: attempt, forwards: forwards)
                 } else {
                     Section {
-                        TextField("Add a note", text: $note, axis: .vertical)
-                            .lineLimit(1 ... 4)
-                            .accessibilityIdentifier("forward-note")
-                        Text(forwarded.preview)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                    }
-                    .listRowBackground(Theme.raised)
-                    Section {
                         // with many sessions the one wanted is screens
                         // away: a few letters of its name find it. a row
                         // of its own, which stays while the rows under it
@@ -232,6 +222,27 @@ struct ForwardSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            // the note stays above the list, not in it: as a row, the list
+            // gave it the height of the whole note, and a long note pushed
+            // the sessions off the sheet.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if attempt == nil {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Add a note", text: $note, axis: .vertical)
+                            .lineLimit(1 ... 4)
+                            .accessibilityIdentifier("forward-note")
+                        Divider()
+                        Text(forwarded.preview)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    .padding(14)
+                    .background(Theme.raised, in: .rect(cornerRadius: 20))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                }
+            }
             .background(Theme.background)
             .navigationTitle("Send to Session")
             .navigationBarTitleDisplayMode(.inline)
