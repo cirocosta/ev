@@ -83,19 +83,36 @@ func json(_ c: Command) throws -> [String: JSONValue] {
 }
 
 @Test func preparationFramesReportStepsThenTheSession() throws {
-    #expect(try EvClient.preparation(#"{"type":"progress","message":"Copying the checkout from a"}"#)
-        == .progress("Copying the checkout from a"))
-    #expect(try EvClient.preparation(#"{"type":"ping"}"#) == nil)
-    let created = try EvClient.preparation(#"{"type":"result","result":{"id":"abc","status":"idle"}}"#)
-    guard case let .created(session)? = created else {
-        Issue.record("no session in \(String(describing: created))")
+    let progress = #"{"type":"progress","message":"Copying the checkout from a"}"#
+    #expect(try EvClient.preparation(progress, id: "abc") == .progress("Copying the checkout from a"))
+    #expect(try EvClient.preparation(#"{"type":"ping"}"#, id: "abc") == nil)
+    let ready = #"{"type":"result","result":{"id":"abc","status":"idle","#
+        + #""volume":{"handle":"h","inputs":[{"name":"ev"}]},"provisioning":{"ready":true}}}"#
+    guard case let .created(session)? = try EvClient.preparation(ready, id: "abc") else {
+        Issue.record("no session in the result frame")
         return
     }
     #expect(session.id == "abc")
     // a failure after the stream opened is its last frame, with the status
     // a plain response would have carried.
     #expect(throws: EvError.self) {
-        try EvClient.preparation(#"{"type":"error","message":"no","code":"invalid","status":400}"#)
+        try EvClient.preparation(#"{"type":"error","message":"no","code":"invalid","status":400}"#, id: "abc")
+    }
+}
+
+@Test(arguments: [
+    // another session's id.
+    #"{"type":"result","result":{"id":"xyz","volume":{"handle":"h","inputs":[]},"provisioning":{"ready":true}}}"#,
+    // no volume.
+    #"{"type":"result","result":{"id":"abc","provisioning":{"ready":true}}}"#,
+    // a volume still being filled.
+    #"{"type":"result","result":{"id":"abc","volume":{"handle":"h","inputs":[]},"provisioning":{"ready":false}}}"#,
+    #"{"type":"result","result":{"id":"abc","volume":{"handle":"h","inputs":[]}}}"#,
+])
+func aResultThatIsNotTheSessionAskedForIsRefused(frame: String) {
+    // the caller would open it and send the first message there.
+    #expect(throws: EvError.self) {
+        try EvClient.preparation(frame, id: "abc")
     }
 }
 
