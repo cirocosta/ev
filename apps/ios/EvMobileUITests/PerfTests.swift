@@ -87,6 +87,25 @@ final class PerfTests: XCTestCase {
         XCTAssertLessThan(ratio, good, "scrolling hitched")
     }
 
+    /// The list of sessions scrolls itself to its last row and back, 20
+    /// passes, while its machines answer their polls. Reported, not
+    /// asserted: a system list moved by code loses frames in the simulator
+    /// whatever its rows are. Rows of plain text lost 36 of 1,386 frames
+    /// with gaps over 100 ms, these rows between 25 and 89 across runs,
+    /// so the number says little about the rows and is no finger's scroll.
+    @MainActor
+    func testTheListScrollsItself() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_TOKEN")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_FRAMES": "list"]
+        app.launch()
+        sleep(34)
+        _ = try result(app, "list")
+    }
+
     /// The control: the same drags over the session list, a plain system
     /// list. What it counts is the floor of this way of measuring.
     @MainActor
