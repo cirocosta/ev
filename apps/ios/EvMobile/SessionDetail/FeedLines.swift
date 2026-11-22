@@ -15,7 +15,10 @@ struct FeedLine: Identifiable {
         case prose(MarkdownBlock)
         /// A part of a long paragraph, already styled.
         case text(AttributedString)
-        case tools([ToolItem])
+        /// A run of calls, and what the agent said right after it: nil
+        /// while nothing follows the run, empty when what follows is not
+        /// the agent's words.
+        case tools([ToolItem], after: String?)
     }
 
     let id: String
@@ -44,6 +47,17 @@ struct FeedLine: Identifiable {
     /// What a paragraph may weigh and still be one row, about a screen and
     /// a half of text (see `ParagraphParts.weight`). A heavier one is split.
     nonisolated static let paragraph = 1600
+
+    /// What the agent said right after block `n`: its account of the run
+    /// of calls there. Nil while the run is the feed's last block; empty
+    /// when something else follows it.
+    private static func said(after n: Int, in blocks: [FeedBlock]) -> String? {
+        guard n + 1 < blocks.count else { return nil }
+        if case let .item(item) = blocks[n + 1], case let .assistant(text) = item.kind {
+            return text
+        }
+        return ""
+    }
 
     /// A person's message.
     var isMessage: Bool {
@@ -162,10 +176,10 @@ struct FeedLine: Identifiable {
             ))
             before = kind
         }
-        for block in blocks {
+        for (n, block) in blocks.enumerated() {
             switch block {
             case let .tools(id, tools):
-                add(id, .tools(tools), .aside)
+                add(id, .tools(tools, after: said(after: n, in: blocks)), .aside)
             case let .item(item):
                 // a turn that ended well leaves no line of its own: the
                 // feed is the words. how long it took goes beside its
@@ -282,8 +296,8 @@ struct FeedLineRow: View {
                 prose(MarkdownText.row(block))
             case let .text(part):
                 prose(Text(part))
-            case let .tools(tools):
-                ToolGroupRow(tools: tools)
+            case let .tools(tools, after):
+                ToolGroupRow(tools: tools, after: after)
             }
         }
         .padding(.top, line.gap)

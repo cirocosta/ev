@@ -407,15 +407,17 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     return tool
 }
 
-/// A settled run of a few calls is given to the model as the lines a
-/// person would read; a short run or one still at work is not given.
+/// A settled run that something follows is given to the model as the
+/// calls worth a line and what the agent said next; a short run, one
+/// still at work, or one nothing follows yet is not given.
 @Test func aSettledRunBecomesLinesForTheModel() throws {
     let run = try [
         call("a", "read_file", #"{"path":"/work/ev/apps/ios/EvKit/Sources/EvKit/Client.swift"}"#),
+        call("p", "plan", #"{"title":"Fix the client"}"#),
         call(
             "b",
             "shell",
-            #"{"command":"make test"}"#,
+            #"{"command":"make test | tail -3; echo done"}"#,
             result: #"{"exit_code":2,"id":"sh1","output":"x","running":false}"#
         ),
         call("c", "edit_file", #"{"path":"/work/ev/apps/ios/EvKit/Sources/EvKit/Client.swift"}"#),
@@ -426,23 +428,28 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
             result: #"{"exit_code":0,"id":"sh2","output":"","running":false}"#
         ),
     ]
-    let digest = try #require(ToolDigest(run))
-    #expect(digest.key == "a-d-4")
+    let digest = try #require(ToolDigest(run, after: "The  client\nnow retries."))
+    #expect(digest.key == "a-d-5")
+    // the plan is the agent's bookkeeping; a pipeline is its first command.
     #expect(digest.lines == [
         "Read EvKit/Client.swift",
         "Ran make test (exit 2)",
         "Edited EvKit/Client.swift",
         "Ran make test",
     ])
-    #expect(ToolDigest(Array(run.prefix(2))) == nil)
-    #expect(try ToolDigest(run + [call("e", "shell", #"{"command":"sleep 9"}"#, result: nil)]) == nil)
+    #expect(digest.after == "The client now retries.")
+    #expect(digest.prompt.hasSuffix("What the agent said afterwards: The client now retries.\n\nAnswer:"))
+    #expect(ToolDigest(run, after: "").map(\.prompt)?.contains("afterwards: (nothing)") == true)
+    // nothing follows the run yet: its account is still to come.
+    #expect(ToolDigest(run, after: nil) == nil)
+    #expect(ToolDigest(Array(run.prefix(2)), after: "") == nil)
+    #expect(try ToolDigest(run + [call("e", "shell", #"{"command":"sleep 9"}"#, result: nil)], after: "") == nil)
 
     // a long run is its start and its end; the same call repeated reads once.
     let long = try (0 ..< 200).map { try call("n\($0)", "read_file", #"{"path":"/a/f\#($0 / 2).swift"}"#) }
-    let lines = try #require(ToolDigest(long)).lines
-    #expect(lines.count == 25)
+    let lines = try #require(ToolDigest(long, after: "")).lines
+    #expect(lines.count == 10)
     #expect(lines.first == "Read a/f0.swift")
-    #expect(lines[12] == "(76 more)")
     #expect(lines.last == "Read a/f99.swift")
 }
 
@@ -450,6 +457,7 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
 @Test func onlyAPhraseIsKeptOfTheAnswer() {
     #expect(ToolDigest
         .clean("\"fixed the failing pair test in pair.rs.\"\n\nMore.") == "Fixed the failing pair test in pair.rs")
+    #expect(ToolDigest.clean("Found the `agi-gh-review-pr` skill") == "Found the agi-gh-review-pr skill")
     #expect(ToolDigest.clean("") == nil)
     #expect(ToolDigest.clean("Done") == nil)
     #expect(ToolDigest.clean("I'm sorry, I can't help with that") == nil)
@@ -475,6 +483,10 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     #expect(reviewed.names("Checked SessionView.swift"))
     // a verb the lines begin with is not what they acted on.
     #expect(!reviewed.names("Read and ran things"))
+    // what the agent said counts as much as what the calls acted on.
+    let said = ToolDigest(key: "d", lines: ["Ran git push"], after: "Opened draft PR #1288 against main.")
+    #expect(said.names("Created a draft PR"))
+    #expect(!said.names("Checked the code for errors"))
 }
 
 /// The fold says what it changed: rows for a record that adds or edits an

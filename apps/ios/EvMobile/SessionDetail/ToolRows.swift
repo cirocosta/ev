@@ -4,6 +4,8 @@ import SwiftUI
 /// A run of tool calls as one quiet line; tap to see each call.
 struct ToolGroupRow: View {
     let tools: [ToolItem]
+    /// What the agent said right after the run; see `FeedLine.Content`.
+    var after: String?
     @State private var expanded = false
     /// The phrase that arrived while this row was shown, and for which run.
     @State private var arrived: (key: String, text: String)?
@@ -19,7 +21,7 @@ struct ToolGroupRow: View {
     var body: some View {
         let running = tools.last { $0.isRunning && !$0.isBackground }
         let failed = tools.count { $0.failed || $0.interrupted }
-        let key = ToolDigest.key(of: tools)
+        let key = ToolDigest.key(of: tools, after: after)
         let fresh = arrived.flatMap { $0.key == key ? $0.text : nil }
         let phrase = fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:)) ?? (key == nil ? nil : known)
         let tally = ToolSummary.describe(tools)
@@ -124,7 +126,8 @@ struct ToolGroupRow: View {
         guard !Task.isCancelled else { return }
         // reading the calls' results is not work for the main actor.
         let tools = tools
-        guard let digest = await Task.detached(operation: { ToolDigest(tools) }).value else { return }
+        let after = after
+        guard let digest = await Task.detached(operation: { ToolDigest(tools, after: after) }).value else { return }
         let text = await ToolSummaries.shared.phrase(for: digest) {
             withAnimation(Motion.toggle(reduceMotion)) { forming = true }
         }
