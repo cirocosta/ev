@@ -82,6 +82,9 @@ public struct Transcript: Sendable {
 
     private var toolIndex: [String: Int] = [:]
     private var inputIndex: [String: Int] = [:]
+    /// Where the feed stood when each input was delivered to a turn: what
+    /// follows, up to that turn's end, answers it.
+    var deliveredAt: [String: Int] = [:]
     private var questionIndex: [String: Int] = [:]
 
     public init() {}
@@ -194,6 +197,7 @@ public struct Transcript: Sendable {
             if let i = inputIndex[m.input], case var .user(u) = items[i].kind {
                 u.state = .delivered
                 items[i].kind = .user(u)
+                deliveredAt[m.input] = items.count
             }
         case "assistant":
             let text = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
