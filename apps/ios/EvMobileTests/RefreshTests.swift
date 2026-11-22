@@ -550,3 +550,41 @@ func aGenericAnswerDoesNotTurnTheModelOff() async {
     #expect(await phrases.phrase(for: run("i")) == nil)
     #expect(await engine.asked.count == 8)
 }
+
+/// What one projection of a long history costs, printed for #1294: the
+/// rows of 5,000 and 20,000 records, each made again as a real append
+/// would make them. Run by name; it measures, it asserts nothing.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_ROWS_COST"] != nil), arguments: [5000, 20000])
+func whatProjectingALongHistoryCosts(records: Int) throws {
+    var t = Transcript()
+    var seq = 0
+    func apply(_ body: String) throws {
+        seq += 1
+        let time = String(format: "2026-11-22T%02d:%02d:%02dZ", seq / 3600 % 24, seq / 60 % 60, seq % 60)
+        try t.apply(JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(seq),"time":"\#(time)",\#(body)}"#.utf8)))
+    }
+    // turns of a message, a few calls with results, and an answer.
+    while seq < records {
+        let n = seq
+        try apply(#""type":"input","input":{"id":"i\#(n)","text":"Look at file \#(n)","mode":"queue"}"#)
+        try apply(#""type":"turn.start","turn_start":{"id":"t\#(n)"}"#)
+        for c in 0 ..< 3 {
+            let call = #"{"id":"c\#(n)-\#(c)","name":"read_file","arguments":{"path":"/a/f\#(n)-\#(c).swift"}}"#
+            try apply(#""type":"message","message":{"role":"assistant","text":"","tool_calls":[\#(call)]}"#)
+            try apply(#""type":"message","message":{"role":"tool","tool_call_id":"c\#(n)-\#(c)","text":"ok"}"#)
+        }
+        let answer = "File \(n) holds **three** types and a `main`.\\n\\n- one\\n- two\\n\\nThat is all of it."
+        try apply(#""type":"message","message":{"role":"assistant","text":"\#(answer)"}"#)
+        try apply(#""type":"turn.end","turn_end":{"id":"t\#(n)","status":"done"}"#)
+    }
+    let clock = ContinuousClock()
+    // the first pass parses every answer; the ones after find them kept.
+    let cold = clock.measure { _ = FeedLine.lines(of: t.blocks) }
+    var lines = 0
+    let warm = clock.measure {
+        for _ in 0 ..< 10 {
+            lines = FeedLine.lines(of: t.blocks).count
+        }
+    }
+    print("ROWS \(seq) records, \(lines) lines: cold \(cold), warm \(warm / 10) per projection")
+}
