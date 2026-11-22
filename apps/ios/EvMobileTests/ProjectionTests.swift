@@ -12,7 +12,19 @@ private struct Told {
     var checked = 0
 
     static func show(_ lines: [FeedLine]) -> [String] {
-        lines.map { "\($0.id)|\($0.gap)|\($0.stamp ?? "-")|\($0.endsTurn ?? "-")|\($0.answer?.id ?? "-")" }
+        lines.map { line in
+            // what the line shows, not only which line it is: a kept line
+            // with stale content has the right id.
+            let content = switch line.content {
+            case let .tools(tools, after):
+                "tools \(tools.map { "\($0.call.id):\($0.result ?? "-")" }) after=\(after ?? "nil")"
+            case let .item(item): "item \(item.kind)"
+            case let .prose(block): "prose \(block)"
+            case let .text(text): "text \(String(text.characters))"
+            }
+            let marks = "\(line.stamp ?? "-")|\(line.endsTurn ?? "-")|\(line.answer?.id ?? "-")"
+            return "\(line.id)|\(line.gap)|\(marks)|\(content)"
+        }
     }
 
     mutating func apply(_ body: String) throws {
