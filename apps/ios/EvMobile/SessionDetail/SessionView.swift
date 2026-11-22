@@ -10,6 +10,8 @@ struct SessionView: View {
     @State private var answering: Question?
     /// An answer on its way to another session.
     @State private var forwarded: Forwarded?
+    /// A long message opened whole.
+    @State private var reading: Reading?
     @State private var atBottom = true
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
@@ -60,6 +62,8 @@ struct SessionView: View {
         }
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
+        .sheet(item: $reading) { ReadingSheet(reading: $0) }
+        .environment(\.readWhole) { reading = $0 }
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
         .onDisappear { live.end() }
