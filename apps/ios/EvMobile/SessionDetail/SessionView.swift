@@ -61,6 +61,9 @@ struct SessionView: View {
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(ConnectionSubtitle(model: model))
+        // the title is the way to what the session is, as a conversation's
+        // name is in Messages; the "…" menu is for what can be done.
+        .toolbarTitleMenu { SessionDetails(model: model) }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 SessionMenu(model: model, live: live, startLive: startLive)
@@ -478,6 +481,34 @@ private struct ConnectionSubtitle: ViewModifier {
     }
 }
 
+/// What a session is: where it works, on what model, with what
+/// permissions, who controls it. Under its title.
+struct SessionDetails: View {
+    let model: SessionModel
+
+    var body: some View {
+        if let info = model.info {
+            Section {
+                Label(info.cwd, systemImage: "folder")
+                Label(
+                    [info.provider, info.model, info.effort].filter { !$0.isEmpty }.joined(separator: " · "),
+                    systemImage: "cpu"
+                )
+                Label(
+                    info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
+                    systemImage: "lock.shield"
+                )
+                if !info.controller.isEmpty {
+                    Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
+                }
+            }
+        }
+        Button("Copy Session ID", systemImage: "doc.on.doc") {
+            UIPasteboard.general.string = model.id
+        }
+    }
+}
+
 struct SessionMenu: View {
     let model: SessionModel
     let live: LiveVoice
@@ -485,29 +516,10 @@ struct SessionMenu: View {
 
     var body: some View {
         Menu {
-            if let info = model.info {
-                Section {
-                    Label(info.cwd, systemImage: "folder")
-                    Label(
-                        [info.provider, info.model, info.effort].filter { !$0.isEmpty }.joined(separator: " · "),
-                        systemImage: "cpu"
-                    )
-                    Label(
-                        info.permissions.isEmpty ? "permissions unknown" : info.permissions,
-                        systemImage: "lock.shield"
-                    )
-                    if !info.controller.isEmpty {
-                        Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
-                    }
-                }
-            }
             if live.isOn {
                 Button("End Live Voice", systemImage: "waveform.slash") { live.end() }
             } else {
                 Button("Live Voice", systemImage: "waveform", action: startLive)
-            }
-            Button("Copy Session ID", systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = model.id
             }
             if model.state.isRunning {
                 Button("Interrupt Turn", systemImage: "stop.circle", role: .destructive) {
