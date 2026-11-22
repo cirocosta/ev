@@ -1,8 +1,11 @@
 import EvKit
 import SwiftUI
 
-/// Where a server is and, off a tailnet, the token that admits us: a
-/// plain form, as Settings asks for an account.
+/// The first page of a new install, and the sheet that adds a machine:
+/// one field for where the server is, and one button. Laid out as the
+/// system's own welcome pages are: what this is, the one thing to enter,
+/// the action full width at the bottom. The token, needed only off a
+/// tailnet, waits under "More Options".
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -13,6 +16,7 @@ struct ConnectView: View {
     @State private var token = ""
     @State private var connecting = false
     @State private var error: String?
+    @State private var more = false
     @FocusState private var focus: Field?
 
     enum Field { case address, token }
@@ -20,6 +24,18 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if added == nil {
+                    Section {
+                        VStack(alignment: .leading, spacing: Space.close) {
+                            Text("ev").font(.largeTitle.bold())
+                            Text("Run coding sessions on your machines, and follow them from here.")
+                                .font(.title3)
+                                .foregroundStyle(Theme.inkDim)
+                        }
+                        .listRowInsets(EdgeInsets(top: Space.passage, leading: Space.tight, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    }
+                }
                 Section {
                     TextField("Address", text: $address, prompt: Text("mac.tailnet:7448"))
                         .keyboardType(.URL)
@@ -27,48 +43,74 @@ struct ConnectView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focus, equals: .address)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .token }
-                    SecureField("Token", text: $token, prompt: Text("Token (optional)"))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focus, equals: .token)
                         .submitLabel(.go)
                         .onSubmit { Task { await connect() } }
+                        .accessibilityIdentifier("connect-address")
                 } footer: {
-                    // tailscale first: it encrypts and needs no token, while a
-                    // token over plain http is readable on the network.
-                    Text("""
-                    On your tailnet, the machine's address is enough. Elsewhere, run \
-                    `ev serve --listen 0.0.0.0:7448` and paste the token from \
-                    `~/.local/state/ev/server-token`; the connection is plain HTTP.
-                    """)
+                    // tailscale first: it encrypts and needs no token.
+                    Text("The address of a machine that runs `ev serve`. On your tailnet, that is all it takes.")
                 }
+                .listRowBackground(Theme.raised)
+                Section {
+                    DisclosureGroup("More Options", isExpanded: $more) {
+                        SecureField("Token", text: $token, prompt: Text("Token"))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focus, equals: .token)
+                            .submitLabel(.go)
+                            .onSubmit { Task { await connect() } }
+                    }
+                } footer: {
+                    if more {
+                        // a token over plain http is readable on the network.
+                        Text("""
+                        Off a tailnet, run `ev serve --listen 0.0.0.0:7448` and paste the token from \
+                        `~/.local/state/ev/server-token`. The connection is plain HTTP.
+                        """)
+                    }
+                }
+                .listRowBackground(Theme.raised)
                 if let error {
                     Section {
-                        Text(error)
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.failed)
+                            .listRowBackground(Color.clear)
                     }
                 }
             }
             .paper()
-            .navigationTitle(added == nil ? "Connect to ev" : "Add Machine")
+            .navigationTitle(added == nil ? "" : "Add Machine")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if added != nil {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if connecting {
-                        ProgressView()
-                    } else {
-                        Button("Connect") { Task { await connect() } }
-                            .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Button(role: .close) { dismiss() }
                     }
                 }
             }
-            .onAppear { focus = address.isEmpty ? .address : .token }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button { Task { await connect() } } label: {
+                    Group {
+                        if connecting {
+                            ProgressView().tint(Theme.onAccent)
+                        } else {
+                            Text("Connect").font(.body.weight(.semibold))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Space.tight)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(connecting || address.trimmingCharacters(in: .whitespaces).isEmpty)
+                .padding(.horizontal, Space.card)
+                .padding(.vertical, Space.close)
+                .background(Theme.background)
+            }
+            .onAppear {
+                // a refused token is the reason to show its field again.
+                focus = .address
+            }
+            .animation(.snappy, value: more)
         }
     }
 
@@ -89,7 +131,9 @@ struct ConnectView: View {
             address = raw
             added?()
         } catch let e as EvError where e.status == 401 {
-            error = "The server refused the token."
+            error = token.isEmpty ? "This server asks for a token." : "The server refused the token."
+            more = true
+            focus = .token
         } catch {
             self.error = error.localizedDescription
         }
