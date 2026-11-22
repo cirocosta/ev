@@ -111,13 +111,41 @@ public struct Transcript: Sendable {
         }
     }
 
-    public mutating func apply(_ e: Event) {
+    /// What folding an event in changed, for whoever shows the feed: the
+    /// rows are projected again, and the streamed text decoded again, only
+    /// for an event that changed them.
+    public struct Change: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) {
+            self.rawValue = rawValue
+        }
+
+        /// The items the rows are made of: one added, or one edited, as a
+        /// tool's result or a decision edits a row that is already there.
+        public static let rows = Change(rawValue: 1)
+        /// The text the model streams.
+        public static let text = Change(rawValue: 2)
+    }
+
+    @discardableResult
+    public mutating func apply(_ e: Event) -> Change {
         if e.seq > 0 {
             // a replay after a reconnect can repeat records we hold.
-            guard e.seq > cursor else { return }
+            guard e.seq > cursor else { return [] }
             cursor = e.seq
         }
-        streamed.apply(e)
+        var change: Change = streamed.apply(e) ? .text : []
+        switch e.payload {
+        // these touch no item: settings, what the session does, who
+        // controls it, the start of a turn, and what this app does not know.
+        case .session, .turnStart, .live, .status, .control, .settings, .text, .ping, .other: break
+        default: change.insert(.rows)
+        }
+        fold(e)
+        return change
+    }
+
+    private mutating func fold(_ e: Event) {
         switch e.payload {
         case let .session(s): cwd = s.cwd
         case let .input(input): queue(e, input)

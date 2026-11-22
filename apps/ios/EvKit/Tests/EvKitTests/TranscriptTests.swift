@@ -476,3 +476,32 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     // a verb the lines begin with is not what they acted on.
     #expect(!reviewed.names("Read and ran things"))
 }
+
+/// The fold says what it changed: rows for a record that adds or edits an
+/// item, text for a frame that moves the streamed text, nothing for a
+/// setting, a ping, an event this app does not know, or a record already
+/// held (#1291, #1294).
+@Test func theFoldSaysWhatItChanged() throws {
+    func event(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    var t = Transcript()
+    let start = try event(#"{"seq":1,"type":"turn.start","turn_start":{"id":"t1"}}"#)
+    #expect(t.apply(start) == [])
+    #expect(try t.apply(event(#"{"type":"text","text":{"turn":"t1","offset":0,"delta":"Hel"}}"#)) == .text)
+    // the same frame again moves nothing; the next one does.
+    #expect(try t.apply(event(#"{"type":"text","text":{"turn":"t1","offset":0,"delta":"Hel"}}"#)) == [])
+    #expect(try t.apply(event(#"{"type":"text","text":{"turn":"t1","offset":3,"delta":"lo"}}"#)) == .text)
+    #expect(t.streamed.text == "Hello")
+    #expect(try t.apply(event(#"{"type":"ping"}"#)) == [])
+    #expect(try t.apply(event(#"{"seq":2,"type":"settings","settings":{"model":"m"}}"#)) == [])
+    #expect(try t.apply(event(#"{"seq":3,"type":"something.new"}"#)) == [])
+    let before = t.items.count
+    // the answer is a row, and clears the text it was streamed as.
+    let message = try event(#"{"seq":4,"type":"message","message":{"role":"assistant","text":"Hello"}}"#)
+    #expect(t.apply(message) == [.rows, .text])
+    #expect(t.items.count == before + 1)
+    // a record already held changes nothing.
+    #expect(t.apply(message) == [])
+    #expect(try t.apply(event(#"{"seq":5,"type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)) == .rows)
+}

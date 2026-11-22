@@ -174,21 +174,16 @@ final class SessionModel {
 
     private func apply(_ e: Event) {
         let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
-        transcript.apply(e)
-        switch e.payload {
-        case .live:
+        let change = transcript.apply(e)
+        if case .live = e.payload {
             // the replay is in: its records become rows once, here. a row
             // fold per replayed record made opening a long session cost
             // the square of its length, on the main actor, mid-push.
-            publish(rows: !caughtUp)
-        case .text, .status, .control, .ping:
-            if caughtUp {
-                publish(rows: false)
-            }
-        default:
-            if caughtUp {
-                publish(rows: true)
-            }
+            publish(rows: !caughtUp, text: true)
+        } else if caughtUp {
+            // only what the event changed: a setting, a ping or a record
+            // already held projects no row and decodes no text.
+            publish(rows: change.contains(.rows), text: change.contains(.text))
         }
         switch e.payload {
         case .live:
@@ -227,15 +222,19 @@ final class SessionModel {
         }
     }
 
-    private func publish(rows: Bool) {
+    private func publish(rows: Bool, text: Bool = true) {
         if rows {
             FrameMeter.note("rows")
             blocks = transcript.blocks
             lines = FeedLine.lines(of: blocks)
         }
-        if transcript.streamed.text != streamedText {
-            streamedText = transcript.streamed.text
-            streamRevision += 1
+        if text {
+            // decoded once, and only when the fold said it changed.
+            let now = transcript.streamed.text
+            if now != streamedText {
+                streamedText = now
+                streamRevision += 1
+            }
         }
         var next = State(
             runningTurn: transcript.runningTurn,
