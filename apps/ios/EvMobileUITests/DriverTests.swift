@@ -22,6 +22,7 @@ import XCTest
 ///     texts          the visible static texts, one per line
 ///     state          the session-state value
 ///     shot NAME      save a screenshot as NAME.png
+///     app BUNDLE     turn to another app by bundle id; `app` comes back
 ///     quit           end the test
 ///
 /// On a real phone the test cannot read the Mac's files. With
@@ -40,7 +41,7 @@ final class DriverTests: XCTestCase {
         let root = env["EV_DRIVE"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
         let fm = FileManager.default
         try fm.createDirectory(at: root.appendingPathComponent("out"), withIntermediateDirectories: true)
-        let app = XCUIApplication()
+        var app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
         // passed through when set: a session to open, and a spoken file
         // for dictation to hear in place of the microphone.
@@ -65,7 +66,14 @@ final class DriverTests: XCTestCase {
             let trimmed = line.trimmingCharacters(in: .newlines)
             let op = String(trimmed.prefix { $0 != " " })
             let arg = trimmed.count > op.count ? String(trimmed.dropFirst(op.count + 1)) : ""
-            let result = run(app, op, arg, root)
+            // `app BUNDLE` turns the driver to another app, such as one of
+            // the system's, to see how it does something; `app` alone
+            // comes back to this one.
+            if op == "app" {
+                app = arg.isEmpty ? XCUIApplication() : XCUIApplication(bundleIdentifier: arg)
+                app.activate()
+            }
+            let result = op == "app" ? "switched\n" : run(app, op, arg, root)
             bridge?.answer(n, op: op, arg: arg, result: result)
             try result.write(to: root.appendingPathComponent("out/\(n).txt"), atomically: true, encoding: .utf8)
             if op == "quit" {
