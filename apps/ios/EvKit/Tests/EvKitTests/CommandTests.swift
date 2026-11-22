@@ -252,3 +252,29 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(Address.candidates("").isEmpty)
     #expect(Address.candidates("not a url").isEmpty)
 }
+
+/// A server's line is an offer only when it names the machine that sent
+/// it; a line that points the phone anywhere else is dropped.
+@Test func anAnnouncementMustNameItsSender() throws {
+    func line(_ address: String, name: String = "xps", ev: Int = 1) -> Data {
+        Data(#"{"ev":\#(ev),"name":"\#(name)","address":"\#(address)","version":"7"}"#.utf8)
+    }
+    let offer = try #require(Announcement.offer(line: line("http://100.64.0.7:7448"), from: "100.64.0.7"))
+    #expect(offer.name == "xps")
+    #expect(offer.url.absoluteString == "http://100.64.0.7:7448")
+    // an IPv6 address is written with brackets in a URL and a zone on a socket.
+    #expect(Announcement.offer(line: line("http://[fd7a:115c::7]:7449"), from: "FD7A:115C::7%utun4") != nil)
+    // another machine's address, no port, another scheme, another version.
+    #expect(Announcement.offer(line: line("http://100.64.0.9:7448"), from: "100.64.0.7") == nil)
+    #expect(Announcement.offer(line: line("http://100.64.0.7"), from: "100.64.0.7") == nil)
+    #expect(Announcement.offer(line: line("https://100.64.0.7:7448"), from: "100.64.0.7") == nil)
+    #expect(Announcement.offer(line: line("http://100.64.0.7:7448", ev: 2), from: "100.64.0.7") == nil)
+    // a name is one short line; anything else is not shown to a person.
+    #expect(Announcement.offer(line: line("http://100.64.0.7:7448", name: ""), from: "100.64.0.7") == nil)
+    #expect(Announcement.offer(
+        line: line("http://100.64.0.7:7448", name: String(repeating: "x", count: 65)),
+        from: "100.64.0.7"
+    ) == nil)
+    #expect(Announcement.offer(line: Data("hello".utf8), from: "100.64.0.7") == nil)
+    #expect(Announcement.offer(line: Data(repeating: 0x20, count: 2000), from: "100.64.0.7") == nil)
+}
