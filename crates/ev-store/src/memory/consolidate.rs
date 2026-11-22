@@ -193,15 +193,9 @@ impl Store {
         if bytes.len() > MAX_BATCH_LINE {
             return Err(invalid("memory consolidation batch exceeds 1 MiB"));
         }
-        let (journal, offset, len) = match super::replay::append(&path, &bytes) {
-            Ok(location) => location,
-            Err(error) => {
-                inner.failed = true;
-                return Err(error);
-            }
-        };
+        let (journal, line) = inner.append_replay(path, &bytes)?;
         for (member, version) in versions.into_iter().enumerate() {
-            let location = super::Locator::new(&journal, offset, len, member, &version);
+            let location = super::Locator::new(&journal, line, member, &version);
             inner.index(version, location);
         }
         Ok(())
