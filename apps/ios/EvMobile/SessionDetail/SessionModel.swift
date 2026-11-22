@@ -186,10 +186,12 @@ final class SessionModel {
             // already held projects no row and decodes no text.
             // all lines anew, not from `transcript.touched`: with the lines
             // kept, a sent message was seen to move once in 18 runs of
-            // `testASentMessageHoldsStill`, and never in 8 without. the
-            // kept projection stays in the tree, unused, until that one
-            // run is explained.
-            publish(rows: change.contains(.rows), text: change.contains(.text))
+            // `testASentMessageHoldsStill`, and never in 18 without. the
+            // kept projection is used only when asked for, to study that.
+            publish(
+                rows: change.contains(.rows), text: change.contains(.text),
+                touched: FeedProjection.isUsed ? transcript.touched : nil
+            )
         }
         switch e.payload {
         case .live:
@@ -237,6 +239,7 @@ final class SessionModel {
             // the lines before the turn that changed are kept.
             projection.update(blocks, touched: touched)
             lines = projection.lines
+            HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
         }
         if text {
             // decoded once, and only when the fold said it changed.

@@ -155,6 +155,11 @@ struct SessionView: View {
         AnchorMark(held: held) { y in
             guard let target, anchorAt?.id != target || anchorAt?.y != y else { return }
             HangWatch.note("mark y=\(y) was=\(anchorAt.map { "\($0.y)" } ?? "-")")
+            // the held message measured somewhere else than before: the
+            // thing that must not happen, put on record with what led to it.
+            if let was = anchorAt, was.id == target, abs(was.y - y) > 1 {
+                HangWatch.dump("held message moved \(was.y) -> \(y)")
+            }
             // the first time after a send, the feed glides the message up;
             // later corrections, as rows above are measured, are not acted
             // out.
