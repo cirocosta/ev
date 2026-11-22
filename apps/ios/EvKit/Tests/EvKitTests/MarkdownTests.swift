@@ -89,3 +89,39 @@ import Testing
     _ = stream.blocks(of: "one\n\ntwo\n\nthree")
     #expect(stream.blocks(of: "other\n\ntext").blocks == MarkdownBlock.parse("other\n\ntext"))
 }
+
+/// Lines of pipes under a ruled header are a table, cell by cell; without
+/// the rule they stay the text they are.
+@Test func pipesUnderARuledHeaderAreATable() {
+    let source = """
+    Findings:
+
+    | # | Evidence | Change |
+    |---|:--|--:|
+    | 1 | `a | b` stays one cell | Rename \\| keep |
+    | 2 | short |
+    | 3 | too | many | cells |
+
+    After.
+    """
+    let blocks = MarkdownBlock.parse(source)
+    #expect(blocks.count == 3)
+    guard case let .table(header, rows, first) = blocks[1] else {
+        Issue.record("no table: \(blocks)")
+        return
+    }
+    #expect(first)
+    #expect(header == ["#", "Evidence", "Change"])
+    #expect(rows == [
+        ["1", "`a | b` stays one cell", "Rename | keep"],
+        ["2", "short", ""],
+        ["3", "too", "many"],
+    ])
+    #expect(blocks[2] == .paragraph("After."))
+
+    // no rule under the first line: not a table.
+    #expect(MarkdownBlock.parse("| a | b |\n| c | d |") == [.paragraph("| a | b |\n| c | d |")])
+    // a table still being written is text until its rule arrives.
+    #expect(MarkdownBlock.parse("| a | b |") == [.paragraph("| a | b |")])
+    #expect(MarkdownBlock.parse("| a | b |\n|---|---|") == [.table(header: ["a", "b"], rows: [], first: true)])
+}
