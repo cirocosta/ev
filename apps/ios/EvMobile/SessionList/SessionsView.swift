@@ -199,7 +199,7 @@ struct SessionRow: View {
         // a fixed status column beside both lines, so text stays aligned
         // as states change; idle leaves it empty.
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusGlyph(status: session.status)
+            StatusGlyph(status: session.glyph)
             VStack(alignment: .leading, spacing: 3) {
                 line {
                     Text(session.displayTitle)
@@ -255,7 +255,36 @@ struct SessionRow: View {
         if session.status == "running", !session.activity.isEmpty {
             return session.activity.sentenceCased
         }
-        return nil
+        // at rest without having finished: the row says why, so it does
+        // not pass for a session that is done.
+        switch session.setback {
+        case let .failed(why): return why.isEmpty ? "Failed" : "Failed: \(why)"
+        case let .blocked(why): return why.isEmpty ? "Blocked" : "Blocked: \(why)"
+        case nil: return nil
+        }
+    }
+}
+
+extension SessionInfo {
+    /// What a peek says of a session at rest: why it failed, else the
+    /// server's briefing of where it stands.
+    var said: String? {
+        guard status == "idle" else { return nil }
+        if case let .failed(why) = setback, !why.isEmpty {
+            return why
+        }
+        guard let label, !label.briefing.isEmpty else { return nil }
+        return label.next.isEmpty ? label.briefing : label.briefing + " " + label.next
+    }
+
+    /// The status a row's glyph shows: a setback of a session at rest has
+    /// a mark of its own.
+    var glyph: String {
+        switch setback {
+        case .failed: "failed"
+        case .blocked: "blocked"
+        case nil: status
+        }
     }
 }
 
@@ -266,7 +295,7 @@ struct SessionPeek: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                StatusGlyph(status: session.status)
+                StatusGlyph(status: session.glyph)
                 Text(session.displayTitle)
                     .font(.headline)
                     .lineLimit(2)
@@ -286,6 +315,12 @@ struct SessionPeek: View {
                         Text(query.hint).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+            } else if let said = session.said {
+                // where it stands, in the server's words.
+                Text(inlineMarkdown(said))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(8)
             } else {
                 Text(session.status == "running" && !session.activity.isEmpty
                     ? session.activity.sentenceCased : session.place)

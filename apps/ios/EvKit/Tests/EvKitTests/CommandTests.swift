@@ -129,3 +129,26 @@ func aResultThatIsNotTheSessionAskedForIsRefused(frame: String) {
     let session = try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
     #expect(session.place == "ev")
 }
+
+private func session(_ fields: String) throws -> SessionInfo {
+    try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"1","status":"idle",\#(fields)}"#.utf8))
+}
+
+@Test func aSessionAtRestSaysWhyItDidNotFinish() throws {
+    // a failed last turn: the first line of its error.
+    let failed = try session(#""ended":{"status":"error","error":"provider (cyber_policy): flagged\nmore"}"#)
+    #expect(failed.setback == .failed("provider (cyber_policy): flagged"))
+    // it says it cannot go on: what it needs next, else where it stands.
+    let blocked = try session(#""label":{"title":"t","state":"blocked","briefing":"stuck","next":"needs a token"}"#)
+    #expect(blocked.setback == .blocked("needs a token"))
+    let stuck = try session(#""label":{"title":"t","state":"blocked","briefing":"stuck"}"#)
+    #expect(stuck.setback == .blocked("stuck"))
+    // done, and stopped by the person, are not setbacks.
+    #expect(try session(#""ended":{"status":"done"},"label":{"title":"t","state":"done"}"#).setback == nil)
+    #expect(try session(#""ended":{"status":"interrupted"}"#).setback == nil)
+    // while it works again, an earlier failure is past.
+    let again = try JSONDecoder().decode(SessionInfo.self, from: Data(
+        #"{"id":"1","status":"running","ended":{"status":"error","error":"x"}}"#.utf8
+    ))
+    #expect(again.setback == nil)
+}
