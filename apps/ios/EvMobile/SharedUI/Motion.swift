@@ -30,6 +30,11 @@ struct RevealText: View {
             // have no frame left to appear in.
             .onAppear {
                 arrivals.wake = { fresh += 1 }
+                // text that was whole at its first draw arrived before
+                // anyone could be woken.
+                if arrivals.unsettled {
+                    fresh += 1
+                }
             }
             .task(id: fresh) {
                 guard fresh > 0 else { return }
@@ -87,6 +92,11 @@ final class Arrivals: @unchecked Sendable {
     /// Called on the main actor when a draw finds new glyphs. Set once,
     /// before any draw.
     var wake: (@MainActor () -> Void)?
+
+    /// Glyphs are still on their way in.
+    var unsettled: Bool {
+        state.withLock { !$0.chunks.isEmpty }
+    }
 
     /// Notes any glyphs beyond those seen, forgets chunks that are done,
     /// and returns what is left: one lock for a whole draw.
@@ -171,23 +181,26 @@ extension View {
     /// A slow sweep of light across the view, for work in progress: alive
     /// without asking for attention. Still, at reduced strength, when Reduce
     /// Motion is on.
-    func shimmering() -> some View {
-        modifier(Shimmer())
+    func shimmering(_ active: Bool = true) -> some View {
+        modifier(Shimmer(active: active))
     }
 }
 
 private struct Shimmer: ViewModifier {
+    /// Off, the view is drawn as it is and no frames run; the view keeps
+    /// its identity either way.
+    var active = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         if reduceMotion {
-            content.opacity(0.6)
+            content.opacity(active ? 0.6 : 1)
         } else {
-            TimelineView(.animation) { context in
+            TimelineView(.animation(paused: !active)) { context in
                 // a small, wrapping time keeps float precision on the gpu;
                 // 960 s is a whole number of 2.4 s sweeps, so the wrap is seamless.
                 let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 960)
-                content.colorEffect(ShaderLibrary.shimmer(.boundingRect, .float(t)))
+                content.colorEffect(ShaderLibrary.shimmer(.boundingRect, .float(t)), isEnabled: active)
             }
         }
     }
