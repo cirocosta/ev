@@ -19,9 +19,9 @@ use crate::{
 
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
-    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pod", "remote",
-    "restart", "resume", "serve", "sessions", "show", "stop", "top", "version", "view", "vm",
-    "volumes",
+    "ask", "close", "compute", "decide", "dictate", "help", "machines", "mcp", "pair", "pod",
+    "remote", "restart", "resume", "serve", "sessions", "show", "stop", "top", "version", "view",
+    "vm", "volumes",
 ];
 
 pub fn run(input: &[String]) -> Result<()> {
@@ -74,6 +74,7 @@ pub fn run(input: &[String]) -> Result<()> {
             Ok(())
         }
         "remote" => app.remote(rest),
+        "pair" => crate::pair::run(&app, rest),
         "view" => app.view(rest),
         crate::login_path::REFRESH => Ok(crate::login_path::refresh(&app.paths.state)?),
         "dictate" => crate::dictate::run(rest, &app.paths),

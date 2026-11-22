@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use qrcodegen::{QrCode, QrCodeEcc};
 use url::Url;
 
-/// Builds the `ev://connect` link read by EvKit's `Pairing`.
+/// Builds the `ev://connect` link read by `EvKit`'s `Pairing`.
 /// Keep spaces percent-encoded: Foundation query items do not decode `+` as space.
 pub fn link(address: &str, token: &str) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());

@@ -222,6 +222,13 @@ impl Client {
         self.get_json("/v1/pairing")
     }
 
+    /// Asks for the TCP credential for a separately validated address override.
+    /// Falls back to the tokenless tailnet target when there is no TCP bind.
+    pub fn local_pairing_for_override(&self) -> Result<Option<pairing::Target>, Error> {
+        self.require_pairing_socket()?;
+        self.get_json("/v1/pairing?override=true")
+    }
+
     fn require_pairing_socket(&self) -> Result<(), Error> {
         if matches!(self.endpoint, Endpoint::Socket(_)) {
             Ok(())

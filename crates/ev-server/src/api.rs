@@ -189,10 +189,18 @@ pub(crate) fn info(call: &Call) -> Reply {
 pub(crate) fn pairing(call: Call) -> Pending {
     Box::pin(async move {
         let app = &call.app;
-        let target = if let Some(address) = app.tailnet_address.get() {
+        // an explicit phone destination can use the TCP credential even when
+        // the bind itself is not a usable destination.
+        let for_override = call.query("override") == "true";
+        let tailnet = app
+            .tailnet_address
+            .get()
+            .filter(|_| !for_override || app.config.listen.is_none());
+        let target = if let Some(address) = tailnet {
             json!({"address": format!("http://{address}")})
         } else if let Some(address) = app.config.listen {
-            let token = if ev_client::pairing::unusable_ip(address.ip()).is_some() {
+            let token = if !for_override && ev_client::pairing::unusable_ip(address.ip()).is_some()
+            {
                 ""
             } else {
                 app.bearer.strip_prefix("Bearer ").unwrap_or_default()

@@ -2882,6 +2882,117 @@ fn cuttable_proxy(listener: TcpListener, target: SocketAddr, cut: Arc<AtomicBool
     });
 }
 
+#[test]
+fn pair_requires_opt_in_to_write_a_qr_to_a_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(state.join("server-token"))
+        .unwrap();
+    let token = "synthetic-pair-token+&=%";
+    writeln!(file, "{token}").unwrap();
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    wait_until("the local server to answer", || server.0.info().is_ok());
+
+    let args = ["pair", "--address", "phone.test:7448"];
+    let refused = run(root, &args);
+    assert!(
+        !refused.status.success(),
+        "pair wrote to a pipe without opt-in"
+    );
+    assert_eq!(refused.stdout, [] as [u8; 0]);
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("--allow-redirected-qr"));
+    assert!(!stderr.contains(token));
+
+    let output = checked(run(root, &[&args[..], &["--allow-redirected-qr"]].concat()));
+    let qr = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(qr.contains('▀') && qr.contains('▄'));
+    assert!(!qr.contains("http://phone.test:7448"));
+    assert!(!qr.contains("Keep this code private"));
+    assert!(
+        stderr
+            .contains("Scanning this code will send this server's token to http://phone.test:7448")
+    );
+    assert!(stderr.contains("Keep this code private"));
+    assert!(stderr.contains("Plain HTTP is unencrypted off a tailnet"));
+    assert!(!stderr.contains(token));
+    assert!(!qr.contains(token));
+    server.0.shutdown().unwrap();
+    assert!(serve.wait().unwrap().success());
+}
+
+#[test]
+fn pair_uses_the_running_listener_and_saved_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    wait_until("the local server to answer", || server.0.info().is_ok());
+    let target = server.0.local_pairing().unwrap().unwrap();
+    assert!(target.address.starts_with("http://127.0.0.1:"));
+    assert!(!target.address.ends_with(":0"));
+    assert_eq!(target.token, "");
+    let token = fs::read_to_string(root.join("state/server-token")).unwrap();
+
+    let refused = run(root, &["pair"]);
+    assert!(!refused.status.success());
+    assert_eq!(refused.stdout, [] as [u8; 0]);
+    let error = String::from_utf8(refused.stderr).unwrap();
+    assert!(error.contains("listens on loopback only"));
+    assert!(error.contains("ev serve --listen"));
+
+    let local = checked(run(
+        root,
+        &[
+            "pair",
+            "--address",
+            "phone.test:7448",
+            "--allow-redirected-qr",
+        ],
+    ));
+    server.0.shutdown().unwrap();
+    assert!(serve.wait().unwrap().success());
+
+    // a saved profile does not need either server online.
+    private_json(
+        &root.join("state/remotes.json"),
+        &json!({"remotes": {"box": {"url": "http:phone.test:7448", "token": token.trim()}}}),
+    );
+    let remote = checked(run(
+        root,
+        &["pair", "--remote", "box", "--allow-redirected-qr"],
+    ));
+    assert_eq!(local.stdout, remote.stdout);
+    let stderr = String::from_utf8(remote.stderr).unwrap();
+    assert!(stderr.contains("http://phone.test:7448"));
+    let conflict = run(
+        root,
+        &["pair", "--remote", "box", "--address", "other.test:7448"],
+    );
+    assert!(!conflict.status.success());
+    assert_eq!(conflict.stdout, [] as [u8; 0]);
+    assert!(
+        String::from_utf8_lossy(&conflict.stderr)
+            .contains("--address cannot be used with --remote")
+    );
+}
+
 /// A network cut says nothing of the server behind it, whose turn may finish
 /// meanwhile; giving up would lose the answer and fail the script.
 #[test]

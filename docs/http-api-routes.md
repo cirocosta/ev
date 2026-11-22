@@ -42,7 +42,7 @@ requests wait.
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [HTTP API](http-api.md) lists the fields. |
-| `GET /v1/pairing` | local | Phone pairing target as `address` and optional `token`, or `null` without a network listener. Prefers the active tailnet address without a token; otherwise reports the TCP bind and includes its token only for a concrete non-loopback address. The response is not cacheable. |
+| `GET /v1/pairing` | local | Phone pairing target as `address` and optional `token`, or `null` without a network listener. Prefers the active tailnet address without a token; otherwise reports the TCP bind and includes its token only for a concrete non-loopback address. With `?override=true`, prefers the TCP bind and includes its active token so a caller can use a separately validated destination. The response is not cacheable. |
 | `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
 | `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](#timing-metrics) lists them. |

@@ -985,6 +985,52 @@ mod tests {
             .unwrap();
         assert!(!socket.exists());
     }
+    #[tokio::test]
+    async fn pairing_uses_config_token_over_token_file() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        config.tailscale = Some(false);
+        config.listen = Some("127.0.0.1:0".parse().unwrap());
+        config.token = Some("config-pairing-token".into());
+        std::fs::create_dir(&config.state_dir).unwrap();
+        std::fs::write(
+            config.state_dir.join("server-token"),
+            "file-pairing-token\n",
+        )
+        .unwrap();
+        let socket = config.state_dir.join("ev.sock");
+        let client = ev_client::Client::new(ev_client::Endpoint::Socket(socket.clone()), "test");
+        let task = tokio::spawn(run_until(config, std::future::pending()));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !socket.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::task::spawn_blocking(move || {
+            let target = client.local_pairing_for_override().unwrap().unwrap();
+            assert_eq!(target.token, "config-pairing-token");
+            let remote = ev_client::Client::remote(&target.address, &target.token, "test").unwrap();
+            assert!(remote.info().is_ok());
+            let stale =
+                ev_client::Client::remote(&target.address, "file-pairing-token", "test").unwrap();
+            assert!(stale.info().is_err());
+            client.shutdown().unwrap();
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
     #[test]
     fn state_lock_refuses_second_writer_and_socket_replacement() {
         let root = tempfile::tempdir().unwrap();
