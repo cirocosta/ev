@@ -55,36 +55,60 @@ pub(crate) async fn events(app: App, id: String, after: u64) -> Result<Response,
 }
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
     let store = app.memory.clone();
-    let mut watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
-    let replay = std::mem::take(&mut watcher.replay);
-    Ok(values(app, replay, true, Source::Memory(watcher)))
+    let watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
+    Ok(values(app, Source::Memory(watcher)))
 }
-/// Stream `replay`, then a `ready` line if `ready`, then live frames from
-/// `source`, with a `ping` for each heartbeat.
-pub(crate) fn values<T: serde::Serialize + Send + 'static>(
-    app: App,
-    replay: Vec<T>,
-    ready: bool,
-    mut source: Source,
-) -> Response {
+
+/// Stream the initial replay or snapshot, then live frames and heartbeats.
+pub(crate) fn values(app: App, source: Source) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
         let mut buffer = Vec::with_capacity(64 << 10);
-        for event in replay {
-            if serde_json::to_writer(&mut buffer, &event).is_err() {
-                return;
+        let mut source = match source {
+            Source::Memory(mut watcher) => {
+                while watcher.has_replay() {
+                    if sender.is_closed() {
+                        return;
+                    }
+                    // store writes can block on disk; neither encoding nor
+                    // waiting on a slow body should hold the store lock.
+                    let Ok((next, Ok(page))) = tokio::task::spawn_blocking(move || {
+                        let page = watcher.next_replay_page();
+                        (watcher, page)
+                    })
+                    .await
+                    else {
+                        return;
+                    };
+                    watcher = next;
+                    for event in page {
+                        if serde_json::to_writer(&mut buffer, &event).is_err() {
+                            return;
+                        }
+                        buffer.push(b'\n');
+                        if buffer.len() >= 64 << 10
+                            && !send(&sender, std::mem::take(&mut buffer)).await
+                        {
+                            return;
+                        }
+                    }
+                }
+                // page boundaries stay off the wire. gzip picks the stream
+                // encoding from the first frame, which can include ready.
+                buffer.extend_from_slice(b"{\"type\":\"ready\"}\n");
+                Source::Memory(watcher)
             }
-            buffer.push(b'\n');
-            if buffer.len() >= 64 << 10 && !send(&sender, std::mem::take(&mut buffer)).await {
-                return;
+            Source::Notifications(mut subscription) => {
+                let initial = std::mem::take(&mut subscription.snapshot);
+                let snapshot = json!({"type":"snapshot","version":initial.version,"notifications":initial.notifications});
+                if serde_json::to_writer(&mut buffer, &snapshot).is_err() {
+                    return;
+                }
+                buffer.push(b'\n');
+                Source::Notifications(subscription)
             }
-        }
-        // ready shares the replay's last frame: gzip picks the encoding of
-        // the whole stream from the first frame.
-        if ready {
-            buffer.extend_from_slice(b"{\"type\":\"ready\"}\n");
-        }
+        };
         if !buffer.is_empty() && !send(&sender, buffer).await {
             return;
         }
