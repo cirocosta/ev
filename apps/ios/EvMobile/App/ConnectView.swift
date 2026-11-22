@@ -17,6 +17,9 @@ struct ConnectView: View {
     @State private var connecting = false
     @State private var error: String?
     @State private var more = false
+    @State private var scanning = false
+    /// The fields were filled from a pairing code.
+    @State private var paired = false
     @FocusState private var focus: Field?
 
     enum Field { case address, token }
@@ -46,9 +49,17 @@ struct ConnectView: View {
                         .submitLabel(.go)
                         .onSubmit { Task { await connect() } }
                         .accessibilityIdentifier("connect-address")
+                    // the easy way: the machine shows a code, the phone
+                    // reads it, and nothing is typed.
+                    if CodeScanner.isAvailable {
+                        Button("Scan a Pairing Code", systemImage: "qrcode.viewfinder") { scanning = true }
+                    }
                 } footer: {
                     // tailscale first: it encrypts and needs no token.
-                    Text("The address of a machine that runs `ev serve`. On your tailnet, that is all it takes.")
+                    Text(paired
+                        ? "Filled in from a pairing code. Connect to add this machine."
+                        : "On the machine, run `apps/ios/pair` to show a code, or type its address. "
+                        + "On your tailnet, the address is all it takes.")
                 }
                 .listRowBackground(Theme.raised)
                 Section {
@@ -111,7 +122,34 @@ struct ConnectView: View {
                 focus = .address
             }
             .animation(.snappy, value: more)
+            // an offer from a link or a scan fills the fields; the person
+            // still taps Connect.
+            .task(id: model.pairing) {
+                if let pairing = model.pairing {
+                    take(pairing)
+                    model.pairing = nil
+                }
+            }
+            .sheet(isPresented: $scanning) {
+                CodeScanner { pairing in
+                    scanning = false
+                    take(pairing)
+                    // scanning the code was the person's act: it connects
+                    // without a second tap. a link from outside the app
+                    // only fills the fields.
+                    Task { await connect() }
+                }
+                .ignoresSafeArea()
+                .presentationDetents([.medium, .large])
+            }
         }
+    }
+
+    private func take(_ pairing: Pairing) {
+        address = pairing.url.absoluteString
+        token = pairing.token
+        paired = true
+        error = nil
     }
 
     private func connect() async {
