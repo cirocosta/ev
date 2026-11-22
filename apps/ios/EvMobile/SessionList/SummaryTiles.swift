@@ -13,7 +13,8 @@ struct SummaryTiles: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let today = model.rest.count { $0.updatedDate.map(Calendar.current.isDateInToday) ?? false }
+        let now = Date.now
+        let today = model.rest.count { $0.finished(on: now) }
         let needs = tile("Needs You", model.attention.count, "hand.raised.fill", Theme.waiting, to: needsYou)
         let runs = tile("Running", model.running.count, "circle.fill", Theme.running)
         let done = tile("Finished Today", today, "checkmark.circle.fill", Theme.inkDim)

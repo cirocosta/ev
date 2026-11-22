@@ -96,18 +96,28 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey { case title, state, briefing, summary, next }
     }
 
+    /// Whether the session's last turn ended well on the day of `now`:
+    /// not that something about it changed that day, such as a setting.
+    public func finished(on now: Date, in calendar: Calendar = .current) -> Bool {
+        guard let ended, ended.status == "done", let date = ended.date else { return false }
+        return calendar.isDate(date, inSameDayAs: now)
+    }
+
     /// How the last finished turn ended.
     public struct Ended: Decodable, Hashable, Sendable {
         /// `done`, `error`, or `interrupted`.
         public var status: String
         public var error: String
+        /// When it ended, parsed once.
+        public var date: Date?
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             status = c.lenient(.status, "")
             error = c.lenient(.error, "")
+            date = EvTime.parse(c.lenient(.time, ""))
         }
 
-        enum CodingKeys: String, CodingKey { case status, error }
+        enum CodingKeys: String, CodingKey { case status, error, time }
     }
 
     public struct Parent: Decodable, Hashable, Sendable {

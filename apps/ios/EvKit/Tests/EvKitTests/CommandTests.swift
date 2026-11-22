@@ -213,3 +213,24 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(codex.accepts("", for: "luna"))
     #expect(try #require(catalog.providers.last).accepts("max", for: "any"))
 }
+
+/// "Finished today" is a turn that ended well today, not a session that
+/// something touched today (#1276).
+@Test func finishedTodayIsATurnThatEndedWellToday() throws {
+    func session(_ fields: String) throws -> SessionInfo {
+        try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
+    }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    let now = try #require(EvTime.parse("2026-11-22T15:00:00Z"))
+    let touched = #""updated":"2026-11-22T14:00:00Z""#
+    // never ran; finished yesterday and had a setting changed today;
+    // finished today; failed today.
+    #expect(try !session(touched).finished(on: now, in: calendar))
+    #expect(try !session(touched + #","ended":{"status":"done","time":"2026-11-21T23:00:00Z"}"#)
+        .finished(on: now, in: calendar))
+    #expect(try session(touched + #","ended":{"status":"done","time":"2026-11-22T09:00:00Z"}"#)
+        .finished(on: now, in: calendar))
+    #expect(try !session(touched + #","ended":{"status":"error","time":"2026-11-22T09:00:00Z"}"#)
+        .finished(on: now, in: calendar))
+}
