@@ -196,3 +196,20 @@ private func session(_ fields: String) throws -> SessionInfo {
     let old = try JSONDecoder().decode(Catalog.self, from: Data(#"{"models":["a"],"efforts":["low"]}"#.utf8))
     #expect(old.providers.isEmpty)
 }
+
+/// A model keeps the session's effort only when it runs at it (#1289).
+@Test func aModelSaysWhetherItKeepsAnEffort() throws {
+    let catalog = try JSONDecoder().decode(Catalog.self, from: Data(#"""
+    {"models":[],"efforts":[],"providers":[
+      {"name":"codex","models":["sol","luna"],"efforts":["low","medium","high"],"model_efforts":{"luna":["low"]}},
+      {"name":"plain","models":["any"],"efforts":[]}
+    ]}
+    """#.utf8))
+    let codex = try #require(catalog.providers.first)
+    #expect(codex.accepts("high", for: "sol"))
+    #expect(!codex.accepts("high", for: "luna"))
+    #expect(codex.accepts("low", for: "luna"))
+    // nothing to keep, or nothing declared: any model takes it.
+    #expect(codex.accepts("", for: "luna"))
+    #expect(try #require(catalog.providers.last).accepts("max", for: "any"))
+}
