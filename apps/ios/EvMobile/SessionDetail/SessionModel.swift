@@ -490,9 +490,11 @@ extension SessionModel {
     /// usual reason, so the session's own page has to be able to do it.
     func change(provider: String? = nil, model: String? = nil, effort: String? = nil) async {
         do {
-            try await client.commandClaiming(id, .changeSettings(provider: provider, model: model, effort: effort))
+            try await submit(.changeSettings(provider: provider, model: model, effort: effort))
             error = nil
-            info = try? await client.session(id)
+            // the change is in; reading it back is another matter. a read
+            // that fails keeps the entry the page already has.
+            await refreshInfo()
         } catch {
             self.error = "Could not change the model: \(error.localizedDescription)"
         }
