@@ -71,17 +71,15 @@ final class Dictation {
     @ObservationIgnored private var partial = ""
     /// This capture is recognized on the device.
     @ObservationIgnored private var local = false
-    /// The capture after one whose local recognition could not start is
-    /// tried over the network, where the person chose that: that one
-    /// capture, no more. A failure before the first word may be an
-    /// interruption or a change of route, which says nothing about the
-    /// device's speech model.
-    @ObservationIgnored static var networkNext = false
-    /// Local recognitions in a row that failed before a word. Twice in a
-    /// row is taken for a model that is not there, and captures stay on
-    /// the network while the app runs; a word heard locally clears it.
-    @ObservationIgnored static var localFailures = 0
-    static let localGivenUp = 2
+    /// Whose next capture is tried over the network: the owner whose
+    /// local recognition just failed before a word, where the person
+    /// chose the network for that. One capture, and only that owner's: any
+    /// other start drops it, so does leaving the page, and nothing is
+    /// remembered beyond it. A failure before the first word may be an
+    /// interruption, which says nothing about the device's speech model.
+    @ObservationIgnored private var retryOverNetwork: String?
+    /// This capture is that retry.
+    @ObservationIgnored private var overNetwork = false
     /// The audio ended and the recognizer is asked for what it heard.
     @ObservationIgnored private var finishing = false
     @ObservationIgnored private var write: ((String) -> Void)?
@@ -103,6 +101,8 @@ final class Dictation {
     func start(owner: String, write: @escaping (String) -> Void, ended: @escaping (Heard) -> Void) -> Bool {
         guard self.owner == nil else { return false }
         self.owner = owner
+        overNetwork = retryOverNetwork == owner
+        retryOverNetwork = nil
         self.write = write
         self.ended = ended
         partial = ""
@@ -165,9 +165,9 @@ final class Dictation {
             asksForNetwork = true
             return end(.failed(partial: "", reason: "not available on this device"))
         }
-        let overNetwork = Self.networkAllowed && (Self.networkNext || Self.localFailures >= Self.localGivenUp)
-        Self.networkNext = false
-        local = speech.supportsOnDevice && !overNetwork
+        // the choice as it stands now, not as it stood when the last
+        // capture failed.
+        local = speech.supportsOnDevice && !(overNetwork && Self.networkAllowed)
         do {
             try speech.begin(onDevice: local) { [weak self] words, final, failure in
                 Task { @MainActor in self?.heard(mine, words, final: final, failure: failure) }
@@ -184,9 +184,6 @@ final class Dictation {
         // a recognition that was retired still calls back.
         guard mine == generation else { return }
         if let words, !words.isEmpty {
-            if local {
-                Self.localFailures = 0
-            }
             partial = words
             write?(words)
             restartPause(mine)
@@ -207,10 +204,9 @@ final class Dictation {
                 // of what was said before the failure, and a recognition
                 // begun now would hear the rest as if it were the whole.
                 // this capture ends with nothing; the next one starts over
-                // the network from its first sound, and the one after
-                // tries the device again.
-                Self.localFailures += 1
-                Self.networkNext = true
+                // the network from its first sound, if the same owner
+                // starts it; the one after tries the device again.
+                retryOverNetwork = owner
                 return end(.again)
             }
             if localFailed {

@@ -53,12 +53,14 @@ private final class Capture {
     private(set) var outcomes: [Heard] = []
     private(set) var text = ""
 
-    init(_ speech: FakeSpeech, gate: Gate? = nil) {
-        dictation = Dictation(permitted: {
+    /// A capture by `owner`, on `dictation` when a test follows one
+    /// capture with another.
+    init(_ speech: FakeSpeech, gate: Gate? = nil, on dictation: Dictation? = nil, owner: String = "test") {
+        self.dictation = dictation ?? Dictation(permitted: {
             await gate?.pass()
             return true
         }, makeSpeech: { speech })
-        dictation.start(owner: "test", write: { self.text = $0 }, ended: { self.outcomes.append($0) })
+        self.dictation.start(owner: owner, write: { self.text = $0 }, ended: { self.outcomes.append($0) })
     }
 }
 
@@ -195,8 +197,6 @@ struct DictationTests {
         Dictation.networkAllowed = true
         defer {
             Dictation.networkAllowed = false
-            Dictation.networkNext = false
-            Dictation.localFailures = 0
         }
         let capture = Capture(speech)
         await until { speech.began == 1 }
@@ -211,7 +211,7 @@ struct DictationTests {
         #expect(capture.outcomes == [.again])
         #expect(capture.text.isEmpty)
 
-        let next = Capture(speech)
+        let next = Capture(speech, on: capture.dictation)
         await until { speech.began == 2 }
         #expect(speech.onDevice == false)
         speech.report("Compare the two branches", final: true)
@@ -219,22 +219,20 @@ struct DictationTests {
         #expect(next.outcomes == [.final("Compare the two branches")])
     }
 
-    /// One local failure before a word may be an interruption: the repeat
-    /// goes over the network, and the next capture tries the device
-    /// again. Twice in a row is a model that is not there. Without the
-    /// person's choice of the network, nothing ever leaves the device.
+    /// One local failure before a word may be an interruption: the same
+    /// owner's repeat goes over the network, and the capture after it
+    /// tries the device again, however often that happens. Another owner's
+    /// capture drops the retry. The person's choice is read when a capture
+    /// starts: taken back, the repeat stays on the device (#1305).
     @Test
-    func aTransientLocalFailureDoesNotKeepLaterCapturesOffTheDevice() async {
+    func aNetworkRetryIsOneCaptureOfOneOwner() async {
         let speech = FakeSpeech()
         Dictation.networkAllowed = true
-        defer {
-            Dictation.networkAllowed = false
-            Dictation.networkNext = false
-            Dictation.localFailures = 0
-        }
+        defer { Dictation.networkAllowed = false }
+        let dictation = Dictation(permitted: { true }, makeSpeech: { speech })
         // each capture: where it began, and how the test ends it.
-        func capture(_ n: Int, fails: Bool) async -> Bool? {
-            let capture = Capture(speech)
+        func capture(_ n: Int, by owner: String = "room", fails: Bool) async -> Bool? {
+            let capture = Capture(speech, on: dictation, owner: owner)
             await until { speech.began == n }
             let onDevice = speech.onDevice
             if fails {
@@ -249,17 +247,17 @@ struct DictationTests {
         #expect(await capture(1, fails: true) == true)
         #expect(await capture(2, fails: false) == false)
         #expect(await capture(3, fails: false) == true)
-        // a word heard locally cleared the count: one more failure is one.
+        // again and again: nothing is remembered past the one retry.
         #expect(await capture(4, fails: true) == true)
-        #expect(await capture(5, fails: false) == false)
-        // twice in a row on the device: it stays on the network.
-        #expect(await capture(6, fails: true) == true)
-        #expect(await capture(7, fails: false) == false)
-        #expect(await capture(8, fails: false) == false)
-
-        // opting out keeps every capture on the device.
+        #expect(await capture(5, fails: true) == false)
+        #expect(await capture(6, fails: false) == true)
+        // another owner starts next: the retry is not theirs, and is gone.
+        #expect(await capture(7, fails: true) == true)
+        #expect(await capture(8, by: "composer", fails: false) == true)
+        #expect(await capture(9, fails: false) == true)
+        // the choice taken back before the repeat starts.
+        #expect(await capture(10, fails: true) == true)
         Dictation.networkAllowed = false
-        #expect(await capture(9, fails: true) == true)
-        #expect(await capture(10, fails: false) == true)
+        #expect(await capture(11, fails: false) == true)
     }
 }
