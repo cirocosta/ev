@@ -91,11 +91,11 @@ struct NewSessionView: View {
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
         .toolbar {
             if !model.attention.isEmpty {
+                // a toolbar draws only the symbol, so the count is a badge.
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: showSessions) {
-                        Label("\(model.attention.count) need you", systemImage: "hand.raised.fill")
-                    }
-                    .tint(Theme.waiting)
+                    Button(needsYou(model.attention.count), systemImage: "hand.raised.fill", action: showSessions)
+                        .badge(model.attention.count)
+                        .tint(Theme.waiting)
                 }
             }
         }
@@ -144,7 +144,7 @@ struct NewSessionView: View {
                         }
                     }
                 } label: {
-                    chip(machine == nil ? "Any machine" : name(of: machine), symbol: "cpu")
+                    chip(machine == nil ? "Any machine" : name(of: machine), symbol: "desktopcomputer")
                 }
                 Menu {
                     Picker("Project", selection: $project) {
@@ -152,7 +152,7 @@ struct NewSessionView: View {
                         ForEach(model.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
                     }
                 } label: {
-                    chip(project ?? "No project", symbol: "folder")
+                    chip(project ?? "No project", symbol: Library.projectSymbol)
                 }
                 Menu {
                     Picker("Folder", selection: $place) {
@@ -223,16 +223,21 @@ struct NewSessionView: View {
                     if starting {
                         ProgressView().tint(Theme.onAccent)
                     } else {
-                        Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(Theme.onAccent)
+                        Image(systemName: "arrow.up")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(canStart ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(.tertiary))
                     }
                 }
                 .frame(width: 44, height: 44)
             }
-            .glassEffect(.regular.tint(canStart ? .accentColor : .gray.opacity(0.5)).interactive(), in: .circle)
+            // with nothing to start it is plain glass with a faint arrow, as
+            // the system dims a control; the accent arrives with the text.
+            .glassEffect(canStart || starting ? .regular.tint(.accentColor).interactive() : .regular, in: .circle)
             .disabled(!canStart)
             .accessibilityLabel("Start")
         }
-        .padding(.horizontal, 12)
+        // the same inset as the chips, so their leading edges line up.
+        .padding(.horizontal, 16)
         .padding(.bottom, 8)
     }
 
@@ -276,7 +281,7 @@ struct NewSessionView: View {
         if case .repository = place {
             return "arrow.triangle.branch"
         }
-        return "externaldrive"
+        return "folder"
     }
 
     private var repositories: [EvClient.Repository] {

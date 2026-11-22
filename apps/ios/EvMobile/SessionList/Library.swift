@@ -8,6 +8,8 @@ struct Library: View {
     let model: SessionsModel
     @State private var adding = false
     @State private var removeError: String?
+    /// Projects are not folders: a session's folder has that symbol.
+    static let projectSymbol = "square.stack.3d.up"
 
     var body: some View {
         List {
@@ -33,7 +35,7 @@ struct Library: View {
                                     Text("\(count)").monospacedDigit()
                                 }
                             } label: {
-                                Label(name, systemImage: "folder")
+                                Label(name, systemImage: Self.projectSymbol)
                             }
                         }
                         .listRowBackground(Theme.raised)
@@ -119,8 +121,8 @@ struct MachineCard: View {
         let sessions = switch (machine.waiting, machine.running) {
         case (0, 0): "Quiet"
         case let (0, r): "\(r) running"
-        case let (w, 0): "\(w) need you"
-        case let (w, r): "\(w) need you · \(r) running"
+        case let (w, 0): needsYou(w)
+        case let (w, r): "\(needsYou(w)) · \(r) running"
         }
         guard let host = machine.info?.host, host.cpus > 0 else { return sessions }
         return "\(sessions) · \(host.cpus) cores"
@@ -132,4 +134,9 @@ struct MachineCard: View {
             .foregroundStyle(value > 0.9 ? AnyShapeStyle(Theme.failed) : value > 0.75
                 ? AnyShapeStyle(Theme.waiting) : AnyShapeStyle(.secondary))
     }
+}
+
+/// "1 needs you", "3 need you": one wording wherever the count is said.
+func needsYou(_ count: Int) -> String {
+    "\(count) need\(count == 1 ? "s" : "") you"
 }
