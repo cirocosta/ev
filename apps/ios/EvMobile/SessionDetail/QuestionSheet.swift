@@ -131,15 +131,18 @@ private struct OptionLabel: View {
                     // the color itself: inside a button, the primary style is its tint.
                     Text(option.title).foregroundStyle(Color.primary)
                     if option.recommended {
+                        // a hint, not a call to act: neutral, like the rest
+                        // of the row. the colors themselves, as above.
                         Text("Suggested")
                             .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(.tint.opacity(0.15), in: .capsule)
+                            .background(Theme.fillStrong, in: .capsule)
                     }
                 }
                 if !option.description.isEmpty {
-                    Text(option.description).font(.caption).foregroundStyle(.secondary)
+                    Text(option.description).font(.caption).foregroundStyle(Color.secondary)
                 }
             }
             if !multiple {
