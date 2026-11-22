@@ -65,11 +65,17 @@ final class Forwards {
 
     typealias Submit = @MainActor (SessionRef, Command) async throws -> Void
 
+    /// How a delivery ended, for the sheet of that answer alone: another
+    /// answer's sheet may be open when it does.
+    enum Outcome: Equatable {
+        case delivered
+        /// Refused, with the reason in words.
+        case refused(String)
+    }
+
     private(set) var attempts: [Attempt] = []
-    /// Why the last attempt was refused, in words.
-    var refusal: String?
-    /// Counts deliveries, for whoever watches for one.
-    private(set) var delivered = 0
+    /// The outcome of the last delivery of each answer, by its turn.
+    private(set) var outcomes: [String: Outcome] = [:]
     @ObservationIgnored private let submit: Submit
 
     init(submit: @escaping Submit) {
@@ -85,7 +91,7 @@ final class Forwards {
     @discardableResult
     func send(_ text: String, turn: String, to: SessionRef, place: String) -> Task<Void, Never>? {
         guard attempt(forTurn: turn) == nil else { return nil }
-        refusal = nil
+        outcomes[turn] = nil
         let attempt = Attempt(id: EvID.make(), turn: turn, to: to, place: place, text: text, state: .sending)
         attempts.append(attempt)
         return Task { await deliver(attempt.id, claiming: false) }
@@ -98,6 +104,11 @@ final class Forwards {
         guard let i = attempts.firstIndex(where: { $0.id == id }), attempts[i].state != .sending else { return nil }
         attempts[i].state = .sending
         return Task { await deliver(id, claiming: claiming) }
+    }
+
+    /// The sheet of `turn` has shown how its delivery ended.
+    func seen(turn: String) {
+        outcomes[turn] = nil
     }
 
     /// Forgets an attempt: one that recorded nothing, or one the person
@@ -115,7 +126,7 @@ final class Forwards {
             // queued: it waits its turn when the session is at work.
             try await submit(attempt.to, .submit(id: attempt.id, text: attempt.text, mode: .queue))
             attempts.removeAll { $0.id == id }
-            delivered += 1
+            outcomes[attempt.turn] = .delivered
         } catch {
             guard let i = attempts.firstIndex(where: { $0.id == id }) else { return }
             let refused = (error as? EvError)?.isRefusal == true && !attempts[i].uncertain
@@ -123,7 +134,7 @@ final class Forwards {
                 attempts[i].state = .needsControl
             } else if refused {
                 attempts.remove(at: i)
-                refusal = "Not sent to \(attempt.place): \(error.localizedDescription)"
+                outcomes[attempt.turn] = .refused("Not sent to \(attempt.place): \(error.localizedDescription)")
             } else {
                 attempts[i].uncertain = true
                 attempts[i].state = .unconfirmed(error.localizedDescription)
@@ -139,10 +150,13 @@ struct ForwardSheet: View {
     @Environment(SessionsModel.self) private var sessions
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
+    @State private var sent = false
 
     var body: some View {
         let forwards = sessions.forwards
         let attempt = forwards.attempt(forTurn: forwarded.turn)
+        // of this answer only: another answer's delivery may end meanwhile.
+        let outcome = forwards.outcomes[forwarded.turn]
         NavigationStack {
             List {
                 if let attempt {
@@ -171,8 +185,8 @@ struct ForwardSheet: View {
                     } header: {
                         Text("Send to")
                     } footer: {
-                        if let refusal = forwards.refusal {
-                            Text(refusal).foregroundStyle(Theme.failed)
+                        if case let .refused(why) = outcome {
+                            Text(why).foregroundStyle(Theme.failed)
                         } else if targets.isEmpty {
                             Text("No other session to send to.")
                         }
@@ -189,8 +203,20 @@ struct ForwardSheet: View {
                 }
             }
             .animation(.smooth, value: attempt?.state)
-            .sensoryFeedback(.success, trigger: forwards.delivered)
-            .onChange(of: forwards.delivered) { dismiss() }
+            .sensoryFeedback(.success, trigger: sent)
+            .onChange(of: outcome) {
+                if outcome == .delivered {
+                    forwards.seen(turn: forwarded.turn)
+                    sent = true
+                    dismiss()
+                }
+            }
+            .onAppear {
+                // delivered while the sheet was closed: nothing left to show.
+                if outcome == .delivered {
+                    forwards.seen(turn: forwarded.turn)
+                }
+            }
         }
         .presentationDetents([.medium, .large])
     }
