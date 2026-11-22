@@ -82,6 +82,8 @@ public struct Transcript: Sendable {
     private var editedPaths: Set<String> = []
     /// How many turns ended, however they ended.
     public private(set) var endedTurns = 0
+    /// Inputs withdrawn before a turn took them.
+    public private(set) var discardedInputs = 0
 
     private var toolIndex: [String: Int] = [:]
     private var inputIndex: [String: Int] = [:]
@@ -145,6 +147,7 @@ public struct Transcript: Sendable {
         if let i = inputIndex[d.input], case var .user(u) = items[i].kind {
             u.state = .discarded(d.reason)
             items[i].kind = .user(u)
+            discardedInputs += 1
         }
     }
 

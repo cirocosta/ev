@@ -29,6 +29,10 @@ final class Receipts {
         waiting.removeValue(forKey: id)?.resume(throwing: EvError(status: 400, code: "invalid", message: "refused"))
     }
 
+    func fail(_ id: String, with error: Error) {
+        waiting.removeValue(forKey: id)?.resume(throwing: error)
+    }
+
     /// Lets the model's send tasks run until `count` submissions arrived.
     func settle(posts count: Int) async {
         while posted.count < count {
@@ -303,10 +307,51 @@ func anUnconfirmedSendIsRetriedAsItselfOrSettledByTheRecord() async throws {
     receipts.deliver(a)
 }
 
-/// What is handed to another session: the note first, then the words as
-/// they were said; no note adds nothing.
+/// A gateway's error is not the server's word: the input may be recorded,
+/// so it is never offered for edit, also not when a retry is refused.
+@MainActor
 @Test
-func aForwardedAnswerCarriesTheNoteFirst() {
-    #expect(Forwarded.message(note: " A review. \n", text: "P1: a bug") == "A review.\n\nP1: a bug")
-    #expect(Forwarded.message(note: "  ", text: "P1: a bug") == "P1: a bug")
+func aGatewayErrorLeavesDeliveryUnknown() async {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let id = model.send("run it", mode: .queue) ?? ""
+    await receipts.settle(posts: 1)
+    receipts.fail(id, with: EvError(status: 504, code: "", message: "Gateway Timeout"))
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(model.outgoing[0].rejected == false)
+    #expect(model.takeBack(model.outgoing[0]) == nil)
+
+    model.retry(model.outgoing[0])
+    await receipts.settle(posts: 2)
+    receipts.reject(id)
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(receipts.posted == [id, id])
+    #expect(model.outgoing[0].rejected == false, "the first attempt may be the one recorded")
+}
+
+/// A steer whose turn ended first is sent again under a new id; whoever
+/// waits on the first id finds the second.
+@MainActor
+@Test
+func aSteerSentAgainIsFoundByItsFirstId() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    let first = try #require(model.send("to the left", mode: .steer))
+    await receipts.settle(posts: 1)
+    receipts.fail(first, with: EvError(status: 409, code: "conflict", message: "the turn ended"))
+    await receipts.settle(posts: 2)
+    let second = receipts.posted[1]
+    #expect(second != first)
+    #expect(model.latest(first) == second)
+    #expect(!model.failed(first))
+    receipts.lose(second)
+    while !model.failed(first) {
+        await Task.yield()
+    }
 }

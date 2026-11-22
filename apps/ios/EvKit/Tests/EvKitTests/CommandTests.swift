@@ -152,3 +152,12 @@ private func session(_ fields: String) throws -> SessionInfo {
     ))
     #expect(again.setback == nil)
 }
+
+@Test func onlyTheServersOwnRefusalIsARefusal() {
+    #expect(EvError(status: 400, code: "invalid", message: "bad").isRefusal)
+    #expect(EvError(status: 409, code: "not_controller", message: "").isRefusal)
+    // a gateway in front of the server, or the server failing, proves nothing.
+    #expect(!EvError(status: 504, code: "", message: "Gateway Timeout").isRefusal)
+    #expect(!EvError(status: 404, code: "", message: "Not Found").isRefusal)
+    #expect(!EvError(status: 500, code: "internal", message: "").isRefusal)
+}
