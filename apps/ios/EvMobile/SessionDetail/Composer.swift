@@ -5,6 +5,8 @@ import SwiftUI
 
 struct Composer: View {
     let model: SessionModel
+    /// Starts a conversation by voice; nil where there is none to start.
+    var startLive: (() -> Void)?
     @Binding var draft: String
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -53,59 +55,50 @@ struct Composer: View {
                 }
                 .transition(.rise(reduced: reduceMotion))
             }
-            GlassEffectContainer(spacing: 10) {
-                HStack(alignment: .bottom, spacing: 10) {
-                    PhotosPicker(
-                        selection: $photos,
-                        maxSelectionCount: max(1, 8 - attachments.count),
-                        matching: .images
-                    ) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .semibold))
+            ComposerCard(placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6) {
+                PhotosPicker(
+                    selection: $photos,
+                    maxSelectionCount: max(1, 8 - attachments.count),
+                    matching: .images
+                ) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                // the accent is send's; attaching is neutral.
+                .tint(Theme.inkDim)
+                .disabled(uploading || attachments.count >= 8)
+                .accessibilityLabel("Attach images")
+            } speaking: {
+                DictationButton(text: $draft) { model.error = $0 }
+                // not beside a microphone that is listening: one way to
+                // speak at a time.
+                if let startLive, Dictation.shared.owner == nil {
+                    Button(action: startLive) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(Theme.inkDim)
                             .frame(width: 44, height: 44)
+                            .contentShape(.rect)
                     }
-                    // the accent is send's; attaching is neutral.
-                    .tint(.primary)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .disabled(uploading || attachments.count >= 8)
-                    .accessibilityLabel("Attach images")
-
-                    TextField(placeholder(running: running), text: $draft, axis: .vertical)
-                        .lineLimit(1 ... 6)
-                        .focused($focused)
-                        .accessibilityIdentifier("composer")
-                        .padding(.leading, 16)
-                        // room for the microphone, which stays in the field: what is
-                        // said is added to what is typed.
-                        .padding(.trailing, 44)
-                        .padding(.vertical, 12)
-                        .frame(minHeight: 44)
-                        .overlay(alignment: .bottomTrailing) {
-                            DictationButton(text: $draft) { model.error = $0 }
-                        }
-                        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-
-                    if running, draft.isEmpty, attachments.isEmpty {
-                        Button {
-                            stops += 1
-                            Task { await model.interrupt() }
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(Theme.circleGlyph)
-                                .foregroundStyle(Theme.onAccent)
-                                .frame(width: 44, height: 44)
-                        }
-                        .glassEffect(.regular.tint(Theme.failed).interactive(), in: .circle)
-                        .accessibilityLabel("Stop")
-                        .transition(.grow(reduced: reduceMotion))
-                    } else {
-                        sendButton(running: running)
-                            .transition(.grow(reduced: reduceMotion))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Live Voice")
+                }
+            } action: {
+                if running, draft.isEmpty, attachments.isEmpty {
+                    ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
+                        stops += 1
+                        Task { await model.interrupt() }
+                    }
+                } else {
+                    let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+                    // images still uploading would miss this message.
+                    ComposerAction(title: "Send", symbol: "arrow.up", look: empty || uploading ? .idle : .ready) {
+                        submit(running ? mode : .queue)
                     }
                 }
             }
-            .animation(.snappy, value: running)
-            .animation(.snappy, value: draft.isEmpty)
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         // stopping is consequential, so it feels heavier than sending.
@@ -118,32 +111,6 @@ struct Composer: View {
 
     private func placeholder(running: Bool) -> String {
         (Dictation.shared.owner != nil) ? "Listening" : running ? "Steer or queue a message" : "Message"
-    }
-
-    @ViewBuilder
-    private func sendButton(running: Bool) -> some View {
-        // ink that holds 3:1 on the accent in both appearances; white on
-        // the dark mode amber does not.
-        let label = Image(systemName: "arrow.up")
-            .font(Theme.circleGlyph)
-            .frame(width: 44, height: 44)
-        if running {
-            Button { submit(mode) } label: { label.foregroundStyle(Theme.onAccent) }
-                .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
-                // images still uploading would miss this message.
-                .disabled(uploading)
-                .accessibilityLabel("Send")
-        } else {
-            let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
-            // with nothing to send it is plain glass with a faint arrow, as
-            // the home page's start is: the accent appears with the message.
-            Button { submit(.queue) } label: {
-                label.foregroundStyle(empty ? AnyShapeStyle(Theme.faint) : AnyShapeStyle(Theme.onAccent))
-            }
-            .glassEffect(empty ? .regular : .regular.tint(.accentColor).interactive(), in: .circle)
-            .disabled(empty || uploading)
-            .accessibilityLabel("Send")
-        }
     }
 
     private func submit(_ mode: Command.InputMode) {

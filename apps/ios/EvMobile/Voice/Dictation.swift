@@ -348,7 +348,9 @@ struct DictationButton: View {
                 )
             }
         } label: {
-            Image(systemName: listening ? "waveform" : "mic")
+            // the microphone itself, filled, while it listens: the waveform
+            // is live voice's sign, beside it in the composer.
+            Image(systemName: listening ? "mic.fill" : "mic")
                 .font(.system(size: 17, weight: .medium))
                 // the waveform moves while it listens; no color is needed
                 // to say so.

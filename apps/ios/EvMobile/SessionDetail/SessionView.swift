@@ -53,24 +53,17 @@ struct SessionView: View {
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            SessionBar(model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering)
+            SessionBar(
+                model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                startLive: startLive
+            )
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(ConnectionSubtitle(model: model))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model, live: live) {
-                    live.start(with: VoiceSession(
-                        // while a turn runs, what is said steers it.
-                        send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
-                        reply: { model.reply(to: $0) },
-                        failed: { model.failed($0) },
-                        // after what is typed, never in its place.
-                        keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
-                        report: { model.error = $0 }
-                    ))
-                }
+                SessionMenu(model: model, live: live, startLive: startLive)
             }
         }
         .sheet(item: $answering) { q in
@@ -83,6 +76,19 @@ struct SessionView: View {
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
         .onDisappear { live.end() }
+    }
+
+    /// Starts a conversation by voice with this session.
+    private func startLive() {
+        live.start(with: VoiceSession(
+            // while a turn runs, what is said steers it.
+            send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
+            reply: { model.reply(to: $0) },
+            failed: { model.failed($0) },
+            // after what is typed, never in its place.
+            keep: { draft = draft.isEmpty ? $0 : draft + "\n" + $0 },
+            report: { model.error = $0 }
+        ))
     }
 
     /// How the feed moves when something arrives at its end.

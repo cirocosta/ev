@@ -87,11 +87,14 @@ struct NewSessionView: View {
         .safeAreaBar(edge: .bottom) {
             // the chips' touch region reaches 6pt past the capsule, so less
             // spacing keeps the drawn gap at 10pt.
-            VStack(spacing: 4) {
-                chips
+            // the card first, and under it where the session will run:
+            // the words are the main thing, the rest their footnote.
+            VStack(spacing: Space.close) {
                 composer
                     .matchedTransitionSource(id: Self.composerID, in: hero)
+                chips
             }
+            .padding(.bottom, Space.close)
         }
         .sheet(isPresented: $addingRepository) {
             RepositorySheet { repository in
@@ -353,45 +356,25 @@ struct NewSessionView: View {
 
 private extension NewSessionView {
     var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField((Dictation.shared.owner != nil) ? "Listening" : "Describe the task", text: $text, axis: .vertical)
-                .lineLimit(1 ... 8)
-                .focused($focused)
-                .submitLabel(.send)
-                .accessibilityIdentifier("composer")
-                .padding(.leading, 16)
-                // room for the microphone, which stays in the field: what is
-                // said is added to what is typed.
-                .padding(.trailing, 44)
-                .padding(.vertical, 12)
-                .frame(minHeight: 44)
-                .overlay(alignment: .bottomTrailing) {
-                    DictationButton(text: $text) { error = $0 }
-                }
-                .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-            Button {
+        ComposerCard(
+            placeholder: (Dictation.shared.owner != nil) ? "Listening" : "Describe the task",
+            text: $text, focused: $focused
+        ) {
+            EmptyView()
+        } speaking: {
+            DictationButton(text: $text) { error = $0 }
+        } action: {
+            // with nothing to start it is plainly not ready; the accent
+            // arrives with the text.
+            ComposerAction(
+                title: "Start", symbol: "arrow.up", look: starting ? .busy : canStart ? .ready : .idle
+            ) {
                 Task { await start() }
-            } label: {
-                Group {
-                    if starting {
-                        ProgressView().tint(Theme.onAccent)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(Theme.circleGlyph)
-                            .foregroundStyle(canStart ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(Theme.faint))
-                    }
-                }
-                .frame(width: 44, height: 44)
             }
-            // with nothing to start it is plain glass with a faint arrow, as
-            // the system dims a control; the accent arrives with the text.
-            .glassEffect(canStart || starting ? .regular.tint(.accentColor).interactive() : .regular, in: .circle)
-            .disabled(!canStart)
-            .accessibilityLabel("Start")
         }
+        .submitLabel(.send)
         // the same inset as the chips, so their leading edges line up.
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.horizontal, Space.card)
     }
 
     /// Creates the session and says which machine it is on.
