@@ -11,17 +11,11 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
     let focused: FocusState<Bool>.Binding
     var lines: ClosedRange<Int> = 1 ... 8
     @ViewBuilder let leading: Leading
-    /// Dictation and live voice: shown while nothing is typed.
+    /// Dictation, which stays beside typed text: a message can be typed,
+    /// then spoken, then typed some more. And whatever a page adds to it.
     @ViewBuilder let speaking: Speaking
     @ViewBuilder let action: Action
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let dictation = Dictation.shared
-
-    /// Typed, not spoken: while a capture writes the words, the
-    /// microphone that hears them stays.
-    private var typing: Bool {
-        !text.isEmpty && dictation.owner == nil
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -35,10 +29,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
             HStack(spacing: 0) {
                 leading
                 Spacer(minLength: 0)
-                if !typing {
-                    speaking
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                }
+                speaking
                 action
             }
             .padding(.horizontal, Space.item)
@@ -48,7 +39,7 @@ struct ComposerCard<Leading: View, Speaking: View, Action: View>: View {
         .contentShape(.rect)
         .onTapGesture { focused.wrappedValue = true }
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-        .animation(Motion.toggle(reduceMotion), value: typing)
+        .animation(Motion.toggle(reduceMotion), value: text.isEmpty)
     }
 }
 
