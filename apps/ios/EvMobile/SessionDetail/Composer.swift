@@ -81,7 +81,7 @@ struct Composer: View {
                         } label: {
                             Image(systemName: "stop.fill")
                                 .font(.body.weight(.bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.onAccent)
                                 .frame(width: 44, height: 44)
                         }
                         .glassEffect(.regular.tint(Theme.failed).interactive(), in: .circle)
@@ -107,9 +107,11 @@ struct Composer: View {
 
     @ViewBuilder
     private func sendButton(running: Bool) -> some View {
+        // ink that holds 3:1 on the accent in both appearances; white on
+        // the dark mode amber does not.
         let label = Image(systemName: "arrow.up")
             .font(.body.weight(.bold))
-            .foregroundStyle(.white)
+            .foregroundStyle(Theme.onAccent)
             .frame(width: 44, height: 44)
         if running {
             Button { submit(mode) } label: { label }

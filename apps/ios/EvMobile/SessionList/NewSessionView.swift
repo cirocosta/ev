@@ -197,9 +197,9 @@ struct NewSessionView: View {
             } label: {
                 Group {
                     if starting {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(Theme.onAccent)
                     } else {
-                        Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(.white)
+                        Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(Theme.onAccent)
                     }
                 }
                 .frame(width: 44, height: 44)

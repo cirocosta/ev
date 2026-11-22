@@ -453,15 +453,18 @@ struct ApprovalPrompt: View {
                     Label("Deny", systemImage: "xmark")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glass)
+                // filled, not glass: glass stays on the card around them.
+                .buttonStyle(.bordered)
                 Button {
                     decide(true)
                 } label: {
                     Label("Approve", systemImage: "checkmark")
+                        .foregroundStyle(Theme.onAccent)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
             }
+            .buttonBorderShape(.capsule)
             .controlSize(.large)
             // an approval replayed from history may already be decided
             // further on; act only on the one that waits now.
