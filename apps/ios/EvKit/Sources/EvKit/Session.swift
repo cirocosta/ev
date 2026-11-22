@@ -12,6 +12,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var updated: String
     /// `updated`, parsed once: lists sort and label by it on every render.
     public var updatedDate: Date?
+    /// `created`, parsed once, for the same reason.
+    public var createdDate: Date?
     public var controller: String
     public var repo: String
     public var provider: String
@@ -98,6 +100,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         created = c.lenient(.created, "")
         updated = c.lenient(.updated, "")
         updatedDate = EvTime.parse(updated)
+        createdDate = EvTime.parse(created)
         controller = c.lenient(.controller, "")
         repo = c.lenient(.repo, "")
         provider = c.lenient(.provider, "")
