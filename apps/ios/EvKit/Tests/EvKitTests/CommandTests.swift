@@ -103,3 +103,12 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     #expect(EvClient.Repository(url: "https://github.com/cirocosta/ev.git", branch: "main").name == "ev")
     #expect(EvClient.Repository(url: "git@github.com:cirocosta/ev", branch: "main").name == "ev")
 }
+
+@Test func aVolumeSessionIsPlacedByItsInputs() throws {
+    let json = #"""
+    {"id":"a","cwd":"/state/volumes/live/40a7/data",
+     "volume":{"handle":"40a7","inputs":[{"name":"ev","branch":"main"}]}}
+    """#
+    let session = try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
+    #expect(session.place == "ev")
+}
