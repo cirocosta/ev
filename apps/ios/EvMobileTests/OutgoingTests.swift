@@ -406,3 +406,16 @@ func aChangeThatCannotBeReadBackKeepsTheEntry() async throws {
     #expect(model.info != nil)
     #expect(model.title == "Fix the flaky test")
 }
+
+/// Previews are held for the draft's images and for those of the message
+/// sent last, which a refusal gives back; not for images removed or sent
+/// before that (#1293).
+@Test
+func previewsLiveAsLongAsTheirImageCanShow() {
+    let all = ["a": 1, "b": 2, "c": 3, "d": 4]
+    // a and b were sent last, c is in the draft, d was removed.
+    #expect(Composer.kept(all, current: ["c"], restorable: ["a", "b"]) == ["a": 1, "b": 2, "c": 3])
+    // the next message leaves: only its images can come back.
+    #expect(Composer.kept(all, current: [], restorable: ["c"]) == ["c": 3])
+    #expect(Composer.kept(all, current: [], restorable: []).isEmpty)
+}

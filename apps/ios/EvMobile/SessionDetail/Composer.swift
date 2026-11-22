@@ -19,6 +19,8 @@ struct Composer: View {
     @State private var stops = 0
     /// Small previews of uploaded images, by blob ref, for the draft.
     @State private var previews: [String: UIImage] = [:]
+    /// The images of the message sent last, which a refusal gives back.
+    @State private var restorable: Set<String> = []
     /// During a turn: reach the model at its next step, or wait for the
     /// turn to end.
     @State private var mode: Command.InputMode = .steer
@@ -106,10 +108,24 @@ struct Composer: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         // stopping is consequential, so it feels heavier than sending.
         .sensoryFeedback(.impact(weight: .heavy), trigger: stops)
+        .onChange(of: attachments) { _, now in
+            previews = Self.kept(previews, current: now.map(\.ref), restorable: restorable)
+        }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             Task { await upload(items) }
         }
+    }
+
+    /// The previews worth holding: those of the draft, and those of the
+    /// message sent last, which may come back. Every other one is of an
+    /// image removed or long sent; decoded, they would add up over a long
+    /// session for nothing on screen.
+    nonisolated static func kept<Image>(
+        _ previews: [String: Image], current: [String], restorable: Set<String>
+    ) -> [String: Image] {
+        let wanted = restorable.union(current)
+        return previews.filter { wanted.contains($0.key) }
     }
 
     private func placeholder(running: Bool) -> String {
@@ -121,6 +137,8 @@ struct Composer: View {
         let images = attachments
         draft = ""
         attachments = []
+        // a refused send hands these back to the draft, pictures and all.
+        restorable = Set(images.map(\.ref))
         sent += 1
         model.send(text, mode: mode, attachments: images)
     }
