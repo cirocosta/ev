@@ -10,17 +10,21 @@ struct SummaryTiles: View {
     /// Opens the list of sessions, or one session.
     let showSessions: () -> Void
     let open: (SessionRef) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let today = model.rest.count { $0.updatedDate.map(Calendar.current.isDateInToday) ?? false }
-        Grid(horizontalSpacing: Space.block, verticalSpacing: Space.block) {
-            GridRow {
-                tile("Needs You", model.attention.count, "hand.raised.fill", Theme.waiting, to: needsYou)
-                tile("Running", model.running.count, "circle.fill", Theme.running)
-            }
-            GridRow {
-                tile("Finished Today", today, "checkmark.circle.fill", Theme.inkDim)
-                tile("All", model.sessions.count, "tray.full.fill", Theme.inkDim)
+        let needs = tile("Needs You", model.attention.count, "hand.raised.fill", Theme.waiting, to: needsYou)
+        let runs = tile("Running", model.running.count, "circle.fill", Theme.running)
+        let done = tile("Finished Today", today, "checkmark.circle.fill", Theme.inkDim)
+        let all = tile("All", model.sessions.count, "tray.full.fill", Theme.inkDim)
+        if typeSize.isAccessibilitySize {
+            // one to a row: two across leave no room for a word.
+            VStack(spacing: Space.block) { needs; runs; done; all }
+        } else {
+            Grid(horizontalSpacing: Space.block, verticalSpacing: Space.block) {
+                GridRow { needs; runs }
+                GridRow { done; all }
             }
         }
     }

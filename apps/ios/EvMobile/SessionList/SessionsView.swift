@@ -191,8 +191,8 @@ struct SessionsView: View {
             } description: {
                 Text(error)
             } actions: {
+                // plain: filled is for what creates something.
                 Button("Try Again") { Task { await model.refresh() } }
-                    .buttonStyle(.glassProminent)
             }
         } else if model.sessions.isEmpty {
             ContentUnavailableView {

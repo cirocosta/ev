@@ -70,18 +70,34 @@ struct QuestionSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send", role: .confirm) {
-                        let replies = question.questions.indices.map {
-                            Reply(
-                                options: chosen[$0].sorted(),
-                                text: notes[$0].trimmingCharacters(in: .whitespacesAndNewlines)
-                            )
-                        }
-                        submit { await model.answer(question, replies: replies) }
+            }
+            // the answer is sent from the bottom of the sheet, full width,
+            // under the thumb and in view at either height: where the
+            // system's own sheets put their one action.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button {
+                    let replies = question.questions.indices.map {
+                        Reply(
+                            options: chosen[$0].sorted(),
+                            text: notes[$0].trimmingCharacters(in: .whitespacesAndNewlines)
+                        )
                     }
-                    .disabled(sending || !answeredAll)
+                    submit { await model.answer(question, replies: replies) }
+                } label: {
+                    Text(sending ? "Sending" : "Send Answer")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, Space.tight)
                 }
+                .buttonStyle(.glassProminent)
+                .disabled(sending || !answeredAll)
+                .accessibilityIdentifier("send-answer")
+                .padding(.horizontal, Space.card)
+                .padding(.top, Space.close)
+                .padding(.bottom, Space.close)
+                // on the sheet's paper, so options scrolled under it do
+                // not show through the button.
+                .background(Theme.background)
             }
         }
         .presentationDetents([.medium, .large])
