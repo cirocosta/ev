@@ -50,6 +50,10 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
+        # without this, an iphone caps an app's own animations and display
+        # links at 60 hz even on a 120 hz screen: the shimmer, the text
+        # reveal, the start transition and every spring.
+        CADisableMinimumFrameDurationOnPhone: true
   # model tests that run in the app without a server.
   EvMobileTests:
     type: bundle.unit-test
