@@ -322,24 +322,32 @@ private struct Bridge {
     private func exchange(_ request: Data) -> Data? {
         let connection = NWConnection(host: host, port: port, using: .tcp)
         let done = DispatchSemaphore(value: 0)
+        // what the connection's queue gathers and what this thread reads
+        // are kept apart by a lock: a callback can still run after a
+        // timeout, which `cancel` does not wait for.
+        let state = NSLock()
         nonisolated(unsafe) var answer: Data?
         nonisolated(unsafe) var gathered = Data()
         @Sendable func read() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, complete, error in
+                state.lock()
                 if let data {
                     gathered.append(data)
                 }
-                if complete || error != nil {
+                let finished = complete || error != nil
+                if finished {
                     answer = error == nil ? gathered : nil
+                }
+                state.unlock()
+                if finished {
                     done.signal()
                 } else {
                     read()
                 }
             }
         }
-        connection.stateUpdateHandler = { state in
-            print("DRIVER bridge connection:", state)
-            switch state {
+        connection.stateUpdateHandler = { status in
+            switch status {
             case .ready:
                 connection.send(content: request, completion: .contentProcessed { _ in read() })
             // not `.waiting`: a connection waits while the phone asks
@@ -350,8 +358,12 @@ private struct Bridge {
             }
         }
         connection.start(queue: .global())
-        _ = done.wait(timeout: .now() + 8)
+        let waited = done.wait(timeout: .now() + 8)
         connection.cancel()
+        // a timeout has no answer, whatever arrives later.
+        guard waited == .success else { return nil }
+        state.lock()
+        defer { state.unlock() }
         return answer
     }
 }
