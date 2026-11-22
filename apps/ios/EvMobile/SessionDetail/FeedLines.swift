@@ -22,6 +22,19 @@ struct FeedLine: Identifiable {
     /// The space above it, set by what it is and what it follows.
     let gap: CGFloat
     let content: Content
+    /// The answer a line of prose belongs to: its record and its words,
+    /// for what a long press offers.
+    var answer: Answer?
+    /// Shown beside the line when the feed is drawn aside, as Messages
+    /// shows its times: when a message was sent, how long a turn worked.
+    var stamp: String?
+    /// The turn this line is the last of, when that turn ended well.
+    var endsTurn: String?
+
+    struct Answer {
+        let id: String
+        let text: String
+    }
 
     /// The items of a list in one row at most.
     static let listItems = 8
@@ -29,6 +42,24 @@ struct FeedLine: Identifiable {
     /// What a paragraph may weigh and still be one row, about a screen and
     /// a half of text (see `ParagraphParts.weight`). A heavier one is split.
     nonisolated static let paragraph = 1600
+
+    /// Marks the last line as the end of a turn that ended well, and says
+    /// so; false for any other item.
+    private static func mark(_ item: FeedItem, on out: inout [FeedLine]) -> Bool {
+        guard case let .turnEnd(summary) = item.kind, summary.end.status == "done", !out.isEmpty else {
+            return false
+        }
+        out[out.count - 1].stamp = stamp(summary.seconds, at: item.time)
+        out[out.count - 1].endsTurn = summary.end.id
+        return true
+    }
+
+    /// "4s · 10:12 AM", or the time alone.
+    static func stamp(_ seconds: Double?, at time: String) -> String? {
+        let clock = EvTime.parse(time)?.formatted(date: .omitted, time: .shortened)
+        let parts = [seconds.map(TurnEndRow.duration), clock].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     /// Whether a paragraph's source could weigh more than a row may,
     /// counted as its styled text is: its bytes, which are at least its
@@ -79,8 +110,12 @@ struct FeedLine: Identifiable {
         out.reserveCapacity(blocks.count)
         var before: Space.Kind?
         // adds a line under what came before it.
+        var answer: Answer?
         func add(_ id: String, _ content: Content, _ kind: Space.Kind, gap: CGFloat? = nil) {
-            out.append(FeedLine(id: id, gap: gap ?? Space.between(before, kind), content: content))
+            out.append(FeedLine(
+                id: id, gap: gap ?? Space.between(before, kind), content: content,
+                answer: kind == .prose ? answer : nil
+            ))
             before = kind
         }
         for block in blocks {
@@ -88,10 +123,20 @@ struct FeedLine: Identifiable {
             case let .tools(id, tools):
                 add(id, .tools(tools), .aside)
             case let .item(item):
-                guard case let .assistant(text) = item.kind else {
-                    add(item.id, .item(item), Space.kind(of: item))
+                // a turn that ended well leaves no line of its own: the
+                // feed is the words. how long it took goes beside its
+                // last line, for whoever draws the feed aside to look.
+                if mark(item, on: &out) {
                     continue
                 }
+                guard case let .assistant(text) = item.kind else {
+                    add(item.id, .item(item), Space.kind(of: item))
+                    if case .user = item.kind {
+                        out[out.count - 1].stamp = stamp(nil, at: item.time)
+                    }
+                    continue
+                }
+                answer = Answer(id: item.id, text: text)
                 for (i, part) in MarkdownBlock.cached(text).enumerated() {
                     if case let .paragraph(whole) = part, mayBeLong(whole) {
                         // a paragraph of a page or more, in parts that
@@ -180,6 +225,8 @@ extension Space {
 struct FeedLineRow: View {
     let line: FeedLine
     let model: SessionModel
+    @Environment(\.forwardAnswer) private var forward
+    @Environment(\.readWhole) private var read
 
     var body: some View {
         Group {
@@ -187,17 +234,89 @@ struct FeedLineRow: View {
             case let .item(item):
                 FeedRow(item: item, model: model)
             case let .prose(block):
-                MarkdownText.row(block)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                prose(MarkdownText.row(block))
             case let .text(part):
-                Text(part)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                prose(Text(part))
             case let .tools(tools):
                 ToolGroupRow(tools: tools)
             }
         }
         .padding(.top, line.gap)
+        .overlay(alignment: .bottomTrailing) { aside }
+    }
+
+    /// A line of an answer. Nothing sits under an answer: what can be done
+    /// with it is behind a long press, as in Messages.
+    private func prose(_ text: some View) -> some View {
+        text
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .contextMenu {
+                if let answer = line.answer {
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = answer.text }
+                    if let read {
+                        Button("Select Text", systemImage: "selection.pin.in.out") {
+                            read(Reading(title: "Answer", text: answer.text))
+                        }
+                    }
+                    if let forward {
+                        Button("Send to Session…", systemImage: "arrowshape.turn.up.right") {
+                            let session = SessionRef(server: model.client.endpoint.baseURL, id: model.id)
+                            forward(Forwarded(answer: AnswerRef(session: session, turn: answer.id), text: answer.text))
+                        }
+                    }
+                }
+            }
+    }
+
+    /// What stands beside the line, off the screen's edge until the feed
+    /// is drawn aside; and, for tests, a mark of the turn's end.
+    @ViewBuilder
+    private var aside: some View {
+        if let stamp = line.stamp {
+            Text(stamp)
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(Theme.inkDim)
+                .fixedSize()
+                // starts where the row ends, past the page's inset.
+                .frame(width: 0, alignment: .leading)
+                .offset(x: Space.card + Space.close)
+                .accessibilityHidden(true)
+        }
+        if let turn = line.endsTurn {
+            Color.clear
+                .frame(width: 1, height: 1)
+                .accessibilityElement()
+                .accessibilityLabel(line.stamp.map { "Worked for \($0)" } ?? "Turn finished")
+                .accessibilityIdentifier("turn-end-\(turn)")
+        }
+    }
+}
+
+/// Draws the feed aside under a finger moving left, to show the times that
+/// stand beside its lines, and lets it spring back: the gesture Messages
+/// has for the same thing. State of its own, so a drag redraws only this.
+struct DrawAside: ViewModifier {
+    /// How far the feed can be drawn.
+    static let reach: CGFloat = 112
+    @GestureState private var pull: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: -pull)
+            .animation(reduceMotion ? nil : .interactiveSpring(duration: 0.3), value: pull)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16)
+                    .updating($pull) { drag, pull, _ in
+                        let across = -drag.translation.width
+                        // only a drag that is plainly sideways: the feed
+                        // scrolls under any other.
+                        guard across > 0, across > abs(drag.translation.height) * 1.5 else { return pull = 0 }
+                        // gives way less and less past its reach.
+                        pull = across < Self.reach ? across : Self.reach + (across - Self.reach) * 0.15
+                    }
+            )
     }
 }
