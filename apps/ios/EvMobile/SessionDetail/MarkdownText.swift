@@ -5,14 +5,14 @@ import SwiftUI
 /// code and tables as text, with inline styling from AttributedString.
 struct MarkdownText: View {
     let source: String
-    /// Text that grows with every token: parsed directly, so its passing
-    /// prefixes do not crowd finished messages out of the shared cache.
+    /// Text that grows with every token: only its last block is parsed
+    /// again, and its passing states stay out of the shared caches.
     var streaming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(
-                Array((streaming ? MarkdownBlock.parse(source) : MarkdownBlock.cached(source)).enumerated()),
+                Array((streaming ? MarkdownBlock.growing(source) : MarkdownBlock.cached(source)).enumerated()),
                 id: \.offset
             ) { _, block in
                 view(block)
@@ -60,24 +60,50 @@ struct MarkdownText: View {
     @ViewBuilder
     private func prose(_ text: String) -> some View {
         if streaming {
-            RevealText(text: inline(text), key: text)
+            RevealText(text: Text(Inline.styled(text, cache: false)), key: text)
         } else {
-            inline(text)
+            Text(Inline.styled(text, cache: true))
+        }
+    }
+}
+
+/// Inline Markdown, styled once per text: parsing it is slow, and lazy
+/// rows parse again each time they scroll back into view.
+private enum Inline {
+    private final class Box {
+        let value: AttributedString
+        init(_ value: AttributedString) {
+            self.value = value
         }
     }
 
-    private func inline(_ text: String) -> Text {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        if var attributed = try? AttributedString(markdown: text, options: options) {
-            for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
-                // a step smaller than the prose, so code sits in the line
-                // instead of shouting over it.
-                attributed[run.range].font = .callout.monospaced()
-                attributed[run.range].backgroundColor = Color.secondary.opacity(0.08)
-            }
-            return Text(attributed)
+    /// NSCache is thread-safe and evicts under memory pressure.
+    private nonisolated(unsafe) static let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.totalCostLimit = 4 << 20
+        return cache
+    }()
+
+    /// `cache` is off for text still streaming, whose passing states
+    /// would push finished messages out.
+    static func styled(_ text: String, cache useCache: Bool) -> AttributedString {
+        if useCache, let hit = cache.object(forKey: text as NSString) {
+            return hit.value
         }
-        return Text(text)
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var attributed = try? AttributedString(markdown: text, options: options) else {
+            return AttributedString(text)
+        }
+        for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            // a step smaller than the prose, so code sits in the line
+            // instead of shouting over it.
+            attributed[run.range].font = .callout.monospaced()
+            attributed[run.range].backgroundColor = Color.secondary.opacity(0.08)
+        }
+        if useCache {
+            cache.setObject(Box(attributed), forKey: text as NSString, cost: text.utf8.count)
+        }
+        return attributed
     }
 }
 

@@ -55,3 +55,19 @@ import Testing
         .list([.init(marker: "•", text: "task", depth: 0)]),
     ])
 }
+
+@Test func growingTextParsesAsAWhole() {
+    let docs = [
+        "# Plan\n\nFirst we read.\n\n- one\n- two\n\n  - nested\n\nThen:\n\n"
+            + "```swift\nlet a = 1\n\nlet b = 2\n```\n\nDone.",
+        "1. Retry\n\n2. Replay\n\n> a quote\n\n> more\n\n---\n\nend",
+        "Para one\nstill one\n\n\n\nPara two with `code`\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nlast",
+    ]
+    for doc in docs {
+        // every moment of a stream: each prefix, as tokens would leave it.
+        for end in doc.indices + [doc.endIndex] {
+            let prefix = String(doc[..<end])
+            #expect(MarkdownBlock.growing(prefix) == MarkdownBlock.parse(prefix), "\(prefix.debugDescription)")
+        }
+    }
+}
