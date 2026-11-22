@@ -42,9 +42,13 @@ struct SessionView: View {
     }
 
     var body: some View {
+        _ = HangWatch.note(
+            "body anchor=\(anchor ?? "-") at=\(anchorAt.map { "\($0.y)" } ?? "-") visible=\(visible) "
+                + "floor=\(floor) atBottom=\(atBottom) lines=\(model.lines.count) out=\(model.outgoing.count)"
+        )
         // the feed appears once the replay is in, so its scroll view starts
         // at the end of the whole history instead of chasing a growing one.
-        Group {
+        return Group {
             if model.replayed || model.isNew {
                 feed
             } else {
@@ -150,6 +154,7 @@ struct SessionView: View {
     private func mark(_ held: Bool) -> AnchorMark {
         AnchorMark(held: held) { y in
             guard let target, anchorAt?.id != target || anchorAt?.y != y else { return }
+            HangWatch.note("mark y=\(y) was=\(anchorAt.map { "\($0.y)" } ?? "-")")
             // the first time after a send, the feed glides the message up;
             // later corrections, as rows above are measured, are not acted
             // out.
@@ -210,7 +215,8 @@ struct SessionView: View {
         // composer showed through the field, one line over the other.
         .scrollEdgeEffectStyle(.soft, for: .all)
         // the container's height is already what shows between the bars.
-        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
+            HangWatch.note("visible \(old) -> \(height)")
             visible = height
         }
         .onChange(of: model.sent) { _, sent in
@@ -228,7 +234,11 @@ struct SessionView: View {
                 near: g.visibleRect.maxY >= g.contentSize.height - 60,
                 content: g.contentSize.height, visible: g.visibleRect.height
             )
-        } action: { _, reach in
+        } action: { old, reach in
+            HangWatch
+                .note(
+                    "reach \(old.near),\(old.content),\(old.visible) -> \(reach.near),\(reach.content),\(reach.visible)"
+                )
             atBottom = reach.near
         }
         .scrollDismissesKeyboard(.interactively)

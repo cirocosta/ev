@@ -2,7 +2,7 @@
 SIMULATOR ?= iPhone 18 Pro
 DESTINATION = platform=iOS Simulator,name=$(SIMULATOR)
 
-.PHONY: mac fmt lint check test test-app project build
+.PHONY: hang-report mac fmt lint check test test-app project build
 
 fmt:
 	swiftformat . --cache ignore
@@ -18,6 +18,10 @@ test:
 # model tests in the app, without a server; the ui tests need one.
 test-app: project
 	xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile -destination '$(DESTINATION)' -only-testing:EvMobileTests
+
+# what the hang watch recorded; DEVICE=<udid> for a phone.
+hang-report:
+	./hang-report $(DEVICE)
 
 # the same app in a window on this mac (mac catalyst).
 mac:

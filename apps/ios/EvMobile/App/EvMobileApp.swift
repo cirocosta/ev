@@ -5,6 +5,10 @@ import SwiftUI
 struct EvMobileApp: App {
     @State private var model = AppModel()
 
+    init() {
+        HangWatch.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
