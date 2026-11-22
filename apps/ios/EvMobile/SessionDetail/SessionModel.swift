@@ -134,10 +134,19 @@ final class SessionModel {
         let waiting = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
         transcript.apply(e)
         switch e.payload {
-        case .text, .live, .status, .control, .ping:
-            publish(rows: false)
+        case .live:
+            // the replay is in: its records become rows once, here. a row
+            // fold per replayed record made opening a long session cost
+            // the square of its length, on the main actor, mid-push.
+            publish(rows: !caughtUp)
+        case .text, .status, .control, .ping:
+            if caughtUp {
+                publish(rows: false)
+            }
         default:
-            publish(rows: true)
+            if caughtUp {
+                publish(rows: true)
+            }
         }
         switch e.payload {
         case .live:
