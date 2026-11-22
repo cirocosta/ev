@@ -202,6 +202,70 @@ pub(crate) fn pull(call: &Call) -> Reply {
     ))
 }
 
+/// How long one machine may take to say whether it holds a volume. A fleet
+/// of disposable machines always has stale profiles; none may stall a
+/// session's start for long.
+const PEER_PROBE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Finds a volume on the machines that `volume_peers` in settings.json
+/// lists, each a profile of this server's `remotes.json`, asked in the
+/// listed order. Only those: the owner chose them and gave each a token, so
+/// a caller's request never reaches a machine the owner did not name. A
+/// machine that does not answer, lacks the volume, or holds one whose
+/// labels `accept` refuses is passed over.
+pub(crate) fn peers(config: std::sync::Arc<crate::Config>) -> ev_session::VolumePeers {
+    std::sync::Arc::new(move |handle, accept, cancel| {
+        let names = listed_peers(crate::setting(&config, "volume_peers"));
+        if names.is_empty() || ev_store::volume::check_handle(handle).is_err() {
+            return None;
+        }
+        let profiles =
+            ev_client::remotes::Profiles::load(&config.state_dir.join("remotes.json")).ok()?;
+        for name in names {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let Some(remote) = profiles.remotes.get(&name) else {
+                continue;
+            };
+            let Ok(client) = ev_client::Client::remote(&remote.url, &remote.token, "ev-volumes")
+            else {
+                continue;
+            };
+            let Ok(found) = client.request_json_with_timeout(
+                "GET",
+                &format!("/v1/volumes/{handle}"),
+                None,
+                PEER_PROBE,
+            ) else {
+                continue;
+            };
+            let labels = serde_json::from_value(found["labels"].clone()).unwrap_or_default();
+            if !accept(&labels) {
+                continue;
+            }
+            let Ok(archive) = client.export_volume(handle) else {
+                continue;
+            };
+            return Some(ev_session::PeerVolume {
+                machine: name,
+                archive: Box::new(Cancellable {
+                    inner: archive,
+                    cancel: cancel.clone(),
+                }),
+            });
+        }
+        None
+    })
+}
+
+/// The names under `volume_peers`: a list of strings, anything else none.
+fn listed_peers(setting: Option<Value>) -> Vec<String> {
+    setting
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
 /// Fails reads once the request is cancelled, so an abandoned copy stops.
 struct Cancellable<R> {
     inner: R,
@@ -306,6 +370,24 @@ mod perf;
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn only_a_list_of_names_lists_volume_peers() {
+        assert_eq!(
+            listed_peers(Some(serde_json::json!(["a", "b"]))),
+            ["a", "b"]
+        );
+        // off unless the owner lists machines: absent, or not a list of names.
+        assert_eq!(listed_peers(None), Vec::<String>::new());
+        assert_eq!(
+            listed_peers(Some(serde_json::json!(true))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            listed_peers(Some(serde_json::json!(["a", 1]))),
+            Vec::<String>::new()
+        );
+    }
 
     #[test]
     fn archive_chunks_have_a_hard_byte_bound() {

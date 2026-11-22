@@ -221,6 +221,12 @@ refuses only these requests from a network caller:
   provider credentials, provider settings, and MCP servers. These answer
   `perform this operation on the executing machine`.
 
+A session that a network caller starts from a `git:` input can make the
+server copy that commit's cached volume from a machine listed under
+`volume_peers`, with the token the server saved for it. The server asks
+only for the volume of the commit that the input names; see
+[Volumes](volumes.md#checkouts-from-other-machines).
+
 Requests that carry browser headers (`Origin` or `Sec-Fetch-Site`) are
 refused on every network listener with `browser requests are refused`.
 

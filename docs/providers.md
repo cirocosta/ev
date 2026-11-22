@@ -460,6 +460,7 @@ session approvals from <path>`.
 | `approvals.sessions` | Object with `list_machine`, `read_outside_tree`, and `send_outside_tree`, each `allow`, `ask`, or `deny`: what a session may do to sessions outside its own tree | `allow` | [Subagents](subagents.md) |
 | `compute` | Object of named compute pools for pod sessions | none | [Remote work](remote.md) |
 | `ssh_workers` | Array of machines the server reaches over SSH | none | [Remote work](remote.md) |
+| `volume_peers` | Array of saved remote names that the server asks for a Git commit's cached volume before it fetches | none | [Volumes](volumes.md#checkouts-from-other-machines) |
 | `dictation` | Boolean. Computer-wide dictation in the viewer | `false` | [Dictation](ev-view/dictation.md) |
 | `notification_sounds` | Boolean. Viewer notification sounds | `true` | [Viewer](ev-view/README.md) |
 | `preview` | Object with file-preview Mermaid diagram, byte, and structural-mark limits | 50 diagrams, 16384 bytes, 768 marks | [Documents](ev-view/documents.md#the-file-preview) |

@@ -365,6 +365,7 @@ fn make_app(
         host: OnceLock::new(),
         presence: notifications::Presence::new(notifications.clone()),
     });
+    session_config.volume_peers = Some(volumes::peers(config.clone()));
     let resolver_targets = targets.clone();
     let list_targets = targets.clone();
     session_config.remote_children = Some(Arc::new(ev_session::RemotePool::new(
@@ -665,7 +666,7 @@ impl Drop for SocketGuard {
     }
 }
 
-fn setting(config: &Config, name: &str) -> Option<Value> {
+pub(crate) fn setting(config: &Config, name: &str) -> Option<Value> {
     let file = std::fs::File::open(config.config_dir.join("settings.json")).ok()?;
     let mut bytes = Vec::new();
     file.take((4 << 20) + 1).read_to_end(&mut bytes).ok()?;

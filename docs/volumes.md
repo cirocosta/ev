@@ -83,6 +83,50 @@ or configuration.
 For each Git commit, the server keeps a cached volume that later sessions
 copy from. `ev volumes` lists these caches next to the session volumes.
 
+### Checkouts from other machines
+
+A server that lacks a commit's cached volume can copy it from another of
+your machines instead of fetching the commit from Git. List the machines
+to ask under `volume_peers` in the server's `~/.ev/settings.json`. Each
+name is a profile that `ev remote add` saved on that server:
+
+```json
+{
+  "volume_peers": ["build-1", "build-2"]
+}
+```
+
+```mermaid
+flowchart LR
+    S["new session, git: input"] --> L{"commit cached here?"}
+    L -->|yes| V["session volume"]
+    L -->|no| P{"a listed machine holds it?"}
+    P -->|yes, copy it| V
+    P -->|no| G["fetch from Git"] --> V
+```
+
+The server reads the branch tip from the repository with one small
+request, then asks each listed machine, in order, for that commit's
+volume. The volume's handle depends only on the repository, the branch,
+and the commit, so every machine names the same checkout the same way.
+The copy is stored as if this server had fetched it. With a pinned
+`COMMIT` that a listed machine holds, the server does not contact the
+repository at all.
+
+Session creation reports `Copying the checkout from NAME` when a machine
+has the volume, and `Fetching from Git` otherwise. A machine that does not
+answer within 2 seconds, lacks the volume, or fails during the copy is
+passed over; the server then fetches from Git as before.
+
+**A listed machine is trusted for the content of the checkout. The server
+does not compare the copy with the repository.** It accepts only a volume
+that the machine labels as that commit's checkout, which a volume uploaded
+by a client never is. List only machines that you own. Without
+`volume_peers`, the server asks no machine.
+
+The setting covers only the cached volumes of Git commits. A `volume:`
+input must still be on the server; bring it with `ev volumes pull`.
+
 ### Retrying a failed start
 
 The CLI prints the session ID before it sends the request. If creation
