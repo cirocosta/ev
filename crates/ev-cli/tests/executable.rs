@@ -2971,7 +2971,7 @@ fn serve_keeps_tcp_up_when_discovery_settings_cannot_be_read() {
         assert_eq!(remote.info().unwrap().api, ev_protocol::API);
         server.0.shutdown().unwrap();
         let output = checked(serve.wait_with_output().unwrap());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("LAN discovery disabled"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("mDNS advertisement disabled"));
     }
 }
 
