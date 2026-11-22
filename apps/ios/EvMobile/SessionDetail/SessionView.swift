@@ -64,9 +64,6 @@ struct SessionView: View {
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(ConnectionSubtitle(model: model))
-        // the title is the way to what the session is, as a conversation's
-        // name is in Messages; the "…" menu is for what can be done.
-        .toolbarTitleMenu { SessionDetails(model: model) }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 SessionMenu(model: model, live: live, startLive: startLive)
@@ -539,8 +536,13 @@ struct SessionMenu: View {
                     Task { await model.interrupt() }
                 }
             }
+            // one menu for the session: a second one beside it, under the
+            // title, was two places to look for one thing.
+            SessionDetails(model: model)
         } label: {
             Image(systemName: "ellipsis")
         }
+        // found by tests, whatever the system calls the glyph.
+        .accessibilityIdentifier("session-menu")
     }
 }

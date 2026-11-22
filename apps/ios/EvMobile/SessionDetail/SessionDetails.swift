@@ -1,24 +1,15 @@
 import EvKit
 import SwiftUI
 
-/// What a session is, under its title: where it works, with what
-/// permissions, who controls it; and what it runs on, which can be changed
-/// here, to another provider's model or another effort.
+/// What a session is, in its one menu under what can be done with it:
+/// what it runs on, which can be changed here to another provider's model
+/// or another effort; then where it works, with what permissions, and who
+/// controls it.
 struct SessionDetails: View {
     let model: SessionModel
 
     var body: some View {
         if let info = model.info {
-            Section {
-                Label(info.cwd, systemImage: "folder")
-                Label(
-                    info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
-                    systemImage: "lock.shield"
-                )
-                if !info.controller.isEmpty {
-                    Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
-                }
-            }
             Section {
                 Menu {
                     // every provider's models: a session whose provider
@@ -81,6 +72,16 @@ struct SessionDetails: View {
                     } label: {
                         Label("\(info.effort.capitalized) effort", systemImage: "gauge.with.dots.needle.50percent")
                     }
+                }
+            }
+            Section {
+                Label(info.cwd, systemImage: "folder")
+                Label(
+                    info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
+                    systemImage: "lock.shield"
+                )
+                if !info.controller.isEmpty {
+                    Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
                 }
             }
         }
