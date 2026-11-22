@@ -34,8 +34,6 @@ enum Radius {
 }
 
 extension Theme {
-    /// The wash behind something that waits for a person.
-    static let waitingWash = waiting.opacity(0.12)
     /// The tint of glass that waits for a person.
     static let waitingGlass = waiting.opacity(0.15)
 }
