@@ -194,6 +194,23 @@ struct ForwardSheet: View {
                     }
                     .listRowBackground(Theme.raised)
                     Section {
+                        // with many sessions the one wanted is screens
+                        // away: a few letters of its name find it. a row
+                        // of its own, which stays while the rows under it
+                        // change; in the header it lost the keyboard at
+                        // the first letter.
+                        if sessions.sessions.count > 6 {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                                TextField("Find a session", text: $query)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .accessibilityIdentifier("forward-find")
+                            }
+                            .listRowBackground(Theme.raised)
+                        }
                         ForEach(targets, id: \.ref) { session in
                             Button { send(to: session) } label: {
                                 SessionRow(session: session, showsMachine: sessions.machines.count > 1)
@@ -204,23 +221,7 @@ struct ForwardSheet: View {
                             .listRowBackground(Theme.raised)
                         }
                     } header: {
-                        // with many sessions the one wanted is screens
-                        // away: a few letters of its name find it.
-                        HStack {
-                            Text("Send to")
-                            Spacer()
-                            if sessions.sessions.count > 6 {
-                                TextField("Find", text: $query)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .multilineTextAlignment(.trailing)
-                                    .textCase(nil)
-                                    .font(.subheadline)
-                                    .frame(maxWidth: 200)
-                                    .accessibilityLabel("Find a session")
-                                    .accessibilityIdentifier("forward-find")
-                            }
-                        }
+                        Text("Send to")
                     } footer: {
                         if case let .refused(why) = outcome {
                             Text(why).foregroundStyle(Theme.failed)
