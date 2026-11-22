@@ -92,6 +92,24 @@ extension View {
     }
 }
 
+/// The small text button that opens the whole of something shown in
+/// part: a long message, a long output, a long block of code. One look
+/// and one wording for all three, "Show All" or "Show All 120 Lines".
+struct ShowAllButton: View {
+    /// How many lines there are, when that is known and worth saying.
+    var lines: Int?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(lines.map { "Show All \($0) Lines" } ?? "Show All").hitTarget()
+        }
+        .font(.meta.weight(.medium))
+        .buttonStyle(.borderless)
+        .tint(Theme.inkDim)
+    }
+}
+
 /// A small icon button that sits under or beside what it acts on, quiet
 /// until looked for: copy, hand on. The glyph follows the text size, and
 /// the button takes the 44 points a finger needs for itself, so two of
