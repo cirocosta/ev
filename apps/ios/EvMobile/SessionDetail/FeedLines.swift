@@ -153,6 +153,42 @@ extension Space {
     }
 }
 
+/// One block of an answer. A paragraph that could not be split, because a
+/// link or a span of code runs through all of it, is shown folded and
+/// opens whole in a sheet, with its link still a link: no row of the feed
+/// is screens tall, and none is cut where a cut would break it.
+struct ProseRow: View {
+    let block: MarkdownBlock
+    @Environment(\.readWhole) private var read
+
+    /// The lines a paragraph too long for a row shows.
+    static let fold = 24
+
+    /// The paragraph's source when it is longer than any row should be.
+    nonisolated static func long(_ block: MarkdownBlock) -> String? {
+        guard case let .paragraph(text) = block, text.utf8.count > FeedLine.paragraph * 2 else { return nil }
+        return text
+    }
+
+    var body: some View {
+        let long = Self.long(block)
+        VStack(alignment: .leading, spacing: Space.item) {
+            MarkdownText.row(block)
+                .lineLimit(long == nil ? nil : Self.fold)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            if let long, let read {
+                Button { read(Reading(title: "Paragraph", text: long, markdown: true)) } label: {
+                    Text("Show All").hitTarget()
+                }
+                .font(.meta)
+                .buttonStyle(.borderless)
+                .tint(.secondary)
+            }
+        }
+    }
+}
+
 /// The view of one line: always one view, whatever the line.
 struct FeedLineRow: View {
     let line: FeedLine
@@ -164,9 +200,7 @@ struct FeedLineRow: View {
             case let .item(item):
                 FeedRow(item: item, model: model)
             case let .prose(block):
-                MarkdownText.row(block)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                ProseRow(block: block)
             case let .tools(tools):
                 ToolGroupRow(tools: tools)
             }
