@@ -109,13 +109,18 @@ struct SessionsView: View {
                         Button("Copy session ID", systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = s.id
                         }
+                        // a swipe is a shortcut: the menu offers it too.
+                        Section {
+                            Button("Archive", systemImage: "archivebox") { Task { await model.archive(s) } }
+                        }
                     } preview: {
                         SessionPeek(session: s)
                     }
                     .swipeActions(edge: .trailing) {
-                        Button("Archive", systemImage: "archivebox", role: .destructive) {
-                            Task { await model.archive(s) }
-                        }
+                        // archiving destroys nothing, so it is not red: Mail's
+                        // archive color instead.
+                        Button("Archive", systemImage: "archivebox") { Task { await model.archive(s) } }
+                            .tint(.indigo)
                     }
                 }
             }

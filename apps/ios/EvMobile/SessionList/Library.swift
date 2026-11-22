@@ -8,6 +8,8 @@ struct Library: View {
     let model: SessionsModel
     @State private var adding = false
     @State private var removeError: String?
+    /// The machine whose removal waits for a confirmation.
+    @State private var removing: URL?
     /// Projects are not folders: a session's folder has that symbol.
     static let projectSymbol = "square.stack.3d.up"
 
@@ -48,9 +50,14 @@ struct Library: View {
                         MachineCard(machine: machine, name: model.label(i))
                     }
                     .listRowBackground(Theme.raised)
-                    .swipeActions {
-                        Button("Remove", systemImage: "minus.circle", role: .destructive) {
-                            do { try app.remove(machine.id) } catch { removeError = error.localizedDescription }
+                    // pairing again can need the token, so removal is never one
+                    // gesture: no full swipe, and a confirmation either way.
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("Remove", systemImage: "minus.circle", role: .destructive) { removing = machine.id }
+                    }
+                    .contextMenu {
+                        Button("Remove Machine", systemImage: "minus.circle", role: .destructive) {
+                            removing = machine.id
                         }
                     }
                 }
@@ -63,6 +70,25 @@ struct Library: View {
         .navigationTitle("ev")
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
+        }
+        .confirmationDialog(
+            "Remove this machine?",
+            isPresented: Binding(
+                get: { removing != nil },
+                set: {
+                    if !$0 {
+                        removing = nil
+                    }
+                }
+            ),
+            titleVisibility: .visible,
+            presenting: removing
+        ) { url in
+            Button("Remove Machine", role: .destructive) {
+                do { try app.remove(url) } catch { removeError = error.localizedDescription }
+            }
+        } message: { _ in
+            Text("Its sessions keep running there. To add it again you may need its token.")
         }
         .alert("Could not remove the machine", isPresented: Binding(
             get: { removeError != nil },
