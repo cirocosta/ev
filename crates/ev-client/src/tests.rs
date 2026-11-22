@@ -1799,6 +1799,29 @@ fn blocking_memory_watch_rejects_a_line_over_the_cap() {
 }
 
 #[test]
+fn both_memory_watch_clients_report_the_replay_failure_frame() {
+    let lines = "{\"id\":\"good\",\"seq\":128}\n\"memory_replay_failed\"\n{\"type\":\"ready\"}\n";
+    for asynchronous in [false, true] {
+        let (client, task) = server(vec![lines.into()]);
+        let mut seen = Vec::new();
+        let handle = |version: ev_protocol::Version| {
+            seen.push(version.seq);
+            ControlFlow::Continue(())
+        };
+        let result = if asynchronous {
+            block_on(client.transport().unwrap().watch_memory(127, handle))
+        } else {
+            client.watch_memory(127, handle)
+        };
+        task.join().unwrap();
+        assert_eq!(seen, [128]);
+        assert!(
+            matches!(result, Err(Error::Decode(why)) if why == "memory replay failed on the server")
+        );
+    }
+}
+
+#[test]
 fn split_lines_yields_the_same_lines_however_the_chunks_cut_them() {
     let body: &[u8] = b"one\n\ntwo three\r\n{\"x\":1}\nfour";
     let split = |chunks: &[&[u8]]| {

@@ -246,16 +246,32 @@ async fn memory_watch_replays_from_its_cursor_then_ready_then_live() {
 }
 
 #[tokio::test]
-async fn a_failed_memory_replay_ends_without_ready() {
+async fn a_failed_memory_replay_sends_the_good_page_then_an_error() {
     let root = tempfile::tempdir().unwrap();
-    journal(root.path(), &versions(1, 1, "fixture"));
+    let stored = versions(129, 1, "fixture");
+    journal(root.path(), &stored);
     let app = test_app(&root);
     let path = root.path().join("state/memory/machine.jsonl");
-    std::fs::write(path, b"!\n").unwrap();
-    let (_, body) = watch(&app, 0, false).await;
-    let (lines, ended) = Reader::new(body, false).until(1).await;
-    assert!(ended);
-    assert_eq!(lines, [] as [Value; 0]);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let offset = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .unwrap()
+        + 1;
+    bytes[offset] = b'!';
+    std::fs::write(path, bytes).unwrap();
+    for (after, gzip) in [(0, false), (0, true), (128, true)] {
+        let (compressed, body) = watch(&app, after, gzip).await;
+        assert_eq!(compressed, gzip && after == 0);
+        let (lines, ended) = Reader::new(body, compressed).until(usize::MAX).await;
+        assert!(ended);
+        let (error, good) = lines.split_last().expect("a terminal replay failure frame");
+        assert_eq!(error, "memory_replay_failed");
+        assert_eq!(
+            good.iter().map(version).collect::<Vec<_>>(),
+            stored[usize::try_from(after).unwrap()..128]
+        );
+    }
 }
 
 #[test]

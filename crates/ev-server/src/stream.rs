@@ -86,14 +86,20 @@ pub(crate) fn values(app: &App, source: Source) -> Response {
                             }
                             result = &mut job => result,
                         };
-                        let (next, page) = match result {
-                            Ok((next, Ok(page))) => (next, page),
-                            Ok((_, Err(error))) => {
-                                eprintln!("ev: memory replay page from sequence {seq}: {error}");
-                                return;
-                            }
+                        let page = result
+                            .map_err(|error| format!("worker at sequence {seq}: {error}"))
+                            .and_then(|(next, page)| {
+                                page.map(|page| (next, page))
+                                    .map_err(|error| format!("page from sequence {seq}: {error}"))
+                            });
+                        let (next, page) = match page {
+                            Ok(page) => page,
                             Err(error) => {
-                                eprintln!("ev: memory replay worker at sequence {seq}: {error}");
+                                eprintln!("ev: memory replay {error}");
+                                // keep complete records buffered from earlier pages. a
+                                // JSON string cannot look like ready to older clients.
+                                buffer.extend_from_slice(b"\"memory_replay_failed\"\n");
+                                let _ = send(&sender, buffer).await;
                                 return;
                             }
                         };
