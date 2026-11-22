@@ -152,3 +152,43 @@ private struct OptionLabel: View {
         }
     }
 }
+
+/// A question in the feed: what was asked, and what was answered.
+struct QuestionRow: View {
+    let item: QuestionItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Question", systemImage: "questionmark.bubble")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.waiting)
+            ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(inlineMarkdown(q.question)).font(.subheadline.weight(.medium))
+                    if let answer = item.answer, i < answer.answers.count {
+                        Text(describe(q, answer.answers[i]))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let answer = item.answer, answer.answers.isEmpty {
+                Text(answer.reason.isEmpty ? "Withdrawn" : "Withdrawn: \(answer.reason)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if item.answer == nil {
+                Text("Waiting for your answer")
+                    .font(.caption)
+                    .foregroundStyle(Theme.waiting)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.waiting.opacity(0.1), in: .rect(cornerRadius: 14))
+    }
+
+    private func describe(_ q: Query, _ r: Reply) -> String {
+        let titles = r.options.compactMap { $0 < q.options.count ? q.options[$0].title : nil }
+        return (titles + (r.text.isEmpty ? [] : [r.text])).joined(separator: ", ")
+    }
+}
