@@ -73,6 +73,7 @@ final class DriverTests: XCTestCase {
                     : app.descendants(matching: .any).matching(label(arg)).firstMatch,
                 arg
             )
+        case "swipeleft": swipeLeft(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "press": press(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "back": tap(app.navigationBars.buttons.firstMatch, "back")
         case "field": type(app, arg)
@@ -123,6 +124,13 @@ final class DriverTests: XCTestCase {
         guard element.waitForExistence(timeout: 10) else { return "error: no \(name)\n" }
         element.tap()
         return "tapped\n"
+    }
+
+    /// Reveals a row's trailing swipe actions.
+    private func swipeLeft(_ element: XCUIElement, _ name: String) -> String {
+        guard element.waitForExistence(timeout: 10) else { return "error: nothing labelled \(name)\n" }
+        element.swipeLeft(velocity: .slow)
+        return "swiped\n"
     }
 
     private func press(_ element: XCUIElement, _ name: String) -> String {
