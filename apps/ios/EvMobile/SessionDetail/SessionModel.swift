@@ -55,6 +55,10 @@ final class SessionModel {
         let attachments: [Attachment]
         let turn: String?
         var failure: String?
+        /// The server took it. It stays on screen, with nothing to retry,
+        /// until its journal record shows as a row: a receipt can arrive
+        /// before that record does.
+        var acknowledged = false
     }
 
     private var infoRefresh: Task<Void, Never>?
@@ -126,6 +130,9 @@ final class SessionModel {
             caughtUp = false
         case .reset:
             transcript = Transcript()
+            // the log starts over, and may not hold what the last replay
+            // recorded: those sends stay until this one records them.
+            recorded = []
             preparation?.cancel()
             caughtUp = false
             publish(rows: true)
@@ -173,10 +180,11 @@ final class SessionModel {
             // send even when the receipt was lost, so it is never retried.
             if caughtUp {
                 outgoing.removeAll { $0.id == input.id }
-            } else {
+            } else if outgoing.contains(where: { $0.id == input.id }) {
                 // a replay holds its rows until it is in. a send it records
                 // stays on screen until then, or its bubble would vanish
-                // before its row appeared.
+                // before its row appeared. only sends of this view: a long
+                // history holds many inputs that are none of them.
                 recorded.insert(input.id)
             }
         case .turnEnd, .settings:
@@ -187,28 +195,6 @@ final class SessionModel {
         let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
         if caughtUp, let now, now != waiting {
             attentionTick += 1
-        }
-    }
-
-    /// Styles the replayed messages before their rows exist, in the
-    /// background, so the first scroll back through history builds rows
-    /// without parsing Markdown on the main actor.
-    private func prepareMessages() {
-        // the newest messages, up to a bound of count and of text: a long
-        // session is not walked whole on the main actor for this.
-        var sources: [String] = []
-        var bytes = 0
-        for item in transcript.items.reversed() {
-            guard case let .assistant(text) = item.kind else { continue }
-            sources.append(text)
-            bytes += text.utf8.count
-            if sources.count >= 500 || bytes >= 1 << 20 {
-                break
-            }
-        }
-        preparation?.cancel()
-        preparation = Task.detached(priority: .utility) { [sources] in
-            await MarkdownText.prepare(sources)
         }
     }
 
@@ -325,7 +311,10 @@ final class SessionModel {
                 attachments: item.attachments,
                 turn: item.turn
             ))
-            outgoing.removeAll { $0.id == item.id }
+            // still here only if its record has not shown yet.
+            if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                outgoing[i].acknowledged = true
+            }
         } catch let e as EvError where e.code == "conflict" && item.turn != nil {
             // the turn it steered ended first, so the server recorded
             // nothing; queue it for the next turn under a new id.
@@ -391,6 +380,30 @@ final class SessionModel {
         } catch {
             self.error = error.localizedDescription
             return false
+        }
+    }
+}
+
+private extension SessionModel {
+    /// Styles the replayed messages before their rows exist, in the
+    /// background, so the first scroll back through history builds rows
+    /// without parsing Markdown on the main actor.
+    func prepareMessages() {
+        // the newest messages, up to a bound of count and of text: a long
+        // session is not walked whole on the main actor for this.
+        var sources: [String] = []
+        var bytes = 0
+        for item in transcript.items.reversed() {
+            guard case let .assistant(text) = item.kind else { continue }
+            sources.append(text)
+            bytes += text.utf8.count
+            if sources.count >= 500 || bytes >= 1 << 20 {
+                break
+            }
+        }
+        preparation?.cancel()
+        preparation = Task.detached(priority: .utility) { [sources] in
+            await MarkdownText.prepare(sources)
         }
     }
 }
