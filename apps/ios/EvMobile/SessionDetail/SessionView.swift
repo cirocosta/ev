@@ -72,8 +72,15 @@ struct SessionView: View {
     private var feed: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FeedRow.spacing) {
-                ForEach(model.lines) { line in
-                    FeedLineRow(line: line, model: model)
+                if FrameMeter.control {
+                    // a measurement's control: plain rows, the same scroll.
+                    ForEach(0 ..< 400, id: \.self) { n in
+                        Text("Row \(n): plain text, as tall as a line or two of an answer.")
+                    }
+                } else {
+                    ForEach(model.lines) { line in
+                        FeedLineRow(line: line, model: model)
+                    }
                 }
                 // sent, not yet in the journal: shown as said, so a message
                 // never waits on a round trip to appear. its journal record
