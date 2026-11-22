@@ -65,6 +65,22 @@ enum Motion {
     }
 }
 
+enum Measure {
+    /// The widest a column of reading may be: about ninety characters of
+    /// body text. A phone is narrower and never meets it; a window on a
+    /// Mac or an iPad is wider, and lines that run its whole width are
+    /// hard to follow from one to the next.
+    static let reading: CGFloat = 720
+}
+
+extension View {
+    /// Keeps a column of reading to `Measure.reading`, centred in whatever
+    /// room there is.
+    func readingWidth() -> some View {
+        frame(maxWidth: Measure.reading).frame(maxWidth: .infinity)
+    }
+}
+
 extension View {
     /// Grows what a tap reaches to 44 points without growing the layout:
     /// the feed keeps its tight rhythm and small controls stay reachable.

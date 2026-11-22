@@ -60,6 +60,8 @@ struct SessionView: View {
                 model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
                 startLive: startLive
             )
+            // the composer under the column it writes into.
+            .readingWidth()
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -197,6 +199,7 @@ struct SessionView: View {
             .frame(minHeight: floor, alignment: .top)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+            .readingWidth()
             // a new row fades in where it lands.
             .animation(arrival, value: model.lines.count)
         }
