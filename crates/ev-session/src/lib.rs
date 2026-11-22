@@ -81,6 +81,24 @@ impl RuntimeFactory for ev_provider::Factory {
 pub type Changed = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub type ToolExtensions =
     Arc<dyn Fn(&Session) -> Vec<Arc<dyn ev_tools::ToolExtension>> + Send + Sync>;
+/// A volume another machine holds, open for reading as an archive.
+pub struct PeerVolume {
+    /// The machine it comes from, as the owner named it.
+    pub machine: String,
+    pub archive: Box<dyn std::io::Read + Send>,
+}
+/// Finds volume `handle` on another of the owner's machines. The server
+/// supplies it; it asks only the machines its settings list, and offers a
+/// volume only when `accept` passes the labels that machine reports.
+pub type VolumePeers = Arc<
+    dyn Fn(
+            &str,
+            &dyn Fn(&std::collections::BTreeMap<String, String>) -> bool,
+            &tokio_util::sync::CancellationToken,
+        ) -> Option<PeerVolume>
+        + Send
+        + Sync,
+>;
 #[derive(Clone)]
 pub struct Config {
     pub directory: PathBuf,
@@ -101,6 +119,8 @@ pub struct Config {
     pub(crate) read_budget: Arc<ReadBudget>,
     pub tool_extensions: Option<ToolExtensions>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
+    /// Other machines that may hold a commit's checkout this one lacks.
+    pub volume_peers: Option<VolumePeers>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     /// Where pod sessions' pods run.
     pub(crate) pods: Arc<dyn Pods>,
@@ -131,6 +151,7 @@ impl Config {
             read_budget: Arc::new(ReadBudget::default()),
             tool_extensions: None,
             remote_children: None,
+            volume_peers: None,
             machine: None,
             pods: Arc::new(Compute::installed()),
             unload_after: UNLOAD_AFTER,

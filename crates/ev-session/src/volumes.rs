@@ -13,7 +13,9 @@ use crate::{
     json, lock, now, text, valid_id, validate_id,
 };
 use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
-use ev_store::project::{Definition, cached_version, normalize_repository, switch_branch};
+use ev_store::project::{
+    Definition, cached_version, labels_cover, normalize_repository, switch_branch, version_spec,
+};
 use ev_store::volume::{Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -97,7 +99,7 @@ impl Manager {
                 let catalog = self.work_projects()?;
                 catalog.admit_active(id).map_err(dirty_as_conflict)?;
             }
-            let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
+            let inputs = self.resolve_inputs(&request.inputs, cancellation, progress)?;
             // reach the cluster before anything is copied or recorded, and
             // outside the manager's lock.
             let pod = match (&request.pod, named) {
@@ -206,6 +208,7 @@ impl Manager {
         &self,
         requests: &[VolumeInput],
         cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
     ) -> Result<Vec<VolumeInput>> {
         let mut names = std::collections::HashSet::new();
         for request in requests {
@@ -248,7 +251,6 @@ impl Manager {
                 ));
             }
         }
-        let provisioner = self.provisioner()?;
         let volumes = self.volume_store()?;
         let mut inputs = Vec::new();
         for request in requests {
@@ -291,22 +293,15 @@ impl Manager {
                 repository: request.repository.clone(),
                 base_branch: request.branch.clone(),
             };
-            // a pinned commit already pulled needs no fetch.
-            let cached = !request.commit.is_empty()
-                && cached_version(&volumes, &definition, &request.commit)
-                    .map_err(dirty_as_conflict)?
-                    .is_some();
-            let commit = if cached {
-                request.commit.clone()
-            } else {
-                let tip = run_project(provisioner.resolve(&definition, cancellation))?;
-                if request.commit.is_empty() {
-                    tip
-                } else {
-                    request.commit.clone()
-                }
-            };
-            run_project(provisioner.version_volume(&volumes, &definition, &commit, cancellation))?;
+            let commit = self
+                .version(
+                    &volumes,
+                    &definition,
+                    &request.commit,
+                    cancellation,
+                    progress,
+                )?
+                .0;
             inputs.push(VolumeInput {
                 name: request.name.clone(),
                 repository: definition.repository,
@@ -316,6 +311,103 @@ impl Manager {
             });
         }
         Ok(inputs)
+    }
+
+    /// The sealed checkout of a commit of `definition`, and the commit: the
+    /// one in this server's store, else a copy of the one another machine
+    /// holds, else a checkout fetched from Git. An empty `commit` means the
+    /// branch tip, resolved once, here.
+    fn version(
+        &self,
+        volumes: &Volumes,
+        definition: &Definition,
+        commit: &str,
+        cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
+    ) -> Result<(String, Volume)> {
+        let provisioner = self.provisioner()?;
+        let cached =
+            |commit: &str| cached_version(volumes, definition, commit).map_err(dirty_as_conflict);
+        // a pinned commit already here needs no network at all.
+        if !commit.is_empty()
+            && let Some(volume) = cached(commit)?
+        {
+            return Ok((commit.to_owned(), volume));
+        }
+        // naming the commit takes one small request; fetching it is what a
+        // peer's copy saves. a tip that cannot be read this way is left to
+        // the fetch, which reports the failure.
+        let known = if commit.is_empty() {
+            run_project(provisioner.tip(definition, cancellation)).ok()
+        } else {
+            Some(commit.to_owned())
+        };
+        if let Some(commit) = known {
+            if let Some(volume) = cached(&commit)? {
+                return Ok((commit, volume));
+            }
+            if let Some(volume) =
+                self.version_from_peers(volumes, definition, &commit, cancellation, progress)?
+            {
+                return Ok((commit, volume));
+            }
+        }
+        progress("Fetching from Git");
+        let tip = run_project(provisioner.resolve(definition, cancellation))?;
+        let commit = if commit.is_empty() {
+            tip
+        } else {
+            commit.to_owned()
+        };
+        let volume =
+            run_project(provisioner.version_volume(volumes, definition, &commit, cancellation))?;
+        Ok((commit, volume))
+    }
+
+    /// Copies a commit's checkout from another machine that holds it. A
+    /// peer that fails, or a copy that breaks, is no error: Git still has
+    /// the commit.
+    fn version_from_peers(
+        &self,
+        volumes: &Volumes,
+        definition: &Definition,
+        commit: &str,
+        cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
+    ) -> Result<Option<Volume>> {
+        let Some(peers) = &self.config.volume_peers else {
+            return Ok(None);
+        };
+        let spec = version_spec(definition, commit).map_err(dirty_as_conflict)?;
+        progress("Looking for the checkout on other machines");
+        // only a volume the peer labels as this commit's checkout: its
+        // handle alone proves nothing, since anyone can compute it.
+        let Some(found) = peers(
+            &spec.handle,
+            &|labels| labels_cover(labels, &spec.labels),
+            cancellation,
+        ) else {
+            return Ok(None);
+        };
+        progress(&format!("Copying the checkout from {}", found.machine));
+        // under this server's own labels for the commit, so the copy is
+        // the same volume as one made here.
+        match volumes.import(&spec, found.archive) {
+            Ok(volume) => Ok(Some(volume)),
+            Err(error) => {
+                if cancellation.is_cancelled() {
+                    return Err(SessionError::unavailable("volume composition cancelled"));
+                }
+                // another request may have finished the same checkout.
+                if let Some(volume) =
+                    cached_version(volumes, definition, commit).map_err(dirty_as_conflict)?
+                {
+                    return Ok(Some(volume));
+                }
+                progress(&format!("Copying from {} failed: {error}", found.machine));
+                Ok(None)
+            }
+        }
     }
 
     /// A volume is an output only once no open session works in it: copying
@@ -416,7 +508,6 @@ impl Manager {
         let id = text(description, "id");
         let cwd = PathBuf::from(text(description, "cwd"));
         let volumes = self.volume_store()?;
-        let provisioner = self.provisioner()?;
         let cancelled = || cancellation.is_cancelled() || lock(&session.inner).stopping;
         let stage = volumes
             .stage(&Spec {
@@ -452,12 +543,11 @@ impl Manager {
                     repository: input.repository.clone(),
                     base_branch: input.branch.clone(),
                 };
-                let version = run_project(provisioner.version_volume(
-                    &volumes,
-                    &definition,
-                    &input.commit,
-                    cancellation,
-                ))?;
+                // found again rather than assumed: a retry may come after the
+                // cached checkout was removed.
+                let version = self
+                    .version(&volumes, &definition, &input.commit, cancellation, progress)?
+                    .1;
                 let reader = volumes.reader(&version.handle).map_err(dirty_as_conflict)?;
                 staged
                     .copy_in(&reader, Path::new(""), to, &cancelled)

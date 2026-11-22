@@ -9,6 +9,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::configured(|_| {})
+    }
+
+    fn configured(configure: impl FnOnce(&mut Config)) -> Self {
         let root = std::env::temp_dir().join(format!("ev-volumes-{}", new_id()));
         fs::create_dir(&root).unwrap();
         let mut config = Config::new(root.join("sessions"));
@@ -27,6 +31,7 @@ impl Fixture {
         fs::write(source.join("README"), "one\n").unwrap();
         git(&source, &["add", "README"]);
         git(&source, &["commit", "-qm", "one"]);
+        configure(&mut config);
         Self {
             root,
             manager: Manager::open(config).unwrap(),
@@ -42,6 +47,39 @@ impl Fixture {
             &CancellationToken::new(),
             &|_| {},
         )
+    }
+
+    /// Creates a session and returns it with the progress lines it reported.
+    fn create_watched(&self, id: &str, inputs: &Value) -> (Result<Arc<Session>>, Vec<String>) {
+        let lines = std::sync::Mutex::new(Vec::new());
+        let session = self.manager.create_volumes(
+            json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+            Vec::new(),
+            false,
+            &CancellationToken::new(),
+            &|line| lines.lock().unwrap().push(line.to_owned()),
+        );
+        (session, lines.into_inner().unwrap())
+    }
+
+    /// What another server's lookup of this one's volumes would find: the
+    /// archive of a volume whose labels the asking server accepts.
+    fn as_peer(&self, machine: &'static str) -> crate::VolumePeers {
+        let store = self.manager.volume_store().unwrap();
+        Arc::new(move |handle, accept, _| {
+            let volume = store.get(handle).ok()??;
+            if !accept(&volume.labels) {
+                return None;
+            }
+            let mut archive = Vec::new();
+            store
+                .export(&store.reader(handle).ok()?, &mut archive)
+                .ok()?;
+            Some(crate::PeerVolume {
+                machine: machine.into(),
+                archive: Box::new(std::io::Cursor::new(archive)),
+            })
+        })
     }
 
     fn close(&self, session: &Session) {
@@ -188,7 +226,7 @@ fn historical_root_requests_finish_and_retry_without_resetting_files() {
         let named: Vec<VolumeInput> = serde_json::from_value(json!([input])).unwrap();
         let mut resolved = fixture
             .manager
-            .resolve_inputs(&named, &CancellationToken::new())
+            .resolve_inputs(&named, &CancellationToken::new(), &|_| {})
             .unwrap();
         resolved[0].name = ".".into();
         input["name"] = json!(".");
@@ -659,4 +697,141 @@ fn organizational_project_is_part_of_the_volume_request_identity() {
     assert!(Arc::ptr_eq(&session, &create(request.clone()).unwrap()));
     request.as_object_mut().unwrap().remove("project_id");
     assert!(create(request).is_err());
+}
+
+/// A second server that reads the same repository as `first` and asks
+/// `peers` for checkouts it lacks.
+fn second_server(first: &Fixture, peers: crate::VolumePeers) -> Fixture {
+    let mut second = Fixture::configured(|config| config.volume_peers = Some(peers));
+    second.source.clone_from(&first.source);
+    second
+}
+
+fn git_input(fixture: &Fixture, commit: &str) -> Value {
+    json!([{"name":"api","repository":fixture.source,"branch":"main","commit":commit}])
+}
+
+#[test]
+fn a_checkout_another_machine_holds_is_copied_instead_of_fetched() {
+    let first = Fixture::new();
+    let one = first.create(&new_id(), &git_input(&first, "")).unwrap();
+    let commit = header(&one).inputs[0].commit.clone();
+    let second = second_server(&first, first.as_peer("first"));
+
+    // the branch tip is read from the repository, the checkout from the peer.
+    let id = new_id();
+    let (session, lines) = second.create_watched(&id, &git_input(&second, ""));
+    let session = session.unwrap();
+    assert_eq!(header(&session).inputs[0].commit, commit);
+    assert!(
+        lines.contains(&"Copying the checkout from first".to_owned()),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.contains(&"Fetching from Git".to_owned()),
+        "{lines:?}"
+    );
+    let api = cwd(&session).join("api");
+    assert_eq!(fs::read_to_string(api.join("README")).unwrap(), "one\n");
+    assert_eq!(
+        git(&api, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        format!("ev/task/{id}")
+    );
+    assert_eq!(git(&api, &["rev-parse", "HEAD"]), commit);
+
+    // the copy is the same volume a fetch would have made here: the
+    // commit's labels and no trace of where it came from.
+    let definition = Definition {
+        repository: second.source.to_string_lossy().into_owned(),
+        base_branch: "main".into(),
+    };
+    let spec = version_spec(&definition, &commit).unwrap();
+    let copied = second.manager.get_volume(&spec.handle).unwrap();
+    assert_eq!(copied.labels, spec.labels);
+
+    // a pinned commit needs the repository no more: with it gone, a third
+    // server still starts from the second's copy.
+    let third = second_server(&second, second.as_peer("second"));
+    fs::rename(&first.source, first.root.join("gone")).unwrap();
+    let (session, lines) = third.create_watched(&new_id(), &git_input(&third, &commit));
+    let session = session.unwrap();
+    assert!(
+        lines.contains(&"Copying the checkout from second".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("api/README")).unwrap(),
+        "one\n"
+    );
+}
+
+#[test]
+fn a_volume_that_is_not_the_commits_checkout_is_not_copied() {
+    let first = Fixture::new();
+    let commit = git(&first.source, &["rev-parse", "HEAD"]);
+    // a peer that offers something under the commit's handle but labels it
+    // as an upload, as a client that computed the handle could plant.
+    let offered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw = offered.clone();
+    let peers: crate::VolumePeers = Arc::new(move |_, accept, _| {
+        saw.store(true, std::sync::atomic::Ordering::Release);
+        let planted = BTreeMap::from([("origin".to_owned(), "upload".to_owned())]);
+        accept(&planted).then(|| crate::PeerVolume {
+            machine: "planted".into(),
+            archive: Box::new(std::io::empty()),
+        })
+    });
+    let second = second_server(&first, peers);
+    let (session, lines) = second.create_watched(&new_id(), &git_input(&second, &commit));
+    let session = session.unwrap();
+    assert!(offered.load(std::sync::atomic::Ordering::Acquire));
+    assert!(lines.contains(&"Fetching from Git".to_owned()), "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("Copying the checkout")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("api/README")).unwrap(),
+        "one\n"
+    );
+}
+
+#[test]
+fn a_copy_that_breaks_falls_back_to_git_and_leaves_nothing_behind() {
+    let first = Fixture::new();
+    let one = first.create(&new_id(), &git_input(&first, "")).unwrap();
+    let commit = header(&one).inputs[0].commit.clone();
+    // the peer's archive stops halfway.
+    let whole = first.as_peer("first");
+    let peers: crate::VolumePeers = Arc::new(move |handle, accept, cancellation| {
+        let mut found = whole(handle, accept, cancellation)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut found.archive, &mut bytes).ok()?;
+        bytes.truncate(bytes.len() / 2);
+        found.archive = Box::new(std::io::Cursor::new(bytes));
+        Some(found)
+    });
+    let second = second_server(&first, peers);
+    let (session, lines) = second.create_watched(&new_id(), &git_input(&second, &commit));
+    let session = session.unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Copying from first failed")),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"Fetching from Git".to_owned()), "{lines:?}");
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("api/README")).unwrap(),
+        "one\n"
+    );
+    // the session's directory is volumes/live/HANDLE/data.
+    let staging = cwd(&session).ancestors().nth(3).unwrap().join("init");
+    assert!(staging.is_dir(), "{}", staging.display());
+    assert!(
+        fs::read_dir(&staging).unwrap().next().is_none(),
+        "the broken copy left staging behind"
+    );
 }
