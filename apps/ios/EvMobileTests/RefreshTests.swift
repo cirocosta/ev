@@ -553,3 +553,34 @@ func aFailedActionOutlivesTheNextRefresh() async throws {
     await again.value
     #expect(model.failure != nil)
 }
+
+/// A table of an answer is rows of the feed, a few of its rows each, the
+/// header shown once; a small one is one row. Short cells make a grid,
+/// long ones records.
+@Test
+func aLongTableIsSeveralLines() throws {
+    let rows = (1 ... 8).map { "| \($0) | finding \($0) with a sentence of evidence that is long | change |" }
+    let text = "Findings:\\n\\n| # | Evidence | Change |\\n|---|---|---|\\n" + rows.joined(separator: "\\n")
+    let line = #"{"seq":1,"type":"message","message":{"role":"assistant","text":"\#(text)"}}"#
+    var transcript = Transcript()
+    try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+    let feed = FeedLine.lines(of: transcript.blocks)
+    var seen: [String] = []
+    var firsts: [Bool] = []
+    for case let .prose(.table(header, part, first)) in feed.map(\.content) {
+        #expect(header == ["#", "Evidence", "Change"])
+        #expect(part.count <= FeedLine.tableRows)
+        seen += part.map { $0[0] }
+        firsts.append(first)
+    }
+    #expect(seen == (1 ... 8).map(String.init))
+    #expect(firsts == [true, false, false])
+    #expect(Set(feed.map(\.id)).count == feed.count)
+
+    #expect(TableBlock.isGrid(header: ["Name", "Port"], rows: [["xps", "7448"], ["studio", "7449"]]))
+    #expect(!TableBlock.isGrid(
+        header: ["#", "Evidence", "Change"],
+        rows: [["1", String(repeating: "x", count: 60), "c"]]
+    ))
+    #expect(!TableBlock.isGrid(header: ["a", "b", "c", "d"], rows: []))
+}

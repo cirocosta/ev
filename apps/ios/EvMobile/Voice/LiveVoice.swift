@@ -280,6 +280,12 @@ final class LiveVoice {
             case let .list(items): parts.append(contentsOf: items.map { plain($0.text) })
             case .code: parts.append("There is code on screen.")
             case .rule: break
+            // a table read aloud is its rows, each cell after its column.
+            case let .table(header, rows, _):
+                for row in rows {
+                    parts.append(zip(header, row).filter { !$0.1.isEmpty }.map { "\(plain($0.0)): \(plain($0.1))" }
+                        .joined(separator: ". "))
+                }
             }
         }
         return parts.joined(separator: "\n")
