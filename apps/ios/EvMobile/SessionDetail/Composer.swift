@@ -20,7 +20,6 @@ struct Composer: View {
     /// During a turn: reach the model at its next step, or wait for the
     /// turn to end.
     @State private var mode: Command.InputMode = .steer
-    @State private var dictation = Dictation()
 
     var body: some View {
         let running = model.state.isRunning
@@ -82,7 +81,7 @@ struct Composer: View {
                         .padding(.vertical, 12)
                         .frame(minHeight: 44)
                         .overlay(alignment: .bottomTrailing) {
-                            DictationButton(dictation: dictation, text: $draft)
+                            DictationButton(text: $draft) { model.error = $0 }
                         }
                         .glassEffect(.regular, in: .rect(cornerRadius: 22))
 
@@ -111,12 +110,6 @@ struct Composer: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         // stopping is consequential, so it feels heavier than sending.
         .sensoryFeedback(.impact(weight: .heavy), trigger: stops)
-        .onChange(of: dictation.problem) { _, problem in
-            if let problem {
-                model.error = problem
-            }
-        }
-        .onDisappear { dictation.stop() }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             Task { await upload(items) }
@@ -124,7 +117,7 @@ struct Composer: View {
     }
 
     private func placeholder(running: Bool) -> String {
-        dictation.listening ? "Listening" : running ? "Steer or queue a message" : "Message"
+        (Dictation.shared.owner != nil) ? "Listening" : running ? "Steer or queue a message" : "Message"
     }
 
     @ViewBuilder

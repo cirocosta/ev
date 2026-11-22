@@ -2,103 +2,125 @@ import AVFoundation
 import Speech
 import SwiftUI
 
-/// Speech to text for a composer: what is said appears in the field as it
-/// is said. Recognition runs on the device where the device can; it stops
-/// when tapped again or after a pause in speech.
+/// How one capture of speech ended. Only a recognition that finished well
+/// is the person's whole utterance; the others carry what was heard until
+/// then, to keep as text the person can edit, never to act on.
+enum Heard: Equatable, Sendable {
+    case final(String)
+    case failed(partial: String, reason: String)
+    /// Ended by the person or the app before the recognizer finished.
+    case canceled(partial: String)
+    /// A silence: nothing was said.
+    case empty
+}
+
+/// One recognition of speech: the system's, or a stand-in under test.
+protocol SpeechRecognizing: AnyObject, Sendable {
+    /// Whether this device can recognize speech without the network.
+    var supportsOnDevice: Bool { get }
+    /// Starts capturing and recognizing. `heard` gets the words so far,
+    /// whether the recognizer finished, and why it failed if it did, on a
+    /// queue of the recognizer's.
+    func begin(onDevice: Bool, heard: @escaping @Sendable (String?, Bool, String?) -> Void) throws
+    /// No more audio: the recognizer finishes what it has.
+    func endAudio()
+    /// Stops capturing and drops the recognition.
+    func cancel()
+}
+
+/// Speech to text, for the whole app: one capture at a time, owned by
+/// whoever started it. What is said appears as it is said; a capture ends
+/// when its owner finishes it, after a pause in speech, or when canceled.
 @MainActor @Observable
 final class Dictation {
-    private(set) var listening = false
+    static let shared = Dictation()
+
+    /// Who captures now, nil when no one does.
+    private(set) var owner: String?
     /// Why dictation could not start, in words for the person.
     var problem: String?
+    /// Speech cannot be recognized on this device: the person is asked
+    /// whether to use Apple's servers, and nothing is sent until they agree.
+    var asksForNetwork = false
 
-    @ObservationIgnored private var engine: AVAudioEngine?
-    @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
-    @ObservationIgnored private var task: SFSpeechRecognitionTask?
-    @ObservationIgnored private var pause: Task<Void, Never>?
-    /// Puts what was heard so far into the field.
-    @ObservationIgnored private var write: ((String) -> Void)?
-    /// Called once when a dictation ends, with whether anything was heard.
-    @ObservationIgnored var ended: ((_ heardSomething: Bool) -> Void)?
-    @ObservationIgnored private var heardSomething = false
-    /// The field being dictated into, and whether this try recognizes on
-    /// the device: what a second try with the servers needs to know.
-    @ObservationIgnored private var target: Binding<String>?
-    @ObservationIgnored private var local = false
-    @ObservationIgnored private var attempt = 0
+    /// The person agreed to have speech recognized on Apple's servers.
+    static var networkAllowed: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: "dictation.network")
+                || ProcessInfo.processInfo.environment["EV_DICTATE_NETWORK"] != nil
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "dictation.network") }
+    }
 
-    private static var fileHeard = false
-
-    /// How long a silence ends a dictation.
+    /// How long a silence ends a capture, and how long the recognizer may
+    /// take to finish once the audio ended.
     static let pauseToStop: Duration = .seconds(1.8)
+    static let finishWithin: Duration = .seconds(4)
 
-    func toggle(into text: Binding<String>) {
-        if listening {
-            stop()
-        } else {
-            Task { await start(into: text) }
-        }
+    @ObservationIgnored private let permitted: @Sendable () async -> Bool
+    @ObservationIgnored private let makeSpeech: @MainActor () -> SpeechRecognizing?
+    @ObservationIgnored private var speech: SpeechRecognizing?
+    /// Retires what belongs to an earlier capture: a permission answer, a
+    /// recognizer's callback, a timer.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var partial = ""
+    /// The audio ended and the recognizer is asked for what it heard.
+    @ObservationIgnored private var finishing = false
+    @ObservationIgnored private var write: ((String) -> Void)?
+    @ObservationIgnored private var ended: ((Heard) -> Void)?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+
+    init(
+        permitted: @escaping @Sendable () async -> Bool = SystemSpeech.permitted,
+        makeSpeech: @escaping @MainActor () -> SpeechRecognizing? = { SystemSpeech() }
+    ) {
+        self.permitted = permitted
+        self.makeSpeech = makeSpeech
     }
 
-    func start(into text: Binding<String>) async {
-        await start(into: text, onDevice: true)
-    }
-
-    private func start(into text: Binding<String>, onDevice: Bool) async {
-        guard !listening else { return }
+    /// Starts a capture for `owner`; false when another owner captures.
+    /// `write` gets the words so far; `ended` is called once, with how the
+    /// capture ended.
+    @discardableResult
+    func start(owner: String, write: @escaping (String) -> Void, ended: @escaping (Heard) -> Void) -> Bool {
+        guard self.owner == nil else { return false }
+        self.owner = owner
+        self.write = write
+        self.ended = ended
+        partial = ""
+        finishing = false
         problem = nil
-        guard await Self.permitted() else {
-            problem = "Allow the microphone and speech recognition in Settings to dictate."
-            return
-        }
-        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
-            problem = "Dictation is not available right now."
-            return
-        }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.addsPunctuation = true
-        // on the device when it can: nothing said leaves the phone. a
-        // device may claim it can before its speech model is there; then
-        // the recognizer fails to start and `heard` tries apple's servers.
-        request.requiresOnDeviceRecognition = onDevice && recognizer.supportsOnDeviceRecognition
-        local = request.requiresOnDeviceRecognition
-        target = text
-        do {
-            try listen(for: request)
-        } catch {
-            problem = "The microphone could not start: \(error.localizedDescription)"
-            return
-        }
-        let before = text.wrappedValue
-        write = { text.wrappedValue = Self.merge(before: before, heard: $0) }
-        self.request = request
-        heardSomething = false
-        listening = true
-        attempt += 1
-        let attempt = attempt
-        task = Self.recognize(request, with: recognizer) { [weak self] words, done, failure in
-            Task { @MainActor in
-                // a recognition that was dropped still calls back.
-                if self?.attempt == attempt {
-                    self?.heard(words, done: done, failure: failure)
-                }
+        generation += 1
+        let mine = generation
+        Task { await begin(mine) }
+        return true
+    }
+
+    /// The owner is done speaking: the recognizer finishes what it heard.
+    func finish(owner: String) {
+        guard self.owner == owner, let speech else { return }
+        speech.endAudio()
+        finishing = true
+        let mine = generation
+        timer?.cancel()
+        timer = Task {
+            // a recognizer that never finishes did not hear a whole
+            // utterance: what it has is kept, not acted on.
+            try? await Task.sleep(for: Self.finishWithin)
+            if !Task.isCancelled, mine == generation {
+                end(.canceled(partial: partial))
             }
         }
-        restartPause()
     }
 
-    func stop() {
-        guard listening else { return }
-        listening = false
-        pause?.cancel()
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
-        engine = nil
-        // the recognizer still sends its final words, then `heard` finishes.
-        request?.endAudio()
+    /// Drops the owner's capture, wherever it stands: awaiting permission,
+    /// capturing, or finishing.
+    func cancel(owner: String) {
+        guard self.owner == owner else { return }
+        end(.canceled(partial: partial))
     }
 
-    /// What the field holds: what was there, then what was heard.
+    /// What a field holds: what was there, then what was heard.
     nonisolated static func merge(before: String, heard: String) -> String {
         let before = before.trimmingCharacters(in: .whitespaces)
         if before.isEmpty || heard.isEmpty {
@@ -107,97 +129,110 @@ final class Dictation {
         return before + (before.hasSuffix("\n") ? "" : " ") + heard
     }
 
-    private func heard(_ words: String?, done: Bool, failure: String?) {
-        if let failure, !heardSomething, listening {
-            if local, let target {
-                // the recognizer on the device could not start: once more,
-                // with the one on apple's servers.
-                abandon()
-                Self.fileHeard = false
-                Task { await start(into: target, onDevice: false) }
-                return
-            }
-            // a recognizer that fails before any word says why; one that
-            // ends on silence has nothing to report.
-            problem = "Dictation stopped: \(failure)"
+    private func begin(_ mine: Int) async {
+        let allowed = await permitted()
+        // ended while the permission was asked: the microphone never starts.
+        guard mine == generation else { return }
+        guard allowed else {
+            problem = "Allow the microphone and speech recognition in Settings to dictate."
+            return end(.failed(partial: "", reason: "not permitted"))
         }
+        guard let speech = makeSpeech() else {
+            problem = "Dictation is not available right now."
+            return end(.failed(partial: "", reason: "unavailable"))
+        }
+        // on the device, so nothing said leaves it. where the device cannot,
+        // the network is used only if the person chose that.
+        guard speech.supportsOnDevice || Self.networkAllowed else {
+            asksForNetwork = true
+            return end(.failed(partial: "", reason: "not available on this device"))
+        }
+        do {
+            try speech.begin(onDevice: speech.supportsOnDevice) { [weak self] words, final, failure in
+                Task { @MainActor in self?.heard(mine, words, final: final, failure: failure) }
+            }
+        } catch {
+            problem = "The microphone could not start: \(error.localizedDescription)"
+            return end(.failed(partial: "", reason: error.localizedDescription))
+        }
+        self.speech = speech
+        restartPause(mine)
+    }
+
+    private func heard(_ mine: Int, _ words: String?, final: Bool, failure: String?) {
+        // a recognition that was retired still calls back.
+        guard mine == generation else { return }
         if let words, !words.isEmpty {
-            heardSomething = true
+            partial = words
             write?(words)
-            if listening {
-                restartPause()
+            restartPause(mine)
+        }
+        if let failure {
+            if partial.isEmpty, finishing {
+                // asked for what it heard after a silence, a recognizer
+                // answers with an error: no one spoke, and nothing failed.
+                return end(.empty)
             }
-        }
-        if done {
-            finish()
+            if partial.isEmpty, speech?.supportsOnDevice == true, !Self.networkAllowed {
+                // the device claims it can recognize speech and cannot
+                // start: its speech model is not there yet.
+                asksForNetwork = true
+            } else {
+                problem = "Dictation stopped: \(failure)"
+            }
+            end(.failed(partial: partial, reason: failure))
+        } else if final {
+            end(partial.isEmpty ? .empty : .final(partial))
         }
     }
 
-    /// Drops a recognition that will not be used, without ending the
-    /// dictation for whoever waits on it.
-    private func abandon() {
-        stop()
-        task?.cancel()
-        task = nil
-        request = nil
-    }
-
-    private func finish() {
-        stop()
-        task = nil
-        request = nil
+    private func end(_ outcome: Heard) {
+        guard owner != nil else { return }
+        generation += 1
+        timer?.cancel()
+        speech?.cancel()
+        speech = nil
+        owner = nil
         write = nil
-        target = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        ended?(heardSomething)
+        let ended = ended
+        self.ended = nil
+        ended?(outcome)
     }
 
-    /// A pause in speech ends the dictation, so it needs no second tap.
-    private func restartPause() {
-        pause?.cancel()
-        pause = Task { [weak self] in
+    /// A pause in speech ends the capture, so it needs no second tap.
+    private func restartPause(_ mine: Int) {
+        timer?.cancel()
+        timer = Task {
             // longer before the first word: a person takes a breath.
-            try? await Task.sleep(for: self?.heardSomething == true ? Self.pauseToStop : .seconds(6))
-            if !Task.isCancelled {
-                self?.stop()
+            try? await Task.sleep(for: partial.isEmpty ? .seconds(6) : Self.pauseToStop)
+            if !Task.isCancelled, mine == generation, let owner {
+                finish(owner: owner)
             }
         }
-    }
-
-    /// Feeds the request from the microphone, or in a development run from
-    /// the audio file `EV_DICTATE_FILE` names, through the same recognizer.
-    private func listen(for request: SFSpeechAudioBufferRecognitionRequest) throws {
-        if let path = ProcessInfo.processInfo.environment["EV_DICTATE_FILE"] {
-            // heard once: a conversation that listens again hears silence
-            // then, as from a person who has said their piece.
-            guard !Self.fileHeard else { return }
-            Self.fileHeard = true
-            let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
-            guard let buffer = AVAudioPCMBuffer(
-                pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)
-            ) else { return }
-            try file.read(into: buffer)
-            request.append(buffer)
-            request.endAudio()
-            return
-        }
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
-        let engine = AVAudioEngine()
-        Self.tap(engine, into: request)
-        engine.prepare()
-        try engine.start()
-        self.engine = engine
     }
 }
 
-/// the frameworks call these back on threads of their own. a closure written
-/// inside the main-actor class above would be taken for main-actor code and
-/// stop the app when called elsewhere, so they are written here, isolated to
-/// nothing, and hand only plain values on.
-private extension Dictation {
-    nonisolated static func permitted() async -> Bool {
+/// The system's recognizer and the microphone. The frameworks call back on
+/// threads of their own, so this is isolated to nothing and hands on plain
+/// values; a closure written inside a main-actor class would be taken for
+/// main-actor code and stop the app when called elsewhere.
+final class SystemSpeech: SpeechRecognizing, @unchecked Sendable {
+    private let recognizer: SFSpeechRecognizer
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var engine: AVAudioEngine?
+    private nonisolated(unsafe) static var fileHeard = false
+
+    init?() {
+        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else { return nil }
+        self.recognizer = recognizer
+    }
+
+    var supportsOnDevice: Bool {
+        recognizer.supportsOnDeviceRecognition
+    }
+
+    static let permitted: @Sendable () async -> Bool = {
         let speech = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
         }
@@ -208,52 +243,139 @@ private extension Dictation {
         return await AVAudioApplication.requestRecordPermission()
     }
 
-    /// Starts recognition; `heard` gets the words so far, whether that is
-    /// the end, and why it failed if it did, on a queue of the recognizer's.
-    nonisolated static func recognize(
-        _ request: SFSpeechAudioBufferRecognitionRequest, with recognizer: SFSpeechRecognizer,
-        heard: @escaping @Sendable (String?, Bool, String?) -> Void
-    ) -> SFSpeechRecognitionTask {
-        recognizer.recognitionTask(with: request) { result, error in
+    func begin(onDevice: Bool, heard: @escaping @Sendable (String?, Bool, String?) -> Void) throws {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        request.requiresOnDeviceRecognition = onDevice
+        self.request = request
+        if let path = ProcessInfo.processInfo.environment["EV_DICTATE_FILE"] {
+            // a development run: a spoken file stands in for the microphone,
+            // heard once; a conversation that listens again hears silence.
+            if !Self.fileHeard {
+                Self.fileHeard = true
+                let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+                if let buffer = AVAudioPCMBuffer(
+                    pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)
+                ) {
+                    try file.read(into: buffer)
+                    request.append(buffer)
+                    request.endAudio()
+                }
+            }
+        } else {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            // appending to a request is safe from the audio thread.
+            nonisolated(unsafe) let sink = request
+            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+                sink.append(buffer)
+            }
+            engine.prepare()
+            try engine.start()
+            self.engine = engine
+        }
+        task = recognizer.recognitionTask(with: request) { result, error in
             heard(
-                result?.bestTranscription.formattedString, result?.isFinal == true || error != nil,
+                result?.bestTranscription.formattedString, result?.isFinal == true,
                 error.map { "\($0.localizedDescription) (\(($0 as NSError).domain) \(($0 as NSError).code))" }
             )
         }
     }
 
-    /// Sends the microphone's audio to the request, from the audio thread;
-    /// appending to a request is safe from any thread.
-    nonisolated static func tap(_ engine: AVAudioEngine, into request: SFSpeechAudioBufferRecognitionRequest) {
-        nonisolated(unsafe) let sink = request
-        let input = engine.inputNode
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-            sink.append(buffer)
-        }
+    func endAudio() {
+        stopEngine()
+        request?.endAudio()
+    }
+
+    func cancel() {
+        stopEngine()
+        task?.cancel()
+        task = nil
+        request = nil
+        // the microphone is released, and whatever played before resumes.
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func stopEngine() {
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
     }
 }
 
-/// The microphone in a composer's field: tap to dictate, tap again to stop.
+/// The microphone in a composer's field: tap to dictate, tap again when
+/// done. It is dimmed while something else in the app holds the microphone.
 struct DictationButton: View {
-    let dictation: Dictation
     @Binding var text: String
+    /// Says why dictation failed, in the composer's own error line.
+    let report: (String) -> Void
+
+    @State private var owner = "composer-\(UUID().uuidString)"
+    private let dictation = Dictation.shared
+
+    private var listening: Bool {
+        dictation.owner == owner
+    }
 
     var body: some View {
         Button {
-            dictation.toggle(into: $text)
+            if listening {
+                dictation.finish(owner: owner)
+            } else {
+                let before = text
+                dictation.start(
+                    owner: owner,
+                    write: { text = Dictation.merge(before: before, heard: $0) },
+                    // whatever was heard stays in the field, to edit or send.
+                    ended: { _ in
+                        if let problem = dictation.problem {
+                            report(problem)
+                        }
+                    }
+                )
+            }
         } label: {
-            Image(systemName: dictation.listening ? "waveform" : "mic")
+            Image(systemName: listening ? "waveform" : "mic")
                 .font(.system(size: 17, weight: .medium))
                 // the waveform moves while it listens; no color is needed
                 // to say so.
-                .symbolEffect(.variableColor.iterative, isActive: dictation.listening)
+                .symbolEffect(.variableColor.iterative, isActive: listening)
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(dictation.listening ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .foregroundStyle(listening ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .sensoryFeedback(.selection, trigger: dictation.listening)
-        .accessibilityLabel(dictation.listening ? "Stop dictation" : "Dictate")
+        .disabled(dictation.owner != nil && !listening)
+        .sensoryFeedback(.selection, trigger: listening)
+        .accessibilityLabel(listening ? "Stop dictation" : "Dictate")
+        .onDisappear { dictation.cancel(owner: owner) }
+        .modifier(NetworkDictationChoice())
+    }
+}
+
+/// Asks, once, whether speech may be recognized on Apple's servers when
+/// this device cannot do it itself. Nothing is sent before the answer.
+struct NetworkDictationChoice: ViewModifier {
+    private let dictation = Dictation.shared
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            "Dictation on this device isn't available",
+            isPresented: Binding(get: { dictation.asksForNetwork }, set: { dictation.asksForNetwork = $0 }),
+            titleVisibility: .visible
+        ) {
+            Button("Use Apple's Servers") { Dictation.networkAllowed = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                "ev can send what you say to Apple to turn it into text. "
+                    + "Nothing is sent unless you allow it; then tap the microphone again."
+            )
+        }
     }
 }

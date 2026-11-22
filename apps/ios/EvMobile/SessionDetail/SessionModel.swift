@@ -275,9 +275,10 @@ final class SessionModel {
     /// Sends a message as an outgoing item with its own input id, apart
     /// from the editable draft. A failure keeps it here to retry with the
     /// same id, so a lost receipt can never run it twice.
-    func send(_ text: String, mode: Command.InputMode, attachments: [Attachment] = []) {
+    @discardableResult
+    func send(_ text: String, mode: Command.InputMode, attachments: [Attachment] = []) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
         let item = Outgoing(
             id: EvID.make(),
             text: trimmed,
@@ -287,6 +288,12 @@ final class SessionModel {
         )
         outgoing.append(item)
         Task { await deliver(item) }
+        return item.id
+    }
+
+    /// What the session answered to the input `id`.
+    func reply(to id: String) -> InputReply {
+        transcript.reply(toInput: id)
     }
 
     func retry(_ item: Outgoing) {
