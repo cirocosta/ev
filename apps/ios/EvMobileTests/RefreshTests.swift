@@ -290,3 +290,91 @@ func aPlaceMeasuredForOneMessageNeverServesAnother() {
     #expect(HeldPlace.floor(target: "a", measured: nil, visible: 670, peek: 40) == 0)
     #expect(HeldPlace.floor(target: "a", measured: stale, visible: 0, peek: 40) == 0)
 }
+
+/// An engine that answers when told, and records what it was asked.
+private actor Scripted: PhraseEngine {
+    nonisolated let ready = true
+    private(set) var asked: [String] = []
+    private var gates: [String: CheckedContinuation<String?, Never>] = [:]
+
+    func phrase(for digest: ToolDigest) async -> String? {
+        asked.append(digest.key)
+        return await withCheckedContinuation { gates[digest.key] = $0 }
+    }
+
+    func answer(_ key: String, _ text: String?) {
+        gates.removeValue(forKey: key)?.resume(returning: text)
+    }
+}
+
+private func run(_ name: String) -> ToolDigest {
+    ToolDigest(key: name, lines: ["Read \(name).swift"])
+}
+
+/// Runs are put into words one at a time, the last asked first; a phrase
+/// is kept, and a run the model had nothing for is not asked again.
+@Test @MainActor
+func runsArePutIntoWordsOneAtATime() async {
+    let engine = Scripted()
+    let phrases = ToolSummaries(engine: engine)
+    let (a, b, c) = (run("a"), run("b"), run("c"))
+    async let first = phrases.phrase(for: a)
+    while await engine.asked.isEmpty {
+        await Task.yield()
+    }
+    async let second = phrases.phrase(for: b)
+    async let third = phrases.phrase(for: c)
+    for _ in 0 ..< 50 {
+        await Task.yield()
+    }
+    #expect(await engine.asked == [a.key])
+
+    await engine.answer(a.key, "read the first three files.")
+    #expect(await first == "Read the first three files")
+    while await engine.asked.count < 2 {
+        await Task.yield()
+    }
+    let next = await engine.asked[1]
+    await engine.answer(next, "Sorry, I can't help with that")
+    while await engine.asked.count < 3 {
+        await Task.yield()
+    }
+    let last = await engine.asked[2]
+    await engine.answer(last, "Looked over the last files")
+    let both = await [second, third]
+    #expect(both.compactMap(\.self) == ["Looked over the last files"])
+
+    #expect(phrases.phrase(of: a.key) == "Read the first three files")
+    #expect(!phrases.mayAsk(a.key))
+    #expect(!phrases.mayAsk(next))
+    #expect(await engine.asked.count == 3)
+}
+
+/// What the device's own model says of three real runs, printed for a
+/// person to judge. Asked for by name: a simulator says its model is
+/// available and then has none to run.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_PHRASES_EVAL"] != nil))
+func theDeviceModelPutsRunsIntoWords() async {
+    let runs = [
+        [
+            "Ran git status --short", "Ran git diff main...HEAD --stat", "Read SessionDetail/FeedRows.swift",
+            "Read SessionDetail/FeedLines.swift", "Searched ToolSummary", "Read EvKit/ToolPresentation.swift",
+        ],
+        [
+            "Edited src/pair.rs", "Edited src/main.rs", "Ran cargo fmt", "Ran cargo test -p ev-cli pair (exit 101)",
+            "Edited src/pair.rs", "Ran cargo test -p ev-cli pair", "Ran cargo clippy -p ev-cli -- -D warnings",
+        ],
+        [
+            "Ran gh pr view 1267 --json title,body,files", "Ran gh pr diff 1267",
+            "Read SessionDetail/SessionView.swift", "Searched anchorAt", "Ran gh pr checks 1267",
+        ],
+    ]
+    let engine = OnDevice()
+    for (i, lines) in runs.enumerated() {
+        let start = ContinuousClock.now
+        let raw = await engine.phrase(for: ToolDigest(key: "run\(i)", lines: lines))
+        let took = ContinuousClock.now - start
+        print("PHRASE \(i) took \(took) raw=\(raw ?? "nil") kept=\(raw.flatMap(ToolDigest.clean) ?? "nil")")
+        #expect(raw != nil)
+    }
+}
