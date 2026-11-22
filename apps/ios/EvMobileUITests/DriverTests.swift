@@ -230,6 +230,9 @@ final class DriverTests: XCTestCase {
     }
 
     private func state(_ app: XCUIApplication) -> String {
-        app.descendants(matching: .any)["session-state"].firstMatch.value as? String ?? "(no session open)"
+        // asked on a screen without a session, the query would fail the
+        // whole run: the driver answers that there is none.
+        let element = app.descendants(matching: .any)["session-state"].firstMatch
+        return element.exists ? element.value as? String ?? "" : "(no session open)"
     }
 }
