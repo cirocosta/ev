@@ -2,8 +2,10 @@ import Foundation
 
 /// A long paragraph as parts, which joined give back the text exactly: each
 /// keeps the space it ends with. A part ends after a sentence once it is
-/// three quarters of `limit` long, and not inside `code` or **strong** text,
-/// whose marks style only in one piece. Text with no such place for `limit`
+/// three quarters of `limit` long, and not inside `code`, *emphasis*,
+/// **strong** text or a [link](address), whose marks style only in one
+/// piece: cut inside one, each half shows its marks as written. Text with
+/// no such place for `limit`
 /// characters is cut at a space all the same, and text with no space at all
 /// at twice that, so no part is longer than a little over twice `limit`.
 /// One pass over the text.
@@ -14,6 +16,7 @@ struct ParagraphParts {
         var length: Int
         var ticks: Int
         var stars: Int
+        var singles: Int
     }
 
     private let text: String
@@ -23,7 +26,11 @@ struct ParagraphParts {
     private var length = 0
     private var ticks = 0
     private var stars = 0
+    /// Asterisks that stand alone: each opens or closes emphasis.
+    private var singles = 0
     private var starBefore = false
+    /// Inside a link: 1 in its label, 2 in its address.
+    private var link = 0
     /// The last space where no mark was open, and the last space of all.
     private var whole: Place?
     private var any: Place?
@@ -52,17 +59,11 @@ struct ParagraphParts {
         if c == "`" {
             ticks += 1
         }
-        // asterisks count in pairs: `**` opens or closes strong text.
-        if c == "*", starBefore {
-            stars += 1
-            starBefore = false
-        } else {
-            starBefore = c == "*"
-        }
-        let here = Place(after: next, length: length, ticks: ticks, stars: stars)
+        marks(c, after: before)
+        let here = Place(after: next, length: length, ticks: ticks, stars: stars, singles: singles)
         if c == " " {
             any = here
-            if ticks.isMultiple(of: 2), stars.isMultiple(of: 2) {
+            if ticks.isMultiple(of: 2), stars.isMultiple(of: 2), singles.isMultiple(of: 2), link == 0 {
                 whole = here
                 if length >= limit * 3 / 4, ".?!".contains(before) {
                     return cut(here)
@@ -76,6 +77,28 @@ struct ParagraphParts {
         }
     }
 
+    /// Counts the marks that must not be parted from their pair.
+    private mutating func marks(_ c: Character, after before: Character) {
+        // two asterisks open or close strong text; one alone, emphasis.
+        if c == "*", starBefore {
+            stars += 1
+            starBefore = false
+        } else {
+            if starBefore {
+                singles += 1
+            }
+            starBefore = c == "*"
+        }
+        switch (link, c) {
+        case (0, "["): link = 1
+        case (1, "("): link = before == "]" ? 2 : 1
+        case (2, ")"): link = 0
+        // a bracket that closed without an address was no link.
+        case (1, _) where before == "]": link = c == "[" ? 1 : 0
+        default: break
+        }
+    }
+
     /// Ends the part at `place` and carries on with what follows it.
     private mutating func cut(_ place: Place) {
         parts.append(String(text[start ..< place.after]))
@@ -83,6 +106,7 @@ struct ParagraphParts {
         length -= place.length
         ticks -= place.ticks
         stars -= place.stars
+        singles -= place.singles
         whole = nil
         any = nil
     }

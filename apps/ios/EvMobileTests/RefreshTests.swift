@@ -220,3 +220,22 @@ func aLongMessageStartsFolded() {
     #expect(MessageBubble.isLong(Array(repeating: "line", count: 40).joined(separator: "\n")))
     #expect(MessageBubble.isLong(String(repeating: "word ", count: 200)))
 }
+
+/// The parts of a split paragraph read as the paragraph does: styled each
+/// on its own and put together, they show the same words as the whole,
+/// with no mark left over as written. A cut inside emphasis, strong text,
+/// code or a link would leave its marks in both halves.
+@Test
+@MainActor
+func aSplitParagraphReadsAsTheWhole() {
+    let sentence = "Keep *this phrase. And this* whole, and **that. One too**, with `code. In it` "
+        + "and [a link. With a stop](https://example.com/a.b) to follow."
+    let text = Array(repeating: sentence, count: 40).joined(separator: " ")
+    let parts = FeedLine.parts(ofParagraph: text)
+    #expect(parts.count > 1)
+    #expect(parts.joined() == text)
+    let shown = { (source: String) in String(inlineMarkdown(source).characters) }
+    #expect(parts.map(shown).joined() == shown(text))
+    #expect(!parts.map(shown).joined().contains("*"))
+    #expect(!parts.map(shown).joined().contains("]("))
+}
