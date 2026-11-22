@@ -42,6 +42,11 @@ struct SessionBar: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.meta)
                         .foregroundStyle(Theme.failed)
+                        // a few lines at most, and not past the first
+                        // accessibility size: at the largest it took half
+                        // the screen from the feed it sits under.
+                        .lineLimit(3)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Space.block)
                         .hitTarget()
