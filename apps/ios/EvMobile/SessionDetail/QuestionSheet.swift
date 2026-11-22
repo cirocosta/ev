@@ -128,7 +128,8 @@ private struct OptionLabel: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(option.title).foregroundStyle(.primary)
+                    // the color itself: inside a button, the primary style is its tint.
+                    Text(option.title).foregroundStyle(Color.primary)
                     if option.recommended {
                         Text("Suggested")
                             .font(.caption2.weight(.semibold))
