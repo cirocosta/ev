@@ -123,7 +123,7 @@ struct FeedLine: Identifiable {
 
 /// The feed's vertical rhythm. Every row is a kind, and the space between
 /// two rows is the larger of what each kind asks around itself: text of one
-/// answer sits close, an aside about tools as close, and a message or the
+/// answer sits close, an aside about tools a little apart, and a message or the
 /// end of a turn opens a new passage. The distances are the scale's.
 extension Space {
     enum Kind {
@@ -142,8 +142,10 @@ extension Space {
     /// What a kind asks above and below itself.
     static func around(_ kind: Kind) -> CGFloat {
         switch kind {
-        case .prose, .aside: block
-        case .card: card
+        case .prose: block
+        // a line about steps is a pause between two stretches of prose,
+        // not another paragraph of it: it gets a little more room.
+        case .aside, .card: card
         case .turnEnd, .message: passage
         }
     }

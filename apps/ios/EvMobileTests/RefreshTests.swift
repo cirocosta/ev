@@ -248,7 +248,7 @@ func aLongMessageStartsFolded() {
 func theSpaceBetweenRowsFollowsTheirKinds() {
     #expect(Space.between(nil, .message) == 0)
     #expect(Space.between(.prose, .prose) == Space.block)
-    #expect(Space.between(.aside, .prose) == Space.block)
+    #expect(Space.between(.aside, .prose) == Space.card)
     #expect(Space.between(.prose, .card) == Space.card)
     #expect(Space.between(.message, .aside) == Space.passage)
     #expect(Space.between(.prose, .turnEnd) == Space.passage)
