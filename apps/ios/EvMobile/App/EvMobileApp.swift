@@ -29,6 +29,10 @@ struct RootView: View {
         }
         .animation(.smooth, value: model.clients.isEmpty)
         .background {
+            // the app's paper under everything, edge to edge and under the
+            // keyboard: wherever a page does not reach, this shows, never
+            // the window's bare black.
+            Theme.background.ignoresSafeArea()
             FirstUse()
             // only in measurement runs.
             if FrameMeter.enabled {
