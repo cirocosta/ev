@@ -38,6 +38,9 @@ struct NewSessionView: View {
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
+    /// The repository the last session started from, as `url#branch`;
+    /// empty when it started somewhere else.
+    @AppStorage("repository.last") private var lastRepository = ""
     @State private var started = 0
     static let composerID = "composer"
     @FocusState private var focused: Bool
@@ -134,6 +137,13 @@ struct NewSessionView: View {
             case let .machine(url): machine = machine ?? url
             case let .project(name): project = project ?? name
             case .all: break
+            }
+            // where the person last worked, if that repository is still
+            // kept: someone on one repository all day picks it once.
+            if place == .ownFolder,
+               let last = repositories.first(where: { lastRepository == "\($0.url)#\($0.branch)" })
+            {
+                place = .repository(last)
             }
             focused = true
         }
@@ -317,6 +327,11 @@ struct NewSessionView: View {
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
+            if case let .repository(repository) = place {
+                lastRepository = "\(repository.url)#\(repository.branch)"
+            } else {
+                lastRepository = ""
+            }
             let started = Started(ref: SessionRef(server: machine, id: session.id), message: message)
             guard visible else {
                 // this page no longer owns the screen; it offers the
