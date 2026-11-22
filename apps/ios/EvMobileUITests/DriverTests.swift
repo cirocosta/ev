@@ -36,7 +36,7 @@ final class DriverTests: XCTestCase {
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
         // passed through when set: a session to open, and a spoken file
         // for dictation to hear in place of the microphone.
-        for name in ["EV_OPEN", "EV_DICTATE_FILE"] {
+        for name in ["EV_OPEN", "EV_DICTATE_FILE", "EV_DICTATE_NETWORK"] {
             if let value = env[name] {
                 app.launchEnvironment[name] = value
             }
