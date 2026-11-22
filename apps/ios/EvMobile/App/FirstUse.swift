@@ -23,11 +23,8 @@ struct FirstUse: View {
                 MarkdownText(source: Self.markdown, streaming: true)
                 MarkdownText(source: Self.markdown)
                 Text("Working").shimmering()
-                ForEach(Self.blocks) { block in
-                    switch block {
-                    case let .item(item): FeedRow(item: item, model: model)
-                    case let .tools(_, tools): ToolGroupRow(tools: tools)
-                    }
+                ForEach(FeedLine.lines(of: Self.blocks)) { line in
+                    FeedLineRow(line: line, model: model)
                 }
             }
             .frame(width: 320)

@@ -37,4 +37,44 @@ final class FeedTests: XCTestCase {
         feed.swipeDown()
         wait(for: [expectation(for: hittable, evaluatedWith: toEnd)], timeout: 5)
     }
+
+    /// A long session opens at its end: the line that closes its last turn
+    /// can be hit before any gesture. A feed that merely exists proves
+    /// nothing; one that opened past its last row is a blank page with
+    /// nothing in it to hit. `EV_OPEN` names a session of several long
+    /// turns whose last turn ended with an answer.
+    func testALongSessionOpensAtItsEnd() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL, TEST_RUNNER_EV_TOKEN and TEST_RUNNER_EV_OPEN")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+        app.launch()
+        let feed = app.scrollViews.firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 60), "the session did not open")
+        XCTAssertTrue(endOfTurnShows(in: app, within: 15), "the feed opened without its last turn on screen")
+
+        // away and back: the end is still where the feed returns to.
+        feed.swipeDown()
+        feed.swipeDown()
+        let toEnd = app.buttons["Scroll to the end"]
+        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: toEnd)], timeout: 5)
+        toEnd.tap()
+        XCTAssertTrue(endOfTurnShows(in: app, within: 5), "the feed did not return to its last turn")
+    }
+
+    /// Whether a line that closes a turn can be hit, without touching the
+    /// screen to find out.
+    private func endOfTurnShows(in app: XCUIApplication, within seconds: TimeInterval) -> Bool {
+        let ends = app.descendants(matching: .any).matching(identifier: "turn-end")
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if ends.allElementsBoundByIndex.contains(where: \.isHittable) {
+                return true
+            }
+            usleep(200_000)
+        }
+        return false
+    }
 }

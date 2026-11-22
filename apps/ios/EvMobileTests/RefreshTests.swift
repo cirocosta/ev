@@ -102,3 +102,38 @@ func anAnswerUnderAnOpenSessionIsDropped() async throws {
     }
     #expect(model.sessions.map(\.displayTitle) == ["fresh"])
 }
+
+/// A lazy stack places rows it has not built by guessing, and guesses well
+/// only when each element is one row: an answer is as many lines as it has
+/// blocks, each with an id of its own, and everything else is one line.
+@Test
+func anAnswerIsOneLineForEachBlock() throws {
+    let lines = [
+        ##"{"seq":2,"type":"message","message":{"role":"assistant","text":"# Title\n\nOne.\n\n- a\n- b\n\nTwo."}}"##,
+        #"{"seq":3,"type":"message","message":{"role":"assistant","text":"Short."}}"#,
+    ]
+    var transcript = Transcript()
+    for line in lines {
+        try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+    }
+    let feed = FeedLine.lines(of: transcript.blocks)
+    let prose = feed.filter {
+        if case .prose = $0 {
+            true
+        } else {
+            false
+        }
+    }
+    #expect(feed.count == 5, "four blocks, then one block")
+    #expect(prose.count == 5)
+    #expect(Set(feed.map(\.id)).count == feed.count)
+    // only the first block of an answer starts it.
+    let firsts = prose.map {
+        if case let .prose(_, _, first) = $0 {
+            first
+        } else {
+            false
+        }
+    }
+    #expect(firsts == [true, false, false, false, true])
+}
