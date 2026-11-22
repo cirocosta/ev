@@ -267,14 +267,17 @@ struct SessionRow: View {
 
 extension SessionInfo {
     /// What a peek says of a session at rest: why it failed, else the
-    /// server's briefing of where it stands.
+    /// server's account of where it stands.
     var said: String? {
         guard status == "idle" else { return nil }
         if case let .failed(why) = setback, !why.isEmpty {
             return why
         }
-        guard let label, !label.briefing.isEmpty else { return nil }
-        return label.next.isEmpty ? label.briefing : label.briefing + " " + label.next
+        guard let label else { return nil }
+        // the briefing when there is one; else the longer account.
+        let stands = label.briefing.isEmpty ? label.summary : label.briefing
+        guard !stands.isEmpty else { return nil }
+        return label.next.isEmpty ? stands : stands + " " + label.next
     }
 
     /// The status a row's glyph shows: a setback of a session at rest has

@@ -77,8 +77,11 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         public var title: String
         /// `working`, `waiting`, `done`, or `blocked`.
         public var state: String
-        /// Where the session stands, in a sentence or two.
+        /// Where the session stands, in a sentence or two; the server
+        /// leaves it out when it has nothing to brief.
         public var briefing: String
+        /// What the session did, in a paragraph.
+        public var summary: String
         /// What it needs next, when it needs something.
         public var next: String
         public init(from decoder: Decoder) throws {
@@ -86,10 +89,11 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
             title = c.lenient(.title, "")
             state = c.lenient(.state, "")
             briefing = c.lenient(.briefing, "")
+            summary = c.lenient(.summary, "")
             next = c.lenient(.next, "")
         }
 
-        enum CodingKeys: String, CodingKey { case title, state, briefing, next }
+        enum CodingKeys: String, CodingKey { case title, state, briefing, summary, next }
     }
 
     /// How the last finished turn ended.
