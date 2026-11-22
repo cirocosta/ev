@@ -2,12 +2,17 @@ import Observation
 import QuartzCore
 import SwiftUI
 
-/// Counts the frames the main thread delivered late, for measurement
-/// runs (`EV_FRAMES=1`). A frame is late when the gap since the previous
-/// one is well over the display's interval: the main thread was busy
-/// when it should have produced a frame, which is what a person sees as a
-/// hitch. The totals only grow, so a test reads them before and after
-/// what it measures.
+/// Times the display link's callbacks on the main run loop, for
+/// measurement runs (`EV_FRAMES=1`). A callback is late when the gap since
+/// the previous one is well over the display's interval: the main thread
+/// was busy when it should have produced a frame, which is what a person
+/// sees as a hitch.
+///
+/// This is callback timing, not the frames Core Animation presented, and
+/// so not Instruments' hitch time: it sees work on the main thread and
+/// misses hitches of the render server. XCTest's scrolling metric on a
+/// device measures presentation. The totals only grow, so a test reads
+/// them before and after what it measures.
 @MainActor @Observable
 final class FrameMeter: NSObject {
     static let enabled = ProcessInfo.processInfo.environment["EV_FRAMES"] != nil
@@ -37,6 +42,8 @@ final class FrameMeter: NSObject {
     @ObservationIgnored private var total = 0.0
     @ObservationIgnored private var worst = 0.0
     @ObservationIgnored private var worstAt = 0.0
+    @ObservationIgnored private var shortest = Double.infinity
+    @ObservationIgnored private var longest = 0.0
     @ObservationIgnored private var notes: [(CFTimeInterval, String)] = []
     /// For each late frame while measuring: its gap and what preceded it.
     @ObservationIgnored private var causes: [String] = []
@@ -48,10 +55,17 @@ final class FrameMeter: NSObject {
         worst = 0
         worstAt = 0
         causes = []
+        shortest = .infinity
+        longest = 0
         await work()
+        // a measurement cut short, as by leaving the screen, has no result.
+        guard !Task.isCancelled else { return }
         let ms = { (seconds: Double) in Int(seconds * 1000) }
-        // with the display's rate last: it sets the frame budget.
-        let rate = link.map { Int((1 / ($0.targetTimestamp - $0.timestamp)).rounded()) } ?? 0
+        // the display's rates over the measurement, which set the frame
+        // budget: one number, or a range when the display changed its rate.
+        let hertz = { (interval: Double) in Int((1 / interval).rounded()) }
+        let rate = longest == 0 ? "unavailable"
+            : hertz(longest) == hertz(shortest) ? "\(hertz(longest))" : "\(hertz(longest))-\(hertz(shortest))"
         result = "\(name) \(frames - before.0) \(late - before.1) "
             + "\(ms(lateTime - before.2)) \(ms(total - before.3)) \(ms(worst)) \(ms(worstAt - before.3)) \(rate)"
         // then, for each late frame, its gap, when, and what preceded it.
@@ -78,16 +92,25 @@ final class FrameMeter: NSObject {
         // common modes, so it keeps counting while a finger scrolls.
         link.add(to: .main, forMode: .common)
         self.link = link
+        // the time the app spends inactive is not a gap between its frames.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.last = 0 }
+        }
     }
 
     @objc private func tick(_ link: CADisplayLink) {
+        // when the callback ran, which is later than the refresh it is for.
+        let entered = CACurrentMediaTime()
         let interval = link.targetTimestamp - link.timestamp
         defer { last = link.timestamp }
+        // `last` is cleared while the app is inactive, so the gap across
+        // that is not counted; a stall in the foreground is, however long.
         guard last > 0, interval > 0 else { return }
         let gap = link.timestamp - last
-        // a pause of the whole app, such as a launch or a sheet of the
-        // system's, is not a frame of ours.
-        guard gap < 1 else { return }
+        shortest = min(shortest, interval)
+        longest = max(longest, interval)
         frames += 1
         total += gap
         if gap > interval * 1.5 {
@@ -97,7 +120,7 @@ final class FrameMeter: NSObject {
                 worst = gap
                 worstAt = total
             }
-            let recent = notes.filter { $0.0 > last - 0.02 && $0.0 <= link.timestamp }.map(\.1)
+            let recent = notes.filter { $0.0 > last - 0.02 && $0.0 <= entered }.map(\.1)
             causes
                 .append("\(Int(gap * 1000))ms@\(Int(total * 1000)):" +
                     (recent.isEmpty ? "-" : recent.joined(separator: "+")))
@@ -132,6 +155,12 @@ struct MeasuredScroll: ViewModifier {
     /// The offset of the feed's end.
     @State private var end: CGFloat = 0
 
+    /// Waits; false when the task was cancelled, as by leaving the screen,
+    /// which ends the measurement instead of spinning through its sleeps.
+    static func pause(_ seconds: Double) async -> Bool {
+        await (try? Task.sleep(for: .seconds(seconds))) != nil
+    }
+
     func body(content: Content) -> some View {
         if FrameMeter.scrollsItself {
             content
@@ -140,19 +169,19 @@ struct MeasuredScroll: ViewModifier {
                 }
                 .task {
                     // the push and the first layout settle first.
-                    try? await Task.sleep(for: .seconds(3))
+                    guard await Self.pause(3) else { return }
                     // the first move from "anchored to the end" to an offset
                     // is a thing only code does, never a finger: it is kept
                     // out of the measurement of scrolling.
                     position.scrollTo(y: max(0, end - 1))
-                    try? await Task.sleep(for: .seconds(1))
+                    guard await Self.pause(1) else { return }
                     await FrameMeter.shared.measure("scroll") {
                         for _ in 0 ..< 5 {
                             for back in [2500.0, 5000, 2500, 0] {
                                 withAnimation(.easeInOut(duration: 1)) {
                                     position.scrollTo(y: max(0, end - back))
                                 }
-                                try? await Task.sleep(for: .seconds(1.2))
+                                guard await Self.pause(1.2) else { return }
                             }
                         }
                     }

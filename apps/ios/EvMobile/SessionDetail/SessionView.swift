@@ -83,24 +83,26 @@ struct SessionView: View {
             // a measurement run: count frames from the first streamed token.
             if FrameMeter.idles {
                 // the control: what this machine counts with nothing to do.
-                try? await Task.sleep(for: .seconds(3))
+                guard await MeasuredScroll.pause(3) else { return }
                 await FrameMeter.shared.measure("idle") {
-                    try? await Task.sleep(for: .seconds(10))
+                    _ = await MeasuredScroll.pause(10)
                 }
             }
             guard FrameMeter.watchesStream else { return }
-            let untilText = { (present: Bool) in
+            // false when the task is cancelled: leaving the screen ends
+            // the measurement instead of spinning on a sleep that throws.
+            let untilText = { (present: Bool) async -> Bool in
                 while model.streamedText.isEmpty == present {
-                    try? await Task.sleep(for: .milliseconds(20))
+                    guard await MeasuredScroll.pause(0.02) else { return false }
                 }
+                return true
             }
             if FrameMeter.skipsFirstStream {
-                await untilText(true)
-                await untilText(false)
+                guard await untilText(true), await untilText(false) else { return }
             }
-            await untilText(true)
+            guard await untilText(true) else { return }
             await FrameMeter.shared.measure("stream") {
-                try? await Task.sleep(for: .seconds(10))
+                _ = await MeasuredScroll.pause(10)
             }
         }
         // following the end is the bottom anchor's job alone: a scroll on
