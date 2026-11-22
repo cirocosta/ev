@@ -37,6 +37,9 @@ struct FirstUse: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .task {
+                // the phrases kept on disk and the first word with the
+                // device's model: here, not under the first row that asks.
+                _ = ToolSummaries.shared
                 try? await Task.sleep(for: .seconds(1.5))
                 done = true
             }

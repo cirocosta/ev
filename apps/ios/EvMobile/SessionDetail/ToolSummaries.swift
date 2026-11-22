@@ -141,17 +141,20 @@ final class ToolSummaries {
 actor OnDevice: PhraseEngine {
     private var next: LanguageModelSession?
 
-    nonisolated var ready: Bool {
-        SystemLanguageModel.default.availability == .available
-    }
+    /// Asked once, when the engine is made: the answer costs a first call
+    /// into the system, which is not for a row to pay while it scrolls.
+    nonisolated let ready = SystemLanguageModel.default.availability == .available
 
     func phrase(for digest: ToolDigest) async -> String? {
         let session = next ?? Self.fresh()
         next = nil
         defer {
-            let spare = Self.fresh()
-            spare.prewarm()
-            next = spare
+            // a run given up on leaves nothing to make ready for.
+            if !Task.isCancelled {
+                let spare = Self.fresh()
+                spare.prewarm()
+                next = spare
+            }
         }
         // a phrase is short and the same run should read the same.
         let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 32)
