@@ -64,6 +64,14 @@ enum HangWatch {
         }
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in HangWatch.beat = Date() }
         try? "watching since \(Date())\n".write(to: file, atomically: true, encoding: .utf8)
+        // the watch's own test: a main thread held on purpose must show up
+        // in the report (`EV_HANG_SELFTEST=1 make hang-report` after a run).
+        if ProcessInfo.processInfo.environment["EV_HANG_SELFTEST"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                note("selftest: holding the main thread")
+                Thread.sleep(forTimeInterval: 5)
+            }
+        }
         Thread.detachNewThread {
             var reports = 0
             while reports < most {
