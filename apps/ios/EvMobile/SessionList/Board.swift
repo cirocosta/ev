@@ -32,6 +32,8 @@ struct Board: View {
     @Environment(AppModel.self) private var app
     /// The new session page was asked for by voice: it starts listening.
     @State private var speak = false
+    /// The new session page is the one on screen.
+    @State private var composing = false
     /// Ties a started session to the composer it grew out of.
     @Namespace private var hero
 
@@ -59,6 +61,8 @@ struct Board: View {
                             open: { path.append($0) },
                             showSessions: { path.removeLast() }
                         )
+                        .onAppear { composing = true }
+                        .onDisappear { composing = false }
                     }
                 }
                 .navigationDestination(for: Started.self) { started in
@@ -87,15 +91,21 @@ struct Board: View {
         .task { await model.poll() }
         .onChange(of: app.launch, initial: true) { _, launch in
             guard let launch else { return }
-            // whatever is open gives way: the widget was a fresh start.
+            app.launch = nil
+            if case let .new(speaking) = launch {
+                speak = speaking
+                // already there, perhaps with a draft: it stays as it is.
+                if composing {
+                    return
+                }
+            }
+            // whatever else is open gives way: the widget is a fresh start.
             var next = NavigationPath()
             next.append(Route.sessions(.all))
-            if case let .new(speaking) = launch {
+            if case .new = launch {
                 next.append(Route.new(.all))
-                speak = speaking
             }
             path = next
-            app.launch = nil
         }
         .onAppear {
             guard path.isEmpty else { return }
