@@ -153,7 +153,6 @@ private enum Inline {
 struct CodeBlock: View {
     let language: String
     let code: String
-    @State private var copied = false
     @State private var showingAll = false
 
     /// Lines of code shown in the feed; a longer block shows these and
@@ -178,21 +177,10 @@ struct CodeBlock: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.isEmpty ? "code" : language)
-                    .font(.caption2.weight(.medium))
+                    .font(.eyebrow)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    copied = true
-                } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .contentTransition(.symbolEffect(.replace))
-                        .font(.caption)
-                        .hitTarget()
-                }
-                .buttonStyle(.borderless)
-                .tint(.secondary)
-                .sensoryFeedback(.success, trigger: copied)
+                CopyButton(title: "Copy code", text: code)
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
@@ -249,17 +237,4 @@ private enum PlainInline {
         cache.totalCostLimit = 1 << 20
         return cache
     }()
-}
-
-extension View {
-    /// Grows what a tap reaches to 44 points without growing the layout:
-    /// the feed keeps its tight rhythm and small controls stay reachable.
-    /// It goes on a button's label, which is what the button hit-tests.
-    func hitTarget(_ alignment: Alignment = .center) -> some View {
-        background(alignment: alignment) {
-            Color.clear
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(.rect)
-        }
-    }
 }

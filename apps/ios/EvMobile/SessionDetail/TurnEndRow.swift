@@ -1,7 +1,10 @@
 import EvKit
 import SwiftUI
 
-/// The line that closes a turn: how it ended, and its answer to take along.
+/// The line that closes a turn: how it ended and, for a turn that
+/// answered, what can be done with the answer. The actions sit under the
+/// reply as small icon buttons, where a person looks for them, and the
+/// space around the line is what parts one turn from the next.
 struct TurnEndRow: View {
     let summary: TurnSummary
     /// The session the turn belongs to, on its server.
@@ -11,62 +14,43 @@ struct TurnEndRow: View {
     @Environment(\.forwardAnswer) private var forward
 
     var body: some View {
-        HStack(spacing: 6) {
-            Rectangle().fill(.quaternary).frame(height: 1)
-            Group {
-                switch summary.end.status {
-                case "error":
-                    Label(
-                        summary.end.error.isEmpty ? "Turn failed" : summary.end.error,
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .foregroundStyle(Theme.failed)
-                case "interrupted":
-                    Label("Stopped", systemImage: "stop.circle")
-                        .fixedSize()
-                default:
-                    // short enough to keep whole; the rules give way.
-                    if let answer = summary.answer {
-                        // the end of a turn is where its answer is taken
-                        // from: copied, or handed to another session.
-                        Menu {
-                            Button("Copy Answer", systemImage: "doc.on.doc") {
-                                UIPasteboard.general.string = answer
-                            }
-                            if let forward, let session {
-                                Button("Send to Session…", systemImage: "arrowshape.turn.up.right") {
-                                    let which = AnswerRef(session: session, turn: summary.end.id)
-                                    forward(Forwarded(answer: which, text: answer))
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(done)
-                                Image(systemName: "ellipsis")
-                                    .imageScale(.small)
-                                    .accessibilityHidden(true)
-                            }
-                            .fixedSize()
-                            // a finger needs more than a caption's height.
-                            .frame(minHeight: 32)
-                            .contentShape(.rect)
-                        }
-                        .tint(.secondary)
-                        .accessibilityIdentifier("turn-end-\(summary.end.id)")
-                        .accessibilityHint("Copy the answer or send it to another session")
-                    } else {
-                        Text(done)
-                            .fixedSize()
+        HStack(alignment: .firstTextBaseline, spacing: Space.block) {
+            if summary.end.status == "done", let answer = summary.answer {
+                CopyButton(title: "Copy answer", text: answer)
+                if let forward, let session {
+                    GhostButton(title: "Send to another session", symbol: "arrowshape.turn.up.right") {
+                        let which = AnswerRef(session: session, turn: summary.end.id)
+                        forward(Forwarded(answer: which, text: answer))
                     }
+                    .accessibilityIdentifier("forward-answer")
                 }
             }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
-            Rectangle().fill(.quaternary).frame(height: 1)
+            Spacer(minLength: Space.close)
+            outcome
+                .font(.meta)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
         }
-        .padding(.vertical, 4)
+        // found by tests as the end of this turn.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("turn-end-\(summary.end.id)")
+    }
+
+    @ViewBuilder
+    private var outcome: some View {
+        switch summary.end.status {
+        case "error":
+            Label(
+                summary.end.error.isEmpty ? "Turn failed" : summary.end.error,
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .foregroundStyle(Theme.failed)
+            .lineLimit(3)
+        case "interrupted":
+            Label("Stopped", systemImage: "stop.circle")
+        default:
+            Text(done)
+        }
     }
 
     /// What a person asks of a finished turn: how long, and what changed.
