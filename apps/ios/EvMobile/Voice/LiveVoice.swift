@@ -309,10 +309,20 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// The characters of `text` before a place the synthesizer names. It
+    /// counts in UTF-16 units of the utterance's own string; what is
+    /// shown counts characters, and an emoji is one of these and several
+    /// of those.
+    nonisolated static func characters(upTo utf16: Int, in text: String) -> Int {
+        let units = text.utf16
+        let end = units.index(units.startIndex, offsetBy: max(0, utf16), limitedBy: units.endIndex) ?? units.endIndex
+        return text.distance(from: text.startIndex, to: end)
+    }
+
     func speechSynthesizer(
-        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance _: AVSpeechUtterance
+        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance
     ) {
-        lock.withLock { progress }?(range.upperBound)
+        lock.withLock { progress }?(Self.characters(upTo: range.upperBound, in: utterance.speechString))
         // a beat for each word said: the synthesizer gives no level.
         Loudness.shared.feed(0.55 + 0.3 * Double(min(range.length, 9)) / 9)
     }
