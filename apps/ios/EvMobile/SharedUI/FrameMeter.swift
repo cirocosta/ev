@@ -23,8 +23,8 @@ final class FrameMeter: NSObject {
     static let shared = FrameMeter()
 
     /// What `measure` counted, as `name frames late lateMs totalMs worstMs
-    /// worstAtMs`, the last being when in the measurement the worst gap
-    /// fell; empty until a measurement ends.
+    /// worstAtMs hz`: when in the measurement the worst gap fell, and the
+    /// display's rate; empty until a measurement ends.
     private(set) var result = ""
 
     /// `frames late lateMilliseconds totalMilliseconds worstMilliseconds`.
@@ -46,8 +46,13 @@ final class FrameMeter: NSObject {
         worstAt = 0
         await work()
         let ms = { (seconds: Double) in Int(seconds * 1000) }
+        // with the display's rate last: it sets the frame budget.
+        let rate = link.map { Int((1 / ($0.targetTimestamp - $0.timestamp)).rounded()) } ?? 0
         result = "\(name) \(frames - before.0) \(late - before.1) "
-            + "\(ms(lateTime - before.2)) \(ms(total - before.3)) \(ms(worst)) \(ms(worstAt - before.3))"
+            + "\(ms(lateTime - before.2)) \(ms(total - before.3)) \(ms(worst)) \(ms(worstAt - before.3)) \(rate)"
+        // also on standard output, for a run with no test to read it.
+        print("FRAMES \(result)")
+        fflush(stdout)
     }
 
     func start() {

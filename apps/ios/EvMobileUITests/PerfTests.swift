@@ -109,7 +109,7 @@ final class PerfTests: XCTestCase {
     private func result(_ app: XCUIApplication, _ name: String) throws -> Double {
         let value = app.descendants(matching: .any)["frame-meter"].value as? String ?? ""
         let parts = value.split(separator: " ")
-        guard parts.count == 7, parts[0] == name, let count = Double(parts[1]), let late = Double(parts[2]),
+        guard parts.count == 8, parts[0] == name, let count = Double(parts[1]), let late = Double(parts[2]),
               let lateTime = Double(parts[3]), let total = Double(parts[4]), let worst = Double(parts[5]),
               let worstAt = Double(parts[6]), total > 0
         else {
@@ -119,8 +119,8 @@ final class PerfTests: XCTestCase {
         let ratio = lateTime / (total / 1000)
         print(String(
             format: "FRAMES %@: %.0f frames in %.1f s (%.1f fps), %.0f late, "
-                + "hitch time ratio %.2f ms/s, worst gap %.0f ms at %.1f s",
-            name, count, total / 1000, count / (total / 1000), late, ratio, worst, worstAt / 1000
+                + "hitch time ratio %.2f ms/s, worst gap %.0f ms at %.1f s, display %@ Hz",
+            name, count, total / 1000, count / (total / 1000), late, ratio, worst, worstAt / 1000, String(parts[7])
         ))
         return ratio
     }
