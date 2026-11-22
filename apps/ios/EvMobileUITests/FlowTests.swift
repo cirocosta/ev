@@ -22,21 +22,41 @@ final class FlowTests: XCTestCase {
         let approve = app.buttons["Approve"]
         XCTAssertTrue(approve.waitForExistence(timeout: 20), "no approval to decide")
         attach(app, "1-approval")
+        let before = turns(app)
         approve.tap()
 
-        XCTAssertTrue(app.staticTexts["Approved"].waitForExistence(timeout: 20), "the decision did not show")
-        let done = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Done'"))
-        XCTAssertTrue(done.firstMatch.waitForExistence(timeout: 120), "the turn did not end")
+        // the session says what it does and how many turns ended; feed
+        // rows are lazy and their wording changes.
+        XCTAssertTrue(wait(app) { $0 == "idle \(before + 1)" }, "the turn did not end; state \(state(app))")
         attach(app, "2-answer")
 
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         composer.tap()
         composer.typeText("Thanks. Reply with exactly one word.")
-        app.buttons["Send"].tap()
-        let count = done.count
-        let more = NSPredicate { _, _ in done.count > count }
-        wait(for: [expectation(for: more, evaluatedWith: nil)], timeout: 120)
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertTrue(wait(app) { $0 == "idle \(before + 2)" }, "the follow-up did not end; state \(state(app))")
         attach(app, "3-follow-up")
+    }
+
+    /// `session-state`'s value: `idle`, `running`, `approval`, or
+    /// `question`, then the number of ended turns.
+    private func state(_ app: XCUIApplication) -> String {
+        app.descendants(matching: .any)["session-state"].firstMatch.value as? String ?? ""
+    }
+
+    private func turns(_ app: XCUIApplication) -> Int {
+        Int(state(app).split(separator: " ").last ?? "") ?? 0
+    }
+
+    private func wait(_ app: XCUIApplication, timeout: TimeInterval = 180, _ done: (String) -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if done(state(app)) {
+                return true
+            }
+            sleep(1)
+        }
+        return false
     }
 
     private func attach(_ app: XCUIApplication, _ name: String) {
