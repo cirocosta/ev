@@ -47,9 +47,12 @@ targets:
       properties:
         # the ev server speaks plain HTTP; reach it over a trusted network
         # or Tailscale, which encrypts the traffic.
+        # arbitrary loads alone: where NSAllowsLocalNetworking is also set,
+        # the system ignores NSAllowsArbitraryLoads, and plain http to a
+        # tailnet address (100.64.0.0/10 is no local network to it) is
+        # refused, though the same server by its name is let through.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-          NSAllowsLocalNetworking: true
         # without this, an iphone caps an app's own animations and display
         # links at 60 hz even on a 120 hz screen: the shimmer, the text
         # reveal, the start transition and every spring.
