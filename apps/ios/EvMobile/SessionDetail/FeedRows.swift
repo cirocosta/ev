@@ -92,7 +92,9 @@ struct UserBubble: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
         case let .discarded(reason):
-            Text(reason.isEmpty ? "Withdrawn" : reason)
+            // the server's own words for a message its sender took back
+            // read as a log line; anything else it says is kept.
+            Text(reason.isEmpty || reason == "discarded by user" ? "Withdrawn" : reason.sentenceCased)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         case .delivered:
