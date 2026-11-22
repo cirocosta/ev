@@ -1,0 +1,190 @@
+import EvKit
+import SwiftUI
+
+/// A run of tool calls as one quiet line; tap to see each call.
+struct ToolGroupRow: View {
+    let tools: [ToolItem]
+    @State private var expanded = false
+    /// The phrase that arrived while this row was shown, and for which run.
+    @State private var arrived: (key: String, text: String)?
+    /// The tally is on its way out, the phrase about to be written.
+    @State private var leaving = false
+    /// The model is putting this run into words.
+    @State private var forming = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let running = tools.last { $0.isRunning && !$0.isBackground }
+        let failed = tools.count { $0.failed || $0.interrupted }
+        let key = ToolDigest.key(of: tools)
+        let fresh = arrived.flatMap { $0.key == key ? $0.text : nil }
+        let phrase = fresh ?? key.flatMap(ToolSummaries.shared.phrase(of:))
+        let tally = ToolSummary.describe(tools)
+        VStack(alignment: .leading, spacing: Space.item) {
+            Button {
+                withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
+            } label: {
+                VStack(alignment: .leading, spacing: Space.tight) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.item) {
+                        // one line; at large text sizes it may wrap rather
+                        // than be cut after two words.
+                        // one text always holds the row's room, so nothing
+                        // around it moves when the phrase comes: the phrase
+                        // is written in over it, glyph by glyph.
+                        // while the phrase forms the tally stays, also once
+                        // the phrase is known and the tally is leaving.
+                        Text(forming ? tally : phrase ?? tally)
+                            .opacity(fresh == nil && !leaving ? 1 : 0)
+                            .blur(radius: leaving ? 3 : 0)
+                            .shimmering(forming)
+                            .overlay(alignment: .leading) {
+                                if let fresh {
+                                    RevealText(text: Text(fresh), key: fresh)
+                                }
+                            }
+                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                        if failed > 0 {
+                            Text("\(failed) failed").foregroundStyle(Theme.failed)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        Spacer(minLength: 0)
+                    }
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
+                    if !expanded, tools.count >= ToolDigest.least {
+                        peek
+                    }
+                }
+                .contentShape(.rect)
+                .hitTarget()
+            }
+            .buttonStyle(.plain)
+            // one element that says what ran and how it went, not its parts.
+            .accessibilityElement(children: .ignore)
+            // the phrase says what the calls were for, the tally what they were.
+            .accessibilityLabel(([phrase.map { "\($0). \(tally)" } ?? tally] as [String?] + [
+                failed > 0 ? "\(failed) failed" : nil,
+                running != nil ? "still running" : nil,
+            ]).compactMap(\.self).joined(separator: ", "))
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(expanded ? "Hides the calls" : "Shows each call")
+            .task(id: key) { await put(intoWords: key) }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(tools, id: \.call.id) { ToolLine(tool: $0) }
+                }
+                .padding(.leading, 2)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    /// The run's first calls under its line, the second already fading:
+    /// what the work was made of, at a glance, and that there is more.
+    private var peek: some View {
+        VStack(alignment: .leading, spacing: Space.hair) {
+            ForEach(tools.prefix(2), id: \.call.id) { tool in
+                Text(ToolPresentation.headline(tool)).lineLimit(1)
+            }
+        }
+        .font(.meta)
+        .foregroundStyle(Theme.inkDim)
+        .padding(.leading, Space.block)
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.8), location: 0),
+                    .init(color: .black.opacity(0.6), location: 0.45),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+        }
+        .transition(.opacity)
+    }
+
+    /// Asks for the run's phrase once it has settled, and shows it when it
+    /// comes. The row keeps its one line throughout.
+    private func put(intoWords key: String?) async {
+        forming = false
+        leaving = false
+        guard let key, ToolSummaries.shared.mayAsk(key) else { return }
+        // reading the calls' results is not work for the main actor.
+        let tools = tools
+        guard let digest = await Task.detached(operation: { ToolDigest(tools) }).value else { return }
+        let text = await ToolSummaries.shared.phrase(for: digest) {
+            withAnimation(Motion.toggle(reduceMotion)) { forming = true }
+        }
+        guard !Task.isCancelled else {
+            forming = false
+            return
+        }
+        guard let text else {
+            withAnimation(Motion.toggle(reduceMotion)) { forming = false }
+            return
+        }
+        // the tally leaves, then the phrase is written where it was: two
+        // texts are never read through each other.
+        if !reduceMotion {
+            withAnimation(.easeOut(duration: 0.16)) { leaving = true }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        withAnimation(Motion.toggle(reduceMotion)) {
+            forming = false
+            leaving = false
+            arrived = (key, text)
+        }
+    }
+}
+
+/// One tool call on one line; tap for its arguments and output.
+struct ToolLine: View {
+    let tool: ToolItem
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let p = ToolPresentation(tool)
+        VStack(alignment: .leading, spacing: Space.item) {
+            Button {
+                withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: p.symbol)
+                        .font(.caption)
+                        .frame(width: 16)
+                        .foregroundStyle(Theme.inkDim)
+                    Text(p.verb)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .layoutPriority(1)
+                    if !p.subject.isEmpty {
+                        Text(p.subject)
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(Theme.inkDim)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    ToolState(tool: tool, outcome: p.outcome)
+                }
+                .padding(.vertical, 5)
+                .contentShape(.rect)
+                .hitTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(p.verb) \(p.subject)")
+            .accessibilityValue(tool.failed || tool.interrupted ? "Failed" : tool.isRunning ? "Running" : "")
+            .accessibilityHint(expanded ? "Hides the input and output" : "Shows the input and output")
+            if expanded {
+                ToolDetails(tool: tool, output: p.outcome.output)
+                    .transition(.opacity)
+            }
+        }
+    }
+}
