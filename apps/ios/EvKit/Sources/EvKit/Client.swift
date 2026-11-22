@@ -42,7 +42,7 @@ public final class EvClient: Sendable {
     /// and holds session control by it.
     public let clientName: String
     private let session: URLSession
-    private let streams: URLSession
+    let streams: URLSession
 
     public init(endpoint: Endpoint, clientName: String = EvClient.makeName()) {
         self.endpoint = endpoint

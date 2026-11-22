@@ -81,3 +81,25 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     #expect(catalog.models == ["gpt-6.2-sol", "gpt-6-luna"])
     #expect(catalog.efforts == ["low", "medium"])
 }
+
+@Test func preparationFramesReportStepsThenTheSession() throws {
+    #expect(try EvClient.preparation(#"{"type":"progress","message":"Copying the checkout from a"}"#)
+        == .progress("Copying the checkout from a"))
+    #expect(try EvClient.preparation(#"{"type":"ping"}"#) == nil)
+    let created = try EvClient.preparation(#"{"type":"result","result":{"id":"abc","status":"idle"}}"#)
+    guard case let .created(session)? = created else {
+        Issue.record("no session in \(String(describing: created))")
+        return
+    }
+    #expect(session.id == "abc")
+    // a failure after the stream opened is its last frame, with the status
+    // a plain response would have carried.
+    #expect(throws: EvError.self) {
+        try EvClient.preparation(#"{"type":"error","message":"no","code":"invalid","status":400}"#)
+    }
+}
+
+@Test func repositoryNamesItsCheckout() {
+    #expect(EvClient.Repository(url: "https://github.com/cirocosta/ev.git", branch: "main").name == "ev")
+    #expect(EvClient.Repository(url: "git@github.com:cirocosta/ev", branch: "main").name == "ev")
+}
