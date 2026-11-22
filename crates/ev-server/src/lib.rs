@@ -170,20 +170,26 @@ pub(crate) async fn run_until(
     config: Config,
     stopped: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServerError> {
-    run_with_tailnet(config, stopped, |daemon| async move {
-        tokio::task::spawn_blocking(move || ev_remote::discovery::Listener::bind(daemon))
-            .await
-            .map_err(std::io::Error::other)?
-            .map_err(std::io::Error::other)
-    })
+    run_with_network(
+        config,
+        stopped,
+        |daemon| async move {
+            tokio::task::spawn_blocking(move || ev_remote::discovery::Listener::bind(daemon))
+                .await
+                .map_err(std::io::Error::other)?
+                .map_err(std::io::Error::other)
+        },
+        mdns::Advertisement::start,
+    )
     .await
 }
 
 #[allow(clippy::too_many_lines)] // startup and teardown own all listener lifetimes.
-async fn run_with_tailnet<F, B>(
+async fn run_with_network<F, B>(
     mut config: Config,
     stopped: impl Future<Output = ()> + Send + 'static,
     bind: F,
+    advertise: impl FnOnce(&tokio::net::TcpListener) -> std::io::Result<mdns::Advertisement> + Send,
 ) -> Result<(), ServerError>
 where
     F: FnOnce(Arc<ev_remote::tailnet::Daemon>) -> B + Send + 'static,
@@ -219,9 +225,7 @@ where
         ));
     }
     let (shutdown, _) = watch::channel(false);
-    let tailnet_enabled = network_setting(&config, "tailscale", config.tailscale)?;
-    let mdns_enabled =
-        mdns::eligible(config.listen) && network_setting(&config, "mdns", config.mdns)?;
+    let (tailnet_enabled, mdns_enabled) = network_settings(&config);
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
     let notices = notifications::start(app.clone());
@@ -232,7 +236,7 @@ where
     let mut advertisement = None;
     if let Some(listener) = tcp {
         if mdns_enabled {
-            match mdns::Advertisement::start(&listener) {
+            match advertise(&listener) {
                 Ok(service) => advertisement = Some(service),
                 Err(error) => eprintln!("ev: LAN discovery unavailable: {error}"),
             }
@@ -519,22 +523,41 @@ fn make_app(
     })
 }
 
-fn network_setting(config: &Config, key: &str, flag: Option<bool>) -> Result<bool, ServerError> {
-    if let Some(value) = flag {
-        return Ok(value);
+fn network_settings(config: &Config) -> (bool, bool) {
+    let eligible = mdns::eligible(config.listen);
+    if let Some(tailscale) = config.tailscale
+        && (!eligible || config.mdns.is_some())
+    {
+        return (tailscale, eligible && config.mdns == Some(true));
     }
-    match std::fs::read(config.config_dir.join("settings.json")) {
-        Ok(bytes) => {
-            if bytes.len() > 4 << 20 {
-                return Err(ServerError::invalid("settings exceed 4 MiB"));
-            }
-            let settings: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| ServerError::invalid("invalid settings JSON"))?;
-            Ok(settings.get(key).and_then(Value::as_bool).unwrap_or(true))
+
+    let path = config.config_dir.join("settings.json");
+    let settings = match read_network_settings(&path) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("ev: {}: {error}; LAN discovery disabled", path.display());
+            return (config.tailscale.unwrap_or(false), false);
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e.into()),
+    };
+    let enabled = |key| settings.get(key).and_then(Value::as_bool).unwrap_or(true);
+    (
+        config.tailscale.unwrap_or_else(|| enabled("tailscale")),
+        eligible && config.mdns.unwrap_or_else(|| enabled("mdns")),
+    )
+}
+
+fn read_network_settings(path: &Path) -> Result<serde_json::Map<String, Value>, ServerError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(serde_json::Map::new());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if bytes.len() > 4 << 20 {
+        return Err(ServerError::invalid("settings exceed 4 MiB"));
     }
+    serde_json::from_slice(&bytes).map_err(|_| ServerError::invalid("invalid settings JSON"))
 }
 
 /// What a listener serves: the route table, called directly. A generic
@@ -711,18 +734,64 @@ mod tests {
     #[test]
     fn mdns_defaults_on_and_flag_overrides_settings() {
         let root = tempfile::tempdir().unwrap();
-        let config = Config::new(
+        let mut config = Config::new(
             root.path().join("state"),
             root.path().into(),
             root.path().into(),
         );
-        assert!(network_setting(&config, "mdns", None).unwrap());
+        config.listen = Some("0.0.0.0:0".parse().unwrap());
+        assert_eq!(network_settings(&config), (true, true));
         let settings = root.path().join("settings.json");
-        std::fs::write(&settings, r#"{"mdns":false}"#).unwrap();
-        assert!(!network_setting(&config, "mdns", None).unwrap());
-        assert!(network_setting(&config, "mdns", Some(true)).unwrap());
-        std::fs::write(&settings, r#"{"mdns":true}"#).unwrap();
-        assert!(!network_setting(&config, "mdns", Some(false)).unwrap());
+        std::fs::write(&settings, r#"{"tailscale":false,"mdns":false}"#).unwrap();
+        assert_eq!(network_settings(&config), (false, false));
+        config.mdns = Some(true);
+        assert_eq!(network_settings(&config), (false, true));
+        std::fs::write(&settings, r#"{"tailscale":true,"mdns":true}"#).unwrap();
+        config.mdns = Some(false);
+        assert_eq!(network_settings(&config), (true, false));
+        std::fs::write(&settings, "{").unwrap();
+        config.mdns = None;
+        assert_eq!(network_settings(&config), (false, false));
+        config.tailscale = Some(true);
+        assert_eq!(network_settings(&config), (true, false));
+    }
+
+    #[tokio::test]
+    async fn mdns_responder_failure_keeps_tcp_listener_up() {
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        config.listen = Some("0.0.0.0:0".parse().unwrap());
+        config.tailscale = Some(false);
+        config.token = Some("test-token".into());
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (bound, address) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(run_with_network(
+            config,
+            async {
+                let _ = stopped.await;
+            },
+            |_| async { panic!("Tailscale was disabled") },
+            |listener| {
+                bound.send(listener.local_addr().unwrap()).unwrap();
+                Err(std::io::Error::other("test responder unavailable"))
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let address = address.await.unwrap();
+            let mut stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, address.port())).await.unwrap();
+            stream.write_all(b"GET /v1/info HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n").await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            stop.send(()).unwrap();
+            server.await.unwrap().unwrap();
+        }).await.unwrap();
     }
 
     #[tokio::test]
@@ -895,7 +964,7 @@ mod tests {
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, released) = tokio::sync::oneshot::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(run_with_tailnet(
+        let task = tokio::spawn(run_with_network(
             config,
             async {
                 let _ = stopped.await;
@@ -905,6 +974,7 @@ mod tests {
                 let _ = released.await;
                 Err(std::io::Error::other("unavailable test tailnet"))
             },
+            mdns::Advertisement::start,
         ));
         ready.await.unwrap();
         let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
@@ -951,7 +1021,7 @@ mod tests {
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let bound = Bound(cancelled.clone());
-        let task = tokio::spawn(run_with_tailnet(
+        let task = tokio::spawn(run_with_network(
             config,
             async {
                 let _ = stopped.await;
@@ -961,6 +1031,7 @@ mod tests {
                 let _ = started.send(());
                 std::future::pending().await
             },
+            mdns::Advertisement::start,
         ));
         ready.await.unwrap();
         stop.send(()).unwrap();
