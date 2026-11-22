@@ -25,6 +25,10 @@ pub(crate) const LONG_WORKERS: usize = 64;
 /// The longest client name a request may carry.
 const MAX_CLIENT: usize = 256;
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct HandlerQueueTime(pub(crate) std::time::Duration);
+
 pub(crate) async fn handle(app: App, request: Request<Body>) -> Response {
     // timed from the request head to the handler's response, before
     // compression and any write, so a stream counts once. only the
@@ -85,6 +89,8 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
     // future keeps across them is what each request allocates.
     let (reply, histogram) = match route.handler {
         Handler::Blocking(handler) => {
+            #[cfg(test)]
+            let queued = Instant::now();
             // waiting here holds no thread, and a caller that leaves
             // while waiting never starts its work. listings take their
             // turn first, so a burst of polls holds one worker, not all.
@@ -99,6 +105,15 @@ async fn execute(app: App, request: Request<Body>) -> (Response, &'static Histog
                 // held until the work ends, even if the caller has left.
                 let _permit = permit;
                 let _turn = turn;
+                #[cfg(test)]
+                {
+                    let queue_time = HandlerQueueTime(queued.elapsed());
+                    handler(&call).map(|mut response| {
+                        response.extensions_mut().insert(queue_time);
+                        response
+                    })
+                }
+                #[cfg(not(test))]
                 handler(&call)
             })
             .await
