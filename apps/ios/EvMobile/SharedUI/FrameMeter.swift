@@ -178,6 +178,10 @@ struct MeasuredScroll: ViewModifier {
                     await FrameMeter.shared.measure("scroll") {
                         for _ in 0 ..< 5 {
                             for back in [2500.0, 5000, 2500, 0] {
+                                // a late frame right here is the start of
+                                // a scroll made by code, which a finger
+                                // never makes: reported apart.
+                                FrameMeter.note("step")
                                 withAnimation(.easeInOut(duration: 1)) {
                                     position.scrollTo(y: max(0, end - back))
                                 }
