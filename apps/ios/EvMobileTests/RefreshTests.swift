@@ -378,3 +378,44 @@ func theDeviceModelPutsRunsIntoWords() async {
         #expect(raw != nil)
     }
 }
+
+/// A message queued while a turn still ran sits after the turn's last
+/// line. The turn's end belongs to that line, and the message keeps the
+/// time it was sent (#1274).
+@Test
+func aTurnsEndStaysOnItsOwnLine() throws {
+    func line(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    var t = Transcript()
+    try t.apply(line(#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
+    try t.apply(line(
+        #"{"seq":2,"time":"2026-10-18T18:00:05Z","type":"message","message":{"role":"assistant","text":"Did A."}}"#
+    ))
+    try t.apply(line(
+        #"{"seq":3,"time":"2026-10-18T18:07:00Z","type":"input","input":{"id":"i1","text":"then B","mode":"queue"}}"#
+    ))
+    let sent = try #require(FeedLine.lines(of: t.blocks).last?.stamp)
+    try t
+        .apply(
+            line(#"{"seq":4,"time":"2026-10-18T18:30:00Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)
+        )
+    let lines = FeedLine.lines(of: t.blocks)
+    let answer = try #require(lines.first { $0.isOutput })
+    let message = try #require(lines.last { $0.isMessage })
+    #expect(answer.endsTurn == "t1")
+    #expect(answer.stamp != nil)
+    #expect(message.endsTurn == nil)
+    #expect(message.stamp == sent)
+
+    // a turn that left no line of its own keeps a line for its end,
+    // rather than marking the turn before it.
+    try t.apply(line(#"{"seq":5,"time":"2026-10-18T18:30:01Z","type":"turn.start","turn_start":{"id":"t2"}}"#))
+    try t
+        .apply(
+            line(#"{"seq":6,"time":"2026-10-18T18:31:00Z","type":"turn.end","turn_end":{"id":"t2","status":"done"}}"#)
+        )
+    let after = FeedLine.lines(of: t.blocks)
+    #expect(after.first { $0.isOutput }?.endsTurn == "t1")
+    #expect(after.count == lines.count + 1)
+}
