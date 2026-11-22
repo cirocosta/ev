@@ -14,7 +14,9 @@ extension Dictation: Listening {}
 
 /// What a voice conversation needs to say an answer aloud.
 protocol Speaking: AnyObject, Sendable {
-    func speak(_ text: String, done: @escaping @Sendable () -> Void)
+    /// Says `text`; `progress` is told how many characters are said so
+    /// far, `done` when all are.
+    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void)
     func stop()
 }
 
@@ -54,6 +56,21 @@ final class LiveVoice {
     private(set) var phase = Phase.off
     /// What is being said, as the recognizer hears it.
     private(set) var heard = ""
+    /// What was said in this conversation, by whom, newest last: the room
+    /// shows it while it lasts. The session's feed is the record.
+    private(set) var exchange: [Line] = []
+    /// How much of the answer being spoken is said, in characters.
+    private(set) var spoken = 0
+    private(set) var startedAt: Date?
+    /// The microphone is held shut: the room neither hears nor sends.
+    private(set) var muted = false
+
+    struct Line: Identifiable, Equatable {
+        let id: Int
+        /// Said by the person; else by the session.
+        let mine: Bool
+        let text: String
+    }
 
     @ObservationIgnored private let listener: Listening
     @ObservationIgnored private let speaker: Speaking
@@ -77,7 +94,34 @@ final class LiveVoice {
     func start(with session: VoiceSession) {
         guard phase == .off else { return }
         self.session = session
+        exchange = []
+        muted = false
+        startedAt = .now
         listen()
+    }
+
+    /// Shuts or opens the microphone. Shut, nothing is heard or sent; what
+    /// the session says is still spoken.
+    func toggleMute() {
+        guard phase != .off else { return }
+        muted.toggle()
+        guard phase == .listening else { return }
+        if muted {
+            // the capture under way is dropped, its words with it.
+            epoch += 1
+            heard = ""
+            listener.cancel(owner: owner)
+        } else {
+            listen()
+        }
+    }
+
+    private func note(mine: Bool, _ text: String) {
+        exchange.append(Line(id: (exchange.last?.id ?? 0) + 1, mine: mine, text: text))
+        // the room shows the last few; the feed has them all.
+        if exchange.count > 6 {
+            exchange.removeFirst(exchange.count - 6)
+        }
     }
 
     func end() {
@@ -129,6 +173,8 @@ final class LiveVoice {
     private func listen() {
         heard = ""
         phase = .listening
+        // shut: the room waits, and opens its ear when unmuted.
+        guard !muted else { return }
         let mine = epoch
         let started = listener.start(owner: owner, write: { [weak self] words in
             if self?.epoch == mine {
@@ -151,6 +197,7 @@ final class LiveVoice {
             let said = said.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !said.isEmpty else { return listen() }
             guard let id = session.send(said) else { return end() }
+            note(mine: true, said)
             sent = id
             phase = .working
             // it may have settled already.
@@ -189,13 +236,22 @@ final class LiveVoice {
             // ended or cut in meanwhile: nothing is said late.
             guard mine == epoch, phase == .speaking else { return }
             guard !words.isEmpty else { return listen() }
-            speaker.speak(words) { [weak self] in
+            note(mine: false, words)
+            spoken = 0
+            speaker.speak(words, progress: { [weak self] count in
                 Task { @MainActor in
                     if let self, mine == self.epoch, self.phase == .speaking {
+                        self.spoken = count
+                    }
+                }
+            }, done: { [weak self] in
+                Task { @MainActor in
+                    if let self, mine == self.epoch, self.phase == .speaking {
+                        self.spoken = words.count
                         self.listen()
                     }
                 }
-            }
+            })
         }
     }
 
@@ -225,14 +281,18 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
     private let synthesizer = AVSpeechSynthesizer()
     private let lock = NSLock()
     private var done: (@Sendable () -> Void)?
+    private var progress: (@Sendable (Int) -> Void)?
 
     override init() {
         super.init()
         synthesizer.delegate = self
     }
 
-    func speak(_ text: String, done: @escaping @Sendable () -> Void) {
-        lock.withLock { self.done = done }
+    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void) {
+        lock.withLock {
+            self.done = done
+            self.progress = progress
+        }
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio)
         try? session.setActive(true)
@@ -241,9 +301,18 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
 
     func stop() {
         // its end is not reported: whoever stopped it knows.
-        lock.withLock { done = nil }
+        lock.withLock {
+            done = nil
+            progress = nil
+        }
         synthesizer.stopSpeaking(at: .immediate)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func speechSynthesizer(
+        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance _: AVSpeechUtterance
+    ) {
+        lock.withLock { progress }?(range.upperBound)
     }
 
     func speechSynthesizer(_: AVSpeechSynthesizer, didFinish _: AVSpeechUtterance) {
@@ -252,48 +321,5 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
             return self.done
         }
         done?()
-    }
-}
-
-/// What a voice conversation is doing, above the composer: tap it while
-/// it speaks to cut in, or end it.
-struct LiveVoiceBar: View {
-    let live: LiveVoice
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: live.phase == .speaking ? "speaker.wave.2" : "waveform")
-                .font(.system(size: 17, weight: .medium))
-                .symbolEffect(.variableColor.iterative, isActive: live.phase != .working)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 24)
-            Text(label)
-                .font(.subheadline)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .contentTransition(.opacity)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("End") { live.end() }
-                .font(.subheadline.weight(.semibold))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .contentShape(.rect)
-        .onTapGesture { live.interrupt() }
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("live-voice")
-        .accessibilityValue(label)
-        .sensoryFeedback(.selection, trigger: live.phase)
-        .modifier(NetworkDictationChoice())
-    }
-
-    private var label: String {
-        switch live.phase {
-        case .off: ""
-        case .listening: live.heard.isEmpty ? "Listening" : live.heard
-        case .working: "Working"
-        case .speaking: "Speaking. Tap to cut in."
-        }
     }
 }

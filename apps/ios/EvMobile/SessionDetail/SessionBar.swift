@@ -17,10 +17,6 @@ struct SessionBar: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if live.isOn {
-                LiveVoiceBar(live: live)
-                    .transition(.rise(reduced: reduceMotion))
-            }
             if model.caughtUp, let approval = model.state.pendingApproval {
                 ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
                     .transition(.rise(reduced: reduceMotion))
@@ -69,7 +65,15 @@ struct SessionBar: View {
                 )
                 .transition(.rise(reduced: reduceMotion))
             }
-            Composer(model: model, startLive: live.isOn ? nil : startLive, draft: $draft, attachments: $attachments)
+            // the composer becomes the voice room and comes back: one
+            // place at the bottom, for typing or for talking.
+            if live.isOn {
+                VoiceRoom(live: live)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+            } else {
+                Composer(model: model, startLive: startLive, draft: $draft, attachments: $attachments)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+            }
         }
         .padding(.horizontal, Space.block)
         .padding(.bottom, Space.close)
