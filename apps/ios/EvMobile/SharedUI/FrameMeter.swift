@@ -37,6 +37,9 @@ final class FrameMeter: NSObject {
     @ObservationIgnored private var total = 0.0
     @ObservationIgnored private var worst = 0.0
     @ObservationIgnored private var worstAt = 0.0
+    @ObservationIgnored private var notes: [(CFTimeInterval, String)] = []
+    /// For each late frame while measuring: its gap and what preceded it.
+    @ObservationIgnored private var causes: [String] = []
 
     /// Counts frames while `work` runs and publishes the totals.
     func measure(_ name: String, _ work: () async -> Void) async {
@@ -44,15 +47,28 @@ final class FrameMeter: NSObject {
         let before = (frames, late, lateTime, total)
         worst = 0
         worstAt = 0
+        causes = []
         await work()
         let ms = { (seconds: Double) in Int(seconds * 1000) }
         // with the display's rate last: it sets the frame budget.
         let rate = link.map { Int((1 / ($0.targetTimestamp - $0.timestamp)).rounded()) } ?? 0
         result = "\(name) \(frames - before.0) \(late - before.1) "
             + "\(ms(lateTime - before.2)) \(ms(total - before.3)) \(ms(worst)) \(ms(worstAt - before.3)) \(rate)"
-        // also on standard output, for a run with no test to read it.
+        // then, for each late frame, its gap, when, and what preceded it.
+        result += causes.map { " " + $0 }.joined()
         print("FRAMES \(result)")
         fflush(stdout)
+    }
+
+    /// Says what the app just did, in measurement runs: a late frame is
+    /// reported with what was noted shortly before it, which is how a
+    /// hitch is traced to its cause.
+    static func note(_ what: @autoclosure () -> String) {
+        guard enabled else { return }
+        shared.notes.append((CACurrentMediaTime(), what()))
+        if shared.notes.count > 200 {
+            shared.notes.removeFirst(100)
+        }
     }
 
     func start() {
@@ -81,6 +97,10 @@ final class FrameMeter: NSObject {
                 worst = gap
                 worstAt = total
             }
+            let recent = notes.filter { $0.0 > last - 0.02 && $0.0 <= link.timestamp }.map(\.1)
+            causes
+                .append("\(Int(gap * 1000))ms@\(Int(total * 1000)):" +
+                    (recent.isEmpty ? "-" : recent.joined(separator: "+")))
         }
         // published a few times a second: publishing every frame would
         // itself be work on the thread it measures.
