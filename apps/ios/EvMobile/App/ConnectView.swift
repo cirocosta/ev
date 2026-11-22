@@ -155,15 +155,24 @@ struct ConnectView: View {
                 }
             }
             .sheet(isPresented: $scanning) {
-                CodeScanner { pairing in
+                CodeScanner(found: { pairing in
                     scanning = false
                     take(pairing)
                     // scanning the code was the person's act: it connects
                     // without a second tap. a link from outside the app
                     // only fills the fields.
                     Task { await connect() }
-                }
+                }, failed: { reason in
+                    scanning = false
+                    error = reason
+                })
                 .ignoresSafeArea()
+                // a way out that is not a swipe: the camera fills the sheet.
+                .overlay(alignment: .topLeading) {
+                    Button(role: .close) { scanning = false }
+                        .buttonStyle(.glass)
+                        .padding(Space.card)
+                }
                 .presentationDetents([.medium, .large])
             }
         }
