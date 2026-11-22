@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A conversation by voice, where the composer was: what is being said
-/// above, and under it the microphone, a wave that moves with the room,
+/// above, and under it the microphone, the app's strata moving as a wave,
 /// and the button that ends it. The composer becomes this and comes back;
 /// the session's feed stays the record of what was asked and answered.
 struct VoiceRoom: View {
@@ -38,7 +38,7 @@ struct VoiceRoom: View {
                 .accessibilityLabel(live.muted ? "Unmute" : "Mute")
                 // the wave is the room's pulse; while the session speaks,
                 // a tap on it cuts in.
-                DotWave(energy: energy)
+                StrataWave(energy: energy)
                     .frame(height: 44)
                     .contentShape(.rect)
                     .onTapGesture { live.interrupt() }
@@ -48,8 +48,10 @@ struct VoiceRoom: View {
                     .accessibilityAddTraits(live.phase == .speaking ? .isButton : [])
                     .accessibilityIdentifier("live-voice")
                 Button { live.end() } label: {
-                    Image(systemName: "phone.down.fill")
-                        .font(.system(size: 17, weight: .semibold))
+                    // ends the room as the composer's stop ends a turn:
+                    // this is a session, not a phone call.
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(Theme.onAccent)
                         .frame(width: 44, height: 44)
                         .background(Theme.failed, in: .circle)
@@ -131,43 +133,76 @@ struct VoiceRoom: View {
     }
 }
 
-/// A wave drawn in dots: a band of them brightens where the wave passes.
-/// It is drawn, not laid out: one canvas however many dots. Moved by the
-/// room's state, not by the microphone's level, which the app does not
-/// read; and still for someone who asked for less motion.
-struct DotWave: View {
+/// The room's wave, drawn as the app's mark is: strata, bands of ink and
+/// amber lying on one another, each following the same line. At rest they
+/// lie nearly flat; as someone speaks the line rises and falls and the
+/// bands flow along it. One canvas. Moved by the room's state, not by the
+/// microphone's level, which the app does not read; and still for someone
+/// who asked for less motion.
+struct StrataWave: View {
     /// 0 for still, 1 for full.
     let energy: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Eases between energies, so the wave swells and settles.
     @State private var shown = 0.0
 
+    /// The bands from the top, as in the mark: ink, light amber, amber,
+    /// ink; with how thick each is.
+    private static let bands: [(color: Color, weight: Double)] = [
+        (Theme.ink.opacity(0.16), 1),
+        (Color.accentColor.opacity(0.5), 1.2),
+        (Color.accentColor, 1.2),
+        (Theme.ink.opacity(0.28), 1),
+    ]
+
     var body: some View {
         TimelineView(.animation(paused: reduceMotion || energy == 0)) { context in
             Canvas { canvas, size in
                 let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: 600)
-                let step = 5.0
-                let columns = Int(size.width / step)
-                let rows = Int(size.height / step)
-                let middle = size.height / 2
-                for c in 0 ..< columns {
-                    let x = Double(c) / Double(max(columns - 1, 1))
-                    // two waves of different lengths, so it never repeats
-                    // plainly; quieter at the ends.
-                    let fade = sin(x * .pi)
-                    let wave = sin(x * 9 + t * 2.4) * 0.6 + sin(x * 17 - t * 1.7) * 0.4
-                    let y = middle + wave * shown * fade * (size.height * 0.36)
-                    for r in 0 ..< rows {
-                        let py = (Double(r) + 0.5) * step
-                        let near = max(0, 1 - abs(py - y) / (step * 1.6))
-                        let alpha = near * (0.25 + 0.75 * fade)
-                        guard alpha > 0.03 else { continue }
-                        let dot = CGRect(x: (Double(c) + 0.5) * step - 1.1, y: py - 1.1, width: 2.2, height: 2.2)
-                        canvas.fill(Path(ellipseIn: dot), with: .color(Theme.ink.opacity(alpha)))
+                let unit = size.height / 9
+                let total = Self.bands.reduce(0) { $0 + $1.weight } * unit
+                // the one line every band follows, as far from level as
+                // the room is lively; a little is kept at rest, so the
+                // strata never lie as a plain bar.
+                let reach = (0.12 + 0.88 * shown) * (size.height - total) / 2
+                let line = { (x: Double) -> Double in
+                    let u = x / size.width
+                    return (sin(u * 5.2 + t * 1.9) * 0.62 + sin(u * 9.4 - t * 1.3) * 0.38) * reach
+                }
+                var top = (size.height - total) / 2
+                for band in Self.bands {
+                    let thick = band.weight * unit
+                    var path = Path()
+                    let steps = stride(from: 0.0, through: size.width, by: 3)
+                    for (i, x) in steps.enumerated() {
+                        let point = CGPoint(x: x, y: top + line(x))
+                        if i == 0 {
+                            path.move(to: point)
+                        } else {
+                            path.addLine(to: point)
+                        }
                     }
+                    for x in steps.reversed() {
+                        path.addLine(to: CGPoint(x: x, y: top + thick + line(x)))
+                    }
+                    path.closeSubpath()
+                    canvas.fill(path, with: .color(band.color))
+                    top += thick
                 }
             }
+        }
+        // the strata thin out toward both ends instead of being cut.
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.12),
+                    .init(color: .black, location: 0.88),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .leading, endPoint: .trailing
+            )
         }
         .onAppear { shown = energy }
         .onChange(of: energy) { _, new in
