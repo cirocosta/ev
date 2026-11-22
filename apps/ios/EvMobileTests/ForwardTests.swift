@@ -195,4 +195,9 @@ func theOriginIsLeftOutByServerAndId() throws {
     #expect(targets.compactMap(\.ref) == [
         SessionRef(server: elsewhere, id: "same"), SessionRef(server: here, id: "other"),
     ])
+    // a few letters of what the row shows narrow the choice.
+    var named = try make("named", here)
+    named.machine = "toronto-ev-7vhl"
+    let found = Forwarded.targets(among: all + [named], from: SessionRef(server: here, id: "same"), matching: "7VHL")
+    #expect(found.map(\.id) == ["named"])
 }
