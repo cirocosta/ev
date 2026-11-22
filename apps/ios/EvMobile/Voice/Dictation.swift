@@ -71,10 +71,17 @@ final class Dictation {
     @ObservationIgnored private var partial = ""
     /// This capture is recognized on the device.
     @ObservationIgnored private var local = false
-    /// The device said it could recognize speech and then could not
-    /// start. While the app runs, and where the person chose the network
-    /// for that case, captures start over the network.
-    @ObservationIgnored static var localUnavailable = false
+    /// The capture after one whose local recognition could not start is
+    /// tried over the network, where the person chose that: that one
+    /// capture, no more. A failure before the first word may be an
+    /// interruption or a change of route, which says nothing about the
+    /// device's speech model.
+    @ObservationIgnored static var networkNext = false
+    /// Local recognitions in a row that failed before a word. Twice in a
+    /// row is taken for a model that is not there, and captures stay on
+    /// the network while the app runs; a word heard locally clears it.
+    @ObservationIgnored static var localFailures = 0
+    static let localGivenUp = 2
     /// The audio ended and the recognizer is asked for what it heard.
     @ObservationIgnored private var finishing = false
     @ObservationIgnored private var write: ((String) -> Void)?
@@ -158,7 +165,9 @@ final class Dictation {
             asksForNetwork = true
             return end(.failed(partial: "", reason: "not available on this device"))
         }
-        local = speech.supportsOnDevice && !(Self.localUnavailable && Self.networkAllowed)
+        let overNetwork = Self.networkAllowed && (Self.networkNext || Self.localFailures >= Self.localGivenUp)
+        Self.networkNext = false
+        local = speech.supportsOnDevice && !overNetwork
         do {
             try speech.begin(onDevice: local) { [weak self] words, final, failure in
                 Task { @MainActor in self?.heard(mine, words, final: final, failure: failure) }
@@ -175,6 +184,9 @@ final class Dictation {
         // a recognition that was retired still calls back.
         guard mine == generation else { return }
         if let words, !words.isEmpty {
+            if local {
+                Self.localFailures = 0
+            }
             partial = words
             write?(words)
             restartPause(mine)
@@ -195,8 +207,10 @@ final class Dictation {
                 // of what was said before the failure, and a recognition
                 // begun now would hear the rest as if it were the whole.
                 // this capture ends with nothing; the next one starts over
-                // the network from its first sound.
-                Self.localUnavailable = true
+                // the network from its first sound, and the one after
+                // tries the device again.
+                Self.localFailures += 1
+                Self.networkNext = true
                 return end(.again)
             }
             if localFailed {
