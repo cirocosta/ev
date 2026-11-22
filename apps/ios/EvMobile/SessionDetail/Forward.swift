@@ -199,7 +199,8 @@ struct ForwardSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(attempt == nil ? "Cancel" : "Close") { dismiss() }
+                    // closing stops nothing: a delivery goes on without it.
+                    Button(role: .close) { dismiss() }
                 }
             }
             .animation(.smooth, value: attempt?.state)

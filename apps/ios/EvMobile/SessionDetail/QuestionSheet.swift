@@ -44,6 +44,7 @@ struct QuestionSheet: View {
                             Text(inlineMarkdown(q.hint))
                         }
                     }
+                    .listRowBackground(Theme.raised)
                 }
                 // declining ends the question, so it sits apart from the
                 // close button, which costs nothing.
@@ -53,7 +54,13 @@ struct QuestionSheet: View {
                     }
                     .disabled(sending)
                 }
+                .listRowBackground(Theme.raised)
             }
+            // the app's own paper, as every other page and sheet: the
+            // system's cool gray, or glass with the feed showing through,
+            // reads as another app.
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             // once per change, not once per option that watches it.
             .sensoryFeedback(.selection, trigger: chosen)
             .navigationTitle("Question")
