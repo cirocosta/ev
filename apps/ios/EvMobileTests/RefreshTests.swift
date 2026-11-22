@@ -128,30 +128,70 @@ func anAnswerIsOneLineForEachBlock() throws {
     #expect(prose.count == 5)
     #expect(Set(feed.map(\.id)).count == feed.count)
     // only the first block of an answer starts it.
-    let firsts = prose.map {
-        if case let .prose(_, _, first) = $0 {
-            first
+    let gaps = prose.map {
+        if case let .prose(_, _, gap) = $0 {
+            gap
         } else {
-            false
+            CGFloat?.none
         }
     }
-    #expect(firsts == [true, false, false, false, true])
+    #expect(gaps == [nil, 10, 10, 10, nil])
 }
 
-/// The end of the feed is laid out for real: it holds the last lines, stays
-/// put while lines are added, and moves up in one step once it is long.
+/// No row of the feed may be screens tall: a long list is several lines,
+/// each of a few items, with every item kept once and in order.
 @Test
-func theEndOfTheFeedStaysPutWhileItGrows() {
-    // a short history is all end.
-    #expect(FeedLine.tailStart(after: 0, count: 12) == 0)
-    // a long one opens with its least length.
-    #expect(FeedLine.tailStart(after: 0, count: 500) == 460)
-    // added lines join the end without moving its start.
-    #expect(FeedLine.tailStart(after: 460, count: 501) == 460)
-    #expect(FeedLine.tailStart(after: 460, count: 620) == 460)
-    // too long: one step up.
-    #expect(FeedLine.tailStart(after: 460, count: 621) == 581)
-    // a history that shrank, as after a reset, starts over.
-    #expect(FeedLine.tailStart(after: 460, count: 100) == 60)
-    #expect(FeedLine.tailStart(after: 460, count: 20) == 0)
+func aLongListIsSeveralLines() throws {
+    let items = (1 ... 20).map { "\($0). item \($0)" }.joined(separator: "\\n")
+    let line = #"{"seq":1,"type":"message","message":{"role":"assistant","text":"Steps:\n\n\#(items)"}}"#
+    var transcript = Transcript()
+    try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+    let feed = FeedLine.lines(of: transcript.blocks)
+    var markers: [String] = []
+    var gaps: [CGFloat?] = []
+    for case let .prose(_, block, gap) in feed {
+        gaps.append(gap)
+        if case let .list(part) = block {
+            #expect(part.count <= FeedLine.listItems)
+            markers += part.map(\.marker)
+        }
+    }
+    #expect(markers == (1 ... 20).map { "\($0)." })
+    // the paragraph, then three parts: the first a block's distance from
+    // the paragraph, the others an item's distance from the part before.
+    #expect(gaps == [nil, 10, 6, 6])
+    #expect(Set(feed.map(\.id)).count == feed.count)
+}
+
+/// A long block of code shows its first lines and says how many it has.
+@Test
+func aLongBlockOfCodeStartsFolded() {
+    let short = (1 ... 30).map { "line \($0)" }.joined(separator: "\n")
+    #expect(CodeBlock.head(of: short) == nil)
+    let long = (1 ... 200).map { "line \($0)" }.joined(separator: "\n")
+    let head = CodeBlock.head(of: long)
+    #expect(head?.count == 200)
+    #expect(head?.text.split(separator: "\n").count == 30)
+    #expect(head?.text.hasSuffix("line 30") == true)
+}
+
+/// A paragraph of a page or more is several lines: nothing is lost, each
+/// part ends with a sentence, and marks that style text stay in one part.
+@Test
+func aVeryLongParagraphIsSeveralLines() {
+    let sentence = "The walk along the wall takes about as long as it takes to stop thinking about the shop."
+    let text = Array(repeating: sentence, count: 40).joined(separator: " ")
+    let parts = FeedLine.parts(ofParagraph: text)
+    #expect(parts.count > 1)
+    #expect(parts.joined(separator: " ") == text)
+    #expect(parts.allSatisfy { $0.hasSuffix(".") && $0.count <= FeedLine.paragraph })
+
+    // a part does not end inside code or strong text.
+    let marked = Array(repeating: "Run `make test. Then` look. Keep **this. And this** whole.", count: 60)
+        .joined(separator: " ")
+    let pieces = FeedLine.parts(ofParagraph: marked)
+    #expect(pieces.count > 1)
+    #expect(pieces.joined(separator: " ") == marked)
+    #expect(pieces.allSatisfy { $0.count(where: { $0 == "`" }).isMultiple(of: 2) })
+    #expect(pieces.allSatisfy { $0.components(separatedBy: "**").count % 2 == 1 })
 }

@@ -23,7 +23,8 @@ struct FirstUse: View {
                 MarkdownText(source: Self.markdown, streaming: true)
                 MarkdownText(source: Self.markdown)
                 Text("Working").shimmering()
-                ForEach(FeedLine.lines(of: Self.blocks)) { line in
+                // by place: the logs are several sessions' and repeat ids.
+                ForEach(Array(FeedLine.lines(of: Self.blocks).enumerated()), id: \.offset) { _, line in
                     FeedLineRow(line: line, model: model)
                 }
             }
