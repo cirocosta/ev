@@ -319,6 +319,72 @@ fn bench_server_memory_watch() {
     }
 }
 
+#[test]
+#[ignore = "process-wide live allocations; run alone with --ignored --test-threads=1"]
+fn paused_memory_watch_retention_is_bounded() {
+    use super::tests::memory::{journal, versions};
+    use perf::alloc::live;
+
+    // hold production response bodies without polling them again, so even
+    // on a fast local socket the reader cannot drain the replay queue.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let path = "/v1/memory/watch?after=0";
+        let text = "a synthetic memory fact with a long revision history. ".repeat(20);
+        let mut samples = Vec::new();
+        for count in [128, 4000, 12_000] {
+            let root = tempfile::tempdir().unwrap();
+            journal(root.path(), &versions(count, 128, &text));
+            let app = app(root.path());
+            let router = crate::network_router(app);
+            let open = |path: &str| router.clone().oneshot(request(path, false));
+            let warm = open(&format!("/v1/memory/watch?after={count}"))
+                .await
+                .unwrap();
+            assert_eq!(ready(warm.into_body()).await, 17);
+            tokio::task::yield_now().await;
+            let baseline = live();
+            let mut bodies = Vec::with_capacity(3);
+            for watches in 1..=3 {
+                let response = open(path).await.unwrap();
+                assert_eq!(response.status(), 200);
+                assert!(!response.headers().contains_key("Content-Encoding"));
+                let mut body = response.into_body();
+                assert!(body.frame().await.unwrap().unwrap().is_data());
+                bodies.push(body);
+                if watches != 2 {
+                    // give producers time to reach the full output queue;
+                    // the first body frame can arrive before that happens.
+                    let mut bytes = live() - baseline;
+                    for _ in 0..14 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        bytes = bytes.max(live() - baseline);
+                    }
+                    println!("{count:>5} versions, {watches} paused: {bytes:>9} live bytes");
+                    samples.push((count, watches, bytes));
+                }
+            }
+            drop(bodies);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while live() - baseline > 256 << 10 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("closing unread bodies releases their allocations without another write");
+        }
+        for (count, watches, bytes) in samples {
+            assert!(
+                bytes <= watches * (2 << 20),
+                "{count} versions, {watches} paused: retained {bytes} live bytes"
+            );
+        }
+    });
+}
+
 /// Read an unencoded memory watch through its ready line.
 async fn ready(body: Body) -> usize {
     let mut body = body;

@@ -27,6 +27,8 @@ use std::{
 pub const MAX_FACTS: usize = 200;
 pub const MAX_SESSION: usize = 100;
 const MAX_LINE: usize = 64 << 10;
+const REPLAY_PAGE_RECORDS: usize = 128;
+const REPLAY_PAGE_BYTES: usize = 128 << 10;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -195,11 +197,82 @@ struct Inner {
     failed: bool,
 }
 pub struct Watcher {
-    pub replay: Vec<Version>,
     pub receiver: Receiver<Version>,
+    next: usize,
+    cutoff: usize,
     id: u64,
     owner: Weak<Mutex<Inner>>,
 }
+impl Watcher {
+    pub fn has_replay(&self) -> bool {
+        self.next < self.cutoff
+    }
+
+    /// Copy one page from the append-only prefix captured at registration.
+    /// The byte budget estimates the cloned typed records, not their JSON.
+    /// A single oversized record gets its own page so the cursor advances.
+    pub fn next_replay_page(&mut self) -> Result<Vec<Version>> {
+        if !self.has_replay() {
+            return Ok(Vec::new());
+        }
+        let owner = self
+            .owner
+            .upgrade()
+            .ok_or_else(|| invalid("memory store closed"))?;
+        let inner = owner
+            .lock()
+            .map_err(|_| invalid("memory store owner failed; reopen the store"))?;
+        let mut end = self.next;
+        let mut bytes = 0;
+        for version in inner.versions[self.next..self.cutoff]
+            .iter()
+            .take(REPLAY_PAGE_RECORDS)
+        {
+            let size = replay_record_bytes(version);
+            if size > REPLAY_PAGE_BYTES - bytes {
+                if end == self.next {
+                    end += 1;
+                }
+                break;
+            }
+            end += 1;
+            bytes += size;
+            if bytes >= REPLAY_PAGE_BYTES {
+                break;
+            }
+        }
+        let page = inner.versions[self.next..end].to_vec();
+        self.next = end;
+        Ok(page)
+    }
+}
+
+fn replay_record_bytes(version: &Version) -> usize {
+    fn source_bytes(source: &FactSource) -> usize {
+        source.session.len()
+            + source.turn.len()
+            + source.call.len()
+            + source.client.len()
+            + source.routine.len()
+            + source.machine.len()
+    }
+    let fact = &version.fact;
+    size_of::<Version>()
+        + fact.id.len()
+        + fact.level.len()
+        + fact.scope.len()
+        + fact.text.len()
+        + fact
+            .tags
+            .iter()
+            .map(|tag| size_of::<String>() + tag.len())
+            .sum::<usize>()
+        + source_bytes(&fact.source)
+        + version.change.len()
+        + source_bytes(&version.by)
+        + version.reason.len()
+}
+
 impl Drop for Watcher {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.upgrade()
@@ -325,12 +398,8 @@ impl Store {
     pub fn watch(&self, after: u64) -> Result<Watcher> {
         let mut inner = self.lock()?;
         let (sender, receiver) = flume::bounded(256);
-        let replay = inner
-            .versions
-            .iter()
-            .skip(usize::try_from(after).unwrap_or(usize::MAX))
-            .cloned()
-            .collect();
+        let cutoff = inner.versions.len();
+        let next = usize::try_from(after).unwrap_or(usize::MAX).min(cutoff);
         inner.next_watcher = inner
             .next_watcher
             .checked_add(1)
@@ -338,8 +407,9 @@ impl Store {
         let id = inner.next_watcher;
         inner.watchers.insert(id, sender);
         Ok(Watcher {
-            replay,
             receiver,
+            next,
+            cutoff,
             id,
             owner: Arc::downgrade(&self.inner),
         })
@@ -767,6 +837,45 @@ fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
 #[cfg(test)]
 mod watcher_tests {
     use super::*;
+    #[test]
+    fn replay_pages_bound_count_and_bytes_and_stop_at_the_cutoff() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("memory"), "test").unwrap();
+        {
+            let mut inner = store.lock().unwrap();
+            for _ in 0..REPLAY_PAGE_RECORDS {
+                inner.index(Version::default());
+            }
+            // each of these fits alone, but not together. the last one
+            // exceeds the budget and must still advance the cursor.
+            for size in [
+                REPLAY_PAGE_BYTES / 2,
+                REPLAY_PAGE_BYTES / 2,
+                REPLAY_PAGE_BYTES,
+            ] {
+                inner.index(Version {
+                    reason: "x".repeat(size),
+                    ..Version::default()
+                });
+            }
+        }
+        let mut watcher = store.watch(0).unwrap();
+        let first = watcher.next_replay_page().unwrap();
+        assert_eq!(first.len(), REPLAY_PAGE_RECORDS);
+        assert_eq!(first.last().unwrap().seq, REPLAY_PAGE_RECORDS as u64);
+        assert!(first.iter().map(replay_record_bytes).sum::<usize>() <= REPLAY_PAGE_BYTES);
+
+        let live = store.lock().unwrap().index(Version::default());
+        for offset in 1..=3 {
+            let page = watcher.next_replay_page().unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].seq, REPLAY_PAGE_RECORDS as u64 + offset);
+        }
+        assert_eq!(watcher.next_replay_page().unwrap(), []);
+        assert_eq!(watcher.receiver.try_recv().unwrap(), live);
+        assert!(!store.watch(u64::MAX).unwrap().has_replay());
+    }
+
     #[test]
     fn idle_disconnects_release_channels_without_waiting_for_a_write() {
         let directory = tempfile::tempdir().unwrap();
