@@ -34,6 +34,8 @@ struct FeedLine: Identifiable {
     struct Answer {
         let id: String
         let text: String
+        /// The record of the answer: where a fork from it is cut.
+        let seq: UInt64
     }
 
     /// The items of a list in one row at most.
@@ -136,7 +138,7 @@ struct FeedLine: Identifiable {
                     }
                     continue
                 }
-                answer = Answer(id: item.id, text: text)
+                answer = Answer(id: item.id, text: text, seq: item.seq)
                 for (i, part) in MarkdownBlock.cached(text).enumerated() {
                     if case let .paragraph(whole) = part, mayBeLong(whole) {
                         // a paragraph of a page or more, in parts that
@@ -227,6 +229,7 @@ struct FeedLineRow: View {
     let model: SessionModel
     @Environment(\.forwardAnswer) private var forward
     @Environment(\.readWhole) private var read
+    @Environment(\.forkFrom) private var fork
 
     var body: some View {
         Group {
@@ -261,6 +264,9 @@ struct FeedLineRow: View {
                         Button("Select Text", systemImage: "selection.pin.in.out") {
                             read(Reading(title: "Answer", text: answer.text))
                         }
+                    }
+                    if let fork {
+                        Button("Fork from Here", systemImage: "arrow.triangle.branch") { fork(answer.seq) }
                     }
                     if let forward {
                         Button("Send to Session…", systemImage: "arrowshape.turn.up.right") {

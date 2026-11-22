@@ -387,3 +387,15 @@ private func ends(_ turn: String, _ status: String = "done") -> String {
     // a turn that wrote nothing has no answer, least of all an earlier one.
     #expect(answers == ["first answer", nil])
 }
+
+@Test func aDeliveredMessageKnowsItsRecord() throws {
+    // a fork is cut at the record that delivered a message, not at the
+    // record that queued it.
+    let transcript = try folded([input("a"), starts("1"), taken("a"), says("answer"), ends("1")])
+    guard case let .user(user) = transcript.items[0].kind else {
+        Issue.record("the first item is not the message")
+        return
+    }
+    #expect(user.messageSeq == 3)
+    #expect(transcript.items.first { $0.id.hasPrefix("msg-") }?.seq == 4)
+}

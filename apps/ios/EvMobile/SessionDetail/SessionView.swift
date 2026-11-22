@@ -12,6 +12,9 @@ struct SessionView: View {
     @State private var forwarded: Forwarded?
     /// A long message opened whole.
     @State private var reading: Reading?
+    @Environment(\.openSession) private var openSession
+    @State private var forked = 0
+    @State private var forks: [UInt64: String] = [:]
     @State private var atBottom = true
     /// The message sent from this page that is held near the top of the
     /// screen while its reply grows into the room below (see `floor`), by
@@ -74,6 +77,19 @@ struct SessionView: View {
         }
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
+        .environment(\.forkFrom) { seq in
+            Task {
+                // the fork opens over this session, as a page of its own.
+                // one id for each place: a second try makes no second fork.
+                let id = forks[seq] ?? EvID.make()
+                forks[seq] = id
+                if let fork = await model.fork(at: seq, as: id) {
+                    forked += 1
+                    openSession?(SessionRef(server: model.client.endpoint.baseURL, id: fork.id))
+                }
+            }
+        }
+        .sensoryFeedback(.success, trigger: forked)
         .sheet(item: $reading) { ReadingSheet(reading: $0) }
         .environment(\.readWhole) { reading = $0 }
         .background { Announcer(model: model, live: live) }

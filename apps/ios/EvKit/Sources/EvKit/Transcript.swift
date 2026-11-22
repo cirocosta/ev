@@ -21,6 +21,9 @@ public struct FeedItem: Identifiable, Sendable {
 public struct UserItem: Sendable {
     public var input: Input
     public var state: State
+    /// The record that delivered it to a turn: where a fork taken from
+    /// this message is cut. Nil until it is delivered.
+    public var messageSeq: UInt64?
 
     public enum State: Sendable {
         /// Waits in the queue for the running turn to end.
@@ -216,6 +219,7 @@ public struct Transcript: Sendable {
         case "user":
             if let i = inputIndex[m.input], case var .user(u) = items[i].kind {
                 u.state = .delivered
+                u.messageSeq = e.seq
                 items[i].kind = .user(u)
                 deliveredAt[m.input] = items.count
             }
