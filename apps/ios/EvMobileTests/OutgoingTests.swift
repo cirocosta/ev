@@ -387,3 +387,22 @@ func theHeldMessageFollowsTheSend() async throws {
     #expect(model.sent == before, "sent again by the model, not by the person")
     #expect(model.latest(steer) == receipts.posted[3])
 }
+
+/// A settings change that is accepted and cannot be read back keeps the
+/// session's entry: the title and the model picker stay (#1287).
+@Test @MainActor
+func aChangeThatCannotBeReadBackKeepsTheEntry() async throws {
+    // nothing listens here: the read after the change fails.
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let entry = try JSONDecoder().decode(
+        SessionInfo.self,
+        from: Data(#"{"id":"s","title":"Fix the flaky test","status":"idle","provider":"router","model":"m"}"#.utf8)
+    )
+    var sent: [Command] = []
+    let model = SessionModel(client: client, id: "s", info: entry, submit: { sent.append($0) })
+    await model.change(provider: "codex", model: "gpt-6.2-sol")
+    #expect(sent.count == 1)
+    #expect(model.error == nil)
+    #expect(model.info != nil)
+    #expect(model.title == "Fix the flaky test")
+}
