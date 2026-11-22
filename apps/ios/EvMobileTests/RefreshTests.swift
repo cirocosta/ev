@@ -118,7 +118,7 @@ func anAnswerIsOneLineForEachBlock() throws {
     }
     let feed = FeedLine.lines(of: transcript.blocks)
     let prose = feed.filter {
-        if case .prose = $0 {
+        if case .prose = $0.content {
             true
         } else {
             false
@@ -127,15 +127,9 @@ func anAnswerIsOneLineForEachBlock() throws {
     #expect(feed.count == 5, "four blocks, then one block")
     #expect(prose.count == 5)
     #expect(Set(feed.map(\.id)).count == feed.count)
-    // only the first block of an answer starts it.
-    let gaps = prose.map {
-        if case let .prose(_, _, gap) = $0 {
-            gap
-        } else {
-            CGFloat?.none
-        }
-    }
-    #expect(gaps == [nil, 10, 10, 10, nil])
+    // nothing above the first line; blocks a block apart, also across
+    // two answers that follow each other.
+    #expect(feed.map(\.gap) == [0, Space.block, Space.block, Space.block, Space.block])
 }
 
 /// No row of the feed may be screens tall: a long list is several lines,
@@ -148,10 +142,8 @@ func aLongListIsSeveralLines() throws {
     try transcript.apply(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
     let feed = FeedLine.lines(of: transcript.blocks)
     var markers: [String] = []
-    var gaps: [CGFloat?] = []
-    for case let .prose(_, block, gap) in feed {
-        gaps.append(gap)
-        if case let .list(part) = block {
+    for line in feed {
+        if case let .prose(.list(part)) = line.content {
             #expect(part.count <= FeedLine.listItems)
             markers += part.map(\.marker)
         }
@@ -159,7 +151,7 @@ func aLongListIsSeveralLines() throws {
     #expect(markers == (1 ... 20).map { "\($0)." })
     // the paragraph, then three parts: the first a block's distance from
     // the paragraph, the others an item's distance from the part before.
-    #expect(gaps == [nil, 10, 6, 6])
+    #expect(feed.map(\.gap) == [0, Space.block, Space.item, Space.item])
     #expect(Set(feed.map(\.id)).count == feed.count)
 }
 
@@ -238,4 +230,19 @@ func aSplitParagraphReadsAsTheWhole() {
     #expect(parts.map(shown).joined() == shown(text))
     #expect(!parts.map(shown).joined().contains("*"))
     #expect(!parts.map(shown).joined().contains("]("))
+}
+
+/// The feed's rhythm: text of one answer sits close, an aside about tools
+/// as close, and a message or the end of a turn opens a new passage, on
+/// whichever side of it the other row is.
+@Test
+func theSpaceBetweenRowsFollowsTheirKinds() {
+    #expect(Space.between(nil, .message) == 0)
+    #expect(Space.between(.prose, .prose) == Space.block)
+    #expect(Space.between(.aside, .prose) == Space.block)
+    #expect(Space.between(.prose, .card) == Space.card)
+    #expect(Space.between(.message, .aside) == Space.passage)
+    #expect(Space.between(.prose, .turnEnd) == Space.passage)
+    #expect(Space.between(.turnEnd, .message) == Space.passage)
+    #expect(Space.item < Space.block && Space.block < Space.card && Space.card < Space.passage)
 }
