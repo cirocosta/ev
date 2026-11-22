@@ -28,6 +28,13 @@ final class FlowTests: XCTestCase {
         // the session says what it does and how many turns ended; feed
         // rows are lazy and their wording changes.
         XCTAssertTrue(wait(app) { $0 == "idle \(before + 1)" }, "the turn did not end; state \(state(app))")
+        // the turn also ends when an approval is denied or withdrawn, so
+        // that the call ran is checked on its own: its row says what ran,
+        // where a refused call says it was denied.
+        let denied = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Denied'"))
+        XCTAssertEqual(denied.count, 0, "the approval was not accepted")
+        let ran = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Ran '"))
+        XCTAssertTrue(ran.firstMatch.waitForExistence(timeout: 10), "no call ran after the approval")
         attach(app, "2-answer")
 
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
