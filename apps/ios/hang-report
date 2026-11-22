@@ -1,0 +1,19 @@
+#!/bin/bash
+# prints what the app's hang watch recorded: the main thread's stack when
+# it stopped responding, and the app's last notes before that.
+# usage: ./hang-report [DEVICE_UDID]   without one, the booted simulator.
+set -euo pipefail
+bundle=dev.cirocosta.ev.mobile
+out=$(mktemp -d)/hang.txt
+if [ -n "${1:-}" ]; then
+  xcrun devicectl device copy from --device "$1" --domain-type appDataContainer \
+    --domain-identifier "$bundle" --source tmp/hang.txt --destination "$out" >/dev/null
+else
+  cp "$(xcrun simctl get_app_container booted "$bundle" data)/tmp/hang.txt" "$out"
+fi
+if ! grep -q '^HANG' "$out"; then
+  echo "no hang recorded ($(head -1 "$out"))"
+  exit 0
+fi
+# swift's names, as written in the source.
+xcrun swift-demangle < "$out"

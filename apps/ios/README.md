@@ -118,6 +118,22 @@ xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
   -only-testing:EvMobileUITests/RealWorkTests
 ```
 
+## When the app stops responding
+
+Debug builds watch their own main thread. When it has not run for three
+seconds, its call stack and the app's last notes (what the session page
+was evaluated with, what a measurement set) are appended to a file in the
+app's container:
+
+```sh
+make hang-report                 # the booted simulator
+make hang-report DEVICE=<udid>   # a phone
+```
+
+A stack inside SwiftUI's layout says where the thread is, not why; the
+notes show which values kept changing. A view that feeds a measurement
+back into layout should note it with `HangWatch.note`.
+
 ## Not yet
 
 Forks, Plan mode, goals, documents, file browsing, the terminal, and
