@@ -2,6 +2,7 @@
 mod managed;
 mod source;
 pub use managed::{
-    Provisioner, RemovalPolicy, WorkspaceIntent, cached_version, recipe_key, switch_branch,
+    Provisioner, RemovalPolicy, WorkspaceIntent, cached_version, is_version, labels_cover,
+    recipe_key, switch_branch, version_spec,
 };
 pub use source::{Definition, normalize_repository};

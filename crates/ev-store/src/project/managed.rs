@@ -197,6 +197,42 @@ impl Provisioner {
         .await
     }
 
+    /// The commit at the tip of a definition's branch, asked of the endpoint
+    /// without fetching anything: enough to name the commit's version volume,
+    /// which this server or another machine may already hold.
+    pub async fn tip(
+        &self,
+        definition: &Definition,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        stdfs::create_dir_all(&self.root)?;
+        let reference = format!("refs/heads/{}", definition.base_branch);
+        let listed = run_git(
+            &self.root,
+            &["ls-remote", "--", &definition.repository, &reference],
+            false,
+            cancellation,
+        )
+        .await
+        .map_err(|error| match error {
+            Error::Cancelled => error,
+            _ => invalid("project fetch failed; check repository access and base branch"),
+        })?;
+        let commit = listed
+            .lines()
+            .find_map(|line| {
+                let (commit, name) = line.split_once('\t')?;
+                (name == reference).then_some(commit)
+            })
+            .ok_or_else(|| {
+                invalid("project fetch failed; check repository access and base branch")
+            })?;
+        if !valid_hex(commit, 40) {
+            return Err(invalid("managed repositories require SHA-1 commits"));
+        }
+        Ok(commit.into())
+    }
+
     async fn fetch(
         &self,
         endpoint: &str,
@@ -256,7 +292,9 @@ impl Provisioner {
     ) -> Result<Volume> {
         let spec = version_spec(definition, commit)?;
         if let Some(volume) = volumes.get(&spec.handle)? {
-            return Ok(volume);
+            return is_version(&volume, &spec)
+                .then_some(volume)
+                .ok_or_else(|| not_this_version(&spec.handle));
         }
         let Stage::Staged(staged) = volumes.stage(&spec)? else {
             return volumes
@@ -559,7 +597,10 @@ impl Provisioner {
 }
 
 /// The deterministic handle and labels of a definition's version volume.
-fn version_spec(definition: &Definition, commit: &str) -> Result<Spec> {
+/// What the version volume of a commit is called and labeled. The handle
+/// depends only on the repository, branch and commit, so every machine names
+/// the same checkout the same way.
+pub fn version_spec(definition: &Definition, commit: &str) -> Result<Spec> {
     if !valid_hex(commit, 40) {
         return Err(invalid("versions are full SHA-1 commits"));
     }
@@ -590,7 +631,34 @@ pub fn cached_version(
     definition: &Definition,
     commit: &str,
 ) -> Result<Option<Volume>> {
-    volumes.get(&version_spec(definition, commit)?.handle)
+    let spec = version_spec(definition, commit)?;
+    match volumes.get(&spec.handle)? {
+        Some(volume) if is_version(&volume, &spec) => Ok(Some(volume)),
+        Some(_) => Err(not_this_version(&spec.handle)),
+        None => Ok(None),
+    }
+}
+
+/// Whether a volume under a version's handle is that version: it carries
+/// the version's labels. A handle can be computed by anyone, so a volume
+/// that a client uploaded under it, labeled as an upload, must not pass for
+/// the commit's checkout. A copy from another machine keeps the labels and
+/// adds its origin.
+pub fn is_version(volume: &Volume, spec: &Spec) -> bool {
+    labels_cover(&volume.labels, &spec.labels)
+}
+
+/// Whether `labels` holds every label of `wanted` with the same value.
+pub fn labels_cover(labels: &BTreeMap<String, String>, wanted: &BTreeMap<String, String>) -> bool {
+    wanted
+        .iter()
+        .all(|(name, value)| labels.get(name) == Some(value))
+}
+
+fn not_this_version(handle: &str) -> Error {
+    invalid(format!(
+        "volume {handle} holds the name of this commit's checkout but is not one; remove it with ev volumes remove"
+    ))
 }
 
 /// Check out a commit in a fresh clone of the acquisition cache, on `branch`,
