@@ -106,8 +106,13 @@ struct Library: View {
 struct MachineCard: View {
     let machine: Machine
     let name: String
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // three stats do not fit one line at accessibility sizes.
+        let stats = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 12))
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(name).font(.body.weight(.medium))
@@ -118,7 +123,7 @@ struct MachineCard: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             if let host = machine.info?.host, host.cpus > 0 {
-                HStack(spacing: 12) {
+                stats {
                     stat("CPU", host.cpuPressure)
                     stat("Memory", host.memoryUsed)
                     // a busy processor is a build at work; a full disk fails.
