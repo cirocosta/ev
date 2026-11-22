@@ -81,6 +81,14 @@ struct SessionView: View {
                 // takes its place in the same update.
                 PendingBubbles(model: model)
                 LiveTail(model: model)
+                // a last row that is always there. without one the stack
+                // ends in views that are empty at rest, and a long history
+                // opened at its end could land past its last row, on a
+                // blank page, until a finger moved it.
+                Color.clear
+                    .frame(height: 1)
+                    .padding(.top, -FeedRow.spacing)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
