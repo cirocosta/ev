@@ -212,7 +212,8 @@ struct SessionsView: View {
                 // a machine that did not answer does not close the ones
                 // that did: it is named, and a session can start elsewhere.
                 if let error = model.error {
-                    Text(error).foregroundStyle(Theme.failed)
+                    // an aside to the page, not its message.
+                    Text(error).font(.footnote).foregroundStyle(Theme.failed)
                 }
             } actions: {
                 Button("New Session", action: new)
