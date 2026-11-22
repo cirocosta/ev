@@ -96,17 +96,31 @@ struct UserBubble: View {
     }
 }
 
+/// Text to read whole, in a sheet the session's page owns.
+struct Reading: Identifiable {
+    let id = UUID()
+    let title: String
+    let text: String
+}
+
+extension EnvironmentValues {
+    /// Opens text whole in a sheet; nil where there is none to open.
+    @Entry var readWhole: (@MainActor (Reading) -> Void)?
+}
+
 /// The words of a message in their bubble, the same whether the message
 /// is on its way or in the journal. A long one, such as a review handed
-/// over from another session, starts folded: it was written, not waited
-/// for, and whole it is a row several screens tall. A lazy stack that
-/// meets such a row at the end of a feed takes the feed for many times its
-/// height, and the feed opened past its last row, on a blank page.
+/// over from another session, is folded: it was written, not waited for,
+/// and whole it is a row several screens tall. A lazy stack that meets
+/// such a row at the end of a feed takes the feed for many times its
+/// height, and the feed opened past its last row, on a blank page. So it
+/// never unfolds in place: the whole of it opens in a sheet, which the
+/// page owns and which stays open when the message's record arrives.
 struct MessageBubble: View {
     let text: String
     /// Taken back by its sender.
     var withdrawn = false
-    @State private var expanded = false
+    @Environment(\.readWhole) private var read
 
     /// The lines a folded message shows.
     nonisolated static let fold = 10
@@ -119,16 +133,16 @@ struct MessageBubble: View {
         let long = Self.isLong(text)
         VStack(alignment: .trailing, spacing: 6) {
             Text(text)
-                .lineLimit(long && !expanded ? Self.fold : nil)
+                .lineLimit(long ? Self.fold : nil)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(Theme.fillStrong, in: .rect(cornerRadius: 20))
                 .opacity(withdrawn ? 0.4 : 1)
                 .strikethrough(withdrawn)
                 .textSelection(.enabled)
-            if long {
-                Button(expanded ? "Show Less" : "Show More") {
-                    withAnimation(.snappy) { expanded.toggle() }
+            if long, let read {
+                Button { read(Reading(title: "Message", text: text)) } label: {
+                    Text("Show All").hitTarget()
                 }
                 .font(.caption2)
                 .buttonStyle(.borderless)
