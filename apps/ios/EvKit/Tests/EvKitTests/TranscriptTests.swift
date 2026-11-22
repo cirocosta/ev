@@ -456,3 +456,23 @@ private func call(_ id: String, _ name: String, _ arguments: String, result: Str
     #expect(ToolDigest.clean("Read the file. Then ran the tests") == nil)
     #expect(ToolDigest.clean(String(repeating: "word ", count: 30)) == nil)
 }
+
+/// What the model on an iPhone 16 said of three real runs, and which of
+/// it is kept: a phrase that names nothing of its run is not.
+@Test func aPhraseThatNamesNothingIsNotKept() {
+    let looked = ToolDigest(key: "a", lines: [
+        "Ran git status --short", "Ran git diff main...HEAD --stat", "Read SessionDetail/FeedRows.swift",
+        "Read SessionDetail/FeedLines.swift", "Searched ToolSummary", "Read EvKit/ToolPresentation.swift",
+    ])
+    #expect(!looked.names("Checked code changes"))
+    #expect(looked.names("Read how FeedRows shows tool summaries"))
+    let fixed = ToolDigest(key: "b", lines: [
+        "Edited src/pair.rs", "Ran cargo fmt", "Ran cargo test -p ev-cli pair (exit 101)",
+        "Edited src/pair.rs", "Ran cargo test -p ev-cli pair",
+    ])
+    #expect(fixed.names("Code review: fixed test failure"))
+    let reviewed = ToolDigest(key: "c", lines: ["Ran gh pr diff 1267", "Read SessionDetail/SessionView.swift"])
+    #expect(reviewed.names("Checked SessionView.swift"))
+    // a verb the lines begin with is not what they acted on.
+    #expect(!reviewed.names("Read and ran things"))
+}

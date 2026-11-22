@@ -72,7 +72,8 @@ final class ToolSummaries {
         guard !Task.isCancelled else { return nil }
         began()
         let raw = await engine.phrase(for: digest)
-        guard let phrase = raw.flatMap(ToolDigest.clean) else {
+        // kept only if it is a phrase and says something of this run.
+        guard let phrase = raw.flatMap(ToolDigest.clean), digest.names(phrase) else {
             // a cancelled request says nothing about the run.
             if !Task.isCancelled {
                 silent.insert(digest.key)

@@ -80,6 +80,21 @@ public struct ToolDigest: Sendable, Equatable {
         return text.sentenceCased
     }
 
+    /// Whether `phrase` names something the run acted on: a word of four
+    /// letters or more that is in what the calls were given, their verbs
+    /// aside. "Checked code changes" names nothing and could be said of
+    /// any run, which is less than the tally it would replace.
+    public func names(_ phrase: String) -> Bool {
+        // each line without its verb: what the call acted on.
+        let subjects = lines
+            .map { $0.split(separator: " ", maxSplits: 1).dropFirst().joined() }
+            .joined(separator: "\n")
+            .lowercased()
+        return phrase.lowercased()
+            .split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+            .contains { $0.count >= 4 && subjects.contains($0) }
+    }
+
     private static func line(_ tool: ToolItem) -> String {
         let shown = ToolPresentation(tool)
         var subject = shown.subject
