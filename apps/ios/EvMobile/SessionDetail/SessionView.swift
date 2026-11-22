@@ -319,23 +319,32 @@ struct LiveTail: View {
             MarkdownText(source: model.streamedText, streaming: true)
                 .transition(.opacity)
         } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !t.toolRuns {
-            Group {
-                let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
+            let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // the dot a running session has in the list, so "at work"
+                // looks the same in both places.
+                StatusGlyph(status: "running")
+                // the shimmer dims and lifts full-strength text, so it
+                // starts from primary and rests near secondary.
+                Text(activity)
+                    .foregroundStyle(.primary)
+                    .shimmering()
                 if let started = t.startedAt {
-                    // only this line redraws each second.
+                    // only the time redraws each second, and it stays
+                    // still: quieter than what the session does.
                     TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text("\(activity) · \(TurnEndRow.duration(context.date.timeIntervalSince(started)))")
+                        Text(TurnEndRow.duration(context.date.timeIntervalSince(started)))
                             .monospacedDigit()
+                            .foregroundStyle(.tertiary)
                     }
-                } else {
-                    Text(activity)
                 }
             }
-            .font(.footnote)
-            // the shimmer dims and lifts full-strength text, so it starts
-            // from primary and rests near secondary.
-            .foregroundStyle(.primary)
-            .shimmering()
+            .font(.subheadline)
+            .accessibilityElement(children: .combine)
+            // room of its own: pressed against the composer it read as a
+            // caption of the field, not as what the session is doing.
+            .padding(.top, 6)
+            .padding(.bottom, 20)
             .transition(.opacity)
         }
     }
