@@ -121,7 +121,8 @@ struct MachineCard: View {
                 HStack(spacing: 12) {
                     stat("CPU", host.cpuPressure)
                     stat("Memory", host.memoryUsed)
-                    stat("Disk", host.diskUsed)
+                    // a busy processor is a build at work; a full disk fails.
+                    stat("Disk", host.diskUsed, warns: true)
                 }
                 .font(.footnote)
                 .monospacedDigit()
@@ -138,9 +139,8 @@ struct MachineCard: View {
             Text(machine.lastSeen.map { "Unreachable since \($0.formatted(date: .omitted, time: .shortened))" }
                 ?? "Unreachable")
                 .foregroundStyle(Theme.failed)
-        } else if machine.lastSeen != nil {
-            Text("Online").foregroundStyle(.secondary)
         }
+        // a machine that answers says nothing: only the abnormal is shown.
     }
 
     private var detail: String {
@@ -154,10 +154,10 @@ struct MachineCard: View {
         return "\(sessions) · \(host.cpus) cores"
     }
 
-    /// A share in plain text, tinted only when it runs high.
-    private func stat(_ label: String, _ value: Double) -> some View {
+    /// A share in plain text, tinted only where running high is a problem.
+    private func stat(_ label: String, _ value: Double, warns: Bool = false) -> some View {
         Text("\(label) \(value, format: .percent.precision(.fractionLength(0)))")
-            .foregroundStyle(value > 0.9 ? AnyShapeStyle(Theme.failed) : value > 0.75
+            .foregroundStyle(warns && value > 0.9 ? AnyShapeStyle(Theme.failed) : warns && value > 0.75
                 ? AnyShapeStyle(Theme.waiting) : AnyShapeStyle(.secondary))
     }
 }

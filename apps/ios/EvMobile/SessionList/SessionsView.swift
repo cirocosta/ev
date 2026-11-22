@@ -14,7 +14,8 @@ struct SessionsView: View {
             if let error = model.error {
                 Label(error, systemImage: "wifi.exclamationmark")
                     .font(.callout)
-                    .foregroundStyle(Theme.waiting)
+                    // an error is not a session that needs you.
+                    .foregroundStyle(Theme.failed)
                     .listRowBackground(Color.clear)
             }
             section("Needs you", filtered(model.attention))
