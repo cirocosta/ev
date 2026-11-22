@@ -73,6 +73,7 @@ final class DriverTests: XCTestCase {
                     : app.descendants(matching: .any).matching(label(arg)).firstMatch,
                 arg
             )
+        case "button": button(app, arg)
         case "swipeleft": swipeLeft(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "press": press(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "back": tap(app.navigationBars.buttons.firstMatch, "back")
@@ -124,6 +125,18 @@ final class DriverTests: XCTestCase {
         guard element.waitForExistence(timeout: 10) else { return "error: no \(name)\n" }
         element.tap()
         return "tapped\n"
+    }
+
+    /// Taps exactly a button with this label, and says where it is: `tap`
+    /// takes the first element that carries the label, which may be a
+    /// container around the button.
+    private func button(_ app: XCUIApplication, _ name: String) -> String {
+        let button = app.buttons[name].firstMatch
+        guard button.waitForExistence(timeout: 10) else { return "error: no button \(name)\n" }
+        let before = "\(button.frame) hittable=\(button.isHittable) value=\(button.value ?? "")\n"
+        let result = tap(button, name)
+        sleep(1)
+        return before + result + "after: value=\(app.buttons[name].firstMatch.value ?? "")\n"
     }
 
     /// Reveals a row's trailing swipe actions.

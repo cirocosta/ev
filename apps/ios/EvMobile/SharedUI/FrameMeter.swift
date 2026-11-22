@@ -141,6 +141,11 @@ struct MeasuredScroll: ViewModifier {
                 .task {
                     // the push and the first layout settle first.
                     try? await Task.sleep(for: .seconds(3))
+                    // the first move from "anchored to the end" to an offset
+                    // is a thing only code does, never a finger: it is kept
+                    // out of the measurement of scrolling.
+                    position.scrollTo(y: max(0, end - 1))
+                    try? await Task.sleep(for: .seconds(1))
                     await FrameMeter.shared.measure("scroll") {
                         for _ in 0 ..< 5 {
                             for back in [2500.0, 5000, 2500, 0] {
