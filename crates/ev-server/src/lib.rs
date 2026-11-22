@@ -177,7 +177,7 @@ pub(crate) async fn run_until(
 
 #[allow(clippy::too_many_lines)] // startup and teardown own all listener lifetimes.
 async fn run_with_tailnet<F, B>(
-    config: Config,
+    mut config: Config,
     stopped: impl Future<Output = ()> + Send + 'static,
     bind: F,
 ) -> Result<(), ServerError>
@@ -198,6 +198,10 @@ where
         Some(address) => Some(tokio::net::TcpListener::bind(address).await?),
         None => None,
     };
+    config.listen = tcp
+        .as_ref()
+        .map(tokio::net::TcpListener::local_addr)
+        .transpose()?;
     let token = if tcp.is_some() {
         config
             .token

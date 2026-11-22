@@ -30,6 +30,9 @@ pub struct Info {
     pub name: String,
     #[serde(default)]
     pub host: Option<Host>,
+    /// Bound `--listen` address, only reported over the local socket.
+    #[serde(default)]
+    pub listen: Option<std::net::SocketAddr>,
 }
 
 /// Facts about a server's machine (API 4).

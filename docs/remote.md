@@ -75,6 +75,22 @@ proxy that adds TLS.**
    ev sessions --remote buildbox
    ```
 
+To connect your phone, run `ev pair` on the server or
+`ev pair --remote buildbox` on the machine with the saved profile. In the
+iOS app, choose **Add Machine > Scan a Pairing Code**, or scan with the
+phone's Camera. The code includes the server token, so keep it private.
+The server's plain HTTP listener is unencrypted off a tailnet.
+
+`ev pair` uses the running server's `--listen` address and reads
+`server-token` from its state directory. If it listens on loopback only,
+stop it with `ev stop` and start it with `ev serve --listen IP:PORT`, using
+an IP your phone can reach. For a wildcard bind or a different hostname,
+pass `--address HOST:PORT` (use `[IPv6]:PORT` for IPv6). An explicit address
+is not checked for reachability and does not change the server's listener.
+For example, if your local server only uses its tailnet listener, pass its
+MagicDNS name and port. If there is no local `server-token` file, the code
+for an explicit address omits the token.
+
 A remote session cannot see your files. Without `--cwd`, it works in the
 directory where the remote server was started. Pass `--cwd` with an
 absolute path on that machine, or give the session inputs with `--input`

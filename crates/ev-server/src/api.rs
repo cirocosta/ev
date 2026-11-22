@@ -162,6 +162,8 @@ pub(crate) fn info(call: &Call) -> Reply {
         owner_domain: &'a ev_protocol::OwnerDomain,
         service_providers: Vec<ev_provider::config::Row>,
         service_defaults: ev_provider::config::Defaults,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        listen: Option<std::net::SocketAddr>,
         host: serde_json::Value,
     }
     let app = &call.app;
@@ -178,6 +180,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         owner_domain: &app.owner_domain,
         service_providers: providers.providers,
         service_defaults: providers.effective,
+        listen: if app.trusted { app.config.listen } else { None },
         host: app.host.report(
             &app.config.cwd,
             &app.config.state_dir,

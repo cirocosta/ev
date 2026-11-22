@@ -112,6 +112,7 @@ shapes described here. The response is one JSON object:
 | `api` | The API version, a number. |
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
+| `listen` | The bound `--listen` IP and port, if configured. Only returned over the local Unix socket. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
 | `capabilities` | A list of strings. It contains `"goals"` when goal commands can run. |
 | `sessions_directory` | The directory that holds the session logs. |

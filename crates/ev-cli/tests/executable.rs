@@ -2882,6 +2882,55 @@ fn cuttable_proxy(listener: TcpListener, target: SocketAddr, cut: Arc<AtomicBool
     });
 }
 
+#[test]
+fn pair_uses_the_running_listener_and_saved_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    wait_until("the local server to answer", || server.0.info().is_ok());
+    let address = server.0.info().unwrap().listen.unwrap();
+    assert!(address.ip().is_loopback());
+    assert_ne!(address.port(), 0);
+    let token = fs::read_to_string(root.join("state/server-token")).unwrap();
+    let network = Client::remote(&format!("http://{address}"), token.trim(), "test").unwrap();
+    assert_eq!(network.info().unwrap().listen, None);
+
+    let refused = run(root, &["pair"]);
+    assert!(!refused.status.success());
+    assert_eq!(refused.stdout, [] as [u8; 0]);
+    let error = String::from_utf8(refused.stderr).unwrap();
+    assert!(error.contains("listens on loopback only"));
+    assert!(error.contains("ev serve --listen"));
+
+    let local = checked(run(root, &["pair", "--address", "phone.test:7448"]));
+    let text = String::from_utf8_lossy(&local.stdout);
+    assert!(text.contains('▀') && text.contains('▄'));
+    assert!(text.contains("\nhttp://phone.test:7448\n"));
+    assert!(text.contains("carries the server token"));
+    assert!(text.contains("Plain HTTP is unencrypted off a tailnet"));
+    assert!(!text.contains(token.trim()));
+    server.0.shutdown().unwrap();
+    assert!(serve.wait().unwrap().success());
+
+    // a saved profile does not need either server online.
+    private_json(
+        &root.join("state/remotes.json"),
+        &json!({"remotes": {"box": {"url": "http:phone.test:7448", "token": token.trim()}}}),
+    );
+    let remote = checked(run(root, &["pair", "--remote", "box"]));
+    assert_eq!(local.stdout, remote.stdout);
+    let changed = checked(run(
+        root,
+        &["pair", "--remote", "box", "--address", "other.test:7448"],
+    ));
+    assert!(String::from_utf8_lossy(&changed.stdout).contains("\nhttp://other.test:7448\n"));
+}
+
 /// A network cut says nothing of the server behind it, whose turn may finish
 /// meanwhile; giving up would lose the answer and fail the script.
 #[test]
