@@ -78,8 +78,15 @@ proxy that adds TLS.**
 To connect your phone, run `ev pair` on the server or
 `ev pair --remote buildbox` on the machine with the saved profile. In the
 iOS app, choose **Add Machine > Scan a Pairing Code**, or scan with the
-phone's Camera. The code includes the server token, so keep it private.
-The server's plain HTTP listener is unencrypted off a tailnet.
+phone's Camera. `ev pair` writes the destination and warning to stderr
+before printing the code to stdout. The code includes the server token
+when one is set, so keep it private. Plain HTTP is unencrypted off a
+tailnet.
+
+By default `ev pair` refuses to print a QR code if stdout is not a
+terminal, even if the code has no token. Use `--allow-redirected-qr` only
+when you intend to pipe or save the code. Protect the output like the
+server token.
 
 `ev pair` uses the running server's `--listen` address and reads
 `server-token` from its state directory. If it listens on loopback only,
@@ -89,7 +96,10 @@ pass `--address HOST:PORT` (use `[IPv6]:PORT` for IPv6). An explicit address
 is not checked for reachability and does not change the server's listener.
 For example, if your local server only uses its tailnet listener, pass its
 MagicDNS name and port. If there is no local `server-token` file, the code
-for an explicit address omits the token.
+for an explicit address omits the token. Otherwise, `ev pair` tells you
+where the phone will send this server's token before it prints the code.
+Use only an address you trust. `--address` cannot be combined with
+`--remote`; a saved profile always uses its own URL.
 
 A remote session cannot see your files. Without `--cwd`, it works in the
 directory where the remote server was started. Pass `--cwd` with an

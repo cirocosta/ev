@@ -1,5 +1,5 @@
 use std::fs::OpenOptions;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -11,9 +11,14 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use crate::{Error, Result, app::App, args::Args};
 
 pub fn run(app: &App, input: &[String]) -> Result<()> {
-    let args = Args::plain(input, &["remote", "address"], &[])?;
+    let args = Args::plain(input, &["remote", "address"], &["allow-redirected-qr"])?;
     crate::app::no_words(&args)?;
     let address = args.has("address").then(|| args.get("address"));
+    if args.has("remote") && address.is_some() {
+        return Err(Error::Usage(
+            "--address cannot be used with --remote".into(),
+        ));
+    }
     let Remote { url, token } = if args.has("remote") {
         let profiles = Profiles::load(&app.paths.state.join("remotes.json"))?;
         let name = match args.get("remote") {
@@ -29,18 +34,13 @@ pub fn run(app: &App, input: &[String]) -> Result<()> {
         })?;
         // use the same normalized URL as the client, not raw terminal text.
         let parsed = url::Url::parse(&remote.url).expect("validated profile URL");
-        let url = if let Some(address) = address {
-            override_url(parsed.scheme(), address)?
-        } else {
-            parsed.as_str().trim_end_matches('/').to_owned()
-        };
         Remote {
-            url,
+            url: parsed.as_str().trim_end_matches('/').to_owned(),
             token: remote.token.clone(),
         }
     } else {
         let url = if let Some(address) = address {
-            override_url("http", address)?
+            override_url(address)?
         } else {
             // inspect the running server without starting or replacing it.
             let info = app.paths.client(&app.client_id).info().map_err(|error| {
@@ -55,21 +55,36 @@ pub fn run(app: &App, input: &[String]) -> Result<()> {
             token: local_token(&app.paths.state.join("server-token"), address.is_some())?,
         }
     };
+    let mut out = io::stdout().lock();
+    if !out.is_terminal() && !args.flag("allow-redirected-qr") {
+        return Err(Error::Message(
+            "stdout is not a terminal; pass --allow-redirected-qr only if you intend to export the pairing code".into(),
+        ));
+    }
     let code = QrCode::encode_text(&link(&url, &token), QrCodeEcc::Medium).map_err(|_| {
         Error::Message("address and token are too long for a pairing QR code".into())
     })?;
     let size = code.size();
     let qr = render(size, 4, |x, y| code.get_module(x, y));
-    let mut out = io::stdout().lock();
+    let mut err = io::stderr().lock();
+    if address.is_some() && !token.is_empty() {
+        writeln!(
+            err,
+            "Scanning this code will send this server's token to {url}"
+        )?;
+    } else {
+        writeln!(err, "Pairing destination: {url}")?;
+    }
+    if !token.is_empty() {
+        writeln!(err, "Keep this code private: it carries the server token.")?;
+    }
+    writeln!(err, "Plain HTTP is unencrypted off a tailnet.")?;
+    err.flush()?;
+
     // fix the contrast even in a terminal with a dark theme.
     for row in qr.lines() {
         writeln!(out, "\x1b[30;107m{row}\x1b[0m")?;
     }
-    writeln!(out, "{url}")?;
-    writeln!(
-        out,
-        "Keep this code private: it carries the server token when one is set. Plain HTTP is unencrypted off a tailnet."
-    )?;
     Ok(())
 }
 
@@ -89,8 +104,8 @@ fn local_url(listen: Option<SocketAddr>) -> Result<String> {
     Err(Error::Message(message.into()))
 }
 
-fn override_url(scheme: &str, address: &str) -> Result<String> {
-    let url = format!("{scheme}://{address}");
+fn override_url(address: &str) -> Result<String> {
+    let url = format!("http://{address}");
     if address.contains(['/', '\\', '@', '?', '#', '%'])
         || address.chars().any(|c| c.is_whitespace() || c.is_control())
         || !address.rsplit_once(':').is_some_and(|(_, port)| {
@@ -212,13 +227,13 @@ mod tests {
     }
 
     #[test]
-    fn address_override_requires_an_authority_and_preserves_the_scheme() {
+    fn address_override_requires_an_authority() {
         assert_eq!(
-            override_url("https", "phone.test:443").unwrap(),
-            "https://phone.test:443"
+            override_url("phone.test:7448").unwrap(),
+            "http://phone.test:7448"
         );
         assert_eq!(
-            override_url("http", "[fd00::1]:7448").unwrap(),
+            override_url("[fd00::1]:7448").unwrap(),
             "http://[fd00::1]:7448"
         );
         for address in [
@@ -231,7 +246,7 @@ mod tests {
             "http://host:7448",
             "[::1]",
         ] {
-            assert!(override_url("http", address).is_err(), "{address}");
+            assert!(override_url(address).is_err(), "{address}");
         }
     }
 }
