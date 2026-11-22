@@ -560,6 +560,15 @@ impl Hub {
         self.spawn_task(make(self.inner.cancel.child_token()));
     }
 
+    /// Looks up a phone address on demand, without extending the health poll.
+    pub fn phone_pairing(
+        &self,
+        machine: Arc<str>,
+    ) -> crate::source::BoxFuture<'static, Result<Option<ev_client::pairing::Target>, RequestError>>
+    {
+        self.inner.source.phone_pairing(machine)
+    }
+
     /// The archived sessions the library lists, filtered by the search
     /// [`Hub::set_archives`] set: see [`ArchiveSnap`](crate::ArchiveSnap).
     /// Empty while the library is closed.

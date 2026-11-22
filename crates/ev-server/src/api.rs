@@ -185,6 +185,30 @@ pub(crate) fn info(call: &Call) -> Reply {
         ),
     }))
 }
+/// The phone's route, available only over the trusted Unix socket.
+#[allow(clippy::unnecessary_wraps)] // route handlers share this signature
+pub(crate) fn pairing(call: &Call) -> Reply {
+    let app = &call.app;
+    let target = if let Some(address) = app.tailnet_address.get() {
+        json!({"address": format!("http://{address}")})
+    } else if let Some(address) = app.config.listen {
+        let token = if address.ip().is_loopback() || address.ip().is_unspecified() {
+            ""
+        } else {
+            app.bearer.strip_prefix("Bearer ").unwrap_or_default()
+        };
+        json!({"address": format!("http://{address}"), "token": token})
+    } else {
+        serde_json::Value::Null
+    };
+    let mut response = json_response(target);
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
 /// Stops the server. It runs on the runtime, so a server whose blocking
 /// workers are all busy can still be told to stop.
 pub(crate) fn shutdown(call: Call) -> Pending {

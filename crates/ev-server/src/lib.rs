@@ -130,6 +130,7 @@ struct Shared {
     daemon: Arc<ev_remote::tailnet::Daemon>,
     workers: Arc<OnceLock<ev_remote::ssh::WorkerPool>>,
     name: Arc<OnceLock<String>>,
+    tailnet_address: OnceLock<SocketAddr>,
     targets: Arc<targets::Targets>,
     voice: Arc<OnceLock<voice::Service>>,
     terminals: Arc<terminal::Manager>,
@@ -177,7 +178,7 @@ pub(crate) async fn run_until(
 
 #[allow(clippy::too_many_lines)] // startup and teardown own all listener lifetimes.
 async fn run_with_tailnet<F, B>(
-    config: Config,
+    mut config: Config,
     stopped: impl Future<Output = ()> + Send + 'static,
     bind: F,
 ) -> Result<(), ServerError>
@@ -198,6 +199,9 @@ where
         Some(address) => Some(tokio::net::TcpListener::bind(address).await?),
         None => None,
     };
+    if let Some(listener) = &tcp {
+        config.listen = Some(listener.local_addr()?);
+    }
     let token = if tcp.is_some() {
         config
             .token
@@ -245,9 +249,10 @@ where
             if *remote_stop.borrow() {
                 return Ok(());
             }
-            let _ = remote_app.name.set(listener.name.clone());
             listener.listener.set_nonblocking(true)?;
             let socket = tokio::net::TcpListener::from_std(listener.listener)?;
+            let _ = remote_app.tailnet_address.set(socket.local_addr()?);
+            let _ = remote_app.name.set(listener.name);
             remote_app.admission = Some(Arc::new(listener.admission));
             transport::serve(socket, network_router(remote_app), remote_stop, Some).await
         });
@@ -479,6 +484,7 @@ fn make_app(
         daemon,
         workers,
         name,
+        tailnet_address: OnceLock::new(),
         targets,
         voice: Arc::new(OnceLock::new()),
         terminals: Arc::default(),

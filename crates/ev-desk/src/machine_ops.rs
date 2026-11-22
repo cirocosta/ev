@@ -8,7 +8,10 @@ use ev_live::MemoryScope;
 use ev_ui::Ui;
 
 use crate::app::Desk;
-use crate::chrome::machine::{self, MachinePage};
+use crate::chrome::machine::{
+    self, MachinePage,
+    pairing::{Lookup, Panel},
+};
 use crate::memory_ops::Owner;
 
 impl Desk {
@@ -106,6 +109,9 @@ impl Desk {
     pub(crate) fn machine_page_wants_frame(&self) -> bool {
         self.machine_page.as_ref().is_some_and(|p| {
             p.memory.stale()
+                || p.pairing
+                    .as_ref()
+                    .is_some_and(|lookup| lookup.slot.generation() != lookup.generation)
                 || p.watch
                     .as_ref()
                     .is_some_and(|w| w.slot().generation() != p.taken)
@@ -180,6 +186,13 @@ impl Desk {
         };
         let health = Arc::clone(&page.health);
         let clip = page.clip.and_then(|id| cx.rect(id));
+        if let (Some(slot), Some(rect), Some(clip)) = (
+            &page.pairing,
+            page.pairing_node.and_then(|id| cx.rect(id)),
+            clip,
+        ) {
+            slot.shown.paint(cx, rect, clip);
+        }
         let scale = cx.scale().0;
         let charts = [&health.load, &health.memory, &health.disk, &health.sessions];
         let mut slot = None;
@@ -205,6 +218,11 @@ impl Desk {
         let Some(page) = self.machine_page.as_mut() else {
             return;
         };
+        if let Some(lookup) = &mut page.pairing
+            && lookup.slot.generation() != lookup.generation
+        {
+            (lookup.shown, lookup.generation) = lookup.slot.load_with_generation();
+        }
         let mut out = machine::declare(ui, &self.styles, &mut self.marks, page, width);
         // the strip was declared with the last frame's answer
         if out.scrolled != page.scrolled {
@@ -218,6 +236,41 @@ impl Desk {
         if out.refresh {
             if let Some(watch) = &page.watch {
                 page.refreshing = Some(watch.refresh());
+            }
+            self.again = true;
+        }
+        if out.toggle_pairing {
+            if page.pairing.take().is_none() {
+                let slot = self.wiring.slot(Panel::Loading);
+                slot.watch(true);
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let (shown, generation) = slot.load_with_generation();
+                page.pairing = Some(Lookup {
+                    slot: slot.clone(),
+                    shown,
+                    generation,
+                    _cancel: cancel.clone().drop_guard(),
+                });
+                let hub = self.wiring.hub();
+                let pairing = hub.phone_pairing(Arc::clone(&page.machine));
+                hub.spawn_owned(move |root| async move {
+                    let Some(Some(answer)) = root
+                        .run_until_cancelled(cancel.run_until_cancelled(pairing))
+                        .await
+                    else {
+                        return;
+                    };
+                    let panel = match answer {
+                        Ok(Some(target)) => Panel::for_target(target),
+                        Ok(None) => {
+                            Panel::Unavailable("This machine has no network address for a phone.")
+                        }
+                        Err(_) => {
+                            Panel::Unavailable("Could not get a phone address from this server.")
+                        }
+                    };
+                    slot.publish(Arc::new(panel));
+                });
             }
             self.again = true;
         }

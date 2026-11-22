@@ -252,6 +252,22 @@ async fn client_of(inner: &Inner, machine: &str) -> Result<ev_client::Client, Re
         .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
 }
 
+pub(super) async fn phone_pairing(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<Option<ev_client::pairing::Target>, RequestError> {
+    let client = client_of(&inner, &machine).await?;
+    if matches!(client.endpoint(), ev_client::Endpoint::Socket(_))
+        && client.endpoint() == inner.local.endpoint()
+    {
+        return tokio::task::spawn_blocking(move || client.local_pairing())
+            .await
+            .map_err(|_| RequestError::new("Pairing lookup was cancelled."))?
+            .map_err(|_| RequestError::new("Could not get a phone address from this server."));
+    }
+    Ok(ev_client::pairing::Target::from_endpoint(client.endpoint()))
+}
+
 /// The models and efforts the server of `machine` offers.
 pub(super) async fn models(
     inner: Arc<Inner>,
