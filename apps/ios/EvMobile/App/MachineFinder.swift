@@ -82,7 +82,16 @@ final class MachineFinder {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_ev._tcp", domain: nil), using: .tcp)
         browser.browseResultsChangedHandler = { [weak self, queue] results, _ in
             for result in results {
-                guard case let .service(name, _, _, _) = result.endpoint else { continue }
+                guard case let .service(service, _, _, _) = result.endpoint else { continue }
+                // the machine's own name, where its record gives one: the
+                // service's name is made to be unique, not to be read.
+                let name: String = if case let .bonjour(record) = result.metadata,
+                                      let given = record["name"], !given.isEmpty
+                {
+                    given
+                } else {
+                    service
+                }
                 // a service is a name until a connection says where it is.
                 let connection = NWConnection(to: result.endpoint, using: .tcp)
                 connection.stateUpdateHandler = { state in
@@ -143,7 +152,10 @@ final class MachineFinder {
 
     private nonisolated static func url(of endpoint: NWEndpoint?) -> URL? {
         guard case let .hostPort(_, port)? = endpoint, let host = host(of: endpoint) else { return nil }
-        // without the zone a socket names: a URL has no place for it.
+        // an address of one link only works with the link named, and a
+        // URL has no place for that: such a machine is found again at an
+        // address that travels, or not offered.
+        guard !host.lowercased().hasPrefix("fe80:") else { return nil }
         let bare = String(host.prefix { $0 != "%" })
         return URL(string: bare.contains(":") ? "http://[\(bare)]:\(port.rawValue)" : "http://\(bare):\(port.rawValue)")
     }
