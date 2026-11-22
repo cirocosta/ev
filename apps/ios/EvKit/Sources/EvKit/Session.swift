@@ -28,6 +28,9 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var archived: Bool
     public var approval: Approval?
     public var question: Question?
+    /// The inputs of a session that works in a volume of its own, by the
+    /// directory each has there; empty for a session in a plain directory.
+    public var inputs: [String]
     public var projectID: String
     /// A chat in a server-allocated directory rather than a checkout.
     public var general: Bool
@@ -108,12 +111,17 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         question = c.lenient(.question, nil)
         projectID = c.lenient(.projectID, "")
         general = c.lenient(.general, false)
+        struct Volume: Decodable {
+            struct Input: Decodable { var name: String }
+            var inputs: [Input]
+        }
+        inputs = c.lenient(.volume, Volume?.none)?.inputs.map(\.name) ?? []
     }
 
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
-        case general
+        case general, volume
         case lastSeq = "last_seq"
         case projectID = "project_id"
     }
@@ -128,15 +136,19 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         return "New session"
     }
 
-    /// Where the session works: its project, else its repo, else the last
-    /// path component of its directory. A general chat's directory is a
-    /// hash, which says nothing.
+    /// Where the session works: its project, else its repo, else its
+    /// inputs, else the last path component of its directory. A general
+    /// chat's directory is a hash and a volume's is `data`, which say
+    /// nothing.
     public var place: String {
         if !projectName.isEmpty {
             return projectName
         }
         if !repo.isEmpty, let last = repo.split(separator: "/").last {
             return String(last)
+        }
+        if !inputs.isEmpty {
+            return inputs.joined(separator: ", ")
         }
         return general ? "Chat" : URL(fileURLWithPath: cwd).lastPathComponent
     }
