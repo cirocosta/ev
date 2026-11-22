@@ -82,7 +82,7 @@ struct UserBubble: View {
         case .queued:
             HStack(spacing: 8) {
                 Label("Queued", systemImage: "clock")
-                Button("Withdraw", action: discard)
+                Button(action: discard) { Text("Withdraw").hitTarget() }
                     .buttonStyle(.borderless)
             }
             .font(.caption2)
@@ -126,6 +126,7 @@ struct ToolGroupRow: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .contentShape(.rect)
+                .hitTarget()
             }
             .buttonStyle(.plain)
             // one element that says what ran and how it went, not its parts.
@@ -189,6 +190,7 @@ struct ToolLine: View {
                 }
                 .padding(.vertical, 5)
                 .contentShape(.rect)
+                .hitTarget()
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
@@ -313,7 +315,7 @@ struct MonoBox: View {
                     .foregroundStyle(.tertiary)
                 Spacer()
                 if long {
-                    Button("Show all \(lines.count) lines") { showingAll = true }
+                    Button { showingAll = true } label: { Text("Show all \(lines.count) lines").hitTarget() }
                         .font(.caption2.weight(.medium))
                         .buttonStyle(.borderless)
                 }

@@ -231,9 +231,9 @@ struct UnsentRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button("Edit", action: edit)
+            Button(action: edit) { Text("Edit").hitTarget() }
                 .buttonStyle(.borderless)
-            Button("Retry", action: retry)
+            Button(action: retry) { Text("Retry").hitTarget() }
                 .buttonStyle(.borderless)
                 .fontWeight(.semibold)
         }
@@ -263,12 +263,17 @@ struct Thumbnail: View {
         .background(Theme.fill)
         .clipShape(.rect(cornerRadius: 10))
         .overlay(alignment: .topTrailing) {
-            Button("Remove image", systemImage: "xmark.circle.fill", action: remove)
-                .labelStyle(.iconOnly)
-                .font(.body)
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .black.opacity(0.6))
-                .offset(x: 6, y: -6)
+            Button(action: remove) {
+                // the reach grows into the image, not past the strip's
+                // edge, where the scroll view would not pass a tap on.
+                Label("Remove image", systemImage: "xmark.circle.fill")
+                    .labelStyle(.iconOnly)
+                    .hitTarget(.topTrailing)
+            }
+            .font(.body)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, .black.opacity(0.6))
+            .offset(x: 6, y: -6)
         }
     }
 }
