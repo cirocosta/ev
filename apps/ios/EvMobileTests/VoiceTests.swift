@@ -547,6 +547,28 @@ struct DictationTests {
         #expect(dictation.asksForNetwork)
         #expect(speech.began == 1)
     }
+
+    /// The person chose Apple's servers for when the device cannot
+    /// recognize speech. A device that claims it can and fails to start is
+    /// that case: the capture goes on over the network, once, and the
+    /// first recognition's late callbacks change nothing.
+    @Test
+    func aLocalStartFailureUsesTheNetworkOnceChosen() async {
+        let speech = FakeSpeech()
+        Dictation.networkAllowed = true
+        defer { Dictation.networkAllowed = false }
+        let capture = Capture(speech)
+        await until { speech.began == 1 }
+        #expect(speech.onDevice == true)
+        speech.report(nil, failure: "Failed to initialize recognizer")
+        await until { speech.began == 2 }
+        #expect(speech.onDevice == false)
+        #expect(capture.outcomes.isEmpty)
+        speech.report("Compare the two branches", final: true)
+        await until { !capture.outcomes.isEmpty }
+        #expect(capture.outcomes == [.final("Compare the two branches")])
+        #expect(!capture.dictation.asksForNetwork)
+    }
 }
 
 /// The synthesizer counts UTF-16 units; the room colours characters. An
