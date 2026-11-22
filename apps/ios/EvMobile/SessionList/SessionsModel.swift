@@ -61,6 +61,9 @@ final class SessionsModel {
     private var started: [URL: Int] = [:]
     private var accepted: [URL: Int] = [:]
     @ObservationIgnored private var openSessions = 0
+    /// Bumps when a session covers the lists: an answer to a request made
+    /// before that is dropped, not published beneath the session.
+    @ObservationIgnored private var epoch = 0
     /// When each machine last answered; kept apart from `machines` so a
     /// poll does not redraw every view that lists them.
     @ObservationIgnored private var seen: [URL: Date] = [:]
@@ -95,11 +98,16 @@ final class SessionsModel {
             return (machine.id, generation, machine.client, projectNames[machine.id])
         }
         let fetch = fetch
+        let epoch = epoch
         await withTaskGroup(of: (URL, Int, Result<Fetched, Error>).self) { group in
             for (id, generation, client, known) in jobs {
                 group.addTask { await (id, generation, Result { try await fetch(client, info, known) }) }
             }
             for await (id, generation, result) in group {
+                // a session opened while this was in flight: resting the
+                // poll stops new requests, and this stops the one already
+                // sent from redrawing the lists under it.
+                guard epoch == self.epoch else { continue }
                 apply(result, from: id, generation: generation)
             }
         }
@@ -250,6 +258,7 @@ final class SessionsModel {
     /// A session came on screen, over the lists.
     func sessionOpened() {
         openSessions += 1
+        epoch += 1
     }
 
     /// The session left: the lists are in view again, and catch up at once.
