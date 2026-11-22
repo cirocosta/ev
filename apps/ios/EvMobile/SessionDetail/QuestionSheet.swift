@@ -30,30 +30,9 @@ struct QuestionSheet: View {
                             Button {
                                 toggle(i, j, multiple: q.multiple)
                             } label: {
-                                HStack(alignment: .top) {
-                                    Image(systemName: chosen[i].contains(j)
-                                        ? (q.multiple ? "checkmark.square.fill" : "largecircle.fill.circle")
-                                        : (q.multiple ? "square" : "circle"))
-                                        .foregroundStyle(chosen[i].contains(j) ? Color.accentColor : .secondary)
-                                        .contentTransition(.symbolEffect(.replace))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack {
-                                            Text(option.title).foregroundStyle(.primary)
-                                            if option.recommended {
-                                                Text("Suggested")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(.tint.opacity(0.15), in: .capsule)
-                                            }
-                                        }
-                                        if !option.description.isEmpty {
-                                            Text(option.description).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
+                                OptionLabel(option: option, multiple: q.multiple, selected: chosen[i].contains(j))
                             }
-                            .sensoryFeedback(.selection, trigger: chosen[i])
+                            .accessibilityAddTraits(chosen[i].contains(j) ? .isSelected : [])
                         }
                         TextField("Your own words", text: $notes[i], axis: .vertical)
                     } header: {
@@ -64,18 +43,26 @@ struct QuestionSheet: View {
                         }
                     }
                 }
-            }
-            .navigationTitle("Question")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Decline", role: .destructive) {
+                // declining ends the question, so it sits apart from the
+                // close button, which costs nothing.
+                Section {
+                    Button("Decline to Answer", role: .destructive) {
                         submit { await model.withdraw(question) }
                     }
                     .disabled(sending)
                 }
+            }
+            // once per change, not once per option that watches it.
+            .sensoryFeedback(.selection, trigger: chosen)
+            .navigationTitle("Question")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // closing answers nothing: the question keeps waiting.
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .close) { dismiss() }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
+                    Button("Send", role: .confirm) {
                         let replies = question.questions.indices.map {
                             Reply(
                                 options: chosen[$0].sorted(),
@@ -120,6 +107,48 @@ struct QuestionSheet: View {
             }
         } else {
             chosen[i] = chosen[i].contains(j) ? [] : [j]
+        }
+    }
+}
+
+/// One option, marked as iOS marks a choice: a trailing checkmark for
+/// one of many, as in Settings; a leading circle for any of many, as
+/// Mail selects.
+private struct OptionLabel: View {
+    let option: QueryOption
+    let multiple: Bool
+    let selected: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            if multiple {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(option.title).foregroundStyle(.primary)
+                    if option.recommended {
+                        Text("Suggested")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.tint.opacity(0.15), in: .capsule)
+                    }
+                }
+                if !option.description.isEmpty {
+                    Text(option.description).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if !multiple {
+                Spacer(minLength: 8)
+                // always laid out, so choosing does not reflow the row.
+                Image(systemName: "checkmark")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.tint)
+                    .opacity(selected ? 1 : 0)
+            }
         }
     }
 }
