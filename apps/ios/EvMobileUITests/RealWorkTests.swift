@@ -26,7 +26,7 @@ final class RealWorkTests: XCTestCase {
 
     /// A new session from the sheet.
     private func createSession(in dir: String) {
-        let new = app.buttons["New session"]
+        let new = app.buttons["New Session"]
         XCTAssertTrue(new.waitForExistence(timeout: 20))
         new.tap()
         let cwd = app.textFields["/path/on/the/server"]
