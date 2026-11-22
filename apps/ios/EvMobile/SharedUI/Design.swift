@@ -79,17 +79,22 @@ extension View {
 }
 
 /// A small icon button that sits under or beside what it acts on, quiet
-/// until looked for: copy, hand on. The glyph follows the text size.
+/// until looked for: copy, hand on. The glyph follows the text size, and
+/// the button takes the 44 points a finger needs for itself, so two of
+/// them side by side never share a target.
 struct GhostButton: View {
     let title: String
     let symbol: String
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.footnote.weight(.medium))
-                .hitTarget()
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
         }
         .buttonStyle(.borderless)
         .tint(.secondary)
@@ -98,23 +103,27 @@ struct GhostButton: View {
 }
 
 /// Copies text and says so for a moment: the glyph turns to a check mark
-/// and back, with a tap of haptics, so a second copy reads as one too.
+/// and back, with a tap of haptics. Each tap counts: a second one soon
+/// after is felt too, and keeps the check mark its full time.
 struct CopyButton: View {
     /// What it copies, in words: "Copy answer".
     let title: String
     let text: String
+    /// Goes up with every tap; nonzero while the check mark shows.
+    @State private var taps = 0
     @State private var copied = false
 
     var body: some View {
         GhostButton(title: copied ? "Copied" : title, symbol: copied ? "checkmark" : "doc.on.doc") {
             UIPasteboard.general.string = text
+            taps += 1
             copied = true
-            Task {
-                try? await Task.sleep(for: .seconds(1.6))
-                copied = false
-            }
         }
-        .contentTransition(.symbolEffect(.replace))
-        .sensoryFeedback(.success, trigger: copied) { _, now in now }
+        .sensoryFeedback(.success, trigger: taps)
+        // one reset for the newest tap: an earlier tap's is cancelled.
+        .task(id: taps) {
+            guard taps > 0, await (try? Task.sleep(for: .seconds(1.6))) != nil else { return }
+            copied = false
+        }
     }
 }

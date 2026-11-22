@@ -190,14 +190,19 @@ struct QuestionRow: View {
             }
             ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
                 VStack(alignment: .leading, spacing: Space.hair) {
+                    // quiet to the eye once answered, but still said as
+                    // what they are: a question, and its answer.
                     Text(inlineMarkdown(q.question))
                         .font(waits ? .subheadline.weight(.medium) : .aside)
                         .foregroundStyle(waits ? .primary : .secondary)
+                        .accessibilityLabel("Question: \(String(inlineMarkdown(q.question).characters))")
                     if let answer = item.answer, i < answer.answers.count {
                         Text(describe(q, answer.answers[i]))
                             .font(.aside)
+                            .accessibilityLabel("Answer: \(describe(q, answer.answers[i]))")
                     }
                 }
+                .accessibilityElement(children: .combine)
             }
             if let answer = item.answer, answer.answers.isEmpty {
                 Text(answer.reason.isEmpty ? "Withdrawn" : "Withdrawn: \(answer.reason)")

@@ -355,3 +355,35 @@ func aSteerSentAgainIsFoundByItsFirstId() async throws {
         await Task.yield()
     }
 }
+
+/// The feed holds the message a send put there: a send names it, a retry
+/// names it again, and a steer sent again under a new id stays the same
+/// message, found through its first id, without counting as a new send.
+@MainActor
+@Test
+func theHeldMessageFollowsTheSend() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    #expect(model.sent == nil)
+    let first = try #require(model.send("one", mode: .queue))
+    #expect(model.sent == .init(id: first, revision: 1))
+    await receipts.settle(posts: 1)
+    receipts.lose(first)
+    while !model.failed(first) {
+        await Task.yield()
+    }
+    // failed: nothing is held for it. sent again: held once more.
+    model.retry(model.outgoing[0])
+    #expect(model.sent == .init(id: first, revision: 2))
+    #expect(!model.failed(first))
+
+    let start = #"{"seq":1,"time":"2026-11-21T20:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    let steer = try #require(model.send("to the left", mode: .steer))
+    let before = model.sent
+    await receipts.settle(posts: 3)
+    receipts.fail(steer, with: EvError(status: 409, code: "conflict", message: "the turn ended"))
+    await receipts.settle(posts: 4)
+    #expect(model.sent == before, "sent again by the model, not by the person")
+    #expect(model.latest(steer) == receipts.posted[3])
+}

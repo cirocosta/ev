@@ -13,9 +13,10 @@ struct SessionView: View {
     /// A long message opened whole.
     @State private var reading: Reading?
     @State private var atBottom = true
-    /// A message was sent from this page: it is held near the top of the
-    /// screen and its reply grows into the room below (see `floor`).
-    @State private var anchoring = false
+    /// The message sent from this page that is held near the top of the
+    /// screen while its reply grows into the room below (see `floor`), by
+    /// its input id. Tied to that send, not to whichever message is newest.
+    @State private var anchor: String?
     /// Where the newest message sits in the feed, from its top.
     @State private var anchorY: CGFloat?
     /// The next measure of the newest message is of one just sent: the
@@ -29,9 +30,10 @@ struct SessionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil) {
-        _model = State(initialValue: SessionModel(client: client, id: id, info: initial, first: first))
+        let model = SessionModel(client: client, id: id, info: initial, first: first)
+        _model = State(initialValue: model)
         // a session started by saying what to do opens on that message.
-        _anchoring = State(initialValue: first != nil)
+        _anchor = State(initialValue: model.sent?.id)
     }
 
     var body: some View {
@@ -96,11 +98,19 @@ struct SessionView: View {
     /// screen does the feed follow its end again. "Never move the reader
     /// against their intent."
     private var floor: CGFloat {
-        guard anchoring, let anchorY, visible > 0 else { return 0 }
+        // not for a send that failed: its bubble left the feed, and room
+        // kept for it would be a screen of nothing.
+        guard let target, !model.failed(target), let anchorY, visible > 0 else { return 0 }
         return anchorY + visible - Self.peek
     }
 
-    /// Notes where a message sits, if it is the newest one.
+    /// The held message as it is known now: a steer whose turn ended is
+    /// sent again under a new id, and stays the same message.
+    private var target: String? {
+        anchor.map(model.latest)
+    }
+
+    /// Notes where a message sits, if it is the one held.
     private func mark(_ newest: Bool) -> AnchorMark {
         AnchorMark(newest: newest) { y in
             guard anchorY != y else { return }
@@ -114,9 +124,9 @@ struct SessionView: View {
     }
 
     private var feed: some View {
-        // the newest message: the one on its way, else the last recorded.
-        let pending = model.outgoing.last { $0.failure == nil }?.id
-        let recorded = pending == nil ? model.lines.last { Space.kind(of: $0) == .message }?.id : nil
+        // the held message, on its way or as its row in the journal.
+        let pending = target
+        let recorded = target.map { "input-\($0)" }
         return ScrollView {
             // no spacing of the stack's own: each line carries the space
             // above it (see `Space`).
@@ -165,11 +175,12 @@ struct SessionView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
             visible = height
         }
-        .onChange(of: model.outgoing.count) { old, new in
-            // a message sent from here: hold it near the top from now on,
-            // measured anew, and come to the end if the feed was elsewhere.
-            guard new > old else { return }
-            anchoring = true
+        .onChange(of: model.sent) { _, sent in
+            // a message sent, or sent again, from here: hold it near the
+            // top from now on, measured anew, and come to the end if the
+            // feed was elsewhere.
+            guard let sent else { return }
+            anchor = sent.id
             justSent = true
             position.scrollTo(edge: .bottom)
         }
