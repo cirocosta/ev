@@ -38,7 +38,7 @@ struct Board: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            Library(model: model)
+            Library(model: model, showSessions: { path.append(Route.sessions(.all)) }, open: { path.append($0) })
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case let .sessions(scope):
