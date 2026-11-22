@@ -448,9 +448,8 @@ values and the rules that combine them.
 providers. The provider code ignores it: a `provider` key here has no
 effect. Each reader takes its own keys and ignores the others.
 
-Keep the file valid JSON. When it is not, `ev serve` refuses to start
-with `invalid settings JSON` if it needs the file to resolve either
-`tailscale` or `mdns`. Cross-session tools report `cannot load session approvals from <path>`.
+Keep the file valid JSON. Cross-session tools report
+`cannot load session approvals from <path>` if they cannot load it.
 
 | Key | Meaning | Default | Guide |
 | --- | --- | --- | --- |

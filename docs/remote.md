@@ -145,15 +145,17 @@ lists them`.
 ## Find a server on your LAN
 
 By default, an ev server started with `--listen` on a non-loopback address
-advertises `_ev._tcp` using mDNS/DNS-SD. The iOS app can discover the server
-on the same local network without an address. Discovery advertises the
-bound port, API version, and first label of the machine's hostname. It
-indicates that a token is required, but never publishes the token. Use a
+advertises `_ev._tcp` using mDNS/DNS-SD. DNS-SD browsers, including the iOS
+app, can discover the server on the same local network without an address.
+Discovery advertises the bound port, API version, and first hostname label.
+It indicates that a token is required, but never publishes the token. Use a
 pairing code to transfer it privately.
 
-To turn off discovery, pass `ev serve --mdns=false` or set `"mdns": false`
-in `~/.ev/settings.json` (or `$EV_HOME/settings.json`). The flag overrides
-the setting. This leaves the TCP listener and its authentication unchanged.
+After an upgrade, existing `--listen 0.0.0.0:PORT` servers start advertising
+when they next start. To turn it off, pass `ev serve --mdns=false` or set
+`"mdns": false` in `~/.ev/settings.json` (or `$EV_HOME/settings.json`). The
+flag overrides the setting. This leaves the TCP listener and its
+authentication unchanged.
 Unix sockets, loopback-only listeners, and the separate Tailscale listener
 are not advertised.
 

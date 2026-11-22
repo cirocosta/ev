@@ -2934,6 +2934,48 @@ fn pair_requires_opt_in_to_write_a_qr_to_a_pipe() {
 }
 
 #[test]
+fn serve_keeps_tcp_up_when_discovery_settings_cannot_be_read() {
+    for malformed in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("home")).unwrap();
+        let settings = root.join("home/settings.json");
+        if malformed {
+            fs::write(&settings, "{").unwrap();
+        } else {
+            fs::create_dir(&settings).unwrap();
+        }
+        let server = guard(root);
+        let mut serve = command(root)
+            .args(["serve", "--listen", "0.0.0.0:0", "--tailscale=false"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_until("the local server to answer", || {
+            if serve.try_wait().unwrap().is_some() {
+                let mut stderr = String::new();
+                serve
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut stderr)
+                    .unwrap();
+                panic!("serve exited during startup: {stderr}");
+            }
+            server.0.info().is_ok()
+        });
+        let target = server.0.local_pairing_for_override().unwrap().unwrap();
+        let (_, port) = target.address.rsplit_once(':').unwrap();
+        let remote =
+            Client::remote(&format!("http://127.0.0.1:{port}"), &target.token, "test").unwrap();
+        assert_eq!(remote.info().unwrap().api, ev_protocol::API);
+        server.0.shutdown().unwrap();
+        let output = checked(serve.wait_with_output().unwrap());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("LAN discovery disabled"));
+    }
+}
+
+#[test]
 fn pair_uses_the_running_listener_and_saved_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

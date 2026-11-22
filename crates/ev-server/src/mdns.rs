@@ -25,7 +25,7 @@ fn txt_records(hostname: &str) -> [(&'static str, String); 3] {
     ]
 }
 
-fn dns_names(name: &str, port: u16) -> (String, String) {
+fn srv_target(name: &str, port: u16) -> String {
     // leave room for mdns-sd's conflict suffix without truncating the TXT name.
     let short = &name[..name.floor_char_boundary(45)];
     let label: String = short
@@ -33,10 +33,7 @@ fn dns_names(name: &str, port: u16) -> (String, String) {
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect();
     // use our own SRV target so goodbye records don't withdraw the system hostname.
-    (
-        format!("ev {short} ({port})"),
-        format!("ev-{label}-{port}.local."),
-    )
+    format!("ev-{label}-{port}.local.")
 }
 
 fn interface_matches(
@@ -69,11 +66,10 @@ impl Advertisement {
         let txt = txt_records(&hostname.nodename().to_string_lossy());
         let name = &txt[1].1;
         let port = address.port();
-        let (instance, target) = dns_names(name, port);
         let mut service = ServiceInfo::new(
             SERVICE_TYPE,
-            &instance,
-            &target,
+            name,
+            &srv_target(name, port),
             if ip.is_unspecified() {
                 String::new()
             } else {
@@ -153,10 +149,9 @@ mod tests {
     }
 
     #[test]
-    fn dns_labels_fit_without_shortening_txt_hostname() {
+    fn srv_target_fits_without_shortening_txt_hostname() {
         let name = "é".repeat(31);
-        let (instance, target) = dns_names(&name, u16::MAX);
-        assert!(instance.len() <= 56);
+        let target = srv_target(&name, u16::MAX);
         assert!(target.split('.').next().unwrap().len() <= 56);
         assert_eq!(txt_records(&name)[1].1, name);
     }
@@ -184,12 +179,36 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a non-loopback interface that supports multicast"]
-    async fn browse_finds_bound_port_and_observes_goodbye() {
-        let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+    async fn mdns_serve_advertises_bound_port_and_sends_goodbye() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        config.tailscale = Some(false);
+        config.listen = Some("0.0.0.0:0".parse().unwrap());
+        let socket = config.state_dir.join("ev.sock");
         let browser = Advertisement(Some(ServiceDaemon::new().unwrap()));
         let events = browser.0.as_ref().unwrap().browse(SERVICE_TYPE).unwrap();
-        let advertisement = Advertisement::start(&listener).unwrap();
+        let server = tokio::spawn(crate::run_until(config, std::future::pending()));
+        let (client, port) = tokio::task::spawn_blocking(move || {
+            let client = ev_client::Client::new(ev_client::Endpoint::Socket(socket), "mdns-test");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(Some(target)) = client.local_pairing_for_override() {
+                    let (_, port) = target.address.rsplit_once(':').unwrap();
+                    break (client, port.parse::<u16>().unwrap());
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "ev did not expose its bound port"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+        .await
+        .unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let fullname = loop {
@@ -200,6 +219,7 @@ mod tests {
                 let host = rustix::system::uname();
                 let txt = txt_records(&host.nodename().to_string_lossy());
                 assert_eq!(info.get_properties().len(), txt.len());
+                assert_eq!(info.get_fullname(), format!("{}.{SERVICE_TYPE}", txt[1].1));
                 for (key, value) in txt {
                     assert_eq!(info.get_property_val_str(key), Some(value.as_str()));
                 }
@@ -212,7 +232,15 @@ mod tests {
                 break info.get_fullname().to_owned();
             }
         };
-        advertisement.stop().await;
+        tokio::task::spawn_blocking(move || client.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let event = events.recv_deadline(deadline).expect("remove ev service");
