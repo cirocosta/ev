@@ -1,8 +1,10 @@
 //! Replay locators refer to the authoritative, append-only journal bytes.
 use super::{Version, consolidate::StoredRecord};
 use crate::{Result, fs, invalid};
+use sha2::{Digest as _, Sha256};
 use std::{
     fs::{File, Metadata},
+    io::{Seek, SeekFrom},
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
     sync::Arc,
@@ -27,21 +29,41 @@ impl Journal {
         }
     }
 
+    fn matches(&self, metadata: &Metadata) -> bool {
+        (metadata.dev(), metadata.ino()) == (self.device, self.inode)
+    }
+
     fn open(&self) -> Result<File> {
         let file = fs::open_file(&self.path, fs::OpenMode::ReadOnly)?;
-        let metadata = file.metadata()?;
-        if (metadata.dev(), metadata.ino()) != (self.device, self.inode) {
+        if !self.matches(&file.metadata()?) {
             return Err(invalid("memory replay journal was replaced"));
         }
         Ok(file)
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Locator {
-    pub(super) journal: Arc<Journal>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Line {
     offset: u64,
     len: usize,
+    fingerprint: [u8; 32],
+}
+
+impl Line {
+    pub(super) fn new(offset: u64, bytes: &[u8]) -> Self {
+        debug_assert_eq!(bytes.last(), Some(&b'\n'));
+        Self {
+            offset,
+            len: bytes.len(),
+            fingerprint: Sha256::digest(bytes).into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Locator {
+    journal: Arc<Journal>,
+    line: Line,
     member: usize,
     size: usize,
 }
@@ -49,15 +71,13 @@ pub(super) struct Locator {
 impl Locator {
     pub(super) fn new(
         journal: &Arc<Journal>,
-        offset: u64,
-        len: usize,
+        line: Line,
         member: usize,
         version: &Version,
     ) -> Self {
         Self {
             journal: Arc::clone(journal),
-            offset,
-            len,
+            line,
             member,
             size: record_bytes(version),
         }
@@ -116,18 +136,20 @@ impl Replay {
             }
             if decoded
                 .as_ref()
-                .is_none_or(|(offset, _)| *offset != location.offset)
+                .is_none_or(|(indexed, _)| *indexed != location.line)
             {
-                line.resize(location.len, 0);
+                let indexed = location.line;
+                line.resize(indexed.len, 0);
                 current
                     .as_ref()
                     .unwrap()
                     .1
-                    .read_exact_at(&mut line, location.offset)?;
-                decoded = Some((
-                    location.offset,
-                    serde_json::from_slice::<StoredRecord>(&line)?,
-                ));
+                    .read_exact_at(&mut line, indexed.offset)?;
+                let fingerprint: [u8; 32] = Sha256::digest(&line).into();
+                if fingerprint != indexed.fingerprint {
+                    return Err(invalid("memory replay journal line changed"));
+                }
+                decoded = Some((indexed, serde_json::from_slice::<StoredRecord>(&line)?));
             }
             let mut version = decoded
                 .as_mut()
@@ -171,12 +193,34 @@ pub(super) fn record_bytes(version: &Version) -> usize {
         + version.reason.len()
 }
 
-/// Keep a location into a journal line without including its trailing newline.
-pub(super) fn append(path: &Path, bytes: &[u8]) -> Result<(Arc<Journal>, u64, usize)> {
-    let (offset, metadata) = fs::append_at(path, bytes)?;
+/// Check the tracked boundary before writing, on the descriptor used to append.
+pub(super) fn append(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&(Arc<Journal>, u64)>,
+) -> Result<(Arc<Journal>, Line, u64)> {
+    let mode = if expected.is_some() {
+        fs::OpenMode::ReadWriteExisting
+    } else {
+        fs::OpenMode::ReadWriteCreate
+    };
+    let mut file = fs::open_file(path, mode)?;
+    let metadata = file.metadata()?;
+    if expected.is_some_and(|(journal, _)| !journal.matches(&metadata)) {
+        return Err(invalid("memory journal was replaced; reopen the store"));
+    }
+    let offset = file.seek(SeekFrom::End(0))?;
+    if offset != expected.map_or(0, |(_, end)| *end) {
+        return Err(invalid("memory journal length changed; reopen the store"));
+    }
+    fs::append_at(path, &mut file, offset, bytes)?;
+    let journal = expected.map_or_else(
+        || Arc::new(Journal::new(path.to_path_buf(), &metadata)),
+        |(journal, _)| Arc::clone(journal),
+    );
     Ok((
-        Arc::new(Journal::new(path.to_path_buf(), &metadata)),
-        offset,
-        bytes.len() - 1,
+        journal,
+        Line::new(offset, bytes),
+        offset + bytes.len() as u64,
     ))
 }

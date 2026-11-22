@@ -65,6 +65,96 @@ fn memory_opens_at_the_journal_file_size_limit() {
 }
 
 #[test]
+fn replay_rejects_rewritten_journal_bytes() {
+    let dir = private_temp().unwrap();
+    let store = Store::open(dir.path(), "test").unwrap();
+    let committed = store
+        .add(
+            draft("machine", "Committed text"),
+            FactSource::default(),
+            false,
+        )
+        .unwrap();
+    let path = dir.path().join("machine.jsonl");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let mut watcher = store.watch(0).unwrap();
+    let modified = original.replace("Committed text", "Different text");
+    assert_ne!(modified, original);
+    assert_eq!(modified.len(), original.len());
+    std::fs::write(&path, modified).unwrap();
+    assert!(
+        watcher.next_replay_page().is_err(),
+        "replay emitted a rewritten fact"
+    );
+    std::fs::write(&path, original.strip_suffix('\n').unwrap().to_owned() + " ").unwrap();
+    assert!(
+        watcher.next_replay_page().is_err(),
+        "replay did not verify the terminating newline"
+    );
+    std::fs::write(&path, original).unwrap();
+    assert_eq!(watcher.next_replay_page().unwrap(), [committed]);
+}
+
+#[test]
+fn append_rejects_a_journal_with_a_truncated_tail() {
+    let dir = private_temp().unwrap();
+    {
+        let store = Store::open(dir.path(), "test").unwrap();
+        store
+            .add(draft("machine", "First fact"), FactSource::default(), false)
+            .unwrap();
+    }
+    let store = Store::open(dir.path(), "test").unwrap();
+    let mut watcher = store.watch(1).unwrap();
+    let path = dir.path().join("machine.jsonl");
+    let bytes = std::fs::read(&path).unwrap();
+    let tail = bytes.strip_suffix(b"\n").unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(tail.len() as u64)
+        .unwrap();
+    assert!(
+        store
+            .add(
+                draft("machine", "Another unrelated fact"),
+                FactSource::default(),
+                true
+            )
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), tail);
+    assert_eq!(store.seq().unwrap(), 1);
+    assert_eq!(watcher.next_replay_page().unwrap(), []);
+    assert!(watcher.receiver.try_recv().is_err());
+}
+
+#[test]
+fn append_rejects_a_replaced_journal_at_the_same_length() {
+    let dir = private_temp().unwrap();
+    let store = Store::open(dir.path(), "test").unwrap();
+    store
+        .add(draft("machine", "First fact"), FactSource::default(), false)
+        .unwrap();
+    let path = dir.path().join("machine.jsonl");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::rename(&path, dir.path().join("original.jsonl")).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(
+        store
+            .add(
+                draft("machine", "Another unrelated fact"),
+                FactSource::default(),
+                true
+            )
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(store.seq().unwrap(), 1);
+}
+
+#[test]
 fn fact_length_error_counts_normalized_unicode_characters() {
     assert_eq!(memory::check_text("  a  \n b  ").unwrap(), "a b");
     let error = memory::check_text(&format!("  {} \n", "界".repeat(301))).unwrap_err();

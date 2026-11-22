@@ -5,7 +5,7 @@ mod proposals;
 mod recall;
 mod replay;
 pub use replay::Replay;
-use replay::{Journal, Locator};
+use replay::{Journal, Line, Locator};
 mod text;
 pub use ev_protocol::{Fact, FactSource, Recall, Time, Version};
 pub use proposals::Proposal;
@@ -186,7 +186,7 @@ type LiveWatchers = Mutex<HashMap<u64, SyncSender<Version>>>;
 struct Inner {
     versions: Vec<Version>,
     replay: im::Vector<Locator>,
-    replay_journals: HashSet<Arc<Journal>>,
+    replay_journals: HashMap<PathBuf, (Arc<Journal>, u64)>,
     latest: HashMap<String, usize>,
     known: HashSet<String>,
     clock: Option<Time>,
@@ -290,20 +290,25 @@ impl Store {
         {
             let mut inner = store.lock()?;
             for path in paths {
-                let Some(file) = open_journal(&path)? else {
+                let Some(mut file) = open_journal(&path)? else {
                     continue;
                 };
                 let journal = Arc::new(Journal::new(path.clone(), &file.metadata()?));
-                for (offset, line) in read_lines(file, consolidate::MAX_BATCH_LINE)? {
-                    let versions = store.replay_consolidation(&path, &line);
+                let lines = read_lines(&mut file, consolidate::MAX_BATCH_LINE)?;
+                inner.replay_journals.insert(
+                    path.clone(),
+                    (Arc::clone(&journal), file.stream_position()?),
+                );
+                for (offset, line) in lines {
+                    let versions = store.replay_consolidation(&path, &line[..line.len() - 1]);
+                    let indexed = Line::new(offset, &line);
                     for (member, mut version) in versions.into_iter().enumerate() {
                         version.seq = 0;
                         if valid_id(&version.fact.id)
                             && !version.fact.level.is_empty()
                             && !inner.known.contains(&version_key(&version))
                         {
-                            let location =
-                                Locator::new(&journal, offset, line.len(), member, &version);
+                            let location = Locator::new(&journal, indexed, member, &version);
                             inner.index(version, location);
                         }
                     }
@@ -311,7 +316,7 @@ impl Store {
             }
             let proposals = open_journal(&store.directory.join("proposals.jsonl"))?;
             for (_, line) in proposals
-                .map(|file| read_lines(file, MAX_LINE))
+                .map(|mut file| read_lines(&mut file, MAX_LINE))
                 .transpose()?
                 .unwrap_or_default()
             {
@@ -526,14 +531,8 @@ impl Store {
             return Err(invalid("memory version exceeds 64 KiB"));
         }
         let path = self.path(&version.fact)?;
-        let (journal, offset, len) = match replay::append(&path, &bytes) {
-            Ok(location) => location,
-            Err(error) => {
-                inner.failed = true;
-                return Err(error);
-            }
-        };
-        let location = Locator::new(&journal, offset, len, 0, &version);
+        let (journal, line) = inner.append_replay(path, &bytes)?;
+        let location = Locator::new(&journal, line, 0, &version);
         Ok(inner.index(version, location))
     }
     pub fn project_versions(&self, key: &str) -> Result<Vec<Version>> {
@@ -683,7 +682,21 @@ impl Inner {
         self.clock = Some(time);
         time
     }
-    fn index(&mut self, mut version: Version, mut location: Locator) -> Version {
+    fn append_replay(&mut self, path: PathBuf, bytes: &[u8]) -> Result<(Arc<Journal>, Line)> {
+        let (journal, line, end) =
+            match replay::append(&path, bytes, self.replay_journals.get(&path)) {
+                Ok(append) => append,
+                Err(error) => {
+                    self.failed = true;
+                    return Err(error);
+                }
+            };
+        self.replay_journals
+            .insert(path, (Arc::clone(&journal), end));
+        Ok((journal, line))
+    }
+
+    fn index(&mut self, mut version: Version, location: Locator) -> Version {
         version.seq = self.versions.len() as u64 + 1;
         self.proposed += 1;
         self.known.insert(version_key(&version));
@@ -699,11 +712,6 @@ impl Inner {
             self.clock = version.fact.updated;
         }
         self.versions.push(version.clone());
-        if let Some(journal) = self.replay_journals.get(&location.journal) {
-            location.journal = Arc::clone(journal);
-        } else {
-            self.replay_journals.insert(Arc::clone(&location.journal));
-        }
         self.replay.push_back(location);
         self.watchers
             .lock()
@@ -789,7 +797,7 @@ fn open_journal(path: &Path) -> Result<Option<File>> {
     }
 }
 
-fn read_lines(mut file: File, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
+fn read_lines(file: &mut File, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut lines = Vec::new();
     let mut buffer = [0; 8192];
     let mut pending = Vec::new();
@@ -805,6 +813,7 @@ fn read_lines(mut file: File, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
             offset += 1;
             if *byte == b'\n' {
                 if !oversized {
+                    pending.push(b'\n');
                     lines.push((boundary, std::mem::take(&mut pending)));
                 }
                 boundary = offset;
@@ -840,9 +849,10 @@ mod watcher_tests {
     fn seed(store: &Store, inner: &mut Inner, version: Version) -> Version {
         let mut bytes = serde_json::to_vec(&version).unwrap();
         bytes.push(b'\n');
-        let (journal, offset, len) =
-            replay::append(&store.directory.join("machine.jsonl"), &bytes).unwrap();
-        let location = Locator::new(&journal, offset, len, 0, &version);
+        let (journal, line) = inner
+            .append_replay(store.directory.join("machine.jsonl"), &bytes)
+            .unwrap();
+        let location = Locator::new(&journal, line, 0, &version);
         inner.index(version, location)
     }
     #[test]
