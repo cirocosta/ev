@@ -21,4 +21,8 @@ enum Theme {
     static let failed = Color("Failed")
     static let link = Color("Link")
     static let onAccent = Color("OnAccent")
+
+    /// The glyph in a round 44-point button. A fixed size: the circle does
+    /// not grow with the text size, so a glyph that did would fill it.
+    static let circleGlyph = Font.system(size: 17, weight: .bold)
 }

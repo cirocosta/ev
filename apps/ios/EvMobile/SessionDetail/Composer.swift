@@ -59,7 +59,7 @@ struct Composer: View {
                         matching: .images
                     ) {
                         Image(systemName: "plus")
-                            .font(.body.weight(.semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .frame(width: 44, height: 44)
                     }
                     // the accent is send's; attaching is neutral.
@@ -83,7 +83,7 @@ struct Composer: View {
                             Task { await model.interrupt() }
                         } label: {
                             Image(systemName: "stop.fill")
-                                .font(.body.weight(.bold))
+                                .font(Theme.circleGlyph)
                                 .foregroundStyle(Theme.onAccent)
                                 .frame(width: 44, height: 44)
                         }
@@ -113,7 +113,7 @@ struct Composer: View {
         // ink that holds 3:1 on the accent in both appearances; white on
         // the dark mode amber does not.
         let label = Image(systemName: "arrow.up")
-            .font(.body.weight(.bold))
+            .font(Theme.circleGlyph)
             .frame(width: 44, height: 44)
         if running {
             Button { submit(mode) } label: { label.foregroundStyle(Theme.onAccent) }

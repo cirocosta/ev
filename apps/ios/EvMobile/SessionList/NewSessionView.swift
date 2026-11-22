@@ -224,7 +224,7 @@ struct NewSessionView: View {
                         ProgressView().tint(Theme.onAccent)
                     } else {
                         Image(systemName: "arrow.up")
-                            .font(.body.weight(.bold))
+                            .font(Theme.circleGlyph)
                             .foregroundStyle(canStart ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(.tertiary))
                     }
                 }
