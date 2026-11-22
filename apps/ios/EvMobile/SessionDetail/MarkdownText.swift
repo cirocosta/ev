@@ -47,7 +47,7 @@ struct MarkdownText: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(.tint.opacity(0.6)).frame(width: 3)
+                    Capsule().fill(.secondary).frame(width: 3)
                 }
         case let .code(language, code):
             CodeBlock(language: language, code: code)
@@ -129,6 +129,7 @@ struct CodeBlock: View {
                         .hitTarget()
                 }
                 .buttonStyle(.borderless)
+                .tint(.secondary)
                 .sensoryFeedback(.success, trigger: copied)
             }
             .padding(.horizontal, 12)
