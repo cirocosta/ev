@@ -33,13 +33,8 @@ struct SessionView: View {
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(ConnectionSubtitle(model: model))
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(model.title).font(.headline).lineLimit(1)
-                    ConnectionLine(model: model)
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 SessionMenu(model: model)
             }
@@ -230,36 +225,35 @@ struct LiveTail: View {
     }
 }
 
-struct ConnectionLine: View {
+/// The bar's subtitle: where the session runs and on what model, or how
+/// its connection fares. a modifier, so a status frame re-runs this body
+/// alone and not the session view's.
+private struct ConnectionSubtitle: ViewModifier {
     let model: SessionModel
 
-    var body: some View {
-        HStack(spacing: 4) {
-            switch model.connection {
-            case .live:
-                StatusGlyph(status: model.state.pendingQuestion != nil ? "question"
-                    : model.state.pendingApproval != nil ? "approval"
-                    : model.state.isRunning ? "running" : "idle")
-                    .scaleEffect(0.7)
-                Text(detail)
-            case .connecting:
-                Text("Connecting")
-            case .reconnecting:
-                Image(systemName: "wifi.exclamationmark")
-                Text("Reconnecting")
-            case let .failed(message):
-                Image(systemName: "exclamationmark.triangle")
-                Text(message)
+    func body(content: Content) -> some View {
+        content
+            .navigationSubtitle(subtitle)
+            .background(alignment: .top) {
+                // the session's state for UI tests and VoiceOver: what it
+                // does now and how many turns ended, which lazy feed rows
+                // cannot tell. the bar draws the subtitle, so this is clear.
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityLabel("Session state")
+                    .accessibilityIdentifier("session-state")
+                    .accessibilityValue("\(state) \(model.state.endedTurns)")
             }
+    }
+
+    private var subtitle: String {
+        switch model.connection {
+        case .live: detail
+        case .connecting: "Connecting"
+        case .reconnecting: "Reconnecting"
+        case let .failed(message): message
         }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        // the session's state for UI tests and VoiceOver: what it does now
-        // and how many turns ended, which lazy feed rows cannot tell.
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("session-state")
-        .accessibilityValue("\(state) \(model.state.endedTurns)")
     }
 
     private var state: String {
