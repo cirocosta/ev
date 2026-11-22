@@ -53,6 +53,15 @@ final class Mailbox {
 
 private let there = SessionRef(server: URL(string: "http://127.0.0.1:9")!, id: "other")
 
+/// The answer of `turn` in a session on `server`.
+private func answer(
+    _ turn: String,
+    in session: String = "source",
+    on server: String = "http://127.0.0.1:9"
+) -> AnswerRef {
+    AnswerRef(session: SessionRef(server: URL(string: server)!, id: session), turn: turn)
+}
+
 /// Committed, then the answer lost: the attempt stays, also with the sheet
 /// closed, and trying again sends the same bytes under the same id. A
 /// second delivery of the same answer cannot start beside it.
@@ -62,16 +71,16 @@ func anUnconfirmedForwardIsOnlySentAgainAsItself() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
-    await forwards.send("note\n\nanswer", turn: "t1", to: there, place: "there")?.value
-    let attempt = forwards.attempt(forTurn: "t1")
+    await forwards.send("note\n\nanswer", answer: answer("t1"), to: there, place: "there")?.value
+    let attempt = forwards.attempt(for: answer("t1"))
     #expect(attempt?.state == .unconfirmed(URLError(.networkConnectionLost).localizedDescription))
     // the note was edited and the row tapped again: nothing new starts.
-    #expect(forwards.send("another note\n\nanswer", turn: "t1", to: there, place: "there") == nil)
+    #expect(forwards.send("another note\n\nanswer", answer: answer("t1"), to: there, place: "there") == nil)
     await forwards.retry(attempt?.id ?? "")?.value
     #expect(mailbox.submissions.count == 2)
     #expect(Set(mailbox.submissions).count == 1, "the same id and the same words")
     #expect(forwards.attempts.isEmpty)
-    #expect(forwards.outcomes == ["t1": .delivered])
+    #expect(forwards.outcomes == [answer("t1"): .delivered])
 }
 
 /// One answer's delivery ends while another answer's sheet is open: the
@@ -82,25 +91,25 @@ func anOutcomeBelongsToItsAnswer() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.holds = true
-    let first = forwards.send("answer a", turn: "a", to: there, place: "there")
+    let first = forwards.send("answer a", answer: answer("a"), to: there, place: "there")
     while mailbox.posted.isEmpty {
         await Task.yield()
     }
     // the sheet of b is open, with a note being typed: nothing of a's.
-    #expect(forwards.attempt(forTurn: "b") == nil)
+    #expect(forwards.attempt(for: answer("b")) == nil)
     mailbox.release()
     await first?.value
-    #expect(forwards.outcomes["a"] == .delivered)
-    #expect(forwards.outcomes["b"] == nil)
+    #expect(forwards.outcomes[answer("a")] == .delivered)
+    #expect(forwards.outcomes[answer("b")] == nil)
 
     // a refusal is its answer's too.
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
-    await forwards.send("answer c", turn: "c", to: there, place: "there")?.value
-    #expect(forwards.outcomes["c"] == .refused("Not sent to there: too long"))
-    #expect(forwards.outcomes["b"] == nil)
+    await forwards.send("answer c", answer: answer("c"), to: there, place: "there")?.value
+    #expect(forwards.outcomes[answer("c")] == .refused("Not sent to there: too long"))
+    #expect(forwards.outcomes[answer("b")] == nil)
     // shown once: the sheet says it has seen it.
-    forwards.seen(turn: "a")
-    #expect(forwards.outcomes["a"] == nil)
+    forwards.seen(answer("a"))
+    #expect(forwards.outcomes[answer("a")] == nil)
 }
 
 /// Another client controls the session: nothing is claimed and nothing is
@@ -111,8 +120,8 @@ func aForwardNeverTakesControlByItself() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled elsewhere"))]
-    await forwards.send("answer", turn: "t1", to: there, place: "there")?.value
-    #expect(forwards.attempt(forTurn: "t1")?.state == .needsControl)
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there")?.value
+    #expect(forwards.attempt(for: answer("t1"))?.state == .needsControl)
     #expect(mailbox.posted.count == 1)
     #expect(mailbox.submissions.count == 1)
 
@@ -123,7 +132,7 @@ func aForwardNeverTakesControlByItself() async {
         Issue.record("control was not claimed before the second submit")
     }
     #expect(Set(mailbox.submissions).count == 1)
-    #expect(forwards.outcomes == ["t1": .delivered])
+    #expect(forwards.outcomes == [answer("t1"): .delivered])
 }
 
 /// The server's own refusal recorded nothing: the attempt is gone and the
@@ -134,17 +143,56 @@ func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
-    await forwards.send("answer", turn: "t1", to: there, place: "there")?.value
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there")?.value
     #expect(forwards.attempts.isEmpty)
-    #expect(forwards.outcomes["t1"] == .refused("Not sent to there: too long"))
+    #expect(forwards.outcomes[answer("t1")] == .refused("Not sent to there: too long"))
 
     mailbox.answers = [
         .failure(EvError(status: 504, code: "", message: "Gateway Timeout")),
         .failure(EvError(status: 400, code: "invalid", message: "too long")),
     ]
-    await forwards.send("answer", turn: "t2", to: there, place: "there")?.value
-    #expect(forwards.attempt(forTurn: "t2")?.state == .unconfirmed("Gateway Timeout"))
+    await forwards.send("answer", answer: answer("t2"), to: there, place: "there")?.value
+    #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed("Gateway Timeout"))
     // refused on the second try: the first may still be the one recorded.
     await forwards.retry(forwards.attempts[0].id)?.value
-    #expect(forwards.attempt(forTurn: "t2")?.state == .unconfirmed("too long"))
+    #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed("too long"))
+}
+
+/// A fork copies its history, turn ids and all: the same turn in the fork
+/// is another answer, with a delivery and an outcome of its own.
+@MainActor
+@Test
+func aForksAnswerIsNotItsOriginals() async {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there")?.value
+    #expect(forwards.attempt(for: answer("t1")) != nil)
+    // the fork's sheet for the inherited answer: nothing under way there.
+    let fork = answer("t1", in: "fork")
+    #expect(forwards.attempt(for: fork) == nil)
+    await forwards.send("answer", answer: fork, to: there, place: "there")?.value
+    #expect(forwards.outcomes[fork] == .delivered)
+    #expect(forwards.outcomes[answer("t1")] == nil)
+    #expect(forwards.attempt(for: answer("t1")) != nil, "the original's attempt still waits")
+    // each has its own input id.
+    #expect(Set(mailbox.submissions.map { $0.prefix(32) }).count == 2)
+}
+
+/// An answer can go to any session but its own; the same id on another
+/// server is another session and stays on offer.
+@Test
+func theOriginIsLeftOutByServerAndId() throws {
+    let here = try #require(URL(string: "http://127.0.0.1:1"))
+    let elsewhere = try #require(URL(string: "http://127.0.0.1:2"))
+    let make = { (id: String, server: URL) throws -> SessionInfo in
+        var s = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","status":"idle"}"#.utf8))
+        s.server = server
+        return s
+    }
+    let all = try [make("same", here), make("same", elsewhere), make("other", here)]
+    let targets = Forwarded.targets(among: all, from: SessionRef(server: here, id: "same"))
+    #expect(targets.compactMap(\.ref) == [
+        SessionRef(server: elsewhere, id: "same"), SessionRef(server: here, id: "other"),
+    ])
 }

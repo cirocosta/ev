@@ -4,8 +4,8 @@ import SwiftUI
 /// The line that closes a turn: how it ended, and its answer to take along.
 struct TurnEndRow: View {
     let summary: TurnSummary
-    /// The session the turn belongs to.
-    var session = ""
+    /// The session the turn belongs to, on its server.
+    var session: SessionRef?
     /// Hands the answer on; the session's page owns the sheet, since a
     /// row of a lazy feed can go while its sheet is up.
     @Environment(\.forwardAnswer) private var forward
@@ -33,9 +33,10 @@ struct TurnEndRow: View {
                             Button("Copy Answer", systemImage: "doc.on.doc") {
                                 UIPasteboard.general.string = answer
                             }
-                            if let forward {
+                            if let forward, let session {
                                 Button("Send to Session…", systemImage: "arrowshape.turn.up.right") {
-                                    forward(Forwarded(turn: summary.end.id, text: answer, from: session))
+                                    let which = AnswerRef(session: session, turn: summary.end.id)
+                                    forward(Forwarded(answer: which, text: answer))
                                 }
                             }
                         } label: {
@@ -51,6 +52,7 @@ struct TurnEndRow: View {
                             .contentShape(.rect)
                         }
                         .tint(.secondary)
+                        .accessibilityIdentifier("turn-end")
                         .accessibilityHint("Copy the answer or send it to another session")
                     } else {
                         Text(done)
