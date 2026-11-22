@@ -13,9 +13,11 @@ struct SessionsView: View {
 
     var body: some View {
         List {
-            if let error = model.error {
+            // above sessions that did load; with none, the page itself
+            // says what is wrong (see `emptyState`).
+            if let error = model.error, !model.sessions.isEmpty {
                 Label(error, systemImage: "wifi.exclamationmark")
-                    .font(.callout)
+                    .font(.footnote)
                     // an error is not a session that needs you.
                     .foregroundStyle(Theme.failed)
                     .listRowBackground(Color.clear)
@@ -50,16 +52,22 @@ struct SessionsView: View {
         .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
         .overlay { emptyState }
         .navigationTitle(title)
-        .navigationSubtitle(model.loaded ? model.summary(for: scope) : "")
-        .searchable(text: $search, prompt: "Search sessions")
+        // "all quiet" is a claim about sessions that were read: not made
+        // while there are none to speak of.
+        .navigationSubtitle(model.loaded && !model.sessions.isEmpty ? model.summary(for: scope) : "")
+        .modifier(SearchWhen(model.loaded && !model.sessions.isEmpty, text: $search))
         .refreshable { await model.refresh() }
         .toolbar {
             // compose sits beside search at the bottom, under the thumb, as
-            // in Mail; the top bar is left to back and the title.
-            DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            ToolbarSpacer(.flexible, placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) {
-                Button("New Session", systemImage: "square.and.pencil", action: new)
+            // in Mail; the top bar is left to back and the title. with no
+            // session there is nothing to search, and the page's own
+            // button starts one.
+            if model.loaded, !model.sessions.isEmpty {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button("New Session", systemImage: "square.and.pencil", action: new)
+                }
             }
         }
     }
@@ -175,6 +183,17 @@ struct SessionsView: View {
     private var emptyState: some View {
         if !model.loaded {
             ProgressView()
+        } else if model.sessions.isEmpty, let error = model.error {
+            // no session because no machine answered: that, and not "no
+            // sessions", which would be a guess.
+            ContentUnavailableView {
+                Label("Can't Reach Your Machines", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("Try Again") { Task { await model.refresh() } }
+                    .buttonStyle(.glassProminent)
+            }
         } else if model.sessions.isEmpty {
             ContentUnavailableView {
                 Label("No sessions", systemImage: "bubble.left.and.text.bubble.right")
@@ -368,5 +387,25 @@ struct SessionPeek: View {
         // lines, and a narrow screen less room.
         .frame(idealWidth: 320, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Search, only where there is something to search: a field offered over
+/// an empty page is a promise the page cannot keep.
+private struct SearchWhen: ViewModifier {
+    let shown: Bool
+    @Binding var text: String
+
+    init(_ shown: Bool, text: Binding<String>) {
+        self.shown = shown
+        _text = text
+    }
+
+    func body(content: Content) -> some View {
+        if shown {
+            content.searchable(text: $text, prompt: "Search sessions")
+        } else {
+            content
+        }
     }
 }
