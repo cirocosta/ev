@@ -8,28 +8,35 @@ struct MarkdownText: View {
     /// Text that grows with every token: only its last block is parsed
     /// again, and its passing states stay out of the shared caches.
     var streaming = false
+    /// The parse of a streaming text, kept across tokens so that each one
+    /// parses only what is not yet settled.
+    @State private var growing = Growing()
+
+    private final class Growing {
+        var parser = GrowingMarkdown()
+    }
 
     var body: some View {
+        // blocks before `settled` no longer change: their styled text is
+        // cached like a finished message's, and only the rest is restyled.
+        let (blocks, settled) = streaming
+            ? growing.parser.blocks(of: source) : (MarkdownBlock.cached(source), Int.max)
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(
-                Array((streaming ? MarkdownBlock.growing(source) : MarkdownBlock.cached(source)).enumerated()),
-                id: \.offset
-            ) { _, block in
-                view(block)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
+                view(block, settled: i < settled)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The blocks as separate views, for a lazy stack to build one at a
-    /// time. A long answer as a single row is laid out whole in the frame
-    /// it scrolls into view, which a frame has no room for; block by
-    /// block, the work per frame stays small however long the answer.
-    @ViewBuilder
+    /// The blocks of a finished message as separate views, for a lazy stack
+    /// to build one at a time. A long answer as a single row is laid out
+    /// whole in the frame it scrolls into view, which a frame has no room
+    /// for; block by block, the work per frame stays small however long
+    /// the answer.
     func rows(spacing: CGFloat) -> some View {
-        let blocks = streaming ? MarkdownBlock.growing(source) : MarkdownBlock.cached(source)
-        ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-            view(block)
+        ForEach(Array(MarkdownBlock.cached(source).enumerated()), id: \.offset) { i, block in
+            view(block, settled: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // the stack spaces rows wider than blocks sit in an answer.
                 .padding(.top, i == 0 ? 0 : 10 - spacing)
@@ -37,14 +44,14 @@ struct MarkdownText: View {
     }
 
     @ViewBuilder
-    private func view(_ block: MarkdownBlock) -> some View {
+    private func view(_ block: MarkdownBlock, settled: Bool) -> some View {
         switch block {
         case let .heading(level, text):
-            prose(text)
+            prose(text, settled: settled)
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .padding(.top, 4)
         case let .paragraph(text):
-            prose(text)
+            prose(text, settled: settled)
         case let .list(items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -52,13 +59,13 @@ struct MarkdownText: View {
                         Text(item.marker)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
-                        prose(item.text)
+                        prose(item.text, settled: settled)
                     }
                     .padding(.leading, CGFloat(item.depth) * 16)
                 }
             }
         case let .quote(text):
-            prose(text)
+            prose(text, settled: settled)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -73,9 +80,9 @@ struct MarkdownText: View {
 
     /// Prose, its new words easing in while it streams.
     @ViewBuilder
-    private func prose(_ text: String) -> some View {
+    private func prose(_ text: String, settled: Bool) -> some View {
         if streaming {
-            RevealText(text: Text(Inline.styled(text, cache: false)), key: text)
+            RevealText(text: Text(Inline.styled(text, cache: settled)), key: text)
         } else {
             Text(Inline.styled(text, cache: true))
         }
