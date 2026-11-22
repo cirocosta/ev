@@ -106,7 +106,7 @@ struct NewSessionView: View {
         // chat apps put it; effort and permissions live in the title's menu.
         // the system draws the chevron, scales the text, and speaks it.
         .navigationTitle(modelName.isEmpty ? "New Session" : modelName)
-        .navigationSubtitle(effort.isEmpty ? "" : "\(effort.capitalized) effort")
+        .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarTitleMenu { settings }
         // one soft tap as the idea leaves the composer.
@@ -158,6 +158,18 @@ struct NewSessionView: View {
             Text("Read only").tag("read-only")
         }
         .pickerStyle(.menu)
+    }
+
+    /// Under the model's name: the effort, and the permissions when they
+    /// are not the usual ones. A choice made in the menu has to show
+    /// somewhere: a session that will ask before each act, or may only
+    /// read, should not look like one with full access.
+    private var subtitle: String {
+        let parts = [
+            effort.isEmpty ? nil : "\(effort.capitalized) effort",
+            permissions == "ask" ? "Asks before acting" : permissions == "read-only" ? "Read only" : nil,
+        ]
+        return parts.compactMap(\.self).joined(separator: " · ")
     }
 
     /// Where it runs, as small neutral capsules above the composer: the
@@ -488,7 +500,9 @@ private struct RepositorySheet: View {
                         "Each session gets its own checkout of the branch. The machine needs access to the repository."
                     )
                 }
+                .listRowBackground(Theme.raised)
             }
+            .paper()
             .navigationTitle("Add Repository")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
