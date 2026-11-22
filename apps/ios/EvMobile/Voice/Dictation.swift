@@ -20,6 +20,13 @@ final class Dictation {
     /// Called once when a dictation ends, with whether anything was heard.
     @ObservationIgnored var ended: ((_ heardSomething: Bool) -> Void)?
     @ObservationIgnored private var heardSomething = false
+    /// The field being dictated into, and whether this try recognizes on
+    /// the device: what a second try with the servers needs to know.
+    @ObservationIgnored private var target: Binding<String>?
+    @ObservationIgnored private var local = false
+    @ObservationIgnored private var attempt = 0
+
+    private static var fileHeard = false
 
     /// How long a silence ends a dictation.
     static let pauseToStop: Duration = .seconds(1.8)
@@ -33,6 +40,10 @@ final class Dictation {
     }
 
     func start(into text: Binding<String>) async {
+        await start(into: text, onDevice: true)
+    }
+
+    private func start(into text: Binding<String>, onDevice: Bool) async {
         guard !listening else { return }
         problem = nil
         guard await Self.permitted() else {
@@ -46,8 +57,12 @@ final class Dictation {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
-        // on the device when it can: nothing said leaves the phone.
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        // on the device when it can: nothing said leaves the phone. a
+        // device may claim it can before its speech model is there; then
+        // the recognizer fails to start and `heard` tries apple's servers.
+        request.requiresOnDeviceRecognition = onDevice && recognizer.supportsOnDeviceRecognition
+        local = request.requiresOnDeviceRecognition
+        target = text
         do {
             try listen(for: request)
         } catch {
@@ -59,8 +74,15 @@ final class Dictation {
         self.request = request
         heardSomething = false
         listening = true
-        task = Self.recognize(request, with: recognizer) { [weak self] words, done in
-            Task { @MainActor in self?.heard(words, done: done) }
+        attempt += 1
+        let attempt = attempt
+        task = Self.recognize(request, with: recognizer) { [weak self] words, done, failure in
+            Task { @MainActor in
+                // a recognition that was dropped still calls back.
+                if self?.attempt == attempt {
+                    self?.heard(words, done: done, failure: failure)
+                }
+            }
         }
         restartPause()
     }
@@ -85,7 +107,20 @@ final class Dictation {
         return before + (before.hasSuffix("\n") ? "" : " ") + heard
     }
 
-    private func heard(_ words: String?, done: Bool) {
+    private func heard(_ words: String?, done: Bool, failure: String?) {
+        if let failure, !heardSomething, listening {
+            if local, let target {
+                // the recognizer on the device could not start: once more,
+                // with the one on apple's servers.
+                abandon()
+                Self.fileHeard = false
+                Task { await start(into: target, onDevice: false) }
+                return
+            }
+            // a recognizer that fails before any word says why; one that
+            // ends on silence has nothing to report.
+            problem = "Dictation stopped: \(failure)"
+        }
         if let words, !words.isEmpty {
             heardSomething = true
             write?(words)
@@ -98,11 +133,21 @@ final class Dictation {
         }
     }
 
+    /// Drops a recognition that will not be used, without ending the
+    /// dictation for whoever waits on it.
+    private func abandon() {
+        stop()
+        task?.cancel()
+        task = nil
+        request = nil
+    }
+
     private func finish() {
         stop()
         task = nil
         request = nil
         write = nil
+        target = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         ended?(heardSomething)
     }
@@ -123,6 +168,10 @@ final class Dictation {
     /// the audio file `EV_DICTATE_FILE` names, through the same recognizer.
     private func listen(for request: SFSpeechAudioBufferRecognitionRequest) throws {
         if let path = ProcessInfo.processInfo.environment["EV_DICTATE_FILE"] {
+            // heard once: a conversation that listens again hears silence
+            // then, as from a person who has said their piece.
+            guard !Self.fileHeard else { return }
+            Self.fileHeard = true
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
             guard let buffer = AVAudioPCMBuffer(
                 pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)
@@ -159,14 +208,17 @@ private extension Dictation {
         return await AVAudioApplication.requestRecordPermission()
     }
 
-    /// Starts recognition; `heard` gets the words so far and whether that
-    /// is the end, on a queue of the recognizer's.
+    /// Starts recognition; `heard` gets the words so far, whether that is
+    /// the end, and why it failed if it did, on a queue of the recognizer's.
     nonisolated static func recognize(
         _ request: SFSpeechAudioBufferRecognitionRequest, with recognizer: SFSpeechRecognizer,
-        heard: @escaping @Sendable (String?, Bool) -> Void
+        heard: @escaping @Sendable (String?, Bool, String?) -> Void
     ) -> SFSpeechRecognitionTask {
         recognizer.recognitionTask(with: request) { result, error in
-            heard(result?.bestTranscription.formattedString, result?.isFinal == true || error != nil)
+            heard(
+                result?.bestTranscription.formattedString, result?.isFinal == true || error != nil,
+                error.map { "\($0.localizedDescription) (\(($0 as NSError).domain) \(($0 as NSError).code))" }
+            )
         }
     }
 
