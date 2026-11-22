@@ -9,7 +9,9 @@ struct Composer: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var photos: [PhotosPickerItem] = []
-    @State private var attachments: [Attachment] = []
+    /// The draft's images; the session view owns them, so a refused
+    /// message can hand its own back with its text.
+    @Binding var attachments: [Attachment]
     @State private var uploading = false
     @State private var sent = 0
     @State private var stops = 0
@@ -238,24 +240,33 @@ struct Composer: View {
 /// so a send that did land is not run twice.
 struct UnsentRow: View {
     let item: SessionModel.Outgoing
+    /// Editing replaces the draft, so it waits for an empty one: two
+    /// drafts never merge.
+    let canEdit: Bool
     let retry: () -> Void
     let edit: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(Theme.failed)
+            Image(systemName: item.rejected ? "exclamationmark.circle.fill" : "questionmark.circle.fill")
+                .foregroundStyle(item.rejected ? AnyShapeStyle(Theme.failed) : AnyShapeStyle(.secondary))
             VStack(alignment: .leading, spacing: 1) {
-                Text("Not sent")
+                Text(title)
                     .font(.footnote.weight(.semibold))
-                Text(item.text)
+                Text(summary)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button(action: edit) { Text("Edit").hitTarget() }
-                .buttonStyle(.borderless)
+            // only what the server refused can become a new message; one
+            // that may have arrived is retried as itself, or left to the
+            // session's record to settle.
+            if item.rejected {
+                Button(action: edit) { Text("Edit").hitTarget() }
+                    .buttonStyle(.borderless)
+                    .disabled(!canEdit)
+            }
             Button(action: retry) { Text("Retry").hitTarget() }
                 .buttonStyle(.borderless)
                 .fontWeight(.semibold)
@@ -265,7 +276,19 @@ struct UnsentRow: View {
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Not sent: \(item.text)")
+        .accessibilityLabel("\(title): \(summary)")
+    }
+
+    private var title: String {
+        item.rejected ? "Not sent" : "Delivery unconfirmed"
+    }
+
+    /// The message's words, and its images when it has any: an image-only
+    /// message is not an empty one.
+    private var summary: String {
+        let images = item.attachments.count
+        let count = images == 0 ? "" : "\(images) image\(images == 1 ? "" : "s")"
+        return [item.text, count].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 

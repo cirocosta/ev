@@ -55,6 +55,11 @@ final class SessionModel {
         let attachments: [Attachment]
         let turn: String?
         var failure: String?
+        /// The server answered and refused it: nothing was recorded, so it
+        /// can be edited and sent again as something new. A failure without
+        /// this, a lost connection or a timeout, leaves delivery unknown:
+        /// the server may hold it, so it can only be retried as itself.
+        var rejected = false
         /// The server took it. It stays on screen, with nothing to retry,
         /// until its journal record shows as a row: a receipt can arrive
         /// before that record does.
@@ -287,6 +292,7 @@ final class SessionModel {
     func retry(_ item: Outgoing) {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
         outgoing[i].failure = nil
+        outgoing[i].rejected = false
         // find it again by id when the task runs: taking back another
         // message can shift the list first, and a message taken back
         // meanwhile is not sent.
@@ -296,9 +302,11 @@ final class SessionModel {
         }
     }
 
-    /// Drops a failed message, handing its text back for editing.
+    /// Drops a message the server refused, handing it back whole, text
+    /// and attachments, for editing. One whose delivery is unknown stays:
+    /// edited and sent anew it could arrive twice, once under each id.
     func takeBack(_ item: Outgoing) -> Outgoing? {
-        guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return nil }
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected else { return nil }
         return outgoing.remove(at: i)
     }
 
@@ -323,6 +331,9 @@ final class SessionModel {
         } catch {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 outgoing[i].failure = error.localizedDescription
+                // an answer from the server is a refusal; anything else
+                // says nothing about whether it arrived.
+                outgoing[i].rejected = error is EvError
             }
         }
     }

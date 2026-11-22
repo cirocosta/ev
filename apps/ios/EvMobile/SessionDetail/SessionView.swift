@@ -6,6 +6,7 @@ import SwiftUI
 struct SessionView: View {
     @State private var model: SessionModel
     @State private var draft = ""
+    @State private var attachments: [Attachment] = []
     @State private var answering: Question?
     @State private var atBottom = true
     /// A conversation by voice with this session, when one is on.
@@ -32,7 +33,7 @@ struct SessionView: View {
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            SessionBar(model: model, live: live, draft: $draft, answering: $answering)
+            SessionBar(model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering)
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -124,6 +125,7 @@ private struct SessionBar: View {
     let model: SessionModel
     let live: LiveVoice
     @Binding var draft: String
+    @Binding var attachments: [Attachment]
     @Binding var answering: Question?
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
@@ -157,14 +159,21 @@ private struct SessionBar: View {
                     .onTapGesture { model.error = nil }
             }
             ForEach(model.outgoing.filter { $0.failure != nil }) { item in
-                UnsentRow(item: item, retry: { model.retry(item) }, edit: {
-                    if let taken = model.takeBack(item) {
-                        draft = draft.isEmpty ? taken.text : taken.text + "\n\n" + draft
+                UnsentRow(
+                    item: item,
+                    canEdit: draft.isEmpty && attachments.isEmpty,
+                    retry: { model.retry(item) },
+                    edit: {
+                        // whole, into an empty draft: its images with its words.
+                        if let taken = model.takeBack(item) {
+                            draft = taken.text
+                            attachments = taken.attachments
+                        }
                     }
-                })
+                )
                 .transition(.rise(reduced: reduceMotion))
             }
-            Composer(model: model, draft: $draft)
+            Composer(model: model, draft: $draft, attachments: $attachments)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
