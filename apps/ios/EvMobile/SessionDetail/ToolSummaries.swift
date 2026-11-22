@@ -83,7 +83,9 @@ final class ToolSummaries {
         if let hit = known[digest.key] {
             return hit
         }
-        guard !Task.isCancelled else { return nil }
+        // asked again now that its turn came: the model may have been
+        // given up on while this run waited.
+        guard !Task.isCancelled, mayAsk(digest.key) else { return nil }
         began()
         let raw = await engine.phrase(for: digest)
         // kept only if it is a phrase and says something of this run.
@@ -91,7 +93,10 @@ final class ToolSummaries {
             // a cancelled request says nothing about the run.
             if !Task.isCancelled {
                 silent.insert(digest.key)
-                misses += 1
+                // only a model that gave no answer at all counts against
+                // it: one that answered, with words not worth keeping, is
+                // there and working, and the next run may fare better.
+                misses = raw == nil ? misses + 1 : 0
             }
             return nil
         }

@@ -519,3 +519,34 @@ func anUnchangedPollDoesNotArrangeTheFleet() async throws {
     #expect(model.sessions.map(\.displayTitle) == ["new"])
     #expect(model.error == nil)
 }
+
+/// A model that answers with words not worth keeping is still a model
+/// that works: the run keeps its tally and the next one is asked. Only
+/// a model that gives no answer, three times in a row, is left alone
+/// (#1306).
+@Test @MainActor
+func aGenericAnswerDoesNotTurnTheModelOff() async {
+    let engine = Scripted()
+    let phrases = ToolSummaries(engine: engine)
+    func ask(_ name: String, answer: String?) async -> String? {
+        async let phrase = phrases.phrase(for: run(name))
+        while await !engine.asked.contains(name) {
+            await Task.yield()
+        }
+        await engine.answer(name, answer)
+        return await phrase
+    }
+    for name in ["a", "b", "c", "d"] {
+        #expect(await ask(name, answer: "Checked the code for errors") == nil)
+    }
+    #expect(phrases.mayAsk("e"))
+    #expect(await ask("e", answer: "Read last.swift again") == "Read last.swift again")
+
+    // no answer at all, three times: the model is not there.
+    for name in ["f", "g", "h"] {
+        #expect(await ask(name, answer: nil) == nil)
+    }
+    #expect(!phrases.mayAsk("i"))
+    #expect(await phrases.phrase(for: run("i")) == nil)
+    #expect(await engine.asked.count == 8)
+}
