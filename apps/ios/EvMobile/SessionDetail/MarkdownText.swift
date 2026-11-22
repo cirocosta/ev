@@ -154,6 +154,25 @@ struct CodeBlock: View {
     let language: String
     let code: String
     @State private var copied = false
+    @State private var showingAll = false
+
+    /// Lines of code shown in the feed; a longer block shows these and
+    /// opens whole in a sheet, so no row of the feed is screens tall.
+    nonisolated static let inlineLines = 30
+
+    /// The first lines of `code` and how many it has; nil when it is
+    /// short enough to show whole.
+    nonisolated static func head(of code: String) -> (text: Substring, count: Int)? {
+        var count = 1
+        var end: String.Index?
+        for i in code.indices where code[i].isNewline {
+            if count == inlineLines {
+                end = i
+            }
+            count += 1
+        }
+        return end.map { (code[..<$0], count) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -177,12 +196,26 @@ struct CodeBlock: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
+            let head = Self.head(of: code)
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
+                Text(head.map { String($0.text) } ?? code)
                     .font(.system(.footnote, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(12)
             }
+            if let head {
+                Divider()
+                Button("Show all \(head.count) lines") { showingAll = true }
+                    .font(.footnote)
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+            }
+        }
+        .sheet(isPresented: $showingAll) {
+            FullText(title: language.isEmpty ? "Code" : language, text: code)
         }
         .background(Theme.fill, in: .rect(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))

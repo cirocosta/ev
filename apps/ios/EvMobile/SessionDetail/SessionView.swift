@@ -67,25 +67,8 @@ struct SessionView: View {
 
     private var feed: some View {
         ScrollView {
-            // the end of the feed is laid out for real, and only what is
-            // older is lazy. a lazy stack guesses the height of rows it
-            // has not built from those it has, and the rows at the end,
-            // long answers and long messages, are nothing like the short
-            // lines of tool calls before them: it took a history of about
-            // nine thousand points for one of thirty-seven thousand, and
-            // the feed opened at the end of the guess, on a blank page. a
-            // guess can now only be wrong about how far back history goes.
-            VStack(alignment: .leading, spacing: FeedRow.spacing) {
-                let lines = model.lines
-                let tail = min(model.tailStart, lines.count)
-                if tail > 0 {
-                    LazyVStack(alignment: .leading, spacing: FeedRow.spacing) {
-                        ForEach(lines[..<tail]) { line in
-                            FeedLineRow(line: line, model: model)
-                        }
-                    }
-                }
-                ForEach(lines[tail...]) { line in
+            LazyVStack(alignment: .leading, spacing: FeedRow.spacing) {
+                ForEach(model.lines) { line in
                     FeedLineRow(line: line, model: model)
                 }
                 // sent, not yet in the journal: shown as said, so a message
@@ -99,6 +82,10 @@ struct SessionView: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
+        // growth is followed only from the end. away from it, the older,
+        // lazy part of the feed changes its guess of its height as it is
+        // scrolled into, and following that pulled the feed back to the
+        // end under the finger that had just left it.
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .onScrollGeometryChange(for: Bool.self) { g in
