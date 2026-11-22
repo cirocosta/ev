@@ -115,6 +115,19 @@ pub fn sync(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_REPLACE_SYNC: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `hook` once on this thread, after the next replacement's rename and
+/// before its directory sync. Use a dedicated test writer thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn before_next_replace_sync(hook: impl FnOnce() + 'static) {
+    assert!(BEFORE_REPLACE_SYNC.replace(Some(Box::new(hook))).is_none());
+}
+
 /// The parent directory must already exist. A failed publication leaves the old
 /// file intact; a successful rename followed by fsync failure remains an error.
 pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
@@ -136,6 +149,10 @@ pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
             Err(error) => return Err(error),
         }
         fs::rename(&temporary, path)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = BEFORE_REPLACE_SYNC.take() {
+            hook();
+        }
         sync(parent)
     })();
     let _ = fs::remove_file(&temporary);

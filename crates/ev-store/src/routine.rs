@@ -31,20 +31,28 @@ struct Results {
 }
 pub struct Store {
     directory: PathBuf,
-    inner: Mutex<Results>,
+    // writes and cold reads share the disk lane; only take committed second.
+    disk: Mutex<()>,
+    committed: Mutex<Results>,
 }
 impl Store {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            inner: Mutex::new(Results {
+            disk: Mutex::new(()),
+            committed: Mutex::new(Results {
                 cache: HashMap::new(),
                 writes: HashMap::new(),
             }),
         }
     }
-    fn lock(&self) -> Result<MutexGuard<'_, Results>> {
-        self.inner
+    fn lock_disk(&self) -> Result<MutexGuard<'_, ()>> {
+        self.disk
+            .lock()
+            .map_err(|_| invalid("routine store owner failed"))
+    }
+    fn lock_committed(&self) -> Result<MutexGuard<'_, Results>> {
+        self.committed
             .lock()
             .map_err(|_| invalid("routine store owner failed"))
     }
@@ -65,8 +73,8 @@ impl Store {
         if !component(routine) {
             return Err(invalid("invalid routine result path"));
         }
-        // under the lock: `put` writes under it, so none lands unseen.
-        let mut inner = self.lock()?;
+        // keep writes out until the observed absences are cached.
+        let _disk = self.lock_disk()?;
         let present: HashSet<OsString> = match std::fs::read_dir(self.directory.join(routine)) {
             Ok(entries) => entries
                 .map(|entry| entry.map(|entry| entry.file_name()))
@@ -74,6 +82,7 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
             Err(error) => return Err(error.into()),
         };
+        let mut inner = self.lock_committed()?;
         for target in targets {
             if component(target) && !present.contains(&OsString::from(format!("{target}.json"))) {
                 inner
@@ -86,9 +95,13 @@ impl Store {
     }
     pub fn get(&self, routine: &str, target: &str) -> Result<Option<RunResult>> {
         let path = self.path(routine, target)?;
-        let mut inner = self.lock()?;
         let key = (routine.to_owned(), target.to_owned());
-        if let Some(result) = inner.cache.get(&key) {
+        if let Some(result) = self.lock_committed()?.cache.get(&key) {
+            return Ok(result.clone());
+        }
+        // a writer or another cold read may have filled the cache while we waited.
+        let _disk = self.lock_disk()?;
+        if let Some(result) = self.lock_committed()?.cache.get(&key) {
             return Ok(result.clone());
         }
         let result = match fs::read(&path, 4 << 20) {
@@ -96,7 +109,7 @@ impl Store {
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        inner.cache.insert(key, result.clone());
+        self.lock_committed()?.cache.insert(key, result.clone());
         Ok(result)
     }
     pub fn put(&self, result: RunResult) -> Result<()> {
@@ -110,8 +123,10 @@ impl Store {
             path.parent()
                 .ok_or_else(|| invalid("routine result has no parent"))?,
         )?;
-        let mut inner = self.lock()?;
+        let _disk = self.lock_disk()?;
         fs::replace(&path, &bytes)?;
+        // publish the result and its generation together, after directory sync.
+        let mut inner = self.lock_committed()?;
         let (count, latest) = inner.writes.entry(result.routine.clone()).or_default();
         *count += 1;
         if latest.len() == RECALLED {
@@ -133,7 +148,7 @@ impl Store {
         routine: &str,
         since: Option<u64>,
     ) -> Result<(u64, Option<HashSet<String>>)> {
-        let inner = self.lock()?;
+        let inner = self.lock_committed()?;
         let none = VecDeque::new();
         let (count, latest) = inner
             .writes
@@ -153,4 +168,112 @@ fn component(component: &str) -> bool {
         && component
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Arc, sync::mpsc, time::Duration};
+
+    fn jev(marker: &str) -> RunResult {
+        RunResult {
+            routine: "jev".into(),
+            target: "a".into(),
+            marker: marker.into(),
+            ..RunResult::default()
+        }
+    }
+
+    #[test]
+    fn failed_replacement_keeps_the_committed_result_and_history() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("results");
+        let store = Store::new(&directory);
+        store.put(jev("old")).unwrap();
+        let path = directory.join("jev/a.json");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.put(jev("failed")).is_err());
+        assert_eq!(store.get("jev", "a").unwrap().unwrap().marker, "old");
+        assert_eq!(store.changes("jev", Some(1)).unwrap(), (1, Some([].into())));
+    }
+
+    #[test]
+    fn failed_directory_sync_does_not_publish_the_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("results");
+        let store = Store::new(&directory);
+        store.put(jev("old")).unwrap();
+        let moved = directory.join("moved");
+        fs::before_next_replace_sync({
+            let parent = directory.join("jev");
+            let moved = moved.clone();
+            move || std::fs::rename(parent, moved).unwrap()
+        });
+        assert!(store.put(jev("not synced")).is_err());
+        let renamed: RunResult =
+            serde_json::from_slice(&std::fs::read(moved.join("a.json")).unwrap()).unwrap();
+        assert_eq!(renamed.marker, "not synced");
+        assert_eq!(store.get("jev", "a").unwrap().unwrap().marker, "old");
+        assert_eq!(store.changes("jev", Some(1)).unwrap(), (1, Some([].into())));
+    }
+
+    #[test]
+    fn same_key_writes_publish_in_disk_order() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("results");
+        let store = Arc::new(Store::new(&directory));
+        store.put(jev("old")).unwrap();
+        let start_writer = |marker| {
+            let store = Arc::clone(&store);
+            let (renamed, at_sync) = mpsc::channel();
+            let (release, resume) = mpsc::channel::<()>();
+            let writer = std::thread::spawn(move || {
+                fs::before_next_replace_sync(move || {
+                    renamed.send(()).unwrap();
+                    let _ = resume.recv();
+                });
+                store.put(jev(marker)).unwrap();
+            });
+            (at_sync, release, writer)
+        };
+        let bound = Duration::from_secs(5);
+        let published = || {
+            let (done, observed) = mpsc::channel();
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || {
+                let marker = store.get("jev", "a").unwrap().unwrap().marker;
+                let changes = store.changes("jev", Some(1)).unwrap();
+                let _ = done.send((marker, changes));
+            });
+            // on timeout, unwinding drops the release channels and frees the writers.
+            observed
+                .recv_timeout(bound)
+                .expect("committed state is readable before sync")
+        };
+        let (first_sync, first_release, first) = start_writer("first");
+        first_sync.recv_timeout(bound).unwrap();
+        let (second_sync, second_release, second) = start_writer("second");
+        assert!(matches!(
+            store.disk.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        assert_eq!(published(), ("old".into(), (1, Some([].into()))));
+        drop(first_release);
+        second_sync.recv_timeout(bound).unwrap();
+        assert_eq!(
+            published(),
+            ("first".into(), (2, Some(["a".into()].into())))
+        );
+        drop(second_release);
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(store.get("jev", "a").unwrap().unwrap().marker, "second");
+        assert_eq!(
+            store.changes("jev", Some(2)).unwrap(),
+            (3, Some(["a".into()].into()))
+        );
+        let reopened = Store::new(&directory);
+        assert_eq!(reopened.get("jev", "a").unwrap().unwrap().marker, "second");
+    }
 }
