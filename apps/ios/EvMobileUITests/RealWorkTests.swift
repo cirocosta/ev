@@ -1,10 +1,10 @@
 import XCTest
 
 /// A longer session against a live server with a real model, as a person
-/// would use the app: create a session, ask for work, approve its calls,
-/// answer a question, and stop a turn. Runs only with
-/// `TEST_RUNNER_EV_REAL_DIR` set to an empty scratch directory on the
-/// server's machine, because the model writes and runs code there.
+/// would use the app: start a session from the home page, ask for work,
+/// approve its calls, answer a question, and stop a turn. Runs only with
+/// `TEST_RUNNER_EV_REAL` set, because the model writes and runs code in
+/// the folder the server gives the session.
 @MainActor
 final class RealWorkTests: XCTestCase {
     var app: XCUIApplication!
@@ -12,40 +12,35 @@ final class RealWorkTests: XCTestCase {
 
     func testRealWork() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let url = env["EV_URL"], let dir = env["EV_REAL_DIR"] else {
-            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_REAL_DIR")
+        guard let url = env["EV_URL"], env["EV_REAL"] != nil else {
+            throw XCTSkip("set TEST_RUNNER_EV_URL and TEST_RUNNER_EV_REAL")
         }
         app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
         app.launch()
-        createSession(in: dir)
-        writeAndRun()
+        startSession()
         answerQuestion()
         stopRunningCommand()
     }
 
-    /// A new session from the sheet.
-    private func createSession(in dir: String) {
-        let new = app.buttons["New Session"]
-        XCTAssertTrue(new.waitForExistence(timeout: 20))
-        new.tap()
-        let cwd = app.textFields["/path/on/the/server"]
-        XCTAssertTrue(cwd.waitForExistence(timeout: 5))
-        if app.buttons["Clear directory"].exists {
-            app.buttons["Clear directory"].tap()
-        }
-        cwd.tap()
-        cwd.typeText(dir)
-        snap("1-new-session")
-        app.buttons["Create"].tap()
-    }
-
-    /// Real work, approving each call from the feed.
-    private func writeAndRun() {
-        send("""
+    /// A session from the home page, asking before it acts, started by
+    /// saying what to do: real work, each call approved from the feed.
+    private func startSession() {
+        let composer = app.textFields["composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20), "the home page did not open")
+        // permissions live in the title's menu, with the model and effort.
+        let title = app.navigationBars.buttons.element(boundBy: 1)
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        app.buttons["Permissions"].firstMatch.tap()
+        app.buttons["Ask before acting"].firstMatch.tap()
+        composer.tap()
+        composer.typeText("""
         Create fizzbuzz.py that prints FizzBuzz for 1 to 15, run it with python3, \
         and show me the output in a code block. Keep it short.
         """)
+        snap("1-home")
+        app.buttons["Start"].tap()
         approveUntilTurnEnds(turns: 1)
         snap("2-fizzbuzz")
     }
@@ -60,7 +55,8 @@ final class RealWorkTests: XCTestCase {
         XCTAssertTrue(answer.waitForExistence(timeout: 180), "no question arrived")
         snap("3-question-banner")
         answer.tap()
-        let rust = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Rust'")).firstMatch
+        // in the sheet's form: the feed behind it mentions the options too.
+        let rust = app.collectionViews.buttons.containing(NSPredicate(format: "label CONTAINS 'Rust'")).firstMatch
         XCTAssertTrue(rust.waitForExistence(timeout: 10))
         rust.tap()
         snap("4-question-sheet")
@@ -81,7 +77,7 @@ final class RealWorkTests: XCTestCase {
         app.buttons["Stop"].tap()
         XCTAssertTrue(waitState { $0 == "idle 3" }, "the turn did not end; state \(state)")
         XCTAssertTrue(
-            app.staticTexts["Interrupted"].waitForExistence(timeout: 10),
+            app.staticTexts["Stopped"].waitForExistence(timeout: 10),
             "the turn did not end as interrupted"
         )
         snap("7-interrupted")
