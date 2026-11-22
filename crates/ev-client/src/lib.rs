@@ -26,6 +26,7 @@ mod volumes;
 pub use ev_protocol::machine::Disk;
 pub use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
 pub use volumes::{PodRequest, VolumeSessionCreate};
+pub mod pairing;
 pub mod provider_metrics;
 pub mod provider_settings;
 pub use provider_metrics::{ProviderMetricPoint, ProviderMetricRow, ProviderMetrics};
@@ -213,6 +214,29 @@ impl Client {
             },
             id,
         ))
+    }
+
+    /// Asks the connected server's trusted Unix socket for its phone address.
+    pub fn local_pairing(&self) -> Result<Option<pairing::Target>, Error> {
+        self.require_pairing_socket()?;
+        self.get_json("/v1/pairing")
+    }
+
+    /// Asks for the TCP credential for a separately validated address override.
+    /// Falls back to the tokenless tailnet target when there is no TCP bind.
+    pub fn local_pairing_for_override(&self) -> Result<Option<pairing::Target>, Error> {
+        self.require_pairing_socket()?;
+        self.get_json("/v1/pairing?override=true")
+    }
+
+    fn require_pairing_socket(&self) -> Result<(), Error> {
+        if matches!(self.endpoint, Endpoint::Socket(_)) {
+            Ok(())
+        } else {
+            Err(Error::Invalid(
+                "phone pairing requires the local socket".into(),
+            ))
+        }
     }
 
     pub fn endpoint(&self) -> &Endpoint {

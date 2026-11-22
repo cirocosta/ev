@@ -88,18 +88,20 @@ terminal, even if the code has no token. Use `--allow-redirected-qr` only
 when you intend to pipe or save the code. Protect the output like the
 server token.
 
-`ev pair` uses the running server's `--listen` address and reads
-`server-token` from its state directory. If it listens on loopback only,
-stop it with `ev stop` and start it with `ev serve --listen IP:PORT`, using
-an IP your phone can reach. For a wildcard bind or a different hostname,
-pass `--address HOST:PORT` (use `[IPv6]:PORT` for IPv6). An explicit address
-is not checked for reachability and does not change the server's listener.
-For example, if your local server only uses its tailnet listener, pass its
-MagicDNS name and port. If there is no local `server-token` file, the code
-for an explicit address omits the token. Otherwise, `ev pair` tells you
-where the phone will send this server's token before it prints the code.
-Use only an address you trust. `--address` cannot be combined with
-`--remote`; a saved profile always uses its own URL.
+For local pairing, `ev pair` asks the running server for its pairing
+address and token. It prefers the active tailnet listener, which needs no
+token, and otherwise uses the `--listen` address and its active token. If
+the server listens on loopback only, stop it with `ev stop` and start it
+with `ev serve --listen IP:PORT`, using an IP your phone can reach.
+
+For a wildcard bind or a different hostname, pass `--address HOST:PORT`
+(use `[IPv6]:PORT` for IPv6). The override itself cannot be a loopback or
+wildcard address. It does not change the listener or check whether the
+phone can reach it. If the server has a `--listen` listener, the code uses
+that listener's active token and `ev pair` tells you where the phone will
+send it before showing the code. With only a tailnet listener, the code
+has no token. Use only an address you trust. `--address` cannot be combined
+with `--remote`; a saved profile always uses its own URL.
 
 A remote session cannot see your files. Without `--cwd`, it works in the
 directory where the remote server was started. Pass `--cwd` with an

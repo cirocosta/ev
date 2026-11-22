@@ -16,6 +16,16 @@ limits of each screen.
 
 ## Machine page, connecting, projects
 
+Open **Machine page** from the sidebar's machine menu, then select **Pair
+Phone** to see the selected server's address. If the code carries a token,
+read the warning and select **Show code** to reveal it for 30 seconds. Scan
+it from the phone's camera or the ev iOS app. A token-bearing code grants
+the same access as the token; keep it private. Direct HTTP is unencrypted outside a
+tailnet. For a tokenless tailnet address, the phone must be on the tailnet
+and admitted as an owner device. The panel shows a message instead of a
+code for a loopback-only or wildcard bind, or an SSH worker with no HTTP
+address.
+
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Host rows show load, memory, disk and session counts with charts reaching back 2 minutes, and the server build | [Panels: Machine page](../ev-view/panels.md#machine-page) | Implemented (`ev-live/src/machine.rs` `Hub::watch_machine`; `ev-desk/src/chrome/machine.rs`, `machine_ops.rs`; `ev-draw/src/stroke.rs`, `ev-ui/src/polyline.rs`) | interaction: `ev-desk/tests/desk/machine_host.rs` `the_host_rows_show_their_values_charts_and_the_server_build`, `a_failed_poll_keeps_the_last_report_with_the_error`, `the_poll_runs_only_while_the_page_shows`; idle: `idle_window.rs` `a_machine_page_between_polls_rests_and_a_poll_draws_one_frame`; no-alloc: `desk_no_alloc.rs` `an_idle_machine_page_allocates_nothing`; data plane: `ev-live/src/machine.rs` unit tests (a poll every 3 s on the runtime's clock, a ring of 40), `ev-live/tests/live/machine_watch.rs`; gauge: `desk.machine_page` | screenshot read: poses `257-machine-light`, `258-machine-dark` (no old capture) | Polled every 3 s while the page shows, as the old viewer did; the poll ends with the page. Decided difference: every metric has a chart (the old page charted load and memory only) and the charts are 120 by 28 lines, not 80 by 16 bar strips; the system and uptime sit under the title, not in a bar |

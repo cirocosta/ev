@@ -83,7 +83,11 @@ fn check_file(file: &File, path: &Path) -> Result<()> {
 }
 
 pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let file = open_file(path, OpenMode::ReadOnly)?;
+    read_from_file(open_file(path, OpenMode::ReadOnly)?, max)
+}
+
+/// Reads a previously validated file, which may have been unlinked by rename.
+pub(crate) fn read_from_file(file: File, max: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
@@ -131,6 +135,17 @@ pub fn before_next_replace_sync(hook: impl FnOnce() + 'static) {
 /// The parent directory must already exist. A failed publication leaves the old
 /// file intact; a successful rename followed by fsync failure remains an error.
 pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
+    let (parent, _) = rename_replacement(path, data)?;
+    sync(parent)
+}
+
+/// Renames a synced temporary file over `path`, returning its parent and the
+/// validated descriptor of any replaced file. The caller must sync the parent
+/// before treating the replacement as durable.
+pub(crate) fn rename_replacement<'a>(
+    path: &'a Path,
+    data: &[u8],
+) -> Result<(&'a Path, Option<File>)> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("store file needs a parent directory"))?;
@@ -143,17 +158,17 @@ pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
             .open(&temporary)?;
         file.write_all(data)?;
         file.sync_all()?;
-        match open_file(path, OpenMode::ReadOnly) {
-            Ok(_) => (),
-            Err(crate::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => (),
+        let previous = match open_file(path, OpenMode::ReadOnly) {
+            Ok(file) => Some(file),
+            Err(crate::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
-        }
+        };
         fs::rename(&temporary, path)?;
         #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = BEFORE_REPLACE_SYNC.take() {
             hook();
         }
-        sync(parent)
+        Ok((parent, previous))
     })();
     let _ = fs::remove_file(&temporary);
     result

@@ -14,7 +14,7 @@ struct SessionView: View {
     @State private var reading: Reading?
     @Environment(\.openSession) private var openSession
     @State private var forked = 0
-    @State private var forks: [UInt64: String] = [:]
+    @State private var forks = Forks()
     @State private var atBottom = true
     /// The message sent from this page that is held near the top of the
     /// screen while its reply grows into the room below (see `floor`), by
@@ -81,9 +81,11 @@ struct SessionView: View {
             Task {
                 // the fork opens over this session, as a page of its own.
                 // one id for each place: a second try makes no second fork.
-                let id = forks[seq] ?? EvID.make()
-                forks[seq] = id
-                if let fork = await model.fork(at: seq, as: id) {
+                guard let id = forks.begin(at: seq) else { return }
+                let fork = await model.fork(at: seq, as: id)
+                // not over another page: this one may have been left
+                // while the answer was on its way.
+                if forks.end(at: seq, made: fork != nil), let fork {
                     forked += 1
                     openSession?(SessionRef(server: model.client.endpoint.baseURL, id: fork.id))
                 }
@@ -94,7 +96,13 @@ struct SessionView: View {
         .environment(\.readWhole) { reading = $0 }
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
-        .onDisappear { live.end() }
+        // for the title's menu, which is built before it is opened.
+        .task { await model.loadCatalog() }
+        .onAppear { forks.shown = true }
+        .onDisappear {
+            forks.shown = false
+            live.end()
+        }
     }
 
     /// Starts a conversation by voice with this session.
@@ -214,11 +222,14 @@ struct SessionView: View {
             justSent = true
             position.scrollTo(edge: .bottom)
         }
-        .onScrollGeometryChange(for: Bool.self) { g in
+        .onScrollGeometryChange(for: EndReach.self) { g in
             // within a short reach of the end counts as following along.
-            g.visibleRect.maxY >= g.contentSize.height - 60
-        } action: { _, near in
-            atBottom = near
+            EndReach(
+                near: g.visibleRect.maxY >= g.contentSize.height - 60,
+                content: g.contentSize.height, visible: g.visibleRect.height
+            )
+        } action: { _, reach in
+            atBottom = reach.near
         }
         .scrollDismissesKeyboard(.interactively)
         .modifier(MeasuredScroll(position: $position))
@@ -257,6 +268,18 @@ struct SessionView: View {
             }
         }
     }
+}
+
+/// Whether the feed is near its end, with the heights that decided it.
+/// The heights are part of the value on purpose. As a session opens, its
+/// content is measured in steps, and "near" alone went true, false, true
+/// within them: the false was delivered and the true after it was not, so
+/// the way to the end stayed on screen over a feed that was at its end.
+/// A value that also changes with each step is delivered at the last one.
+private struct EndReach: Equatable {
+    var near: Bool
+    var content: CGFloat
+    var visible: CGFloat
 }
 
 /// Haptics and VoiceOver for what a sighted person would glance at.
@@ -496,34 +519,6 @@ private struct ConnectionSubtitle: ViewModifier {
     private var detail: String {
         guard let info = model.info else { return "" }
         return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-}
-
-/// What a session is: where it works, on what model, with what
-/// permissions, who controls it. Under its title.
-struct SessionDetails: View {
-    let model: SessionModel
-
-    var body: some View {
-        if let info = model.info {
-            Section {
-                Label(info.cwd, systemImage: "folder")
-                Label(
-                    [info.provider, info.model, info.effort].filter { !$0.isEmpty }.joined(separator: " · "),
-                    systemImage: "cpu"
-                )
-                Label(
-                    info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
-                    systemImage: "lock.shield"
-                )
-                if !info.controller.isEmpty {
-                    Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
-                }
-            }
-        }
-        Button("Copy Session ID", systemImage: "doc.on.doc") {
-            UIPasteboard.general.string = model.id
-        }
     }
 }
 

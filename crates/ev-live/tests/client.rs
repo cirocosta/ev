@@ -128,6 +128,46 @@ fn a_retargeted_catalogue_wakes_and_disarms_the_old_listing() {
 }
 
 #[test]
+fn phone_pairing_uses_only_the_selected_machines_route() {
+    let local = FakeServer::start("alpha");
+    let ssh = FakeServer::start("ssh:beta");
+    let (http, address) = FakeServer::start_loopback("gamma");
+    let url = format!("http://{address}");
+    let mut remote = machine("gamma", false, None);
+    remote["url"] = serde_json::json!(url);
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(ssh.path())),
+        remote,
+    ]);
+    local.set_route(
+        "GET",
+        "/v1/pairing",
+        200,
+        serde_json::json!({"address":"http://192.0.2.1:7449", "token":"local-test-token"}),
+    );
+    let source = ClientSource::new(config(&local));
+    local.block_on(async {
+        let target = source.phone_pairing("alpha".into()).await.unwrap().unwrap();
+        assert_eq!(target.address, "http://192.0.2.1:7449");
+        assert_eq!(target.token, "local-test-token");
+        let target = source.phone_pairing("gamma".into()).await.unwrap().unwrap();
+        assert_eq!(target.address, url);
+        assert!(target.token.is_empty());
+        assert!(
+            source
+                .phone_pairing("ssh:beta".into())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    });
+    assert_eq!(local.seen_where("GET", "/v1/pairing").len(), 1);
+    assert!(http.seen_where("GET", "/v1/pairing").is_empty());
+    assert!(ssh.seen_where("GET", "/v1/pairing").is_empty());
+}
+
+#[test]
 fn document_images_refuse_unverified_or_obsolete_routes() {
     let alpha = FakeServer::start("alpha");
     let old = FakeServer::start("ssh:beta");

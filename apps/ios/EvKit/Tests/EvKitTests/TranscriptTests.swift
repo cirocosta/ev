@@ -399,3 +399,80 @@ private func ends(_ turn: String, _ status: String = "done") -> String {
     #expect(user.messageSeq == 3)
     #expect(transcript.items.first { $0.id.hasPrefix("msg-") }?.seq == 4)
 }
+
+private func call(_ id: String, _ name: String, _ arguments: String, result: String? = "ok") throws -> ToolItem {
+    let json = #"{"id":"\#(id)","name":"\#(name)","arguments":\#(arguments)}"#
+    var tool = try ToolItem(call: JSONDecoder().decode(ToolCall.self, from: Data(json.utf8)))
+    tool.result = result
+    return tool
+}
+
+/// A settled run of a few calls is given to the model as the lines a
+/// person would read; a short run or one still at work is not given.
+@Test func aSettledRunBecomesLinesForTheModel() throws {
+    let run = try [
+        call("a", "read_file", #"{"path":"/work/ev/apps/ios/EvKit/Sources/EvKit/Client.swift"}"#),
+        call(
+            "b",
+            "shell",
+            #"{"command":"make test"}"#,
+            result: #"{"exit_code":2,"id":"sh1","output":"x","running":false}"#
+        ),
+        call("c", "edit_file", #"{"path":"/work/ev/apps/ios/EvKit/Sources/EvKit/Client.swift"}"#),
+        call(
+            "d",
+            "shell",
+            #"{"command":"make test"}"#,
+            result: #"{"exit_code":0,"id":"sh2","output":"","running":false}"#
+        ),
+    ]
+    let digest = try #require(ToolDigest(run))
+    #expect(digest.key == "a-d-4")
+    #expect(digest.lines == [
+        "Read EvKit/Client.swift",
+        "Ran make test (exit 2)",
+        "Edited EvKit/Client.swift",
+        "Ran make test",
+    ])
+    #expect(ToolDigest(Array(run.prefix(2))) == nil)
+    #expect(try ToolDigest(run + [call("e", "shell", #"{"command":"sleep 9"}"#, result: nil)]) == nil)
+
+    // a long run is its start and its end; the same call repeated reads once.
+    let long = try (0 ..< 200).map { try call("n\($0)", "read_file", #"{"path":"/a/f\#($0 / 2).swift"}"#) }
+    let lines = try #require(ToolDigest(long)).lines
+    #expect(lines.count == 25)
+    #expect(lines.first == "Read a/f0.swift")
+    #expect(lines[12] == "(76 more)")
+    #expect(lines.last == "Read a/f99.swift")
+}
+
+/// Only a short phrase is kept of what the model answers.
+@Test func onlyAPhraseIsKeptOfTheAnswer() {
+    #expect(ToolDigest
+        .clean("\"fixed the failing pair test in pair.rs.\"\n\nMore.") == "Fixed the failing pair test in pair.rs")
+    #expect(ToolDigest.clean("") == nil)
+    #expect(ToolDigest.clean("Done") == nil)
+    #expect(ToolDigest.clean("I'm sorry, I can't help with that") == nil)
+    #expect(ToolDigest.clean("Read the file. Then ran the tests") == nil)
+    #expect(ToolDigest.clean(String(repeating: "word ", count: 30)) == nil)
+}
+
+/// What the model on an iPhone 16 said of three real runs, and which of
+/// it is kept: a phrase that names nothing of its run is not.
+@Test func aPhraseThatNamesNothingIsNotKept() {
+    let looked = ToolDigest(key: "a", lines: [
+        "Ran git status --short", "Ran git diff main...HEAD --stat", "Read SessionDetail/FeedRows.swift",
+        "Read SessionDetail/FeedLines.swift", "Searched ToolSummary", "Read EvKit/ToolPresentation.swift",
+    ])
+    #expect(!looked.names("Checked code changes"))
+    #expect(looked.names("Read how FeedRows shows tool summaries"))
+    let fixed = ToolDigest(key: "b", lines: [
+        "Edited src/pair.rs", "Ran cargo fmt", "Ran cargo test -p ev-cli pair (exit 101)",
+        "Edited src/pair.rs", "Ran cargo test -p ev-cli pair",
+    ])
+    #expect(fixed.names("Code review: fixed test failure"))
+    let reviewed = ToolDigest(key: "c", lines: ["Ran gh pr diff 1267", "Read SessionDetail/SessionView.swift"])
+    #expect(reviewed.names("Checked SessionView.swift"))
+    // a verb the lines begin with is not what they acted on.
+    #expect(!reviewed.names("Read and ran things"))
+}

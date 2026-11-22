@@ -162,8 +162,6 @@ pub(crate) fn info(call: &Call) -> Reply {
         owner_domain: &'a ev_protocol::OwnerDomain,
         service_providers: Vec<ev_provider::config::Row>,
         service_defaults: ev_provider::config::Defaults,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        listen: Option<std::net::SocketAddr>,
         host: serde_json::Value,
     }
     let app = &call.app;
@@ -180,7 +178,6 @@ pub(crate) fn info(call: &Call) -> Reply {
         owner_domain: &app.owner_domain,
         service_providers: providers.providers,
         service_defaults: providers.effective,
-        listen: if app.trusted { app.config.listen } else { None },
         host: app.host.report(
             &app.config.cwd,
             &app.config.state_dir,
@@ -188,6 +185,39 @@ pub(crate) fn info(call: &Call) -> Reply {
         ),
     }))
 }
+/// The phone's route, available only over the trusted Unix socket.
+pub(crate) fn pairing(call: Call) -> Pending {
+    Box::pin(async move {
+        let app = &call.app;
+        // an explicit phone destination can use the TCP credential even when
+        // the bind itself is not a usable destination.
+        let for_override = call.query("override") == "true";
+        let tailnet = app
+            .tailnet_address
+            .get()
+            .filter(|_| !for_override || app.config.listen.is_none());
+        let target = if let Some(address) = tailnet {
+            json!({"address": format!("http://{address}")})
+        } else if let Some(address) = app.config.listen {
+            let token = if !for_override && ev_client::pairing::unusable_ip(address.ip()).is_some()
+            {
+                ""
+            } else {
+                app.bearer.strip_prefix("Bearer ").unwrap_or_default()
+            };
+            json!({"address": format!("http://{address}"), "token": token})
+        } else {
+            serde_json::Value::Null
+        };
+        let mut response = json_response(target);
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        Ok(response)
+    })
+}
+
 /// Stops the server. It runs on the runtime, so a server whose blocking
 /// workers are all busy can still be told to stop.
 pub(crate) fn shutdown(call: Call) -> Pending {

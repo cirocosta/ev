@@ -23,6 +23,11 @@ final class Lists {
         waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [s], projects: [:]))
     }
 
+    /// Answers request `n` with no session at all.
+    func answerEmpty(_ n: Int) {
+        waiting.removeValue(forKey: n)?.resume(returning: SessionsModel.Fetched(sessions: [], projects: [:]))
+    }
+
     func fail(_ n: Int) {
         waiting.removeValue(forKey: n)?.resume(throwing: URLError(.cannotConnectToHost))
     }
@@ -289,4 +294,172 @@ func aPlaceMeasuredForOneMessageNeverServesAnother() {
     #expect(HeldPlace.floor(target: nil, measured: stale, visible: 670, peek: 40) == 0)
     #expect(HeldPlace.floor(target: "a", measured: nil, visible: 670, peek: 40) == 0)
     #expect(HeldPlace.floor(target: "a", measured: stale, visible: 0, peek: 40) == 0)
+}
+
+/// An engine that answers when told, and records what it was asked.
+private actor Scripted: PhraseEngine {
+    nonisolated let ready = true
+    private(set) var asked: [String] = []
+    private var gates: [String: CheckedContinuation<String?, Never>] = [:]
+
+    func phrase(for digest: ToolDigest) async -> String? {
+        asked.append(digest.key)
+        return await withCheckedContinuation { gates[digest.key] = $0 }
+    }
+
+    func answer(_ key: String, _ text: String?) {
+        gates.removeValue(forKey: key)?.resume(returning: text)
+    }
+}
+
+private func run(_ name: String) -> ToolDigest {
+    ToolDigest(key: name, lines: ["Read first.swift", "Read last.swift", "Read files.swift"])
+}
+
+/// Runs are put into words one at a time, the last asked first; a phrase
+/// is kept, and a run the model had nothing for is not asked again.
+@Test @MainActor
+func runsArePutIntoWordsOneAtATime() async {
+    let engine = Scripted()
+    let phrases = ToolSummaries(engine: engine)
+    let (a, b, c) = (run("a"), run("b"), run("c"))
+    async let first = phrases.phrase(for: a)
+    while await engine.asked.isEmpty {
+        await Task.yield()
+    }
+    async let second = phrases.phrase(for: b)
+    async let third = phrases.phrase(for: c)
+    for _ in 0 ..< 50 {
+        await Task.yield()
+    }
+    #expect(await engine.asked == [a.key])
+
+    await engine.answer(a.key, "read the first three files.")
+    #expect(await first == "Read the first three files")
+    while await engine.asked.count < 2 {
+        await Task.yield()
+    }
+    let next = await engine.asked[1]
+    await engine.answer(next, "Sorry, I can't help with that")
+    while await engine.asked.count < 3 {
+        await Task.yield()
+    }
+    let last = await engine.asked[2]
+    await engine.answer(last, "Looked over the last files")
+    let both = await [second, third]
+    #expect(both.compactMap(\.self) == ["Looked over the last files"])
+
+    #expect(phrases.phrase(of: a.key) == "Read the first three files")
+    #expect(!phrases.mayAsk(a.key))
+    #expect(!phrases.mayAsk(next))
+    #expect(await engine.asked.count == 3)
+}
+
+/// What the device's own model says of three real runs, printed for a
+/// person to judge. Asked for by name: a simulator says its model is
+/// available and then has none to run.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["EV_PHRASES_EVAL"] != nil))
+func theDeviceModelPutsRunsIntoWords() async {
+    let runs = [
+        [
+            "Ran git status --short", "Ran git diff main...HEAD --stat", "Read SessionDetail/FeedRows.swift",
+            "Read SessionDetail/FeedLines.swift", "Searched ToolSummary", "Read EvKit/ToolPresentation.swift",
+        ],
+        [
+            "Edited src/pair.rs", "Edited src/main.rs", "Ran cargo fmt", "Ran cargo test -p ev-cli pair (exit 101)",
+            "Edited src/pair.rs", "Ran cargo test -p ev-cli pair", "Ran cargo clippy -p ev-cli -- -D warnings",
+        ],
+        [
+            "Ran gh pr view 1267 --json title,body,files", "Ran gh pr diff 1267",
+            "Read SessionDetail/SessionView.swift", "Searched anchorAt", "Ran gh pr checks 1267",
+        ],
+    ]
+    let engine = OnDevice()
+    for (i, lines) in runs.enumerated() {
+        let start = ContinuousClock.now
+        let raw = await engine.phrase(for: ToolDigest(key: "run\(i)", lines: lines))
+        let took = ContinuousClock.now - start
+        print("PHRASE \(i) took \(took) raw=\(raw ?? "nil") kept=\(raw.flatMap(ToolDigest.clean) ?? "nil")")
+        #expect(raw != nil)
+    }
+}
+
+/// A message queued while a turn still ran sits after the turn's last
+/// line. The turn's end belongs to that line, and the message keeps the
+/// time it was sent (#1274).
+@Test
+func aTurnsEndStaysOnItsOwnLine() throws {
+    func line(_ s: String) throws -> Event {
+        try JSONDecoder().decode(Event.self, from: Data(s.utf8))
+    }
+    var t = Transcript()
+    try t.apply(line(#"{"seq":1,"time":"2026-10-18T18:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#))
+    try t.apply(line(
+        #"{"seq":2,"time":"2026-10-18T18:00:05Z","type":"message","message":{"role":"assistant","text":"Did A."}}"#
+    ))
+    try t.apply(line(
+        #"{"seq":3,"time":"2026-10-18T18:07:00Z","type":"input","input":{"id":"i1","text":"then B","mode":"queue"}}"#
+    ))
+    let sent = try #require(FeedLine.lines(of: t.blocks).last?.stamp)
+    try t
+        .apply(
+            line(#"{"seq":4,"time":"2026-10-18T18:30:00Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#)
+        )
+    let lines = FeedLine.lines(of: t.blocks)
+    let answer = try #require(lines.first { $0.isOutput })
+    let message = try #require(lines.last { $0.isMessage })
+    #expect(answer.endsTurn == "t1")
+    #expect(answer.stamp != nil)
+    #expect(message.endsTurn == nil)
+    #expect(message.stamp == sent)
+
+    // a turn that left no line of its own keeps a line for its end,
+    // rather than marking the turn before it.
+    try t.apply(line(#"{"seq":5,"time":"2026-10-18T18:30:01Z","type":"turn.start","turn_start":{"id":"t2"}}"#))
+    try t
+        .apply(
+            line(#"{"seq":6,"time":"2026-10-18T18:31:00Z","type":"turn.end","turn_end":{"id":"t2","status":"done"}}"#)
+        )
+    let after = FeedLine.lines(of: t.blocks)
+    #expect(after.first { $0.isOutput }?.endsTurn == "t1")
+    #expect(after.count == lines.count + 1)
+}
+
+/// One machine with no sessions and one that fails is not an outage: a
+/// session can start on the one that answered. Until every machine has
+/// answered or failed, the page waits rather than guess (#1271).
+@MainActor
+@Test
+func oneMachineThatAnswersIsNotAnOutage() async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let b = try #require(URL(string: "http://b.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(
+        clients: [a, b].map { EvClient(endpoint: Endpoint(baseURL: $0, token: "")) },
+        fetch: lists.fetch
+    )
+    let refresh = Task { await model.refresh() }
+    await lists.settle(requests: 2)
+    let (toA, toB) = try (#require(lists.requests.firstIndex(of: a)), #require(lists.requests.firstIndex(of: b)))
+
+    lists.fail(toB)
+    for _ in 0 ..< 1000 where !model.loaded {
+        await Task.yield()
+    }
+    // b failed and a has not said anything yet.
+    #expect(model.reach == .waiting)
+
+    lists.answerEmpty(toA)
+    await refresh.value
+    #expect(model.sessions.isEmpty)
+    #expect(model.reach == .some)
+    #expect(model.error?.contains("b.test") == true)
+
+    // both fail: now it is an outage.
+    let again = Task { await model.refresh() }
+    await lists.settle(requests: 4)
+    lists.fail(2)
+    lists.fail(3)
+    await again.value
+    #expect(model.reach == .none)
 }

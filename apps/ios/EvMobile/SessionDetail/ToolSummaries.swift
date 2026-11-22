@@ -1,0 +1,182 @@
+import EvKit
+import Foundation
+import FoundationModels
+
+/// What turns a run of tool calls into a phrase.
+protocol PhraseEngine: Sendable {
+    /// Whether asking is worth it at all on this device, now.
+    var ready: Bool { get }
+    /// The model's words for the run, unchecked; nil when it has none.
+    func phrase(for digest: ToolDigest) async -> String?
+}
+
+/// The phrases for runs of tool calls: "Fixed the pairing test" where the
+/// row would say "Ran 4 commands, edited 2 files". They come from the
+/// model on the device, so a session's commands and paths stay on it.
+/// One run is put into words at a time, the one asked for last first: it
+/// is the one on screen. A phrase is kept, in memory and on disk, so a row
+/// that had one shows it at once the next time.
+@MainActor
+final class ToolSummaries {
+    static let shared = ToolSummaries(engine: ToolSummaries.engine(), file: ToolSummaries.file)
+
+    private let engine: any PhraseEngine
+    private let file: URL?
+    private var known: [String: String] = [:]
+    /// Runs the model had no phrase for; not asked again while the app runs.
+    private var silent: Set<String> = []
+    /// Answers in a row that were no phrase. A model that says it is there
+    /// and then fails every request, as a simulator's does, is left alone.
+    private var misses = 0
+    static let patience = 3
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var saving: Task<Void, Never>?
+
+    /// The phrases kept on disk.
+    static let kept = 2000
+
+    init(engine: any PhraseEngine, file: URL? = nil) {
+        self.engine = engine
+        self.file = file
+        if let file, let data = try? Data(contentsOf: file),
+           let saved = try? JSONDecoder().decode([String: String].self, from: data)
+        {
+            known = saved
+        }
+    }
+
+    /// The phrase a run already has.
+    func phrase(of key: String) -> String? {
+        known[key]
+    }
+
+    /// Whether `key` could still get a phrase by asking.
+    func mayAsk(_ key: String) -> Bool {
+        misses < Self.patience && engine.ready && known[key] == nil && !silent.contains(key)
+    }
+
+    /// Puts the run into words. `began` is called when its turn comes,
+    /// which may be after other runs. Nil when the model has no phrase, or
+    /// the asking task was cancelled while it waited.
+    func phrase(for digest: ToolDigest, began: () -> Void = {}) async -> String? {
+        if let hit = known[digest.key] {
+            return hit
+        }
+        guard mayAsk(digest.key) else { return nil }
+        await turn()
+        defer { pass() }
+        if let hit = known[digest.key] {
+            return hit
+        }
+        guard !Task.isCancelled else { return nil }
+        began()
+        let raw = await engine.phrase(for: digest)
+        // kept only if it is a phrase and says something of this run.
+        guard let phrase = raw.flatMap(ToolDigest.clean), digest.names(phrase) else {
+            // a cancelled request says nothing about the run.
+            if !Task.isCancelled {
+                silent.insert(digest.key)
+                misses += 1
+            }
+            return nil
+        }
+        misses = 0
+        known[digest.key] = phrase
+        save()
+        return phrase
+    }
+
+    private func turn() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func pass() {
+        if let next = waiting.popLast() {
+            next.resume()
+        } else {
+            busy = false
+        }
+    }
+
+    /// Writes the phrases a little after the last one arrived.
+    private func save() {
+        guard let file else { return }
+        saving?.cancel()
+        saving = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            if known.count > Self.kept {
+                // which half goes does not matter: a phrase can be made again.
+                known = Dictionary(uniqueKeysWithValues: known.prefix(Self.kept / 2).map { ($0.key, $0.value) })
+            }
+            let all = known
+            Task.detached(priority: .utility) {
+                try? JSONEncoder().encode(all).write(to: file, options: .atomic)
+            }
+        }
+    }
+
+    private static var file: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appending(path: "tool-phrases.json")
+    }
+
+    private static func engine() -> any PhraseEngine {
+        // for driving the row where the device has no model: a stand-in
+        // phrase after a model's kind of wait. Never set in a release.
+        if ProcessInfo.processInfo.environment["EV_PHRASES"] == "standin" {
+            return StandIn()
+        }
+        return OnDevice()
+    }
+}
+
+/// Apple's model on the device. Each run gets a session of its own, so one
+/// run's lines never colour the next one's phrase; the next session is
+/// made ready while the phrase is shown.
+actor OnDevice: PhraseEngine {
+    private var next: LanguageModelSession?
+
+    /// Asked once, when the engine is made: the answer costs a first call
+    /// into the system, which is not for a row to pay while it scrolls.
+    nonisolated let ready = SystemLanguageModel.default.availability == .available
+
+    func phrase(for digest: ToolDigest) async -> String? {
+        let session = next ?? Self.fresh()
+        next = nil
+        defer {
+            // a run given up on leaves nothing to make ready for.
+            if !Task.isCancelled {
+                let spare = Self.fresh()
+                spare.prewarm()
+                next = spare
+            }
+        }
+        // a phrase is short and the same run should read the same.
+        let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 32)
+        return try? await session.respond(to: digest.prompt, options: options).content
+    }
+
+    private static func fresh() -> LanguageModelSession {
+        LanguageModelSession(instructions: ToolDigest.instructions)
+    }
+}
+
+/// Stands in for the model where there is none. Its phrase is made from
+/// the run's first line, and says so by being plainly mechanical.
+struct StandIn: PhraseEngine {
+    var ready: Bool {
+        true
+    }
+
+    func phrase(for digest: ToolDigest) async -> String? {
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !Task.isCancelled, let first = digest.lines.first else { return nil }
+        return "Began with: \(first.prefix(40))"
+    }
+}

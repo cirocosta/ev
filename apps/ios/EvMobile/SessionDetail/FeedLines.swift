@@ -45,23 +45,65 @@ struct FeedLine: Identifiable {
     /// a half of text (see `ParagraphParts.weight`). A heavier one is split.
     nonisolated static let paragraph = 1600
 
+    /// A person's message.
+    var isMessage: Bool {
+        if case let .item(item) = content, case .user = item.kind {
+            return true
+        }
+        return false
+    }
+
+    /// Something a turn wrote or did: prose, or a run of calls.
+    var isOutput: Bool {
+        switch content {
+        case .prose, .text, .tools: true
+        case .item: false
+        }
+    }
+
     /// Marks the last line as the end of a turn that ended well, and says
     /// so; false for any other item.
     private static func mark(_ item: FeedItem, on out: inout [FeedLine]) -> Bool {
-        guard case let .turnEnd(summary) = item.kind, summary.end.status == "done", !out.isEmpty else {
+        guard case let .turnEnd(summary) = item.kind, summary.end.status == "done" else {
             return false
         }
-        out[out.count - 1].stamp = stamp(summary.seconds, at: item.time)
-        out[out.count - 1].endsTurn = summary.end.id
+        // a message queued while the turn still ran sits after the turn's
+        // last line: it is someone's message, with its own time, and not
+        // where this turn ended.
+        guard let last = out.lastIndex(where: { !$0.isMessage }), out[last].isOutput, out[last].endsTurn == nil
+        else {
+            // a turn that left no line keeps a small one for its end.
+            return false
+        }
+        out[last].stamp = stamp(summary.seconds, at: item.time)
+        out[last].endsTurn = summary.end.id
         return true
     }
 
     /// "4s · 10:12 AM", or the time alone.
     static func stamp(_ seconds: Double?, at time: String) -> String? {
-        let clock = EvTime.parse(time)?.formatted(date: .omitted, time: .shortened)
+        let clock = clock(of: time)
         let parts = [seconds.map(TurnEndRow.duration), clock].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+
+    /// A record's time as a clock reads it, "10:12 AM". Kept: the feed's
+    /// lines are made again with every record, and parsing and formatting
+    /// a date for each message and turn each time adds up on a long one.
+    private static func clock(of time: String) -> String? {
+        if let hit = clocks.object(forKey: time as NSString) {
+            return hit as String
+        }
+        guard let clock = EvTime.parse(time)?.formatted(date: .omitted, time: .shortened) else { return nil }
+        clocks.setObject(clock as NSString, forKey: time as NSString)
+        return clock
+    }
+
+    private nonisolated(unsafe) static let clocks: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 4096
+        return cache
+    }()
 
     /// Whether a paragraph's source could weigh more than a row may,
     /// counted as its styled text is: its bytes, which are at least its

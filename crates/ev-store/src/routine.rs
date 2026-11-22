@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
@@ -22,6 +22,8 @@ pub struct RunResult {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
+const RESULT_LIMIT: usize = 4 << 20;
+
 /// How many of one routine's latest written targets `changes` recalls.
 const RECALLED: usize = 256;
 struct Results {
@@ -104,18 +106,14 @@ impl Store {
         if let Some(result) = self.lock_committed()?.cache.get(&key) {
             return Ok(result.clone());
         }
-        let result = match fs::read(&path, 4 << 20) {
-            Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
+        let result = read_result(&path)?;
         self.lock_committed()?.cache.insert(key, result.clone());
         Ok(result)
     }
     pub fn put(&self, result: RunResult) -> Result<()> {
         let path = self.path(&result.routine, &result.target)?;
         let bytes = serde_json::to_vec(&result)?;
-        if bytes.len() > 4 << 20 {
+        if bytes.len() > RESULT_LIMIT {
             return Err(invalid("routine result exceeds 4 MiB"));
         }
         fs::private_dir(&self.directory)?;
@@ -124,7 +122,21 @@ impl Store {
                 .ok_or_else(|| invalid("routine result has no parent"))?,
         )?;
         let _disk = self.lock_disk()?;
-        fs::replace(&path, &bytes)?;
+        let key = (result.routine.clone(), result.target.clone());
+        let (parent, previous) = fs::rename_replacement(&path, &bytes)?;
+        if let Err(error) = fs::sync(parent) {
+            let cold = !self.lock_committed()?.cache.contains_key(&key);
+            if cold {
+                // the retained descriptor still refers to the old inode, not the
+                // renamed result. cache absence if the old result is unusable.
+                let result = previous.and_then(|file| {
+                    let bytes = fs::read_from_file(file, RESULT_LIMIT as u64).ok()?;
+                    serde_json::from_slice(&bytes).ok()
+                });
+                self.lock_committed()?.cache.insert(key, result);
+            }
+            return Err(error);
+        }
         // publish the result and its generation together, after directory sync.
         let mut inner = self.lock_committed()?;
         let (count, latest) = inner.writes.entry(result.routine.clone()).or_default();
@@ -133,10 +145,7 @@ impl Store {
             latest.pop_front();
         }
         latest.push_back(result.target.clone());
-        inner.cache.insert(
-            (result.routine.clone(), result.target.clone()),
-            Some(result),
-        );
+        inner.cache.insert(key, Some(result));
         Ok(())
     }
     /// How many results of `routine` were written, and the targets of
@@ -161,6 +170,14 @@ impl Store {
         Ok((count, changed))
     }
 }
+fn read_result(path: &Path) -> Result<Option<RunResult>> {
+    match fs::read(path, RESULT_LIMIT as u64) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn component(component: &str) -> bool {
     !component.is_empty()
         && component != "."
@@ -216,6 +233,52 @@ mod tests {
         assert_eq!(renamed.marker, "not synced");
         assert_eq!(store.get("jev", "a").unwrap().unwrap().marker, "old");
         assert_eq!(store.changes("jev", Some(1)).unwrap(), (1, Some([].into())));
+    }
+
+    #[test]
+    fn failed_directory_sync_preserves_cold_result_and_history() {
+        let old = serde_json::to_vec(&jev("old")).unwrap();
+        for (previous, expected) in [
+            (None, None),
+            (Some(old.as_slice()), Some("old")),
+            (Some(b"not JSON".as_slice()), None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("results");
+            let parent = directory.join("jev");
+            let path = parent.join("a.json");
+            if let Some(bytes) = previous {
+                fs::private_dir(&parent).unwrap();
+                fs::replace(&path, bytes).unwrap();
+            }
+            let store = Store::new(&directory);
+            let moved = directory.join("moved");
+            fs::before_next_replace_sync({
+                let parent = parent.clone();
+                let moved = moved.clone();
+                move || std::fs::rename(parent, moved).unwrap()
+            });
+            assert!(matches!(
+                store.put(jev("not synced")),
+                Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
+            ));
+            std::fs::rename(moved, parent).unwrap();
+            assert_eq!(read_result(&path).unwrap().unwrap().marker, "not synced");
+
+            assert_eq!(store.changes("jev", Some(0)).unwrap(), (0, Some([].into())));
+            let result = store.get("jev", "a").unwrap();
+            assert_eq!(
+                result.as_ref().map(|result| result.marker.as_str()),
+                expected
+            );
+
+            store.put(jev("retry")).unwrap();
+            assert_eq!(store.get("jev", "a").unwrap().unwrap().marker, "retry");
+            assert_eq!(
+                store.changes("jev", Some(0)).unwrap(),
+                (1, Some(["a".into()].into()))
+            );
+        }
     }
 
     #[test]

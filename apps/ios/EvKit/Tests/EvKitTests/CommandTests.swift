@@ -182,3 +182,55 @@ private func session(_ fields: String) throws -> SessionInfo {
         #expect(try Pairing(link: #require(URL(string: bad))) == nil)
     }
 }
+
+@Test func theCatalogListsEveryProvidersModels() throws {
+    let catalog = try JSONDecoder().decode(Catalog.self, from: Data(#"""
+    {"models":["a"],"efforts":["low"],"future":1,"providers":[
+      {"name":"codex","models":["gpt-x","gpt-y"],"efforts":["low","high"],"model_efforts":{"gpt-y":["max"]}},
+      {"name":"router","models":["m"],"efforts":[],"model_efforts":{}}]}
+    """#.utf8))
+    #expect(catalog.providers.map(\.name) == ["codex", "router"])
+    #expect(catalog.providers[0].efforts(for: "gpt-x") == ["low", "high"])
+    #expect(catalog.providers[0].efforts(for: "gpt-y") == ["max"])
+    // an older server lists no providers.
+    let old = try JSONDecoder().decode(Catalog.self, from: Data(#"{"models":["a"],"efforts":["low"]}"#.utf8))
+    #expect(old.providers.isEmpty)
+}
+
+/// A model keeps the session's effort only when it runs at it (#1289).
+@Test func aModelSaysWhetherItKeepsAnEffort() throws {
+    let catalog = try JSONDecoder().decode(Catalog.self, from: Data(#"""
+    {"models":[],"efforts":[],"providers":[
+      {"name":"codex","models":["sol","luna"],"efforts":["low","medium","high"],"model_efforts":{"luna":["low"]}},
+      {"name":"plain","models":["any"],"efforts":[]}
+    ]}
+    """#.utf8))
+    let codex = try #require(catalog.providers.first)
+    #expect(codex.accepts("high", for: "sol"))
+    #expect(!codex.accepts("high", for: "luna"))
+    #expect(codex.accepts("low", for: "luna"))
+    // nothing to keep, or nothing declared: any model takes it.
+    #expect(codex.accepts("", for: "luna"))
+    #expect(try #require(catalog.providers.last).accepts("max", for: "any"))
+}
+
+/// "Finished today" is a turn that ended well today, not a session that
+/// something touched today (#1276).
+@Test func finishedTodayIsATurnThatEndedWellToday() throws {
+    func session(_ fields: String) throws -> SessionInfo {
+        try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","status":"idle",\#(fields)}"#.utf8))
+    }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    let now = try #require(EvTime.parse("2026-11-22T15:00:00Z"))
+    let touched = #""updated":"2026-11-22T14:00:00Z""#
+    // never ran; finished yesterday and had a setting changed today;
+    // finished today; failed today.
+    #expect(try !session(touched).finished(on: now, in: calendar))
+    #expect(try !session(touched + #","ended":{"status":"done","time":"2026-11-21T23:00:00Z"}"#)
+        .finished(on: now, in: calendar))
+    #expect(try session(touched + #","ended":{"status":"done","time":"2026-11-22T09:00:00Z"}"#)
+        .finished(on: now, in: calendar))
+    #expect(try !session(touched + #","ended":{"status":"error","time":"2026-11-22T09:00:00Z"}"#)
+        .finished(on: now, in: calendar))
+}

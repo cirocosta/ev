@@ -1195,8 +1195,6 @@ dependencies = [
  "libc",
  "mimalloc",
  "nix 0.31.3",
- "percent-encoding",
- "qrcodegen",
  "rustix",
  "serde",
  "serde_json",
@@ -1205,7 +1203,6 @@ dependencies = [
  "tokio-util",
  "unicode-segmentation",
  "unicode-width",
- "url",
 ]
 
 [[package]]
@@ -1217,6 +1214,7 @@ dependencies = [
  "ev-protocol",
  "flate2",
  "futures-util",
+ "qrcodegen",
  "rcgen 0.14.10",
  "reqwest",
  "rustix",

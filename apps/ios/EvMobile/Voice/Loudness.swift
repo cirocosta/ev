@@ -21,18 +21,32 @@ final class Loudness: Sendable {
 
     /// The level at `time`, fallen from when it was last fed.
     func value(at time: Double = CACurrentMediaTime()) -> Double {
-        state.withLock { $0.level * exp(-max(0, time - $0.at) / Self.fall) }
+        // the lock is held for a copy of two numbers, no more.
+        let now = state.withLock { $0 }
+        return now.level * exp(-max(0, time - now.at) / Self.fall)
     }
 
     /// Feeds a level; a quieter one than what is still falling is ignored,
     /// so a loud word is not cut off by the silence right after it.
-    func feed(_ level: Double, at time: Double = CACurrentMediaTime()) {
-        state.withLock { state in
+    ///
+    /// Never waits: it is called from the audio tap, which must not stand
+    /// behind a frame being drawn. A level that finds the lock taken is
+    /// dropped, and says so; the next one is a few milliseconds away.
+    @discardableResult
+    func feed(_ level: Double, at time: Double = CACurrentMediaTime()) -> Bool {
+        state.withLockIfAvailable { state -> Bool in
             let now = state.level * exp(-max(0, time - state.at) / Self.fall)
             if level >= now {
                 state = State(level: min(1, level), at: time)
             }
-        }
+            return true
+        } ?? false
+    }
+
+    /// Holds the lock while `body` runs: for a test to stand in for a
+    /// reader that was descheduled with it.
+    func held<T: Sendable>(_ body: @Sendable () -> T) -> T {
+        state.withLock { _ in body() }
     }
 
     /// The level of a buffer of microphone audio.

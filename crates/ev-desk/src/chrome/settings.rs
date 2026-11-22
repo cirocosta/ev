@@ -166,6 +166,7 @@ where
         footed: tab != Tab::Shortcuts,
         width: parts.width,
         action: None,
+        secondary_action: None,
         notice: None,
     };
     let width = shell.content_width();

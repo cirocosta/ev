@@ -64,6 +64,9 @@ final class LiveVoice {
     private(set) var startedAt: Date?
     /// The microphone is held shut: the room neither hears nor sends.
     private(set) var muted = false
+    /// The last capture was lost to a recognizer that could not start:
+    /// the person is asked to say it again.
+    private(set) var repeats = false
 
     struct Line: Identifiable, Equatable {
         let id: Int
@@ -172,6 +175,7 @@ final class LiveVoice {
 
     private func listen() {
         heard = ""
+        repeats = false
         phase = .listening
         // shut: the room waits, and opens its ear when unmuted.
         guard !muted else { return }
@@ -192,6 +196,7 @@ final class LiveVoice {
     private func stoppedListening(_ outcome: Heard, _ mine: Int) {
         // a capture of an earlier stretch, or one ended with the room.
         guard mine == epoch, phase == .listening, let session else { return }
+        repeats = false
         switch outcome {
         case let .final(said):
             let said = said.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -205,6 +210,12 @@ final class LiveVoice {
         case .empty:
             // a silence, not a message: keep listening.
             listen()
+        case .again:
+            // the recognizer is starting another way and kept nothing of
+            // this capture: the room says so and listens for the whole
+            // of it, said again. nothing is sent.
+            listen()
+            repeats = true
         case let .failed(partial, reason):
             // not a whole utterance: kept to edit, never sent. ending the
             // room is what keeps it, once.
@@ -309,10 +320,20 @@ final class Speaker: NSObject, Speaking, AVSpeechSynthesizerDelegate, @unchecked
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// The characters of `text` before a place the synthesizer names. It
+    /// counts in UTF-16 units of the utterance's own string; what is
+    /// shown counts characters, and an emoji is one of these and several
+    /// of those.
+    nonisolated static func characters(upTo utf16: Int, in text: String) -> Int {
+        let units = text.utf16
+        let end = units.index(units.startIndex, offsetBy: max(0, utf16), limitedBy: units.endIndex) ?? units.endIndex
+        return text.distance(from: text.startIndex, to: end)
+    }
+
     func speechSynthesizer(
-        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance _: AVSpeechUtterance
+        _: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance
     ) {
-        lock.withLock { progress }?(range.upperBound)
+        lock.withLock { progress }?(Self.characters(upTo: range.upperBound, in: utterance.speechString))
         // a beat for each word said: the synthesizer gives no level.
         Loudness.shared.feed(0.55 + 0.3 * Double(min(range.length, 9)) / 9)
     }

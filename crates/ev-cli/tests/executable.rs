@@ -2886,6 +2886,7 @@ fn cuttable_proxy(listener: TcpListener, target: SocketAddr, cut: Arc<AtomicBool
 fn pair_requires_opt_in_to_write_a_qr_to_a_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    local_home(root);
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
     let mut file = OpenOptions::new()
@@ -2896,6 +2897,12 @@ fn pair_requires_opt_in_to_write_a_qr_to_a_pipe() {
         .unwrap();
     let token = "synthetic-pair-token+&=%";
     writeln!(file, "{token}").unwrap();
+    let server = guard(root);
+    let mut serve = command(root)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    wait_until("the local server to answer", || server.0.info().is_ok());
 
     let args = ["pair", "--address", "phone.test:7448"];
     let refused = run(root, &args);
@@ -2922,6 +2929,8 @@ fn pair_requires_opt_in_to_write_a_qr_to_a_pipe() {
     assert!(stderr.contains("Plain HTTP is unencrypted off a tailnet"));
     assert!(!stderr.contains(token));
     assert!(!qr.contains(token));
+    server.0.shutdown().unwrap();
+    assert!(serve.wait().unwrap().success());
 }
 
 #[test]
@@ -2935,12 +2944,11 @@ fn pair_uses_the_running_listener_and_saved_credentials() {
         .spawn()
         .unwrap();
     wait_until("the local server to answer", || server.0.info().is_ok());
-    let address = server.0.info().unwrap().listen.unwrap();
-    assert!(address.ip().is_loopback());
-    assert_ne!(address.port(), 0);
+    let target = server.0.local_pairing().unwrap().unwrap();
+    assert!(target.address.starts_with("http://127.0.0.1:"));
+    assert!(!target.address.ends_with(":0"));
+    assert_eq!(target.token, "");
     let token = fs::read_to_string(root.join("state/server-token")).unwrap();
-    let network = Client::remote(&format!("http://{address}"), token.trim(), "test").unwrap();
-    assert_eq!(network.info().unwrap().listen, None);
 
     let refused = run(root, &["pair"]);
     assert!(!refused.status.success());

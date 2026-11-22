@@ -130,6 +130,7 @@ struct Shared {
     daemon: Arc<ev_remote::tailnet::Daemon>,
     workers: Arc<OnceLock<ev_remote::ssh::WorkerPool>>,
     name: Arc<OnceLock<String>>,
+    tailnet_address: OnceLock<SocketAddr>,
     targets: Arc<targets::Targets>,
     voice: Arc<OnceLock<voice::Service>>,
     terminals: Arc<terminal::Manager>,
@@ -198,10 +199,9 @@ where
         Some(address) => Some(tokio::net::TcpListener::bind(address).await?),
         None => None,
     };
-    config.listen = tcp
-        .as_ref()
-        .map(tokio::net::TcpListener::local_addr)
-        .transpose()?;
+    if let Some(listener) = &tcp {
+        config.listen = Some(listener.local_addr()?);
+    }
     let token = if tcp.is_some() {
         config
             .token
@@ -249,9 +249,10 @@ where
             if *remote_stop.borrow() {
                 return Ok(());
             }
-            let _ = remote_app.name.set(listener.name.clone());
             listener.listener.set_nonblocking(true)?;
             let socket = tokio::net::TcpListener::from_std(listener.listener)?;
+            let _ = remote_app.tailnet_address.set(socket.local_addr()?);
+            let _ = remote_app.name.set(listener.name);
             remote_app.admission = Some(Arc::new(listener.admission));
             transport::serve(socket, network_router(remote_app), remote_stop, Some).await
         });
@@ -483,6 +484,7 @@ fn make_app(
         daemon,
         workers,
         name,
+        tailnet_address: OnceLock::new(),
         targets,
         voice: Arc::new(OnceLock::new()),
         terminals: Arc::default(),
@@ -983,6 +985,52 @@ mod tests {
             .unwrap();
         assert!(!socket.exists());
     }
+    #[tokio::test]
+    async fn pairing_uses_config_token_over_token_file() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        config.tailscale = Some(false);
+        config.listen = Some("127.0.0.1:0".parse().unwrap());
+        config.token = Some("config-pairing-token".into());
+        std::fs::create_dir(&config.state_dir).unwrap();
+        std::fs::write(
+            config.state_dir.join("server-token"),
+            "file-pairing-token\n",
+        )
+        .unwrap();
+        let socket = config.state_dir.join("ev.sock");
+        let client = ev_client::Client::new(ev_client::Endpoint::Socket(socket.clone()), "test");
+        let task = tokio::spawn(run_until(config, std::future::pending()));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !socket.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::task::spawn_blocking(move || {
+            let target = client.local_pairing_for_override().unwrap().unwrap();
+            assert_eq!(target.token, "config-pairing-token");
+            let remote = ev_client::Client::remote(&target.address, &target.token, "test").unwrap();
+            assert!(remote.info().is_ok());
+            let stale =
+                ev_client::Client::remote(&target.address, "file-pairing-token", "test").unwrap();
+            assert!(stale.info().is_err());
+            client.shutdown().unwrap();
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
     #[test]
     fn state_lock_refuses_second_writer_and_socket_replacement() {
         let root = tempfile::tempdir().unwrap();

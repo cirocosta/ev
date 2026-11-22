@@ -1,0 +1,91 @@
+import EvKit
+import SwiftUI
+
+/// What a session is, under its title: where it works, with what
+/// permissions, who controls it; and what it runs on, which can be changed
+/// here, to another provider's model or another effort.
+struct SessionDetails: View {
+    let model: SessionModel
+
+    var body: some View {
+        if let info = model.info {
+            Section {
+                Label(info.cwd, systemImage: "folder")
+                Label(
+                    info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
+                    systemImage: "lock.shield"
+                )
+                if !info.controller.isEmpty {
+                    Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
+                }
+            }
+            Section {
+                Menu {
+                    // every provider's models: a session whose provider
+                    // stopped serving is moved to one that does.
+                    ForEach(model.catalog?.providers ?? []) { provider in
+                        Section(provider.name) {
+                            ForEach(provider.models, id: \.self) { name in
+                                let current = provider.name == info.provider && name == info.model
+                                if provider.accepts(info.effort, for: name) {
+                                    Button {
+                                        Task { await model.change(provider: provider.name, model: name) }
+                                    } label: {
+                                        if current {
+                                            Label(name, systemImage: "checkmark")
+                                        } else {
+                                            Text(name)
+                                        }
+                                    }
+                                    .disabled(current)
+                                } else {
+                                    // the session's effort is not one this
+                                    // model runs at: the effort is chosen
+                                    // with the model, in one change.
+                                    Menu(name) {
+                                        ForEach(provider.efforts(for: name), id: \.self) { effort in
+                                            Button(effort.capitalized) {
+                                                Task {
+                                                    await model.change(
+                                                        provider: provider.name, model: name, effort: effort
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label(
+                        [info.provider, info.model].filter { !$0.isEmpty }.joined(separator: " · "),
+                        systemImage: "cpu"
+                    )
+                }
+                let efforts = model.catalog?.providers.first { $0.name == info.provider }?
+                    .efforts(for: info.model) ?? []
+                if !efforts.isEmpty {
+                    Menu {
+                        ForEach(efforts, id: \.self) { effort in
+                            Button {
+                                Task { await model.change(effort: effort) }
+                            } label: {
+                                if effort == info.effort {
+                                    Label(effort.capitalized, systemImage: "checkmark")
+                                } else {
+                                    Text(effort.capitalized)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("\(info.effort.capitalized) effort", systemImage: "gauge.with.dots.needle.50percent")
+                    }
+                }
+            }
+        }
+        Button("Copy Session ID", systemImage: "doc.on.doc") {
+            UIPasteboard.general.string = model.id
+        }
+    }
+}
