@@ -30,6 +30,22 @@ struct FeedLine: Identifiable {
     /// a half of text (see `ParagraphParts.weight`). A heavier one is split.
     nonisolated static let paragraph = 1600
 
+    /// Whether a paragraph's source could weigh more than a row may,
+    /// counted as its styled text is: its bytes, which are at least its
+    /// characters, and its line breaks as lines. A cheap pass over the
+    /// source, so that only such a paragraph is styled to find out; a
+    /// hundred one-letter lines are few bytes and still a tall row.
+    nonisolated static func mayBeLong(_ source: String) -> Bool {
+        var weight = 0
+        for byte in source.utf8 {
+            weight += byte == 0x0A ? ParagraphParts.lineBreak : 1
+            if weight > paragraph {
+                return true
+            }
+        }
+        return false
+    }
+
     /// The parts of a long paragraph, styled once for each text: the
     /// feed's lines are made again with every row the history gains.
     static func parts(ofParagraph text: String) -> [AttributedString] {
@@ -77,10 +93,9 @@ struct FeedLine: Identifiable {
                     continue
                 }
                 for (i, part) in MarkdownBlock.cached(text).enumerated() {
-                    if case let .paragraph(whole) = part, whole.utf8.count > paragraph / 4 {
+                    if case let .paragraph(whole) = part, mayBeLong(whole) {
                         // a paragraph of a page or more, in parts that
-                        // follow each other like lines of one. only text
-                        // long enough to be one is styled here to find out.
+                        // follow each other like lines of one.
                         let some = parts(ofParagraph: whole)
                         if some.count > 1 {
                             for (j, piece) in some.enumerated() {
