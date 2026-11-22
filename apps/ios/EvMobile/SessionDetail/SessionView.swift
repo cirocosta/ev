@@ -8,6 +8,8 @@ struct SessionView: View {
     @State private var draft = ""
     @State private var answering: Question?
     @State private var atBottom = true
+    /// A conversation by voice with this session, when one is on.
+    @State private var live = LiveVoice()
     @State private var position = ScrollPosition(edge: .bottom)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -30,21 +32,22 @@ struct SessionView: View {
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            SessionBar(model: model, draft: $draft, answering: $answering)
+            SessionBar(model: model, live: live, draft: $draft, answering: $answering)
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(ConnectionSubtitle(model: model))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SessionMenu(model: model)
+                SessionMenu(model: model, live: live)
             }
         }
         .sheet(item: $answering) { q in
             QuestionSheet(question: q, model: model)
         }
-        .background { Announcer(model: model) }
+        .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
+        .onDisappear { live.end() }
     }
 
     private var feed: some View {
@@ -119,6 +122,7 @@ struct SessionView: View {
 /// The bar under the feed: what waits on you, failed sends, the composer.
 private struct SessionBar: View {
     let model: SessionModel
+    let live: LiveVoice
     @Binding var draft: String
     @Binding var answering: Question?
     /// Approvals the server took: the success haptic plays here, since
@@ -128,6 +132,10 @@ private struct SessionBar: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            if live.isOn {
+                LiveVoiceBar(live: live)
+                    .transition(.rise(reduced: reduceMotion))
+            }
             if model.caughtUp, let approval = model.state.pendingApproval {
                 ApprovalPrompt(approval: approval, model: model) { approvals += 1 }
                     .transition(.rise(reduced: reduceMotion))
@@ -163,12 +171,14 @@ private struct SessionBar: View {
         .sensoryFeedback(.success, trigger: approvals)
         .animation(.smooth, value: model.state.pendingQuestion?.id)
         .animation(.smooth, value: model.state.pendingApproval?.id)
+        .animation(.smooth, value: live.isOn)
     }
 }
 
 /// Haptics and VoiceOver for what a sighted person would glance at.
 private struct Announcer: View {
     let model: SessionModel
+    let live: LiveVoice
 
     var body: some View {
         Color.clear
@@ -179,9 +189,15 @@ private struct Announcer: View {
                 ).post()
             }
             .onChange(of: model.state.endedTurns) { old, new in
-                if model.caughtUp, new > old {
-                    AccessibilityNotification.Announcement("Turn finished").post()
-                }
+                guard model.caughtUp, new > old else { return }
+                AccessibilityNotification.Announcement("Turn finished").post()
+                // a voice conversation says the turn's answer: its last message.
+                live.turnEnded(answer: model.blocks.reversed().lazy.compactMap { block -> String? in
+                    if case let .item(item) = block, case let .assistant(text) = item.kind {
+                        return text
+                    }
+                    return nil
+                }.first)
             }
     }
 }
@@ -364,6 +380,7 @@ struct AttentionBanner: View {
 
 struct SessionMenu: View {
     let model: SessionModel
+    let live: LiveVoice
 
     var body: some View {
         Menu {
@@ -382,6 +399,11 @@ struct SessionMenu: View {
                         Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
                     }
                 }
+            }
+            if live.isOn {
+                Button("End Live Voice", systemImage: "waveform.slash") { live.end() }
+            } else {
+                Button("Live Voice", systemImage: "waveform") { live.start(with: model) }
             }
             Button("Copy Session ID", systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = model.id
