@@ -16,6 +16,15 @@ final class SessionModel {
     /// The feed's rows, one element for each: made here once for each
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
+    /// The message this page last sent, and a count that goes up with each
+    /// send and each retry of one: the feed holds that message in view.
+    private(set) var sent: Sent?
+
+    struct Sent: Equatable {
+        var id: String
+        var revision = 0
+    }
+
     /// The text the current model call streamed so far.
     private(set) var streamedText = ""
     /// Bumps with each change to `streamedText`, a cheap scroll trigger.
@@ -110,6 +119,7 @@ final class SessionModel {
             let item = Outgoing(id: EvID.make(), text: text, mode: .queue, attachments: [], turn: nil)
             self.first = item
             outgoing = [item]
+            sent = Sent(id: item.id)
         }
     }
 
@@ -277,7 +287,9 @@ final class SessionModel {
     /// from the editable draft. A failure keeps it here to retry with the
     /// same id, so a lost receipt can never run it twice.
     @discardableResult
-    func send(_ text: String, mode: Command.InputMode, attachments: [Attachment] = []) -> String? {
+    func send(
+        _ text: String, mode: Command.InputMode, attachments: [Attachment] = [], again: Bool = false
+    ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
         let item = Outgoing(
@@ -288,6 +300,11 @@ final class SessionModel {
             turn: mode == .steer ? transcript.runningTurn : nil
         )
         outgoing.append(item)
+        // a message the model sends again under a new id is the same
+        // message to whoever holds it in view: found through `latest`.
+        if !again {
+            sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
+        }
         Task { await deliver(item) }
         return item.id
     }
@@ -296,6 +313,8 @@ final class SessionModel {
         guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
         outgoing[i].failure = nil
         outgoing[i].rejected = false
+        // sent again: it is the message to hold in view once more.
+        sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
         // find it again by id when the task runs: taking back another
         // message can shift the list first, and a message taken back
         // meanwhile is not sent.
@@ -331,7 +350,7 @@ final class SessionModel {
             // nothing; queue it for the next turn under a new id.
             outgoing.removeAll { $0.id == item.id }
             // whoever waits on the old id finds the new one.
-            replaced[item.id] = send(item.text, mode: .queue, attachments: item.attachments)
+            replaced[item.id] = send(item.text, mode: .queue, attachments: item.attachments, again: true)
         } catch {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 outgoing[i].failure = error.localizedDescription

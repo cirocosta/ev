@@ -14,7 +14,7 @@ struct TurnEndRow: View {
     @Environment(\.forwardAnswer) private var forward
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.block) {
+        HStack(alignment: .center, spacing: 0) {
             if summary.end.status == "done", let answer = summary.answer {
                 CopyButton(title: "Copy answer", text: answer)
                 if let forward, let session {
@@ -31,6 +31,9 @@ struct TurnEndRow: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
         }
+        // the buttons are 44 points wide; their glyphs line up with the
+        // text above when the row starts that much further left.
+        .padding(.leading, -Space.block)
         // found by tests as the end of this turn.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("turn-end-\(summary.end.id)")
