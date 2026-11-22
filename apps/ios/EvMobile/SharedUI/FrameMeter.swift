@@ -1,0 +1,125 @@
+import Observation
+import QuartzCore
+import SwiftUI
+
+/// Counts the frames the main thread delivered late, for measurement
+/// runs (`EV_FRAMES=1`). A frame is late when the gap since the previous
+/// one is well over the display's interval: the main thread was busy
+/// when it should have produced a frame, which is what a person sees as a
+/// hitch. The totals only grow, so a test reads them before and after
+/// what it measures.
+@MainActor @Observable
+final class FrameMeter: NSObject {
+    static let enabled = ProcessInfo.processInfo.environment["EV_FRAMES"] != nil
+    /// In a measurement run the feed scrolls itself: a test that drags it
+    /// probes the app between drags, and those probes show up as hitches.
+    static let scrollsItself = ProcessInfo.processInfo.environment["EV_FRAMES"] == "scroll"
+    /// Or it measures itself while an answer streams in.
+    static let watchesStream = ProcessInfo.processInfo.environment["EV_FRAMES"] == "stream"
+    static let idles = ProcessInfo.processInfo.environment["EV_FRAMES"] == "idle"
+    static let shared = FrameMeter()
+
+    /// What `measure` counted, as `name frames late lateMs totalMs worstMs`;
+    /// empty until a measurement ends.
+    private(set) var result = ""
+
+    /// `frames late lateMilliseconds totalMilliseconds worstMilliseconds`.
+    private(set) var summary = "0 0 0 0 0"
+    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var last: CFTimeInterval = 0
+    @ObservationIgnored private var frames = 0
+    @ObservationIgnored private var late = 0
+    @ObservationIgnored private var lateTime = 0.0
+    @ObservationIgnored private var total = 0.0
+    @ObservationIgnored private var worst = 0.0
+
+    /// Counts frames while `work` runs and publishes the totals.
+    func measure(_ name: String, _ work: () async -> Void) async {
+        start()
+        let before = (frames, late, lateTime, total)
+        worst = 0
+        await work()
+        let ms = { (seconds: Double) in Int(seconds * 1000) }
+        result = "\(name) \(frames - before.0) \(late - before.1) "
+            + "\(ms(lateTime - before.2)) \(ms(total - before.3)) \(ms(worst))"
+    }
+
+    func start() {
+        guard link == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        // common modes, so it keeps counting while a finger scrolls.
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let interval = link.targetTimestamp - link.timestamp
+        defer { last = link.timestamp }
+        guard last > 0, interval > 0 else { return }
+        let gap = link.timestamp - last
+        // a pause of the whole app, such as a launch or a sheet of the
+        // system's, is not a frame of ours.
+        guard gap < 1 else { return }
+        frames += 1
+        total += gap
+        if gap > interval * 1.5 {
+            late += 1
+            lateTime += gap - interval
+            worst = max(worst, gap)
+        }
+        // published a few times a second: publishing every frame would
+        // itself be work on the thread it measures.
+        if frames % 20 == 0 {
+            summary = "\(frames) \(late) \(Int(lateTime * 1000)) \(Int(total * 1000)) \(Int(worst * 1000))"
+        }
+    }
+}
+
+/// The meter's totals as an element a UI test can read; draws nothing.
+struct FrameMeterReadout: View {
+    private let meter = FrameMeter.shared
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityIdentifier("frame-meter")
+            .accessibilityValue(meter.result.isEmpty ? meter.summary : meter.result)
+            .onAppear { meter.start() }
+    }
+}
+
+/// In a measurement run (`EV_FRAMES=scroll`), scrolls a feed back through
+/// its history and forth at the pace of a fast flick, counting frames
+/// meanwhile. Otherwise it changes nothing.
+struct MeasuredScroll: ViewModifier {
+    @Binding var position: ScrollPosition
+    /// The offset of the feed's end.
+    @State private var end: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        if FrameMeter.scrollsItself {
+            content
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.containerSize.height } action: {
+                    end = $1
+                }
+                .task {
+                    // the push and the first layout settle first.
+                    try? await Task.sleep(for: .seconds(3))
+                    await FrameMeter.shared.measure("scroll") {
+                        for _ in 0 ..< 5 {
+                            for back in [2500.0, 5000, 2500, 0] {
+                                withAnimation(.easeInOut(duration: 1)) {
+                                    position.scrollTo(y: max(0, end - back))
+                                }
+                                try? await Task.sleep(for: .seconds(1.2))
+                            }
+                        }
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}

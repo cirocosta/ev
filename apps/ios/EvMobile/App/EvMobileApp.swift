@@ -28,5 +28,11 @@ struct RootView: View {
             }
         }
         .animation(.smooth, value: model.clients.isEmpty)
+        .background {
+            // only in measurement runs.
+            if FrameMeter.enabled {
+                FrameMeterReadout()
+            }
+        }
     }
 }
