@@ -33,8 +33,6 @@ final class SessionModel {
         /// Inputs withdrawn before a turn took them.
         var discards = 0
         var itemCount = 0
-        /// A running tool already shows progress on its own line.
-        var toolRuns = false
 
         var isRunning: Bool {
             runningTurn != nil
@@ -225,7 +223,7 @@ final class SessionModel {
             streamedText = text
             streamRevision += 1
         }
-        var next = State(
+        let next = State(
             runningTurn: transcript.runningTurn,
             startedAt: transcript.turnStartedAt,
             pendingApproval: transcript.pendingApproval,
@@ -236,16 +234,6 @@ final class SessionModel {
             itemCount: transcript.items.count
         )
         // the newest tool call, even when a queued message came after it.
-        let newestTool = transcript.items.last {
-            if case .tool = $0.kind {
-                true
-            } else {
-                false
-            }
-        }
-        if case let .tool(tool)? = newestTool?.kind, transcript.runningTurn != nil {
-            next.toolRuns = tool.isRunning && !tool.isBackground
-        }
         if next != state {
             FrameMeter.note("state")
             state = next
