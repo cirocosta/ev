@@ -80,14 +80,16 @@ struct NewSessionView: View {
             }
         }
         .animation(.smooth, value: progress)
+        // the model is the session's main setting, so it is the title, as
+        // chat apps put it; effort and permissions live in the title's menu.
+        // the system draws the chevron, scales the text, and speaks it.
+        .navigationTitle(modelName.isEmpty ? "New Session" : modelName)
+        .navigationSubtitle(effort.isEmpty ? "" : "\(effort.capitalized) effort")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleMenu { settings }
         // one soft tap as the idea leaves the composer.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
         .toolbar {
-            // the model is the session's main setting, so it sits where a
-            // title would, as chat apps put it; effort and permissions live
-            // inside the same menu.
-            ToolbarItem(placement: .principal) { modelMenu }
             if !model.attention.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: showSessions) {
@@ -111,37 +113,22 @@ struct NewSessionView: View {
 
     // MARK: settings
 
-    private var modelMenu: some View {
-        Menu {
-            Picker("Model", selection: $modelName) {
-                ForEach(catalog?.models ?? [modelName], id: \.self) { Text($0).tag($0) }
-            }
-            Picker("Effort", selection: $effort) {
-                ForEach(catalog?.efforts ?? [effort], id: \.self) { Text($0.capitalized).tag($0) }
-            }
-            .pickerStyle(.menu)
-            Picker("Permissions", selection: $permissions) {
-                Text("Full access").tag("full-access")
-                Text("Ask before acting").tag("ask")
-                Text("Read only").tag("read-only")
-            }
-            .pickerStyle(.menu)
-        } label: {
-            HStack(spacing: 4) {
-                VStack(spacing: 0) {
-                    Text(modelName.isEmpty ? "Model" : modelName)
-                        .font(.headline)
-                    Text(effort.isEmpty ? " " : "\(effort.capitalized) effort")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .foregroundStyle(.primary)
+    /// The title's menu: the model inline, effort and permissions beneath.
+    @ViewBuilder
+    private var settings: some View {
+        Picker("Model", selection: $modelName) {
+            ForEach(catalog?.models ?? [modelName], id: \.self) { Text($0).tag($0) }
         }
-        .accessibilityLabel("Model \(modelName), \(effort) effort")
+        Picker("Effort", selection: $effort) {
+            ForEach(catalog?.efforts ?? [effort], id: \.self) { Text($0.capitalized).tag($0) }
+        }
+        .pickerStyle(.menu)
+        Picker("Permissions", selection: $permissions) {
+            Text("Full access").tag("full-access")
+            Text("Ask before acting").tag("ask")
+            Text("Read only").tag("read-only")
+        }
+        .pickerStyle(.menu)
     }
 
     /// Where it runs, as small neutral capsules above the composer: the
