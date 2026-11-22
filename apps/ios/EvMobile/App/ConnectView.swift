@@ -51,8 +51,7 @@ struct ConnectView: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
+            .paper()
             .navigationTitle(added == nil ? "Connect to ev" : "Add Machine")
             .toolbar {
                 if added != nil {
