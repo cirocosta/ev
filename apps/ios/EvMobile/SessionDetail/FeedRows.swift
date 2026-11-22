@@ -292,7 +292,6 @@ struct FullText: View {
     let title: String
     let text: String
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
     /// The reading size, kept between sheets; a pinch changes it.
     @AppStorage("output.fontSize") private var size = FullText.standardSize
     /// The pinch in progress, applied on top of `size` until it ends.
@@ -366,14 +365,9 @@ struct FullText: View {
                     Button(role: .close) { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.string = text
-                        copied = true
-                    }
-                    .contentTransition(.symbolEffect(.replace))
+                    CopyToolbarButton { text }
                 }
             }
-            .sensoryFeedback(.success, trigger: copied)
         }
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))

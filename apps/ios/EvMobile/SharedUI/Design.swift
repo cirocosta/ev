@@ -92,6 +92,32 @@ extension View {
     }
 }
 
+/// Copy, in a sheet's toolbar. Each tap copies again and is felt again;
+/// "Copied" stands for a moment and then gives the word back, so the
+/// button never ends up saying what is no longer news.
+struct CopyToolbarButton: View {
+    let text: () -> String
+    @State private var taps = 0
+    @State private var copied = false
+
+    var body: some View {
+        Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
+            UIPasteboard.general.string = text()
+            taps += 1
+        }
+        .contentTransition(.symbolEffect(.replace))
+        .sensoryFeedback(.success, trigger: taps)
+        .task(id: taps) {
+            guard taps > 0 else { return }
+            copied = true
+            try? await Task.sleep(for: .seconds(1.6))
+            if !Task.isCancelled {
+                copied = false
+            }
+        }
+    }
+}
+
 /// The small text button that opens the whole of something shown in
 /// part: a long message, a long output, a long block of code. One look
 /// and one wording for all three, "Show All" or "Show All 120 Lines".
