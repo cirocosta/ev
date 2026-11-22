@@ -270,7 +270,7 @@ impl Listener {
                     return Ok(Self {
                         listener,
                         name: machine.name.clone(),
-                        online_phones: online_phones(&machines, machine.user),
+                        online_phones: online_phones(&machines, machine.user, ip),
                         admission: Admission {
                             daemon,
                             owner: machine.user,
@@ -295,7 +295,7 @@ pub struct Admission {
 }
 
 impl Admission {
-    /// Online phones under the bound listener's owner, from a fresh status.
+    /// Online phones under the bound listener's owner and in its address family.
     pub fn online_phones(&self, local: IpAddr) -> Result<Vec<IpAddr>, Error> {
         let machines = self.daemon.machines()?;
         if !machines.iter().any(|machine| {
@@ -306,7 +306,7 @@ impl Admission {
         }) {
             return Ok(Vec::new());
         }
-        Ok(online_phones(&machines, self.owner))
+        Ok(online_phones(&machines, self.owner, local))
     }
 
     /// Whether `remote` was admitted within the last minute: answered
@@ -338,7 +338,7 @@ impl Admission {
     }
 }
 
-fn online_phones(machines: &[Machine], owner: i64) -> Vec<IpAddr> {
+fn online_phones(machines: &[Machine], owner: i64, local: IpAddr) -> Vec<IpAddr> {
     let mut phones: Vec<_> = machines
         .iter()
         .filter(|machine| {
@@ -348,7 +348,13 @@ fn online_phones(machines: &[Machine], owner: i64) -> Vec<IpAddr> {
                 && (machine.os.eq_ignore_ascii_case("ios")
                     || machine.os.eq_ignore_ascii_case("android"))
         })
-        .filter_map(Machine::addr)
+        .filter_map(|machine| {
+            machine
+                .addrs
+                .iter()
+                .copied()
+                .find(|ip| ip.is_ipv4() == local.is_ipv4())
+        })
         .collect();
     phones.sort_unstable();
     phones.dedup();
@@ -405,9 +411,9 @@ mod tests {
     #[test]
     fn announcements_select_only_online_same_owner_phones() {
         let status = serde_json::json!({
-            "Self": {"DNSName":"studio.example.","TailscaleIPs":["127.0.0.1"],"UserID":42},
+            "Self": {"DNSName":"studio.example.","TailscaleIPs":["127.0.0.1","::1"],"UserID":42},
             "Peer": {
-                "iphone": {"OS":"iOS","Online":true,"UserID":42,"TailscaleIPs":["100.1.2.3"]},
+                "iphone": {"OS":"iOS","Online":true,"UserID":42,"TailscaleIPs":["100.1.2.3","fd7a::1"]},
                 "android": {"OS":"android","Online":true,"UserID":42,"TailscaleIPs":["fd7a::2"]},
                 "other": {"OS":"iOS","Online":true,"UserID":43,"TailscaleIPs":["100.1.2.4"]},
                 "offline": {"OS":"android","Online":false,"UserID":42,"TailscaleIPs":["100.1.2.5"]},
@@ -418,13 +424,21 @@ mod tests {
         });
         let mut changed = status.clone();
         changed["Self"]["UserID"] = 43.into();
-        let (_temporary, daemon, server) = fixture(vec![(200, status), (200, changed)]);
+        let (_temporary, daemon, server) =
+            fixture(vec![(200, status.clone()), (200, status), (200, changed)]);
         let listener = Listener::bind(daemon).unwrap();
         assert_eq!(listener.name, "studio");
         assert_eq!(
             listener.online_phones,
+            ["100.1.2.3".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            listener
+                .admission
+                .online_phones("::1".parse().unwrap())
+                .unwrap(),
             [
-                "100.1.2.3".parse::<IpAddr>().unwrap(),
+                "fd7a::1".parse::<IpAddr>().unwrap(),
                 "fd7a::2".parse().unwrap()
             ]
         );

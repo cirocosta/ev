@@ -181,7 +181,10 @@ The iOS app cannot list tailnet devices. While its connect page is open,
 it listens on TCP port 7447 so ev servers can find it instead. By default,
 a server with a Tailscale listener attempts one short TCP connection per
 online iOS or Android device of the same Tailscale user every 5 seconds,
-with a 300 ms connect timeout. It refreshes the device list at most once a
+with a 300 ms connect timeout. It skips phones without an address in the
+listener's IP family (IPv4 or IPv6). These connection attempts keep the
+Tailscale tunnel to each eligible online phone awake, even on phones
+without the ev app. The server refreshes the device list at most once a
 minute and uses that snapshot to decide which devices to contact. If a
 device accepts the connection, the server sends one line of JSON with
 its name, tailnet URL, and API version, then closes. No token or other
@@ -190,7 +193,10 @@ other users, and does not fall back to a non-tailnet interface.
 
 To keep the Tailscale listener but stop announcements, use
 `ev serve --tailscale-announce=false` or set `"tailscale_announce": false`
-in `~/.ev/settings.json` and restart the server.
+in `~/.ev/settings.json` and restart the server. For troubleshooting,
+start the server with `EV_TAILSCALE_DEBUG=1` to log a missing interface
+or interface binding failure once. Refused or timed-out connections
+stay silent.
 
 ### SSH workers
 

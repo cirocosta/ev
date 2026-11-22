@@ -444,9 +444,8 @@ values and the rules that combine them.
 
 ### `settings.json`
 
-`settings.json` is one JSON object for settings that are not about
-providers. The provider code ignores it: a `provider` key here has no
-effect. Each reader takes its own keys and ignores the others.
+`settings.json` holds non-provider settings as one JSON object. Each reader
+uses only its own keys; a `provider` key here has no effect.
 
 Keep the file valid JSON. When it is not, `ev serve` without a
 `--tailscale` flag refuses to start with `invalid settings JSON`, and
@@ -456,6 +455,7 @@ session approvals from <path>`.
 | Key | Meaning | Default | Guide |
 | --- | --- | --- | --- |
 | `tailscale` | Boolean. Whether the server also serves its API to your Tailscale network. `ev serve --tailscale=false` overrides it. | `true` | [Remote work](remote.md), [HTTP API](http-api.md) |
+| `tailscale_announce` | Boolean. Whether a server with a Tailscale listener announces itself to online phones of the same Tailscale user. `ev serve --tailscale-announce=false` overrides it. | `true` when the Tailscale listener is active | [Machines on your tailnet](remote.md#machines-on-your-tailnet) |
 | `memory` | Boolean. `false` turns durable memory off, as does `EV_MEMORY=off`. | on | [Memory](memory.md) |
 | `approvals.sessions` | Object with `list_machine`, `read_outside_tree`, and `send_outside_tree`, each `allow`, `ask`, or `deny`: what a session may do to sessions outside its own tree | `allow` | [Subagents](subagents.md) |
 | `compute` | Object of named compute pools for pod sessions | none | [Remote work](remote.md) |

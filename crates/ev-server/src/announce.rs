@@ -5,7 +5,7 @@ use futures_util::{StreamExt, stream};
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use socket2::{Domain, Socket, Type};
@@ -81,13 +81,22 @@ async fn run(
             refresh_at = Instant::now() + REFRESH;
         }
         next_round = Instant::now() + PERIOD;
-        if !phones.is_empty()
-            && let Some(interface) = interface_for(local)
-        {
-            stream::iter(phones.iter().copied())
-                .for_each_concurrent(32, |ip| knock(SocketAddr::new(ip, port), &interface, &line))
-                .await;
+        if phones.is_empty() {
+            continue;
         }
+        let Some(interface) = interface_for(local) else {
+            static MISSING_INTERFACE: Once = Once::new();
+            debug_once(
+                &MISSING_INTERFACE,
+                format_args!("no interface found for {local}"),
+            );
+            continue;
+        };
+        stream::iter(phones.iter().copied())
+            .for_each_concurrent(32, |ip| {
+                knock(SocketAddr::new(ip, port), local, &interface, &line)
+            })
+            .await;
     }
 }
 
@@ -104,34 +113,56 @@ fn interface_for(ip: IpAddr) -> Option<String> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn bound_socket(phone: SocketAddr, interface: &str) -> io::Result<TcpSocket> {
-    // do not let a vanished tailnet route fall back to the default interface.
-    let socket = Socket::new(Domain::for_address(phone), Type::STREAM, None)?;
-    #[cfg(target_os = "linux")]
-    socket.bind_device(Some(interface.as_bytes()))?;
-    #[cfg(target_os = "macos")]
-    {
-        let index = nix::net::if_::if_nametoindex(interface)?;
-        let index = std::num::NonZeroU32::new(index)
-            .ok_or_else(|| io::Error::other("missing interface index"))?;
-        if phone.is_ipv4() {
-            socket.bind_device_by_index_v4(Some(index))?;
-        } else {
-            socket.bind_device_by_index_v6(Some(index))?;
+fn debug_once(once: &Once, message: std::fmt::Arguments<'_>) {
+    once.call_once(|| {
+        if std::env::var("EV_TAILSCALE_DEBUG").is_ok_and(|value| value == "1") {
+            eprintln!("ev: debug: tailnet announcements: {message}");
         }
-    }
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn bound_socket(local: IpAddr, interface: &str) -> io::Result<TcpSocket> {
+    let source = SocketAddr::new(local, 0);
+    let socket = Socket::new(Domain::for_address(source), Type::STREAM, None)?;
+    // do not let a vanished tailnet route fall back to the default interface.
+    bind_interface(&socket, interface, local).inspect_err(|error| {
+        static BIND_FAILED: Once = Once::new();
+        debug_once(
+            &BIND_FAILED,
+            format_args!("could not bind to {interface}: {error}"),
+        );
+    })?;
+    // the phone checks that the announcement URL matches the TCP caller.
+    socket.bind(&source.into())?;
     socket.set_nonblocking(true)?;
     Ok(TcpSocket::from_std_stream(socket.into()))
 }
 
+#[cfg(target_os = "linux")]
+fn bind_interface(socket: &Socket, interface: &str, _: IpAddr) -> io::Result<()> {
+    socket.bind_device(Some(interface.as_bytes()))
+}
+
+#[cfg(target_os = "macos")]
+fn bind_interface(socket: &Socket, interface: &str, local: IpAddr) -> io::Result<()> {
+    let index = nix::net::if_::if_nametoindex(interface)?;
+    let index = std::num::NonZeroU32::new(index)
+        .ok_or_else(|| io::Error::other("missing interface index"))?;
+    if local.is_ipv4() {
+        socket.bind_device_by_index_v4(Some(index))
+    } else {
+        socket.bind_device_by_index_v6(Some(index))
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn bound_socket(_: SocketAddr, _: &str) -> io::Result<TcpSocket> {
+fn bound_socket(_: IpAddr, _: &str) -> io::Result<TcpSocket> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-async fn knock(phone: SocketAddr, interface: &str, line: &str) {
-    if let Ok(socket) = bound_socket(phone, interface)
+async fn knock(phone: SocketAddr, local: IpAddr, interface: &str, line: &str) {
+    if let Ok(socket) = bound_socket(local, interface)
         && let Ok(Ok(mut stream)) = time::timeout(TIMEOUT, socket.connect(phone)).await
     {
         let _ = time::timeout(TIMEOUT, stream.write_all(line.as_bytes())).await;
@@ -220,6 +251,25 @@ mod tests {
                 assert_eq!(body.unwrap(), line("study", local));
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn knock_uses_the_advertised_ip_as_its_source() {
+        let phone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = phone.local_addr().unwrap();
+        let source = "127.0.0.2".parse().unwrap();
+        let interface = interface_for(target.ip()).unwrap();
+        let sent = line("study", SocketAddr::new(source, 7448));
+        knock(target, source, &interface, &sent).await;
+        let (mut socket, caller) = time::timeout(Duration::from_secs(2), phone.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.ip(), source);
+        let mut received = String::new();
+        socket.read_to_string(&mut received).await.unwrap();
+        assert_eq!(received, sent);
     }
 
     async fn receive(phone: &TcpListener) -> String {
