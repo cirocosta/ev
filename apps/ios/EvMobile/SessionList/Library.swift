@@ -6,6 +6,9 @@ import SwiftUI
 struct Library: View {
     @Environment(AppModel.self) private var app
     let model: SessionsModel
+    /// Opens the list of sessions, or one session.
+    var showSessions: () -> Void = {}
+    var open: (SessionRef) -> Void = { _ in }
     @State private var adding = false
     @State private var removeError: String?
     /// The machine whose removal waits for a confirmation.
@@ -16,16 +19,10 @@ struct Library: View {
     var body: some View {
         List {
             Section {
-                NavigationLink(value: Route.sessions(.all)) {
-                    LabeledContent {
-                        if !model.attention.isEmpty {
-                            Text("\(model.attention.count)").foregroundStyle(Theme.waiting)
-                        }
-                    } label: {
-                        Label("All Sessions", systemImage: "tray.full")
-                    }
-                }
-                .listRowBackground(Theme.raised)
+                // as Reminders and Fitness open: on what matters now.
+                SummaryTiles(model: model, showSessions: showSessions, open: open)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
             }
             if !model.projectNamesAcross.isEmpty {
                 Section("Projects") {
