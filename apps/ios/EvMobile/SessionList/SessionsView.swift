@@ -180,6 +180,11 @@ struct SessionsView: View {
                 Button("New Session", action: new)
                     .buttonStyle(.glassProminent)
             }
+        } else if !search.trimmingCharacters(in: .whitespaces).isEmpty,
+                  filtered(model.sessions).isEmpty
+        {
+            // a search that finds nothing says so, instead of a bare page.
+            ContentUnavailableView.search(text: search)
         }
     }
 }

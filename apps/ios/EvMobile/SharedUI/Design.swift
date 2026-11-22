@@ -127,3 +127,11 @@ struct CopyButton: View {
         }
     }
 }
+
+extension View {
+    /// The app's paper under a list or a form, in place of the system's
+    /// grouped gray: every page and sheet sits on the same ground.
+    func paper() -> some View {
+        scrollContentBackground(.hidden).background(Theme.background)
+    }
+}
