@@ -13,6 +13,16 @@ struct SessionView: View {
     /// A long message opened whole.
     @State private var reading: Reading?
     @State private var atBottom = true
+    /// A message was sent from this page: it is held near the top of the
+    /// screen and its reply grows into the room below (see `floor`).
+    @State private var anchoring = false
+    /// Where the newest message sits in the feed, from its top.
+    @State private var anchorY: CGFloat?
+    /// The next measure of the newest message is of one just sent: the
+    /// feed glides to it.
+    @State private var justSent = false
+    /// The height of the feed that shows between the bars.
+    @State private var visible: CGFloat = 0
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
     @State private var position = ScrollPosition(edge: .bottom)
@@ -20,6 +30,8 @@ struct SessionView: View {
 
     init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil) {
         _model = State(initialValue: SessionModel(client: client, id: id, info: initial, first: first))
+        // a session started by saying what to do opens on that message.
+        _anchoring = State(initialValue: first != nil)
     }
 
     var body: some View {
@@ -74,8 +86,38 @@ struct SessionView: View {
         model.caughtUp && !reduceMotion ? .smooth(duration: 0.22) : nil
     }
 
+    /// How much of what came before a sent message still shows above it.
+    private static let peek: CGFloat = 40
+
+    /// The least height of the feed's content while a sent message is held
+    /// near the top: enough that, with the feed at its end, the message
+    /// sits a peek below the top edge. The reply then fills the room under
+    /// it without moving anything, and only once it is taller than the
+    /// screen does the feed follow its end again. "Never move the reader
+    /// against their intent."
+    private var floor: CGFloat {
+        guard anchoring, let anchorY, visible > 0 else { return 0 }
+        return anchorY + visible - Self.peek
+    }
+
+    /// Notes where a message sits, if it is the newest one.
+    private func mark(_ newest: Bool) -> AnchorMark {
+        AnchorMark(newest: newest) { y in
+            guard anchorY != y else { return }
+            // the first time after a send, the feed glides the message up;
+            // later corrections, as rows above are measured, are not acted
+            // out.
+            let glides = justSent && !reduceMotion
+            justSent = false
+            withAnimation(glides ? .smooth(duration: 0.35) : nil) { anchorY = y }
+        }
+    }
+
     private var feed: some View {
-        ScrollView {
+        // the newest message: the one on its way, else the last recorded.
+        let pending = model.outgoing.last { $0.failure == nil }?.id
+        let recorded = pending == nil ? model.lines.last { Space.kind(of: $0) == .message }?.id : nil
+        return ScrollView {
             // no spacing of the stack's own: each line carries the space
             // above it (see `Space`).
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -86,15 +128,26 @@ struct SessionView: View {
                     }
                 } else {
                     ForEach(model.lines) { line in
-                        FeedLineRow(line: line, model: model)
+                        if Space.kind(of: line) == .message {
+                            FeedLineRow(line: line, model: model).modifier(mark(line.id == recorded))
+                        } else {
+                            FeedLineRow(line: line, model: model)
+                        }
                     }
                 }
                 // sent, not yet in the journal: shown as said, so a message
                 // never waits on a round trip to appear. its journal record
                 // takes its place in the same update.
-                PendingBubbles(model: model)
+                ForEach(model.outgoing.filter { $0.failure == nil }) { item in
+                    // where its row in the journal will sit.
+                    PendingBubble(text: item.text)
+                        .padding(.top, Space.passage)
+                        .modifier(mark(item.id == pending))
+                }
                 LiveTail(model: model)
             }
+            .coordinateSpace(.named(AnchorMark.space))
+            .frame(minHeight: floor, alignment: .top)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             // a new row fades in where it lands.
@@ -106,6 +159,18 @@ struct SessionView: View {
         // both edges: without it at the bottom, text scrolled under the
         // composer showed through the field, one line over the other.
         .scrollEdgeEffectStyle(.soft, for: .all)
+        // the container's height is already what shows between the bars.
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
+            visible = height
+        }
+        .onChange(of: model.outgoing.count) { old, new in
+            // a message sent from here: hold it near the top from now on,
+            // measured anew, and come to the end if the feed was elsewhere.
+            guard new > old else { return }
+            anchoring = true
+            justSent = true
+            position.scrollTo(edge: .bottom)
+        }
         .onScrollGeometryChange(for: Bool.self) { g in
             // within a short reach of the end counts as following along.
             g.visibleRect.maxY >= g.contentSize.height - 60
@@ -253,17 +318,19 @@ private struct Announcer: View {
     }
 }
 
-/// Messages sent but not yet in the journal, shown as said, so a message
-/// never waits on a round trip to appear; the journal record takes its
-/// place in the same update.
-private struct PendingBubbles: View {
-    let model: SessionModel
+/// Reports where a message sits in the feed, when it is the newest one.
+/// On every message row, so that a row keeps its identity whether or not
+/// it is the newest.
+struct AnchorMark: ViewModifier {
+    static let space = "feed"
+    let newest: Bool
+    let at: (CGFloat) -> Void
 
-    var body: some View {
-        ForEach(model.outgoing.filter { $0.failure == nil }) { item in
-            // where its row in the journal will sit.
-            PendingBubble(text: item.text)
-                .padding(.top, Space.passage)
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { y in
+            if newest {
+                at(y)
+            }
         }
     }
 }
