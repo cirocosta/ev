@@ -222,11 +222,14 @@ struct SessionView: View {
             justSent = true
             position.scrollTo(edge: .bottom)
         }
-        .onScrollGeometryChange(for: Bool.self) { g in
+        .onScrollGeometryChange(for: EndReach.self) { g in
             // within a short reach of the end counts as following along.
-            g.visibleRect.maxY >= g.contentSize.height - 60
-        } action: { _, near in
-            atBottom = near
+            EndReach(
+                near: g.visibleRect.maxY >= g.contentSize.height - 60,
+                content: g.contentSize.height, visible: g.visibleRect.height
+            )
+        } action: { _, reach in
+            atBottom = reach.near
         }
         .scrollDismissesKeyboard(.interactively)
         .modifier(MeasuredScroll(position: $position))
@@ -265,6 +268,18 @@ struct SessionView: View {
             }
         }
     }
+}
+
+/// Whether the feed is near its end, with the heights that decided it.
+/// The heights are part of the value on purpose. As a session opens, its
+/// content is measured in steps, and "near" alone went true, false, true
+/// within them: the false was delivered and the true after it was not, so
+/// the way to the end stayed on screen over a feed that was at its end.
+/// A value that also changes with each step is delivered at the last one.
+private struct EndReach: Equatable {
+    var near: Bool
+    var content: CGFloat
+    var visible: CGFloat
 }
 
 /// Haptics and VoiceOver for what a sighted person would glance at.
