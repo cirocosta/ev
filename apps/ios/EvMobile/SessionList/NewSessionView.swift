@@ -34,6 +34,7 @@ struct NewSessionView: View {
     /// A session that finished starting after this page left the screen.
     @State private var waiting: Started?
     @State private var visible = false
+    @State private var dictation = Dictation()
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
@@ -98,7 +99,15 @@ struct NewSessionView: View {
         }
         .animation(.smooth, value: progress)
         .onAppear { visible = true }
-        .onDisappear { visible = false }
+        .onDisappear {
+            visible = false
+            dictation.stop()
+        }
+        .onChange(of: dictation.problem) { _, problem in
+            if let problem {
+                error = problem
+            }
+        }
         // the model is the session's main setting, so it is the title, as
         // chat apps put it; effort and permissions live in the title's menu.
         // the system draws the chevron, scales the text, and speaks it.
@@ -224,42 +233,6 @@ struct NewSessionView: View {
 
     // MARK: composer
 
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Describe the task", text: $text, axis: .vertical)
-                .lineLimit(1 ... 8)
-                .focused($focused)
-                .submitLabel(.send)
-                .accessibilityIdentifier("composer")
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(minHeight: 44)
-                .glassEffect(.regular, in: .rect(cornerRadius: 22))
-            Button {
-                Task { await start() }
-            } label: {
-                Group {
-                    if starting {
-                        ProgressView().tint(Theme.onAccent)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(Theme.circleGlyph)
-                            .foregroundStyle(canStart ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(.tertiary))
-                    }
-                }
-                .frame(width: 44, height: 44)
-            }
-            // with nothing to start it is plain glass with a faint arrow, as
-            // the system dims a control; the accent arrives with the text.
-            .glassEffect(canStart || starting ? .regular.tint(.accentColor).interactive() : .regular, in: .circle)
-            .disabled(!canStart)
-            .accessibilityLabel("Start")
-        }
-        // the same inset as the chips, so their leading edges line up.
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-    }
-
     private var canStart: Bool {
         !starting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && target != nil
     }
@@ -361,6 +334,48 @@ struct NewSessionView: View {
 }
 
 private extension NewSessionView {
+    var composer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField(dictation.listening ? "Listening" : "Describe the task", text: $text, axis: .vertical)
+                .lineLimit(1 ... 8)
+                .focused($focused)
+                .submitLabel(.send)
+                .accessibilityIdentifier("composer")
+                .padding(.leading, 16)
+                // room for the microphone, which stays in the field: what is
+                // said is added to what is typed.
+                .padding(.trailing, 44)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
+                .overlay(alignment: .bottomTrailing) {
+                    DictationButton(dictation: dictation, text: $text)
+                }
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+            Button {
+                Task { await start() }
+            } label: {
+                Group {
+                    if starting {
+                        ProgressView().tint(Theme.onAccent)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(Theme.circleGlyph)
+                            .foregroundStyle(canStart ? AnyShapeStyle(Theme.onAccent) : AnyShapeStyle(.tertiary))
+                    }
+                }
+                .frame(width: 44, height: 44)
+            }
+            // with nothing to start it is plain glass with a faint arrow, as
+            // the system dims a control; the accent arrives with the text.
+            .glassEffect(canStart || starting ? .regular.tint(.accentColor).interactive() : .regular, in: .circle)
+            .disabled(!canStart)
+            .accessibilityLabel("Start")
+        }
+        // the same inset as the chips, so their leading edges line up.
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
     /// Creates the session and says which machine it is on.
     func create(on target: Machine, project: String?) async throws -> (SessionInfo, URL) {
         let place: EvClient.Place

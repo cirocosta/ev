@@ -34,8 +34,12 @@ final class DriverTests: XCTestCase {
         try fm.createDirectory(at: root.appendingPathComponent("out"), withIntermediateDirectories: true)
         let app = XCUIApplication()
         app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
-        if let open = env["EV_OPEN"] {
-            app.launchEnvironment["EV_OPEN"] = open
+        // passed through when set: a session to open, and a spoken file
+        // for dictation to hear in place of the microphone.
+        for name in ["EV_OPEN", "EV_DICTATE_FILE"] {
+            if let value = env[name] {
+                app.launchEnvironment[name] = value
+            }
         }
         app.launch()
         try "ready\n".write(to: root.appendingPathComponent("out/0.txt"), atomically: true, encoding: .utf8)
@@ -74,6 +78,9 @@ final class DriverTests: XCTestCase {
                 arg
             )
         case "button": button(app, arg)
+        // a button of a system alert, such as a permission prompt, which
+        // belongs to the system and not to the app.
+        case "system": tap(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[arg].firstMatch, arg)
         case "swipeleft": swipeLeft(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "press": press(app.descendants(matching: .any).matching(label(arg)).firstMatch, arg)
         case "back": tap(app.navigationBars.buttons.firstMatch, "back")

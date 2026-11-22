@@ -54,6 +54,8 @@ targets:
         # links at 60 hz even on a 120 hz screen: the shimmer, the text
         # reveal, the start transition and every spring.
         CADisableMinimumFrameDurationOnPhone: true
+        NSMicrophoneUsageDescription: ev listens while you dictate a message.
+        NSSpeechRecognitionUsageDescription: ev turns what you say into the text of a message.
   # model tests that run in the app without a server.
   EvMobileTests:
     type: bundle.unit-test

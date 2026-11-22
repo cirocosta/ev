@@ -31,3 +31,12 @@ func aDifferentStartIsANewSession() {
     // picking the machine it already went to keeps it.
     #expect(Attempt.next(after: first, repository: ev, project: nil, chosen: a, target: a) == first)
 }
+
+@Test
+func dictationAddsToWhatWasTyped() {
+    #expect(Dictation.merge(before: "", heard: "Fix the test") == "Fix the test")
+    #expect(Dictation.merge(before: "Also", heard: "run it") == "Also run it")
+    // a line the person ended keeps its break.
+    #expect(Dictation.merge(before: "First.\n", heard: "Second") == "First.\nSecond")
+    #expect(Dictation.merge(before: "Typed ", heard: "") == "Typed")
+}
