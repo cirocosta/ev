@@ -230,6 +230,9 @@ fn memory_watch_frame(line: &[u8]) -> Result<Option<Version>, Error> {
         seq: u64,
     }
 
+    if line.strip_suffix(b"\n").unwrap_or(line) == b"\"memory_replay_failed\"" {
+        return Err(Error::Decode("memory replay failed on the server".into()));
+    }
     let unreadable = || Error::Decode("unreadable memory watch record".into());
     match line
         .iter()
