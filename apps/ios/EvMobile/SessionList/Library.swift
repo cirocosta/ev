@@ -28,14 +28,7 @@ struct Library: View {
                 Section("Projects") {
                     ForEach(model.projectNamesAcross, id: \.self) { name in
                         NavigationLink(value: Route.sessions(.project(name))) {
-                            LabeledContent {
-                                let count = model.sessions.count { $0.projectName == name }
-                                if count > 0 {
-                                    Text("\(count)").monospacedDigit()
-                                }
-                            } label: {
-                                Label(name, systemImage: Self.projectSymbol)
-                            }
+                            ProjectRow(name: name, sessions: model.sessions.count { $0.projectName == name })
                         }
                         .listRowBackground(Theme.raised)
                     }
@@ -167,4 +160,39 @@ struct MachineCard: View {
 /// "1 needs you", "3 need you": one wording wherever the count is said.
 func needsYou(_ count: Int) -> String {
     "\(count) need\(count == 1 ? "s" : "") you"
+}
+
+/// A project and how many sessions it has, as Mail lists a mailbox: the
+/// name gives way, the count keeps its place at the trailing edge. A long
+/// name is cut in its middle, where a project's name says least, and
+/// never pushes the count under it; at the largest text sizes it may take
+/// a second line.
+struct ProjectRow: View {
+    let name: String
+    /// How many sessions it has.
+    let sessions: Int
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.block) {
+            Label {
+                Text(name)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.middle)
+            } icon: {
+                Image(systemName: Library.projectSymbol)
+            }
+            Spacer(minLength: 0)
+            if sessions > 0 {
+                Text("\(sessions)")
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.inkDim)
+                    // the number is never the part that is cut.
+                    .layoutPriority(1)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue(sessions > 0 ? "\(sessions) sessions" : "No sessions")
+    }
 }
