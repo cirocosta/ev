@@ -8,6 +8,8 @@ struct SessionBar: View {
     @Binding var draft: String
     @Binding var attachments: [Attachment]
     @Binding var answering: Question?
+    /// Starts a conversation by voice with this session.
+    var startLive: (() -> Void)?
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
@@ -62,7 +64,7 @@ struct SessionBar: View {
                 )
                 .transition(.rise(reduced: reduceMotion))
             }
-            Composer(model: model, draft: $draft, attachments: $attachments)
+            Composer(model: model, startLive: live.isOn ? nil : startLive, draft: $draft, attachments: $attachments)
         }
         .padding(.horizontal, Space.block)
         .padding(.bottom, Space.close)
