@@ -246,7 +246,11 @@ struct SessionRow: View {
             return "Wants to \(a.tool): \(a.effect)"
         }
         if let q = session.question?.questions.first {
-            return "Asks: \(q.question)"
+            // as plain words: a row has no room for the marks of Markdown,
+            // and a session with more questions says how many.
+            let asked = String(inlineMarkdown(q.question).characters)
+            let more = (session.question?.questions.count ?? 1) - 1
+            return "Asks: \(asked)" + (more > 0 ? " (and \(more) more)" : "")
         }
         if session.status == "running", !session.activity.isEmpty {
             return session.activity.sentenceCased

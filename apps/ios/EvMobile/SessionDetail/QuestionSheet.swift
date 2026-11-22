@@ -35,11 +35,13 @@ struct QuestionSheet: View {
                             .accessibilityAddTraits(chosen[i].contains(j) ? .isSelected : [])
                         }
                         TextField("Your own words", text: $notes[i], axis: .vertical)
+                            .accessibilityIdentifier("own-words-\(i)")
                     } header: {
                         Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
                     } footer: {
                         if !q.hint.isEmpty {
-                            Text(q.hint)
+                            // models write `code` in hints as in questions.
+                            Text(inlineMarkdown(q.hint))
                         }
                     }
                 }
@@ -127,19 +129,15 @@ private struct OptionLabel: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    // the color itself: inside a button, the primary style is its tint.
-                    Text(option.title).foregroundStyle(Color.primary)
-                    if option.recommended {
-                        // a hint, not a call to act: neutral, like the rest
-                        // of the row. the colors themselves, as above.
-                        Text("Suggested")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.fillStrong, in: .capsule)
-                    }
+                // the color itself: inside a button, the primary style is its tint.
+                Text(option.title).foregroundStyle(Color.primary)
+                if option.recommended {
+                    // on a line of its own: beside the title it squeezed a
+                    // long one into a narrow column. a hint, not a call to
+                    // act, so it stays neutral.
+                    Text("Suggested")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.secondary)
                 }
                 if !option.description.isEmpty {
                     Text(option.description).font(.caption).foregroundStyle(Color.secondary)
