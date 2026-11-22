@@ -18,6 +18,7 @@ struct Composer: View {
     /// During a turn: reach the model at its next step, or wait for the
     /// turn to end.
     @State private var mode: Command.InputMode = .steer
+    @State private var dictation = Dictation()
 
     var body: some View {
         let running = model.state.isRunning
@@ -68,13 +69,19 @@ struct Composer: View {
                     .disabled(uploading || attachments.count >= 8)
                     .accessibilityLabel("Attach images")
 
-                    TextField(running ? "Steer or queue a message" : "Message", text: $draft, axis: .vertical)
+                    TextField(placeholder(running: running), text: $draft, axis: .vertical)
                         .lineLimit(1 ... 6)
                         .focused($focused)
                         .accessibilityIdentifier("composer")
-                        .padding(.horizontal, 16)
+                        .padding(.leading, 16)
+                        // room for the microphone, which stays in the field: what is
+                        // said is added to what is typed.
+                        .padding(.trailing, 44)
                         .padding(.vertical, 12)
                         .frame(minHeight: 44)
+                        .overlay(alignment: .bottomTrailing) {
+                            DictationButton(dictation: dictation, text: $draft)
+                        }
                         .glassEffect(.regular, in: .rect(cornerRadius: 22))
 
                     if running, draft.isEmpty, attachments.isEmpty {
@@ -102,10 +109,20 @@ struct Composer: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         // stopping is consequential, so it feels heavier than sending.
         .sensoryFeedback(.impact(weight: .heavy), trigger: stops)
+        .onChange(of: dictation.problem) { _, problem in
+            if let problem {
+                model.error = problem
+            }
+        }
+        .onDisappear { dictation.stop() }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             Task { await upload(items) }
         }
+    }
+
+    private func placeholder(running: Bool) -> String {
+        dictation.listening ? "Listening" : running ? "Steer or queue a message" : "Message"
     }
 
     @ViewBuilder
