@@ -137,3 +137,21 @@ func anAnswerIsOneLineForEachBlock() throws {
     }
     #expect(firsts == [true, false, false, false, true])
 }
+
+/// The end of the feed is laid out for real: it holds the last lines, stays
+/// put while lines are added, and moves up in one step once it is long.
+@Test
+func theEndOfTheFeedStaysPutWhileItGrows() {
+    // a short history is all end.
+    #expect(FeedLine.tailStart(after: 0, count: 12) == 0)
+    // a long one opens with its least length.
+    #expect(FeedLine.tailStart(after: 0, count: 500) == 460)
+    // added lines join the end without moving its start.
+    #expect(FeedLine.tailStart(after: 460, count: 501) == 460)
+    #expect(FeedLine.tailStart(after: 460, count: 620) == 460)
+    // too long: one step up.
+    #expect(FeedLine.tailStart(after: 460, count: 621) == 581)
+    // a history that shrank, as after a reset, starts over.
+    #expect(FeedLine.tailStart(after: 460, count: 100) == 60)
+    #expect(FeedLine.tailStart(after: 460, count: 20) == 0)
+}

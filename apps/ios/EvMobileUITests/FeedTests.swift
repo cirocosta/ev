@@ -40,41 +40,75 @@ final class FeedTests: XCTestCase {
 
     /// A long session opens at its end: the line that closes its last turn
     /// can be hit before any gesture. A feed that merely exists proves
-    /// nothing; one that opened past its last row is a blank page with
-    /// nothing in it to hit. `EV_OPEN` names a session of several long
-    /// turns whose last turn ended with an answer.
+    /// nothing, and neither does some turn's end: one that opened past its
+    /// last row is a blank page, and one that opened short of it shows an
+    /// earlier turn. The session is opened from the list, the way that
+    /// failed. `EV_OPEN` names a session of several long turns that is at
+    /// rest and whose last turn ended with an answer.
     func testALongSessionOpensAtItsEnd() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["EV_URL"], let session = env["EV_OPEN"] else {
             throw XCTSkip("set TEST_RUNNER_EV_URL, TEST_RUNNER_EV_TOKEN and TEST_RUNNER_EV_OPEN")
         }
+        let last = try lastTurn(of: session, at: url, token: env["EV_TOKEN"] ?? "")
         let app = XCUIApplication()
-        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? "", "EV_OPEN": session]
+        app.launchEnvironment = ["EV_URL": url, "EV_TOKEN": env["EV_TOKEN"] ?? ""]
         app.launch()
-        let feed = app.scrollViews.firstMatch
-        XCTAssertTrue(feed.waitForExistence(timeout: 60), "the session did not open")
-        XCTAssertTrue(endOfTurnShows(in: app, within: 15), "the feed opened without its last turn on screen")
+        // from the home page to the list, then the row of this session.
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 30), "the app did not open")
+        back.tap()
+        let row = app.descendants(matching: .any).matching(identifier: "session-\(session)").firstMatch
+        for _ in 0 ..< 12 where !(row.waitForExistence(timeout: 3) && row.isHittable) {
+            app.swipeUp()
+        }
+        row.tap()
+
+        let end = app.descendants(matching: .any).matching(identifier: "turn-end-\(last)").firstMatch
+        XCTAssertTrue(shows(end, within: 30), "the feed opened without the end of its last turn on screen")
 
         // away and back: the end is still where the feed returns to.
+        let feed = app.scrollViews.firstMatch
         feed.swipeDown()
         feed.swipeDown()
         let toEnd = app.buttons["Scroll to the end"]
         wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: toEnd)], timeout: 5)
         toEnd.tap()
-        XCTAssertTrue(endOfTurnShows(in: app, within: 5), "the feed did not return to its last turn")
+        XCTAssertTrue(shows(end, within: 5), "the feed did not return to the end of its last turn")
     }
 
-    /// Whether a line that closes a turn can be hit, without touching the
-    /// screen to find out.
-    private func endOfTurnShows(in app: XCUIApplication, within seconds: TimeInterval) -> Bool {
-        let ends = app.descendants(matching: .any).matching(identifier: "turn-end")
+    /// Whether `element` can be hit, without touching the screen to find
+    /// out.
+    private func shows(_ element: XCUIElement, within seconds: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
-            if ends.allElementsBoundByIndex.contains(where: \.isHittable) {
+            if element.exists, element.isHittable {
                 return true
             }
             usleep(200_000)
         }
         return false
+    }
+
+    /// The id of the last turn of `session` that ended, as the server
+    /// lists it.
+    private func lastTurn(of session: String, at url: String, token: String) throws -> String {
+        struct Info: Decodable {
+            struct Ended: Decodable { var turn: String }
+            var ended: Ended
+        }
+        // a name after `#` in the address is the app's, not the server's.
+        let base = try XCTUnwrap(URL(string: String(url.prefix { $0 != "#" })))
+        var request = URLRequest(url: base.appendingPathComponent("v1/sessions/\(session)"))
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("ev-ios-tests", forHTTPHeaderField: "X-Ev-Client")
+        let done = expectation(description: "the session's entry")
+        nonisolated(unsafe) var body: Data?
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            body = data
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 15)
+        return try JSONDecoder().decode(Info.self, from: XCTUnwrap(body)).ended.turn
     }
 }

@@ -52,7 +52,7 @@ struct TurnEndRow: View {
                             .contentShape(.rect)
                         }
                         .tint(.secondary)
-                        .accessibilityIdentifier("turn-end")
+                        .accessibilityIdentifier("turn-end-\(summary.end.id)")
                         .accessibilityHint("Copy the answer or send it to another session")
                     } else {
                         Text(done)
