@@ -182,3 +182,17 @@ private func session(_ fields: String) throws -> SessionInfo {
         #expect(try Pairing(link: #require(URL(string: bad))) == nil)
     }
 }
+
+@Test func theCatalogListsEveryProvidersModels() throws {
+    let catalog = try JSONDecoder().decode(Catalog.self, from: Data(#"""
+    {"models":["a"],"efforts":["low"],"future":1,"providers":[
+      {"name":"codex","models":["gpt-x","gpt-y"],"efforts":["low","high"],"model_efforts":{"gpt-y":["max"]}},
+      {"name":"router","models":["m"],"efforts":[],"model_efforts":{}}]}
+    """#.utf8))
+    #expect(catalog.providers.map(\.name) == ["codex", "router"])
+    #expect(catalog.providers[0].efforts(for: "gpt-x") == ["low", "high"])
+    #expect(catalog.providers[0].efforts(for: "gpt-y") == ["max"])
+    // an older server lists no providers.
+    let old = try JSONDecoder().decode(Catalog.self, from: Data(#"{"models":["a"],"efforts":["low"]}"#.utf8))
+    #expect(old.providers.isEmpty)
+}

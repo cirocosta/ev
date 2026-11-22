@@ -357,15 +357,50 @@ public final class EvClient: Sendable {
     }
 }
 
+/// `GET /v1/models`: what the server can run sessions on.
 public struct Catalog: Decodable, Sendable {
+    /// The default provider's models and efforts.
     public var models: [String]
     public var efforts: [String]
+    /// Every provider the server knows, each with its own models.
+    public var providers: [Provider]
+
+    public struct Provider: Decodable, Sendable, Identifiable {
+        public var name: String
+        public var models: [String]
+        public var efforts: [String]
+        /// The efforts of a model, where they differ from the provider's.
+        public var modelEfforts: [String: [String]]
+
+        public var id: String {
+            name
+        }
+
+        /// The efforts `model` can run at.
+        public func efforts(for model: String) -> [String] {
+            modelEfforts[model] ?? efforts
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = c.lenient(.name, "")
+            models = c.lenient(.models, [])
+            efforts = c.lenient(.efforts, [])
+            modelEfforts = c.lenient(.modelEfforts, [:])
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case name, models, efforts
+            case modelEfforts = "model_efforts"
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         models = c.lenient(.models, [])
         efforts = c.lenient(.efforts, [])
+        providers = c.lenient(.providers, [])
     }
 
-    enum CodingKeys: String, CodingKey { case models, efforts }
+    enum CodingKeys: String, CodingKey { case models, efforts, providers }
 }

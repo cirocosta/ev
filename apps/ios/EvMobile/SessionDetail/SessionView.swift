@@ -94,6 +94,8 @@ struct SessionView: View {
         .environment(\.readWhole) { reading = $0 }
         .background { Announcer(model: model, live: live) }
         .task { await model.follow() }
+        // for the title's menu, which is built before it is opened.
+        .task { await model.loadCatalog() }
         .onDisappear { live.end() }
     }
 
@@ -499,8 +501,9 @@ private struct ConnectionSubtitle: ViewModifier {
     }
 }
 
-/// What a session is: where it works, on what model, with what
-/// permissions, who controls it. Under its title.
+/// What a session is, under its title: where it works, with what
+/// permissions, who controls it; and what it runs on, which can be changed
+/// here, to another provider's model or another effort.
 struct SessionDetails: View {
     let model: SessionModel
 
@@ -509,15 +512,58 @@ struct SessionDetails: View {
             Section {
                 Label(info.cwd, systemImage: "folder")
                 Label(
-                    [info.provider, info.model, info.effort].filter { !$0.isEmpty }.joined(separator: " · "),
-                    systemImage: "cpu"
-                )
-                Label(
                     info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
                     systemImage: "lock.shield"
                 )
                 if !info.controller.isEmpty {
                     Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
+                }
+            }
+            Section {
+                Menu {
+                    // every provider's models: a session whose provider
+                    // stopped serving is moved to one that does.
+                    ForEach(model.catalog?.providers ?? []) { provider in
+                        Section(provider.name) {
+                            ForEach(provider.models, id: \.self) { name in
+                                let current = provider.name == info.provider && name == info.model
+                                Button {
+                                    Task { await model.change(provider: provider.name, model: name) }
+                                } label: {
+                                    if current {
+                                        Label(name, systemImage: "checkmark")
+                                    } else {
+                                        Text(name)
+                                    }
+                                }
+                                .disabled(current)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(
+                        [info.provider, info.model].filter { !$0.isEmpty }.joined(separator: " · "),
+                        systemImage: "cpu"
+                    )
+                }
+                let efforts = model.catalog?.providers.first { $0.name == info.provider }?
+                    .efforts(for: info.model) ?? []
+                if !efforts.isEmpty {
+                    Menu {
+                        ForEach(efforts, id: \.self) { effort in
+                            Button {
+                                Task { await model.change(effort: effort) }
+                            } label: {
+                                if effort == info.effort {
+                                    Label(effort.capitalized, systemImage: "checkmark")
+                                } else {
+                                    Text(effort.capitalized)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("\(info.effort.capitalized) effort", systemImage: "gauge.with.dots.needle.50percent")
+                    }
                 }
             }
         }

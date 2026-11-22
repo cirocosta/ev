@@ -16,6 +16,8 @@ final class SessionModel {
     /// The feed's rows, one element for each: made here once for each
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
+    /// What the session's server can run it on, once asked for.
+    private(set) var catalog: Catalog?
     /// The message this page last sent, and a count that goes up with each
     /// send and each retry of one: the feed holds that message in view.
     private(set) var sent: Sent?
@@ -327,14 +329,6 @@ final class SessionModel {
         }
     }
 
-    /// Drops a message the server refused, handing it back whole, text
-    /// and attachments, for editing. One whose delivery is unknown stays:
-    /// edited and sent anew it could arrive twice, once under each id.
-    func takeBack(_ item: Outgoing) -> Outgoing? {
-        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected else { return nil }
-        return outgoing.remove(at: i)
-    }
-
     private func deliver(_ item: Outgoing) async {
         do {
             try await submit(.submit(
@@ -458,6 +452,14 @@ private extension SessionModel {
 }
 
 extension SessionModel {
+    /// Drops a message the server refused, handing it back whole, text
+    /// and attachments, for editing. One whose delivery is unknown stays:
+    /// edited and sent anew it could arrive twice, once under each id.
+    func takeBack(_ item: Outgoing) -> Outgoing? {
+        guard let i = outgoing.firstIndex(where: { $0.id == item.id }), outgoing[i].rejected else { return nil }
+        return outgoing.remove(at: i)
+    }
+
     /// Starts a new session from this one's conversation through the
     /// message recorded at `seq`, as session `id`, and returns it. Asking
     /// again with the same id after a lost answer finds the same fork.
@@ -474,6 +476,26 @@ extension SessionModel {
     /// took its place.
     func reply(to id: String) -> InputReply {
         transcript.reply(toInput: latest(id))
+    }
+
+    /// Asks the server what it can run sessions on, once.
+    func loadCatalog() async {
+        if catalog == nil {
+            catalog = try? await client.catalog()
+        }
+    }
+
+    /// Moves the session to another provider, model or effort: it takes
+    /// effect with the next turn. A provider that stopped serving is the
+    /// usual reason, so the session's own page has to be able to do it.
+    func change(provider: String? = nil, model: String? = nil, effort: String? = nil) async {
+        do {
+            try await client.commandClaiming(id, .changeSettings(provider: provider, model: model, effort: effort))
+            error = nil
+            info = try? await client.session(id)
+        } catch {
+            self.error = "Could not change the model: \(error.localizedDescription)"
+        }
     }
 
     /// The send of `id`, or of what took its place, failed.
