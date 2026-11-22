@@ -315,6 +315,8 @@ struct DictationButton: View {
     let report: (String) -> Void
 
     @State private var owner = "composer-\(UUID().uuidString)"
+    /// The field as the capture last wrote it, while one runs.
+    @State private var field: DictatedField?
     private let dictation = Dictation.shared
 
     private var listening: Bool {
@@ -326,12 +328,19 @@ struct DictationButton: View {
             if listening {
                 dictation.finish(owner: owner)
             } else {
-                let before = text
+                field = DictatedField(before: text)
                 dictation.start(
                     owner: owner,
-                    write: { text = Dictation.merge(before: before, heard: $0) },
+                    write: { heard in
+                        if let next = field?.write(heard, current: text) {
+                            text = next
+                        } else {
+                            dictation.cancel(owner: owner)
+                        }
+                    },
                     // whatever was heard stays in the field, to edit or send.
                     ended: { _ in
+                        field = nil
                         if let problem = dictation.problem {
                             report(problem)
                         }
@@ -353,8 +362,37 @@ struct DictationButton: View {
         .disabled(dictation.owner != nil && !listening)
         .sensoryFeedback(.selection, trigger: listening)
         .accessibilityLabel(listening ? "Stop dictation" : "Dictate")
+        // typing, sending or clearing takes the field from the capture at
+        // once, so a later word cannot undo it.
+        .onChange(of: text) {
+            if listening, let field, field.written != text {
+                dictation.cancel(owner: owner)
+            }
+        }
         .onDisappear { dictation.cancel(owner: owner) }
         .modifier(NetworkDictationChoice())
+    }
+}
+
+/// A field a capture writes into while the person may type in it too. The
+/// capture owns the field only as long as it still reads as the capture
+/// last wrote it: once the person types, sends or clears, their text
+/// stands, and nothing heard later replaces it.
+struct DictatedField: Equatable {
+    private let before: String
+    private(set) var written: String
+
+    init(before: String) {
+        self.before = before
+        written = before
+    }
+
+    /// The field with `heard` after what it held, or nil when `current`
+    /// is no longer what the capture wrote.
+    mutating func write(_ heard: String, current: String) -> String? {
+        guard current == written else { return nil }
+        written = Dictation.merge(before: before, heard: heard)
+        return written
     }
 }
 

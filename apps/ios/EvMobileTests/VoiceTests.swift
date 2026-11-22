@@ -256,6 +256,42 @@ func endingStopsSpeechAndNothingIsSaidLate() async {
     #expect(live.phase == .off)
 }
 
+/// Ended by the person mid-sentence: the words so far go to the draft
+/// once, nothing is sent, and the microphone stops.
+@MainActor
+@Test
+func endingWhileListeningKeepsWhatWasSaid() {
+    let room = Room()
+    let live = room.live
+    let listener = room.listener
+    let session = room.session
+    listener.say("Compare the")
+    live.end()
+    #expect(session.kept == ["Compare the"])
+    #expect(session.sent.isEmpty)
+    #expect(listener.canceled == 1)
+    // the capture's own late ending does not keep the words again.
+    listener.retired.last?(.canceled(partial: "Compare the"))
+    #expect(session.kept.count == 1)
+    #expect(live.phase == .off)
+}
+
+/// A capture writes into a field only while the field is as the capture
+/// left it: typing between words, or a send that clears the field, takes
+/// the field from it for good.
+@Test
+func aFieldThePersonChangedIsNoLongerTheCaptures() {
+    var field = DictatedField(before: "Please")
+    #expect(field.write("compare", current: "Please") == "Please compare")
+    #expect(field.write("compare the two", current: "Please compare") == "Please compare the two")
+    // typed between two words.
+    #expect(field.write("compare the two branches", current: "Please compare the two!") == nil)
+    // sent: the field was cleared, and a late final does not refill it.
+    var sent = DictatedField(before: "")
+    #expect(sent.write("run it", current: "") == "run it")
+    #expect(sent.write("run it now", current: "") == nil)
+}
+
 // MARK: the microphone's owner
 
 /// A recognizer under the test's control.
