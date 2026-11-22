@@ -184,7 +184,12 @@ final class SessionModel {
         } else if caughtUp {
             // only what the event changed: a setting, a ping or a record
             // already held projects no row and decodes no text.
-            publish(rows: change.contains(.rows), text: change.contains(.text), touched: transcript.touched)
+            // all lines anew, not from `transcript.touched`: with the lines
+            // kept, a sent message was seen to move once in 18 runs of
+            // `testASentMessageHoldsStill`, and never in 8 without. the
+            // kept projection stays in the tree, unused, until that one
+            // run is explained.
+            publish(rows: change.contains(.rows), text: change.contains(.text))
         }
         switch e.payload {
         case .live:
