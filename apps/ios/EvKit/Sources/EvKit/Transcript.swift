@@ -127,8 +127,18 @@ public struct Transcript: Sendable {
         public static let text = Change(rawValue: 2)
     }
 
+    /// The first of the items the last event added or edited, nil when it
+    /// touched none: everything before it is as it was, so whoever
+    /// projects the items into rows can keep the rows before it.
+    public private(set) var touched: Int?
+
+    private mutating func touch(_ index: Int) {
+        touched = min(touched ?? index, index)
+    }
+
     @discardableResult
     public mutating func apply(_ e: Event) -> Change {
+        touched = nil
         if e.seq > 0 {
             // a replay after a reconnect can repeat records we hold.
             guard e.seq > cursor else { return [] }
@@ -177,6 +187,7 @@ public struct Transcript: Sendable {
     private mutating func discard(_ d: Discard) {
         if let i = inputIndex[d.input], case var .user(u) = items[i].kind {
             u.state = .discarded(d.reason)
+            touch(i)
             items[i].kind = .user(u)
             discardedInputs += 1
         }
@@ -195,6 +206,7 @@ public struct Transcript: Sendable {
             var tool = found
             tool.approved = d.approved
             tool.decisionReason = d.reason
+            touch(i)
             items[i].kind = .tool(tool)
         }
     }
@@ -211,6 +223,7 @@ public struct Transcript: Sendable {
         }
         if let i = questionIndex[a.question], case var .question(q) = items[i].kind {
             q.answer = a
+            touch(i)
             items[i].kind = .question(q)
         }
     }
@@ -248,6 +261,7 @@ public struct Transcript: Sendable {
             if let i = inputIndex[m.input], case var .user(u) = items[i].kind {
                 u.state = .delivered
                 u.messageSeq = e.seq
+                touch(i)
                 items[i].kind = .user(u)
                 deliveredAt[m.input] = items.count
             }
@@ -286,6 +300,7 @@ public struct Transcript: Sendable {
     ) {
         if let i = toolIndex[callID], case var .tool(tool) = items[i].kind {
             change(&tool)
+            touch(i)
             items[i].kind = .tool(tool)
         } else if let placeholder {
             // an approval whose call we did not see, as for a child's call.
@@ -306,6 +321,7 @@ public struct Transcript: Sendable {
     }
 
     private mutating func append(_ e: Event, id: String, _ kind: FeedItem.Kind) {
+        touch(items.count)
         items.append(FeedItem(id: id, seq: e.seq, time: e.time, kind: kind))
     }
 }
