@@ -59,6 +59,8 @@ final class SessionModel {
 
     private var infoRefresh: Task<Void, Never>?
     @ObservationIgnored private var preparation: Task<Void, Never>?
+    /// Sends a replay has recorded, which leave when its rows are published.
+    @ObservationIgnored private var recorded: Set<String> = []
     private var infoDirty = false
     var error: String?
 
@@ -109,6 +111,8 @@ final class SessionModel {
         for await element in client.follow(id, after: transcript.cursor) {
             receive(element)
         }
+        // the session left the screen: nothing waits for its messages.
+        preparation?.cancel()
     }
 
     /// Folds one element of the event stream into the session.
@@ -122,6 +126,7 @@ final class SessionModel {
             caughtUp = false
         case .reset:
             transcript = Transcript()
+            preparation?.cancel()
             caughtUp = false
             publish(rows: true)
         case let .event(e):
@@ -157,10 +162,23 @@ final class SessionModel {
             replayed = true
             caughtUp = true
             connection = .live
+            // the rows of the replay were just published: the sends it
+            // recorded leave with them, in one update.
+            if !recorded.isEmpty {
+                outgoing.removeAll { recorded.contains($0.id) }
+                recorded = []
+            }
         case let .input(input):
             // the journal owns acceptance: a recorded input settles its
             // send even when the receipt was lost, so it is never retried.
-            outgoing.removeAll { $0.id == input.id }
+            if caughtUp {
+                outgoing.removeAll { $0.id == input.id }
+            } else {
+                // a replay holds its rows until it is in. a send it records
+                // stays on screen until then, or its bubble would vanish
+                // before its row appeared.
+                recorded.insert(input.id)
+            }
         case .turnEnd, .settings:
             scheduleInfoRefresh()
         default:
@@ -176,15 +194,21 @@ final class SessionModel {
     /// background, so the first scroll back through history builds rows
     /// without parsing Markdown on the main actor.
     private func prepareMessages() {
-        let sources: [String] = transcript.items.reversed().compactMap {
-            if case let .assistant(text) = $0.kind {
-                text
-            } else {
-                nil
+        // the newest messages, up to a bound of count and of text: a long
+        // session is not walked whole on the main actor for this.
+        var sources: [String] = []
+        var bytes = 0
+        for item in transcript.items.reversed() {
+            guard case let .assistant(text) = item.kind else { continue }
+            sources.append(text)
+            bytes += text.utf8.count
+            if sources.count >= 500 || bytes >= 1 << 20 {
+                break
             }
         }
-        preparation = Task.detached(priority: .utility) {
-            await MarkdownText.prepare(Array(sources.prefix(500)))
+        preparation?.cancel()
+        preparation = Task.detached(priority: .utility) { [sources] in
+            await MarkdownText.prepare(sources)
         }
     }
 

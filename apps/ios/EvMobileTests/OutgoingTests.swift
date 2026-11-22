@@ -146,3 +146,29 @@ func aReplayBecomesRowsOnceWhenItIsIn() throws {
     try model.receive(recordedInput(String(format: "%032x", 51), seq: 51))
     #expect(userRows(model).count == 51)
 }
+
+/// A replay holds its rows until it is in, so a send it records stays on
+/// screen until then: gone earlier, it would vanish before its row came.
+/// A second disconnect before the replay is in must not lose or repeat it.
+@MainActor
+@Test
+func aSendRecordedByAReplayStaysUntilItsRowShows() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.map(\.id) == [a])
+    #expect(userRows(model).isEmpty)
+
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.map(\.id) == [a])
+
+    model.receive(liveFrame())
+    #expect(userRows(model) == [a])
+    #expect(model.outgoing.isEmpty)
+}

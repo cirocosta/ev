@@ -76,3 +76,29 @@ func eachMachineKeepsItsNewestRefresh() async throws {
     #expect(model.machines.first { $0.id == b }?.error != nil)
     #expect(model.machines.first { $0.id == a }?.error == nil)
 }
+
+/// A session opened while a poll was in flight: its answer is dropped,
+/// not published under the session, and the lists catch up once when the
+/// session leaves; the dropped request cannot undo that later.
+@MainActor
+@Test
+func anAnswerUnderAnOpenSessionIsDropped() async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: a, token: ""))], fetch: lists.fetch)
+    let held = Task { await model.refresh() }
+    await lists.settle(requests: 1)
+
+    model.sessionOpened()
+    try lists.answer(0, title: "under the session")
+    await held.value
+    #expect(model.sessions.isEmpty)
+
+    model.sessionClosed()
+    await lists.settle(requests: 2)
+    try lists.answer(1, title: "fresh")
+    for _ in 0 ..< 1000 where model.sessions.isEmpty {
+        await Task.yield()
+    }
+    #expect(model.sessions.map(\.displayTitle) == ["fresh"])
+}
