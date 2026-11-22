@@ -43,34 +43,62 @@ public enum MarkdownBlock: Equatable, Sendable {
         return cache
     }()
 
-    /// The blocks of text that is still growing, as a streamed answer is:
-    /// everything before its last blank line outside a fence is settled
-    /// and parsed once, so each new token parses only the block it grows.
-    public static func growing(_ source: String) -> [MarkdownBlock] {
-        let utf8 = source.utf8
-        var fenced = false
-        var split: String.Index?
-        var lineStart = utf8.startIndex
-        while lineStart < utf8.endIndex {
-            let lineEnd = utf8[lineStart...].firstIndex(of: UInt8(ascii: "\n")) ?? utf8.endIndex
-            let line = source[lineStart ..< lineEnd].trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                fenced.toggle()
-            } else if line.isEmpty, !fenced, lineEnd < utf8.endIndex {
-                split = utf8.index(after: lineEnd)
-            }
-            lineStart = lineEnd < utf8.endIndex ? utf8.index(after: lineEnd) : utf8.endIndex
-        }
-        guard let split else { return parse(source) }
-        return cached(String(source[..<split])) + parse(String(source[split...]))
-    }
-
     public static func parse(_ source: String) -> [MarkdownBlock] {
         var parser = MarkdownParser()
         for line in source.components(separatedBy: "\n") {
             parser.feed(line)
         }
         return parser.finish()
+    }
+}
+
+/// Parses text that grows, as a streamed answer does, without parsing
+/// what is settled again: each call parses only the text after the last
+/// point where the parser was at rest, a blank line outside a fence.
+///
+/// It has no grammar of its own. The settled prefix is found by the same
+/// parser that parses the rest, so the two cannot disagree about what a
+/// fence or a block is.
+public struct GrowingMarkdown: Sendable {
+    /// The blocks of the settled text, parsed once.
+    private var settled: [MarkdownBlock] = []
+    /// The settled text, as UTF-8: a prefix of every later source.
+    private var prefix: [UInt8] = []
+
+    public init() {}
+
+    /// The blocks of `source`, and how many of them, from the start, are
+    /// settled: later calls return those unchanged.
+    public mutating func blocks(of source: String) -> (blocks: [MarkdownBlock], settled: Int) {
+        let utf8 = Array(source.utf8)
+        if !utf8.starts(with: prefix) {
+            // not the text it grew from: start over.
+            settled = []
+            prefix = []
+        }
+        var parser = MarkdownParser()
+        // where the parser was last at rest, and the blocks it had then.
+        var rest: (offset: Int, blocks: Int)?
+        var lineStart = prefix.count
+        while lineStart <= utf8.count {
+            let lineEnd = utf8[lineStart...].firstIndex(of: UInt8(ascii: "\n")) ?? utf8.count
+            // a slice of valid UTF-8 between newlines is valid UTF-8.
+            let line = String(bytes: utf8[lineStart ..< lineEnd], encoding: .utf8) ?? ""
+            parser.feed(line)
+            // a blank line that another line follows: what came before it
+            // cannot change, unless a fence is open across it.
+            if lineEnd < utf8.count, parser.isAtRest, line.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                rest = (lineEnd + 1, parser.finishedBlocks)
+            }
+            lineStart = lineEnd + 1
+        }
+        let tail = parser.finish()
+        if let rest {
+            settled += tail[..<rest.blocks]
+            prefix = Array(utf8[..<rest.offset])
+            return (settled + tail[rest.blocks...], settled.count)
+        }
+        return (settled + tail, settled.count)
     }
 }
 
@@ -85,6 +113,16 @@ struct MarkdownParser {
     private struct Fence {
         var language: String
         var lines: [String] = []
+    }
+
+    /// Nothing is being built: no open fence, paragraph, list or quote.
+    var isAtRest: Bool {
+        fence == nil && paragraph.isEmpty && items.isEmpty && quote.isEmpty
+    }
+
+    /// The blocks finished so far.
+    var finishedBlocks: Int {
+        blocks.count
     }
 
     mutating func feed(_ raw: String) {

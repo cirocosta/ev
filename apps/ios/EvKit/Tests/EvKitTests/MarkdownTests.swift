@@ -57,17 +57,35 @@ import Testing
 }
 
 @Test func growingTextParsesAsAWhole() {
+    let fence = String(repeating: "`", count: 3)
     let docs = [
         "# Plan\n\nFirst we read.\n\n- one\n- two\n\n  - nested\n\nThen:\n\n"
-            + "```swift\nlet a = 1\n\nlet b = 2\n```\n\nDone.",
+            + "\(fence)swift\nlet a = 1\n\nlet b = 2\n\(fence)\n\nDone.",
         "1. Retry\n\n2. Replay\n\n> a quote\n\n> more\n\n---\n\nend",
         "Para one\nstill one\n\n\n\nPara two with `code`\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nlast",
+        // tildes do not close a fence of backticks: the blank line after
+        // them is still inside the code.
+        "\(fence)\n~~~\n\nhello\n\(fence)\n\nafter",
+        "~~~\ntext\n\nmore\n~~~\n\nend",
     ]
     for doc in docs {
-        // every moment of a stream: each prefix, as tokens would leave it.
+        // every moment of a stream: each prefix, as tokens would leave it,
+        // through one parser as a stream would use it, and through a new one.
+        var stream = GrowingMarkdown()
         for end in doc.indices + [doc.endIndex] {
             let prefix = String(doc[..<end])
-            #expect(MarkdownBlock.growing(prefix) == MarkdownBlock.parse(prefix), "\(prefix.debugDescription)")
+            let whole = MarkdownBlock.parse(prefix)
+            let grown = stream.blocks(of: prefix)
+            #expect(grown.blocks == whole, "stream at \(prefix.debugDescription)")
+            #expect(grown.settled <= whole.count)
+            var fresh = GrowingMarkdown()
+            #expect(fresh.blocks(of: prefix).blocks == whole, "fresh at \(prefix.debugDescription)")
         }
     }
+}
+
+@Test func growingTextStartsOverWhenItIsNotAPrefix() {
+    var stream = GrowingMarkdown()
+    _ = stream.blocks(of: "one\n\ntwo\n\nthree")
+    #expect(stream.blocks(of: "other\n\ntext").blocks == MarkdownBlock.parse("other\n\ntext"))
 }
