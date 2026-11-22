@@ -18,13 +18,9 @@ struct ReadingSheet: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.block) {
-                    if reading.markdown {
-                        MarkdownText(source: reading.text)
-                    } else {
-                        ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                            Text(paragraph)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                        Text(paragraph)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .textSelection(.enabled)
