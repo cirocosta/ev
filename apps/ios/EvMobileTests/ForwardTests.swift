@@ -1,0 +1,109 @@
+@testable import ev
+import EvKit
+import Foundation
+import Testing
+
+/// What is handed to another session: the note first, then the words as
+/// they were said; no note adds nothing.
+@Test
+func aForwardedAnswerCarriesTheNoteFirst() {
+    #expect(Forwarded.message(note: " A review. \n", text: "P1: a bug") == "A review.\n\nP1: a bug")
+    #expect(Forwarded.message(note: "  ", text: "P1: a bug") == "P1: a bug")
+}
+
+// MARK: answers on their way to another session
+
+/// Stands in for the other machine: records what is posted and answers as
+/// the test says.
+@MainActor
+final class Mailbox {
+    private(set) var posted: [Command] = []
+    var answers: [Result<Void, Error>] = []
+
+    func submit(_: SessionRef, _ command: Command) async throws {
+        posted.append(command)
+        if !answers.isEmpty {
+            try answers.removeFirst().get()
+        }
+    }
+
+    /// The ids and texts of the submissions, in order.
+    var submissions: [String] {
+        posted.compactMap {
+            if case let .submit(id, text, _, _, _) = $0 {
+                "\(id) \(text)"
+            } else {
+                nil
+            }
+        }
+    }
+}
+
+private let there = SessionRef(server: URL(string: "http://127.0.0.1:9")!, id: "other")
+
+/// Committed, then the answer lost: the attempt stays, also with the sheet
+/// closed, and trying again sends the same bytes under the same id. A
+/// second delivery of the same answer cannot start beside it.
+@MainActor
+@Test
+func anUnconfirmedForwardIsOnlySentAgainAsItself() async {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
+    await forwards.send("note\n\nanswer", turn: "t1", to: there, place: "there")?.value
+    let attempt = forwards.attempt(forTurn: "t1")
+    #expect(attempt?.state == .unconfirmed(URLError(.networkConnectionLost).localizedDescription))
+    // the note was edited and the row tapped again: nothing new starts.
+    #expect(forwards.send("another note\n\nanswer", turn: "t1", to: there, place: "there") == nil)
+    await forwards.retry(attempt?.id ?? "")?.value
+    #expect(mailbox.submissions.count == 2)
+    #expect(Set(mailbox.submissions).count == 1, "the same id and the same words")
+    #expect(forwards.attempts.isEmpty)
+    #expect(forwards.delivered == 1)
+}
+
+/// Another client controls the session: nothing is claimed and nothing is
+/// sent again until the person chooses to take control.
+@MainActor
+@Test
+func aForwardNeverTakesControlByItself() async {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled elsewhere"))]
+    await forwards.send("answer", turn: "t1", to: there, place: "there")?.value
+    #expect(forwards.attempt(forTurn: "t1")?.state == .needsControl)
+    #expect(mailbox.posted.count == 1)
+    #expect(mailbox.submissions.count == 1)
+
+    let id = forwards.attempts[0].id
+    await forwards.retry(id, claiming: true)?.value
+    #expect(mailbox.posted.count == 3)
+    if case .claimControl = mailbox.posted[1] {} else {
+        Issue.record("control was not claimed before the second submit")
+    }
+    #expect(Set(mailbox.submissions).count == 1)
+    #expect(forwards.delivered == 1)
+}
+
+/// The server's own refusal recorded nothing: the attempt is gone and the
+/// reason shown. A gateway's error is not that.
+@MainActor
+@Test
+func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
+    await forwards.send("answer", turn: "t1", to: there, place: "there")?.value
+    #expect(forwards.attempts.isEmpty)
+    #expect(forwards.refusal == "Not sent to there: too long")
+
+    mailbox.answers = [
+        .failure(EvError(status: 504, code: "", message: "Gateway Timeout")),
+        .failure(EvError(status: 400, code: "invalid", message: "too long")),
+    ]
+    await forwards.send("answer", turn: "t2", to: there, place: "there")?.value
+    #expect(forwards.attempt(forTurn: "t2")?.state == .unconfirmed("Gateway Timeout"))
+    // refused on the second try: the first may still be the one recorded.
+    await forwards.retry(forwards.attempts[0].id)?.value
+    #expect(forwards.attempt(forTurn: "t2")?.state == .unconfirmed("too long"))
+}
