@@ -84,7 +84,10 @@ struct Board: View {
         .onAppear {
             guard path.isEmpty else { return }
             path.append(Route.sessions(.all))
-            path.append(Route.new(.all))
+            // a measurement of the list stays on the list.
+            if !FrameMeter.listScrolls {
+                path.append(Route.new(.all))
+            }
             // for development: open a session of the first server at launch.
             if let id = ProcessInfo.processInfo.environment["EV_OPEN"], let first = model.machines.first {
                 path.append(SessionRef(server: first.id, id: id))

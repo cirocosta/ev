@@ -29,6 +29,9 @@ final class FrameMeter: NSObject {
     /// once after launch, and measures the second.
     static let skipsFirstStream = ProcessInfo.processInfo.environment["EV_FRAMES"] == "stream2"
     static let idles = ProcessInfo.processInfo.environment["EV_FRAMES"] == "idle"
+    /// Or the list of sessions scrolls itself, with its machines still
+    /// answering their polls under it.
+    static let listScrolls = ProcessInfo.processInfo.environment["EV_FRAMES"] == "list"
     static let shared = FrameMeter()
 
     /// What `measure` counted, as `name frames late lateMs totalMs worstMs
@@ -194,6 +197,40 @@ struct MeasuredScroll: ViewModifier {
                         }
                     }
                 }
+        } else {
+            content
+        }
+    }
+}
+
+/// In a measurement run (`EV_FRAMES=list`), scrolls the list of sessions
+/// to its last row and back at the pace of a flick, counting frames
+/// meanwhile, while the machines keep answering their polls. Otherwise it
+/// changes nothing. A list is moved by its rows' identities: it does not
+/// follow a scroll position.
+struct MeasuredList<ID: Hashable>: ViewModifier {
+    /// The first and the last row, as the list identifies them.
+    let ends: () -> (top: ID, bottom: ID)?
+
+    func body(content: Content) -> some View {
+        if FrameMeter.listScrolls {
+            ScrollViewReader { proxy in
+                content.task {
+                    // every machine's first answer is in.
+                    guard await MeasuredScroll.pause(6), let ends = ends() else { return }
+                    await FrameMeter.shared.measure("list") {
+                        for _ in 0 ..< 10 {
+                            for (row, anchor) in [(ends.bottom, UnitPoint.bottom), (ends.top, .top)] {
+                                FrameMeter.note("step")
+                                withAnimation(.easeInOut(duration: 1)) {
+                                    proxy.scrollTo(row, anchor: anchor)
+                                }
+                                guard await MeasuredScroll.pause(1.2) else { return }
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             content
         }

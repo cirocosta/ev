@@ -152,7 +152,8 @@ final class FeedTests: XCTestCase {
         // a name after `#` in the address is the app's, not the server's.
         let base = try XCTUnwrap(URL(string: String(url.prefix { $0 != "#" })))
         var request = URLRequest(url: base.appendingPathComponent("v1/sessions/\(session)"))
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        // several machines give several tokens; the session is the first's.
+        request.setValue("Bearer \(token.prefix { $0 != "," })", forHTTPHeaderField: "Authorization")
         request.setValue("ev-ios-tests", forHTTPHeaderField: "X-Ev-Client")
         let done = expectation(description: "the session's entry")
         nonisolated(unsafe) var body: Data?

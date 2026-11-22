@@ -63,6 +63,10 @@ struct SessionsView: View {
         .navigationSubtitle(model.loaded && !model.sessions.isEmpty ? model.summary(for: scope) : "")
         .modifier(SearchWhen(model.loaded && !model.sessions.isEmpty, text: $search))
         .refreshable { await model.refresh() }
+        .modifier(MeasuredList {
+            let shown = model.attention + model.running + model.rest
+            return shown.first.flatMap { top in shown.last.map { (top.ref, $0.ref) } }
+        })
         .toolbar {
             // compose sits beside search at the bottom, under the thumb, as
             // in Mail; the top bar is left to back and the title. with no
