@@ -52,20 +52,23 @@ impl Store {
             version.by.machine.clone_from(&self.machine);
         }
         let mut inner = self.lock()?;
-        let existing = inner
-            .latest
-            .get(&version.fact.id)
-            .map(|index| &inner.versions[*index]);
-        if let Some(existing) = existing
-            && !super::newer(&version, existing)
-        {
-            return Ok(existing.clone());
-        }
-        let occupies_slot = existing.is_some_and(|existing| {
-            !existing.fact.forgotten
-                && existing.fact.level == version.fact.level
-                && existing.fact.scope == version.fact.scope
-        });
+        let occupies_slot = {
+            let versions = inner.versions();
+            let existing = inner
+                .latest
+                .get(&version.fact.id)
+                .map(|index| &versions[*index]);
+            if let Some(existing) = existing
+                && !super::newer(&version, existing)
+            {
+                return Ok(existing.clone());
+            }
+            existing.is_some_and(|existing| {
+                !existing.fact.forgotten
+                    && existing.fact.level == version.fact.level
+                    && existing.fact.scope == version.fact.scope
+            })
+        };
         let facts = inner.facts(&version.fact.level, &version.fact.scope, false);
         if !occupies_slot && facts.len() >= super::MAX_FACTS {
             return Err(invalid(
@@ -217,7 +220,7 @@ fn current(inner: &Inner, expected: &Fact) -> bool {
         && inner
             .latest
             .get(&expected.id)
-            .is_some_and(|index| inner.versions[*index].fact == *expected)
+            .is_some_and(|index| inner.versions()[*index].fact == *expected)
 }
 fn merge_candidates(inner: &Inner, expected: &[Fact]) -> Option<Vec<Fact>> {
     let first = expected.first()?;

@@ -19,7 +19,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, Weak,
+        Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -179,9 +179,13 @@ impl Drop for Store {
     }
 }
 
+type History = RwLock<Vec<Version>>;
+
 #[derive(Default)]
 struct Inner {
-    versions: Vec<Version>,
+    // already registered watchers read committed history without the writer
+    // mutex. other accesses take the writer mutex before the history lock.
+    history: Arc<History>,
     latest: HashMap<String, usize>,
     known: HashSet<String>,
     clock: Option<Time>,
@@ -200,31 +204,28 @@ pub struct Watcher {
     pub receiver: Receiver<Version>,
     next: usize,
     cutoff: usize,
+    history: Option<Arc<History>>,
     id: u64,
     owner: Weak<Mutex<Inner>>,
 }
 impl Watcher {
     pub fn has_replay(&self) -> bool {
-        self.next < self.cutoff
+        self.history.is_some()
     }
 
     /// Copy one page from the append-only prefix captured at registration.
     /// The byte budget estimates the cloned typed records, not their JSON.
     /// A single oversized record gets its own page so the cursor advances.
     pub fn next_replay_page(&mut self) -> Result<Vec<Version>> {
-        if !self.has_replay() {
+        let Some(history) = &self.history else {
             return Ok(Vec::new());
-        }
-        let owner = self
-            .owner
-            .upgrade()
-            .ok_or_else(|| invalid("memory store closed"))?;
-        let inner = owner
-            .lock()
-            .map_err(|_| invalid("memory store owner failed; reopen the store"))?;
+        };
+        let versions = history
+            .read()
+            .map_err(|_| invalid("memory history failed; reopen the store"))?;
         let mut end = self.next;
         let mut bytes = 0;
-        for version in inner.versions[self.next..self.cutoff]
+        for version in versions[self.next..self.cutoff]
             .iter()
             .take(REPLAY_PAGE_RECORDS)
         {
@@ -241,8 +242,12 @@ impl Watcher {
                 break;
             }
         }
-        let page = inner.versions[self.next..end].to_vec();
+        let page = versions[self.next..end].to_vec();
+        drop(versions);
         self.next = end;
+        if self.next == self.cutoff {
+            self.history = None;
+        }
         Ok(page)
     }
 }
@@ -369,14 +374,14 @@ impl Store {
             .map_err(|_| invalid("memory store owner failed; reopen the store"))
     }
     pub fn seq(&self) -> Result<u64> {
-        Ok(self.lock()?.versions.len() as u64)
+        Ok(self.lock()?.versions().len() as u64)
     }
     pub fn get(&self, id: &str) -> Result<Option<Fact>> {
         let inner = self.lock()?;
         Ok(inner
             .latest
             .get(id)
-            .map(|index| inner.versions[*index].fact.clone()))
+            .map(|index| inner.versions()[*index].fact.clone()))
     }
     pub fn facts(&self, level: &str, scope: &str, all: bool) -> Result<Vec<Fact>> {
         Ok(self.lock()?.facts(level, scope, all))
@@ -384,7 +389,7 @@ impl Store {
     pub fn history(&self, id: &str) -> Result<Vec<Version>> {
         let mut versions = self
             .lock()?
-            .versions
+            .versions()
             .iter()
             .filter(|version| version.fact.id == id)
             .cloned()
@@ -398,7 +403,7 @@ impl Store {
     pub fn watch(&self, after: u64) -> Result<Watcher> {
         let mut inner = self.lock()?;
         let (sender, receiver) = flume::bounded(256);
-        let cutoff = inner.versions.len();
+        let cutoff = inner.versions().len();
         let next = usize::try_from(after).unwrap_or(usize::MAX).min(cutoff);
         inner.next_watcher = inner
             .next_watcher
@@ -410,6 +415,7 @@ impl Store {
             receiver,
             next,
             cutoff,
+            history: (next < cutoff).then(|| Arc::clone(&inner.history)),
             id,
             owner: Arc::downgrade(&self.inner),
         })
@@ -463,7 +469,7 @@ impl Store {
         by.machine.clone_from(&self.machine);
         let current = inner.current(id)?;
         let old = inner
-            .versions
+            .versions()
             .iter()
             .find(|version| version.fact.id == id && version.fact.updated == Some(updated))
             .ok_or_else(|| Error::NotFound("fact has no version at that time".into()))?
@@ -493,10 +499,11 @@ impl Store {
         check_text(&version.fact.text)?;
         normalize_tags(&version.fact.tags)?;
         let mut inner = self.lock()?;
-        if let Some(index) = inner.latest.get(&version.fact.id)
-            && !newer(&version, &inner.versions[*index])
-        {
-            return Ok(inner.versions[*index].clone());
+        if let Some(index) = inner.latest.get(&version.fact.id) {
+            let versions = inner.versions();
+            if !newer(&version, &versions[*index]) {
+                return Ok(versions[*index].clone());
+            }
         }
         self.write(&mut inner, version)
     }
@@ -563,7 +570,7 @@ impl Store {
     pub fn project_versions(&self, key: &str) -> Result<Vec<Version>> {
         Ok(self
             .lock()?
-            .versions
+            .versions()
             .iter()
             .filter(|version| version.fact.level == "project" && version.fact.scope == key)
             .cloned()
@@ -598,10 +605,13 @@ impl Store {
     pub fn digests(&self) -> Result<BTreeMap<String, Digest>> {
         let mut inner = self.lock()?;
         let Inner {
-            versions,
+            history,
             digests: (summed, digests),
             ..
         } = &mut *inner;
+        let versions = history
+            .read()
+            .expect("history writer holds the store mutex");
         for version in &versions[*summed..] {
             if version.fact.level == "project" {
                 // look up first so a cold read allocates once per project.
@@ -631,7 +641,7 @@ impl Store {
     pub fn steward(&self, key: &str) -> Result<String> {
         Ok(self
             .lock()?
-            .versions
+            .versions()
             .iter()
             .filter(|version| {
                 version.fact.level == "project"
@@ -645,10 +655,11 @@ impl Store {
     }
     pub fn tidied(&self, ids: &[String]) -> Result<BTreeMap<String, Tidy>> {
         let inner = self.lock()?;
+        let versions = inner.versions();
         let mut output = BTreeMap::new();
         for id in ids {
             if let Some(index) = inner.latest.get(id) {
-                let version = &inner.versions[*index];
+                let version = &versions[*index];
                 if !version.by.routine.is_empty() && !version.fact.forgotten {
                     output.insert(
                         id.clone(),
@@ -665,7 +676,7 @@ impl Store {
             }
         }
         for index in inner.latest.values() {
-            let version = &inner.versions[*index];
+            let version = &versions[*index];
             if version.fact.forgotten
                 && !version.by.routine.is_empty()
                 && let Some(target) = version.reason.strip_prefix("merged into ")
@@ -678,10 +689,11 @@ impl Store {
     }
     pub fn replaced(&self, ids: &[String]) -> Result<BTreeMap<String, String>> {
         let inner = self.lock()?;
+        let versions = inner.versions();
         let mut output = BTreeMap::new();
         for id in ids {
             if let Some(index) = inner.latest.get(id) {
-                let version = &inner.versions[*index];
+                let version = &versions[*index];
                 if version.fact.forgotten
                     && !version.by.routine.is_empty()
                     && let Some(target) = version.reason.strip_prefix("merged into ")
@@ -695,6 +707,13 @@ impl Store {
 }
 
 impl Inner {
+    fn versions(&self) -> RwLockReadGuard<'_, Vec<Version>> {
+        // a panic while publishing also poisons the outer store mutex.
+        self.history
+            .read()
+            .expect("history writer holds the store mutex")
+    }
+
     fn tick(&mut self) -> Time {
         let now = Utc::now().fixed_offset();
         let time = self.clock.map_or(now, |clock| after(clock, now));
@@ -702,21 +721,25 @@ impl Inner {
         time
     }
     fn index(&mut self, mut version: Version) -> Version {
-        version.seq = self.versions.len() as u64 + 1;
+        let mut versions = self
+            .history
+            .write()
+            .expect("history writer holds the store mutex");
+        version.seq = versions.len() as u64 + 1;
         self.proposed += 1;
         self.known.insert(version_key(&version));
         if self
             .latest
             .get(&version.fact.id)
-            .is_none_or(|index| newer(&version, &self.versions[*index]))
+            .is_none_or(|index| newer(&version, &versions[*index]))
         {
-            self.latest
-                .insert(version.fact.id.clone(), self.versions.len());
+            self.latest.insert(version.fact.id.clone(), versions.len());
         }
         if version.fact.updated > self.clock {
             self.clock = version.fact.updated;
         }
-        self.versions.push(version.clone());
+        versions.push(version.clone());
+        drop(versions);
         self.watchers
             .retain(|_, sender| match sender.try_send(version.clone()) {
                 Ok(()) => true,
@@ -725,10 +748,11 @@ impl Inner {
         version
     }
     fn facts(&self, level: &str, scope: &str, all: bool) -> Vec<Fact> {
+        let versions = self.versions();
         let mut facts = self
             .latest
             .values()
-            .map(|index| &self.versions[*index].fact)
+            .map(|index| &versions[*index].fact)
             .filter(|fact| {
                 fact.level == level
                     && (level == "machine" || fact.scope == scope)
@@ -745,10 +769,11 @@ impl Inner {
         facts
     }
     fn current(&self, id: &str) -> Result<Fact> {
+        let versions = self.versions();
         let version = self
             .latest
             .get(id)
-            .map(|index| &self.versions[*index])
+            .map(|index| &versions[*index])
             .ok_or_else(|| Error::NotFound("no such fact".into()))?;
         if version.fact.forgotten && version.change == "move" {
             return Err(invalid("the fact moved to a session; change it there"));
@@ -877,6 +902,34 @@ mod watcher_tests {
     }
 
     #[test]
+    fn replay_reads_committed_records_while_writer_holds_its_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("memory"), "test").unwrap();
+        for _ in 0..=REPLAY_PAGE_RECORDS {
+            store.lock().unwrap().index(Version::default());
+        }
+        let mut watcher = store.watch(0).unwrap();
+        assert_eq!(
+            watcher.next_replay_page().unwrap().len(),
+            REPLAY_PAGE_RECORDS
+        );
+
+        // hold the same lock that a journal write holds through fsync.
+        std::thread::scope(|scope| {
+            let writer = store.lock().unwrap();
+            let (done, page) = std::sync::mpsc::channel();
+            scope.spawn(move || done.send(watcher.next_replay_page()).unwrap());
+            let result = page.recv_timeout(std::time::Duration::from_millis(250));
+            drop(writer);
+            let page = result
+                .expect("committed replay must not wait for the writer")
+                .unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].seq, REPLAY_PAGE_RECORDS as u64 + 1);
+        });
+    }
+
+    #[test]
     fn idle_disconnects_release_channels_without_waiting_for_a_write() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().join("memory"), "test").unwrap();
@@ -892,10 +945,26 @@ mod watcher_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("memory");
         let store = Store::open(&path, "test").unwrap();
-        let watcher = store.watch(0).unwrap();
+        let committed = store
+            .add(
+                Draft {
+                    level: "machine".into(),
+                    text: "Replay outlives the writer".into(),
+                    ..Draft::default()
+                },
+                FactSource::default(),
+                false,
+            )
+            .unwrap();
+        let mut watcher = store.watch(0).unwrap();
         drop(store);
-        assert!(watcher.receiver.recv().is_err());
+        assert_eq!(
+            watcher.receiver.try_recv(),
+            Err(flume::TryRecvError::Disconnected)
+        );
         let _next = Store::open(&path, "test").unwrap();
-        drop(watcher);
+        assert!(watcher.has_replay());
+        assert_eq!(watcher.next_replay_page().unwrap(), [committed]);
+        assert!(!watcher.has_replay());
     }
 }
