@@ -48,9 +48,16 @@ final class FakeSpeaker: Speaking, @unchecked Sendable {
     private(set) var stops = 0
     private var done: (@Sendable () -> Void)?
 
-    func speak(_ text: String, done: @escaping @Sendable () -> Void) {
+    private var progress: (@Sendable (Int) -> Void)?
+
+    func speak(_ text: String, progress: @escaping @Sendable (Int) -> Void, done: @escaping @Sendable () -> Void) {
         spoken.append(text)
+        self.progress = progress
         self.done = done
+    }
+
+    func said(_ count: Int) {
+        progress?(count)
     }
 
     func stop() {
@@ -290,6 +297,49 @@ func aFieldThePersonChangedIsNoLongerTheCaptures() {
     var sent = DictatedField(before: "")
     #expect(sent.write("run it", current: "") == "run it")
     #expect(sent.write("run it now", current: "") == nil)
+}
+
+/// The room keeps what was said, by whom, and how far the answer being
+/// spoken has got: what it shows while the conversation lasts.
+@MainActor
+@Test
+func theRoomKeepsTheExchange() async {
+    let room = Room()
+    let live = room.live
+    room.listener.end(.final("What is two plus two"))
+    #expect(live.exchange.map(\.text) == ["What is two plus two"])
+    #expect(live.exchange[0].mine)
+    room.session.replies["input-1"] = .text("**Four.** Plainly.")
+    live.sessionChanged()
+    await until { !room.speaker.spoken.isEmpty }
+    #expect(live.exchange.map(\.text) == ["What is two plus two", "Four. Plainly."])
+    #expect(!live.exchange[1].mine)
+    #expect(live.spoken == 0)
+    room.speaker.said(5)
+    await until { live.spoken == 5 }
+    room.speaker.finish()
+    await until { live.phase == .listening }
+    #expect(live.spoken == "Four. Plainly.".count)
+}
+
+/// Muted, the room hears nothing and sends nothing; unmuted, it listens.
+@MainActor
+@Test
+func aMutedRoomHearsNothing() {
+    let room = Room()
+    let live = room.live
+    room.listener.say("Delete the")
+    live.toggleMute()
+    #expect(live.muted)
+    #expect(room.listener.canceled == 1)
+    #expect(live.heard.isEmpty)
+    // the dropped capture's late end sends nothing.
+    room.listener.retired.last?(.final("Delete the branch"))
+    #expect(room.session.sent.isEmpty)
+    #expect(room.session.kept.isEmpty)
+    #expect(live.phase == .listening)
+    live.toggleMute()
+    #expect(room.listener.captures == 2)
 }
 
 // MARK: the microphone's owner
