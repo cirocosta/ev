@@ -35,7 +35,17 @@ final class Receipts {
 @MainActor
 func session(_ receipts: Receipts) -> SessionModel {
     let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
-    return SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+    let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+    // a session in use has replayed its log: rows follow each record.
+    model.receive(liveFrame())
+    return model
+}
+
+/// The frame a server sends once the replay of the log is in.
+func liveFrame() -> EvClient.StreamElement {
+    let line = #"{"type":"live","live":{"text":"","controller":""}}"#
+    // swiftlint:disable:next force_try
+    return .event(try! JSONDecoder().decode(Event.self, from: Data(line.utf8)))
 }
 
 func recordedInput(_ id: String, seq: UInt64) throws -> EvClient.StreamElement {
@@ -115,4 +125,24 @@ func retrySendsTheChosenMessage() async {
     #expect(model.outgoing.map(\.id) == [b, c])
     #expect(model.outgoing.first?.failure == nil)
     receipts.deliver(b)
+}
+
+@MainActor
+@Test
+func aReplayBecomesRowsOnceWhenItIsIn() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil, submit: { _ in })
+    // the log replays first: folding rows per record would cost the square
+    // of its length, so none appear until the server says it is in.
+    for seq in 1 ... 50 {
+        try model.receive(recordedInput(String(format: "%032x", seq), seq: UInt64(seq)))
+    }
+    #expect(model.blocks.isEmpty)
+    #expect(!model.replayed)
+    model.receive(liveFrame())
+    #expect(model.replayed)
+    #expect(userRows(model).count == 50)
+    // from then on each record shows as it arrives.
+    try model.receive(recordedInput(String(format: "%032x", 51), seq: 51))
+    #expect(userRows(model).count == 51)
 }
