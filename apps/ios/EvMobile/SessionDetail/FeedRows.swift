@@ -13,16 +13,16 @@ struct FeedRow: View {
         case let .user(u):
             UserBubble(item: u, discard: { Task { await model.discard(u.input) } })
         case let .assistant(text):
-            // each block its own row of the feed's lazy stack.
+            // whole: the feed itself shows an answer block by block, as
+            // lines of its own (see `FeedLine`).
             MarkdownText(source: text)
-                .rows(spacing: FeedRow.spacing)
                 .textSelection(.enabled)
         case let .tool(t):
             ApprovalCard(tool: t, model: model)
         case let .question(q):
             QuestionRow(item: q)
         case let .turnEnd(summary):
-            TurnEndRow(summary: summary, session: model.id)
+            TurnEndRow(summary: summary, session: SessionRef(server: model.client.endpoint.baseURL, id: model.id))
         case let .notice(text):
             Text(text).font(.caption).foregroundStyle(.secondary)
         }

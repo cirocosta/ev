@@ -1,23 +1,35 @@
 import EvKit
 import SwiftUI
 
+/// One answer: a turn of one session on one server. A fork copies its
+/// history, turn ids and all, so a turn's id alone does not say whose
+/// answer it is; and a session's id means nothing on another server.
+struct AnswerRef: Hashable {
+    let session: SessionRef
+    let turn: String
+}
+
 /// What one session said, on its way to another.
 struct Forwarded: Identifiable {
     let id = UUID()
-    /// The turn that said it: one answer has one delivery under way.
-    let turn: String
+    /// Which answer: one answer has one delivery under way, and its
+    /// session is not offered as a place to send to.
+    let answer: AnswerRef
     let text: String
-    /// The session that said it: it is not offered as a place to send to.
-    let from: String
     /// The start of the answer as plain words, made once: a sheet redraws
     /// with every letter of a note, and an answer can be long.
     let preview: String
 
-    init(turn: String, text: String, from: String) {
-        self.turn = turn
+    init(answer: AnswerRef, text: String) {
+        self.answer = answer
         self.text = text
-        self.from = from
         preview = String(inlineMarkdown(String(text.prefix(400))).characters)
+    }
+
+    /// Where an answer can go: every other session. The same id on
+    /// another server is another session.
+    static func targets(among sessions: [SessionInfo], from source: SessionRef) -> [SessionInfo] {
+        sessions.filter { $0.ref != nil && $0.ref != source }
     }
 
     /// The message the other session gets: the person's note, then the
@@ -43,7 +55,7 @@ final class Forwards {
     struct Attempt: Identifiable, Equatable {
         /// The input id, made once.
         let id: String
-        let turn: String
+        let answer: AnswerRef
         let to: SessionRef
         /// The session and its machine, in words.
         let place: String
@@ -74,25 +86,25 @@ final class Forwards {
     }
 
     private(set) var attempts: [Attempt] = []
-    /// The outcome of the last delivery of each answer, by its turn.
-    private(set) var outcomes: [String: Outcome] = [:]
+    /// The outcome of the last delivery of each answer.
+    private(set) var outcomes: [AnswerRef: Outcome] = [:]
     @ObservationIgnored private let submit: Submit
 
     init(submit: @escaping Submit) {
         self.submit = submit
     }
 
-    /// The delivery under way for the answer of `turn`, if any.
-    func attempt(forTurn turn: String) -> Attempt? {
-        attempts.first { $0.turn == turn }
+    /// The delivery under way for `answer`, if any.
+    func attempt(for answer: AnswerRef) -> Attempt? {
+        attempts.first { $0.answer == answer }
     }
 
     /// Starts a delivery, unless the answer already has one under way.
     @discardableResult
-    func send(_ text: String, turn: String, to: SessionRef, place: String) -> Task<Void, Never>? {
-        guard attempt(forTurn: turn) == nil else { return nil }
-        outcomes[turn] = nil
-        let attempt = Attempt(id: EvID.make(), turn: turn, to: to, place: place, text: text, state: .sending)
+    func send(_ text: String, answer: AnswerRef, to: SessionRef, place: String) -> Task<Void, Never>? {
+        guard attempt(for: answer) == nil else { return nil }
+        outcomes[answer] = nil
+        let attempt = Attempt(id: EvID.make(), answer: answer, to: to, place: place, text: text, state: .sending)
         attempts.append(attempt)
         return Task { await deliver(attempt.id, claiming: false) }
     }
@@ -106,9 +118,9 @@ final class Forwards {
         return Task { await deliver(id, claiming: claiming) }
     }
 
-    /// The sheet of `turn` has shown how its delivery ended.
-    func seen(turn: String) {
-        outcomes[turn] = nil
+    /// The sheet of `answer` has shown how its delivery ended.
+    func seen(_ answer: AnswerRef) {
+        outcomes[answer] = nil
     }
 
     /// Forgets an attempt: one that recorded nothing, or one the person
@@ -126,7 +138,7 @@ final class Forwards {
             // queued: it waits its turn when the session is at work.
             try await submit(attempt.to, .submit(id: attempt.id, text: attempt.text, mode: .queue))
             attempts.removeAll { $0.id == id }
-            outcomes[attempt.turn] = .delivered
+            outcomes[attempt.answer] = .delivered
         } catch {
             guard let i = attempts.firstIndex(where: { $0.id == id }) else { return }
             let refused = (error as? EvError)?.isRefusal == true && !attempts[i].uncertain
@@ -134,7 +146,7 @@ final class Forwards {
                 attempts[i].state = .needsControl
             } else if refused {
                 attempts.remove(at: i)
-                outcomes[attempt.turn] = .refused("Not sent to \(attempt.place): \(error.localizedDescription)")
+                outcomes[attempt.answer] = .refused("Not sent to \(attempt.place): \(error.localizedDescription)")
             } else {
                 attempts[i].uncertain = true
                 attempts[i].state = .unconfirmed(error.localizedDescription)
@@ -154,9 +166,9 @@ struct ForwardSheet: View {
 
     var body: some View {
         let forwards = sessions.forwards
-        let attempt = forwards.attempt(forTurn: forwarded.turn)
+        let attempt = forwards.attempt(for: forwarded.answer)
         // of this answer only: another answer's delivery may end meanwhile.
-        let outcome = forwards.outcomes[forwarded.turn]
+        let outcome = forwards.outcomes[forwarded.answer]
         NavigationStack {
             List {
                 if let attempt {
@@ -207,7 +219,7 @@ struct ForwardSheet: View {
             .sensoryFeedback(.success, trigger: sent)
             .onChange(of: outcome) {
                 if outcome == .delivered {
-                    forwards.seen(turn: forwarded.turn)
+                    forwards.seen(forwarded.answer)
                     sent = true
                     dismiss()
                 }
@@ -215,7 +227,7 @@ struct ForwardSheet: View {
             .onAppear {
                 // delivered while the sheet was closed: nothing left to show.
                 if outcome == .delivered {
-                    forwards.seen(turn: forwarded.turn)
+                    forwards.seen(forwarded.answer)
                 }
             }
         }
@@ -223,7 +235,7 @@ struct ForwardSheet: View {
     }
 
     private var targets: [SessionInfo] {
-        sessions.sessions.filter { $0.id != forwarded.from && $0.ref != nil }
+        Forwarded.targets(among: sessions.sessions, from: forwarded.answer.session)
     }
 
     private func send(to session: SessionInfo) {
@@ -231,7 +243,7 @@ struct ForwardSheet: View {
         let machine = sessions.machines.count > 1 && !session.machine.isEmpty ? " on \(session.machine)" : ""
         sessions.forwards.send(
             Forwarded.message(note: note, text: forwarded.text),
-            turn: forwarded.turn, to: ref, place: "“\(session.displayTitle)”\(machine)"
+            answer: forwarded.answer, to: ref, place: "“\(session.displayTitle)”\(machine)"
         )
     }
 }
