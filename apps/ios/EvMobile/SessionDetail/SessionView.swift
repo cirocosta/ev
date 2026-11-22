@@ -103,7 +103,9 @@ struct SessionView: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        // both edges: without it at the bottom, text scrolled under the
+        // composer showed through the field, one line over the other.
+        .scrollEdgeEffectStyle(.soft, for: .all)
         .onScrollGeometryChange(for: Bool.self) { g in
             // within a short reach of the end counts as following along.
             g.visibleRect.maxY >= g.contentSize.height - 60
