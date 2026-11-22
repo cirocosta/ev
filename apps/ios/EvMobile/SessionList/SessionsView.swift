@@ -187,9 +187,9 @@ struct SessionsView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if !model.loaded {
+        if !model.loaded || (model.sessions.isEmpty && model.reach == .waiting) {
             ProgressView()
-        } else if model.sessions.isEmpty, let error = model.error {
+        } else if model.sessions.isEmpty, model.reach == .none, let error = model.error {
             // no session because no machine answered: that, and not "no
             // sessions", which would be a guess.
             ContentUnavailableView {
@@ -205,6 +205,11 @@ struct SessionsView: View {
                 Label("No sessions", systemImage: "bubble.left.and.text.bubble.right")
             } description: {
                 Text("Start one here or from the ev CLI.")
+                // a machine that did not answer does not close the ones
+                // that did: it is named, and a session can start elsewhere.
+                if let error = model.error {
+                    Text(error).foregroundStyle(Theme.failed)
+                }
             } actions: {
                 Button("New Session", action: new)
                     .buttonStyle(.glassProminent)

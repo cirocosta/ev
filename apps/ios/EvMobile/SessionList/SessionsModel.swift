@@ -50,6 +50,18 @@ final class SessionsModel {
     private(set) var machines: [Machine]
     private(set) var sessions: [SessionInfo] = []
     private(set) var loaded = false
+    /// Which of the machines have answered, once the first has.
+    private(set) var reach = Reach.waiting
+
+    enum Reach {
+        /// Some machine has neither answered nor failed yet.
+        case waiting
+        /// Every machine failed.
+        case none
+        /// At least one answered, and none is still awaited.
+        case some
+    }
+
     var error: String?
     private var projectNames: [URL: [String: String]] = [:]
     private var polls = 0
@@ -156,6 +168,13 @@ final class SessionsModel {
         let failing = machines.filter { $0.error != nil }
         error = failing.isEmpty ? nil : failing.map { "\($0.name): \($0.error ?? "")" }.joined(separator: "\n")
         loaded = true
+        // from each machine's own answer, not from there being an error:
+        // one machine that answers is somewhere to start a session.
+        let waits = machines.contains { $0.error == nil && snapshots[$0.id] == nil }
+        let reached: Reach = failing.count == machines.count ? .none : waits ? .waiting : .some
+        if reached != reach {
+            reach = reached
+        }
     }
 
     /// Machine `i`'s name, with its port when another machine shares it.
