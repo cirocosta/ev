@@ -333,7 +333,9 @@ struct LiveTail: View {
             MarkdownText(source: model.streamedText, streaming: true)
                 .padding(.top, Space.between(before, .prose))
                 .transition(.opacity)
-        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !t.toolRuns {
+            // also while a tool runs: taking the line away for the length of a
+            // command and bringing it back moved the whole feed down and up.
+        } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil {
             let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 // the dot a running session has in the list, so "at work"
