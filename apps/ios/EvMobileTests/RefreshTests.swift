@@ -486,3 +486,36 @@ func keptPhrasesAreReadBeforeTheModelIsAsked() async throws {
     #expect(await made == "Read last.swift again")
     #expect(await engine.asked == ["b"])
 }
+
+/// A poll that brings what was there does not put the fleet's list in
+/// order again, and neither does one that fails; a changed answer does.
+/// Each still settles its request, so an older answer cannot come back
+/// (#1292).
+@MainActor
+@Test
+func anUnchangedPollDoesNotArrangeTheFleet() async throws {
+    let a = try #require(URL(string: "http://a.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: a, token: ""))], fetch: lists.fetch)
+    func poll(_ n: Int, _ answer: (Int) throws -> Void) async throws {
+        let refresh = Task { await model.refresh() }
+        await lists.settle(requests: n + 1)
+        try answer(n)
+        await refresh.value
+    }
+    try await poll(0) { try lists.answer($0, title: "same") }
+    #expect(model.arranges == 1)
+    for n in 1 ... 8 {
+        try await poll(n) { try lists.answer($0, title: "same") }
+    }
+    #expect(model.arranges == 1)
+    try await poll(9) { lists.fail($0) }
+    #expect(model.arranges == 1)
+    #expect(model.error != nil)
+    #expect(model.sessions.map(\.displayTitle) == ["same"])
+    // a real change arranges, and clears the failure.
+    try await poll(10) { try lists.answer($0, title: "new") }
+    #expect(model.arranges == 2)
+    #expect(model.sessions.map(\.displayTitle) == ["new"])
+    #expect(model.error == nil)
+}
