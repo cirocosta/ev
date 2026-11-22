@@ -60,7 +60,7 @@ final class RealWorkTests: XCTestCase {
         XCTAssertTrue(rust.waitForExistence(timeout: 10))
         rust.tap()
         snap("4-question-sheet")
-        app.navigationBars.buttons["Send"].tap()
+        app.buttons["send-answer"].tap()
         approveUntilTurnEnds(turns: 2)
         snap("5-port")
     }

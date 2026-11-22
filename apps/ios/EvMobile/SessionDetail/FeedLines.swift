@@ -243,6 +243,9 @@ struct FeedLineRow: View {
         }
         .padding(.top, line.gap)
         .overlay(alignment: .bottomTrailing) { aside }
+        // what drawing the feed aside shows is also there for VoiceOver,
+        // as more about the line, read on request.
+        .accessibilityCustomContent(Text("Time"), Text(line.stamp ?? ""))
     }
 
     /// A line of an answer. Nothing sits under an answer: what can be done
