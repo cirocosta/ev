@@ -32,21 +32,6 @@ struct FeedRow: View {
 struct UserBubble: View {
     let item: UserItem
     let discard: () -> Void
-    @State private var expanded = false
-
-    /// A message of more than this many lines starts folded.
-    static let fold = 10
-
-    /// A long message, such as a review handed over from another session,
-    /// starts folded: it was written, not waited for, and whole it is a
-    /// row several screens tall. A lazy stack that meets such a row at the
-    /// end of a feed takes the feed for many times its height, and the
-    /// feed opened past its last row, on a blank page.
-    private var isLong: Bool {
-        let text = item.input.text
-        return text.count > Self.fold * 60 || text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } >= Self.fold
-    }
-
     var body: some View {
         HStack {
             Spacer(minLength: 48)
@@ -56,22 +41,7 @@ struct UserBubble: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-                Text(item.input.text)
-                    .lineLimit(isLong && !expanded ? Self.fold : nil)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Theme.fillStrong, in: .rect(cornerRadius: 20))
-                    .opacity(isDiscarded ? 0.4 : 1)
-                    .strikethrough(isDiscarded)
-                    .textSelection(.enabled)
-                if isLong {
-                    Button(expanded ? "Show Less" : "Show More") {
-                        withAnimation(.snappy) { expanded.toggle() }
-                    }
-                    .font(.caption2)
-                    .buttonStyle(.borderless)
-                    .tint(.secondary)
-                }
+                MessageBubble(text: item.input.text, withdrawn: isDiscarded)
                 if !item.input.attachments.isEmpty {
                     Label(
                         "\(item.input.attachments.count) image\(item.input.attachments.count == 1 ? "" : "s")",
@@ -122,6 +92,48 @@ struct UserBubble: View {
                 .foregroundStyle(.secondary)
         case .delivered:
             EmptyView()
+        }
+    }
+}
+
+/// The words of a message in their bubble, the same whether the message
+/// is on its way or in the journal. A long one, such as a review handed
+/// over from another session, starts folded: it was written, not waited
+/// for, and whole it is a row several screens tall. A lazy stack that
+/// meets such a row at the end of a feed takes the feed for many times its
+/// height, and the feed opened past its last row, on a blank page.
+struct MessageBubble: View {
+    let text: String
+    /// Taken back by its sender.
+    var withdrawn = false
+    @State private var expanded = false
+
+    /// The lines a folded message shows.
+    nonisolated static let fold = 10
+
+    nonisolated static func isLong(_ text: String) -> Bool {
+        text.utf8.count > fold * 60 || text.utf8.count(where: { $0 == 0x0A }) >= fold
+    }
+
+    var body: some View {
+        let long = Self.isLong(text)
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(text)
+                .lineLimit(long && !expanded ? Self.fold : nil)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Theme.fillStrong, in: .rect(cornerRadius: 20))
+                .opacity(withdrawn ? 0.4 : 1)
+                .strikethrough(withdrawn)
+                .textSelection(.enabled)
+            if long {
+                Button(expanded ? "Show Less" : "Show More") {
+                    withAnimation(.snappy) { expanded.toggle() }
+                }
+                .font(.caption2)
+                .buttonStyle(.borderless)
+                .tint(.secondary)
+            }
         }
     }
 }

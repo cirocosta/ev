@@ -183,15 +183,40 @@ func aVeryLongParagraphIsSeveralLines() {
     let text = Array(repeating: sentence, count: 40).joined(separator: " ")
     let parts = FeedLine.parts(ofParagraph: text)
     #expect(parts.count > 1)
-    #expect(parts.joined(separator: " ") == text)
-    #expect(parts.allSatisfy { $0.hasSuffix(".") && $0.count <= FeedLine.paragraph })
+    #expect(parts.joined() == text)
+    #expect(parts.dropLast().allSatisfy { $0.hasSuffix(". ") })
+    #expect(parts.allSatisfy { $0.count <= FeedLine.paragraph })
 
     // a part does not end inside code or strong text.
     let marked = Array(repeating: "Run `make test. Then` look. Keep **this. And this** whole.", count: 60)
         .joined(separator: " ")
     let pieces = FeedLine.parts(ofParagraph: marked)
     #expect(pieces.count > 1)
-    #expect(pieces.joined(separator: " ") == marked)
+    #expect(pieces.joined() == marked)
     #expect(pieces.allSatisfy { $0.count(where: { $0 == "`" }).isMultiple(of: 2) })
     #expect(pieces.allSatisfy { $0.components(separatedBy: "**").count % 2 == 1 })
+}
+
+/// Text that offers no good place to end a part is cut all the same, so
+/// no row is unbounded: no sentence ends, one span that never closes, no
+/// spaces at all. Each gives back its text exactly.
+@Test(arguments: [
+    Array(repeating: "word", count: 4096).joined(separator: " "),
+    "See `" + Array(repeating: "a long span of code that goes on", count: 300).joined(separator: " "),
+    String(repeating: "x", count: 20000),
+])
+func textWithNoPlaceToEndIsStillCut(text: String) {
+    let parts = FeedLine.parts(ofParagraph: text)
+    #expect(parts.count > 1)
+    #expect(parts.joined() == text)
+    #expect(parts.allSatisfy { $0.count <= FeedLine.paragraph * 2 + FeedLine.paragraph / 8 })
+}
+
+/// A message of many lines or many characters starts folded, whether it
+/// is on its way or already in the journal; a short one does not.
+@Test
+func aLongMessageStartsFolded() {
+    #expect(!MessageBubble.isLong("Fix the test."))
+    #expect(MessageBubble.isLong(Array(repeating: "line", count: 40).joined(separator: "\n")))
+    #expect(MessageBubble.isLong(String(repeating: "word ", count: 200)))
 }

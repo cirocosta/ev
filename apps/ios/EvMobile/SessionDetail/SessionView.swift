@@ -291,10 +291,9 @@ struct PendingBubble: View {
     var body: some View {
         HStack {
             Spacer(minLength: 48)
-            Text(text)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Theme.fillStrong, in: .rect(cornerRadius: 20))
+            // the same bubble as the journal's row, folded alike: a long
+            // message does not change height when its record arrives.
+            MessageBubble(text: text)
         }
     }
 }
