@@ -172,3 +172,76 @@ func aSendRecordedByAReplayStaysUntilItsRowShows() async throws {
     #expect(userRows(model) == [a])
     #expect(model.outgoing.isEmpty)
 }
+
+/// A sent message shows until its journal record shows as a row, in
+/// whichever order the receipt and the record arrive: gone at the receipt,
+/// it would vanish for the moment before its row came.
+@MainActor
+@Test(arguments: [true, false])
+func aSendStaysUntilItsRowShows(receiptFirst: Bool) async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+
+    if receiptFirst {
+        receipts.deliver(a)
+        while model.outgoing.first?.acknowledged != true {
+            await Task.yield()
+        }
+        // taken by the server, nothing to retry, and still on screen.
+        #expect(model.outgoing.map(\.id) == [a])
+        #expect(model.outgoing.first?.failure == nil)
+        #expect(userRows(model).isEmpty)
+        try model.receive(recordedInput(a, seq: 2))
+    } else {
+        try model.receive(recordedInput(a, seq: 2))
+        receipts.deliver(a)
+        await Task.yield()
+    }
+    #expect(model.outgoing.isEmpty)
+    #expect(userRows(model) == [a])
+    #expect(receipts.posted == [a])
+}
+
+/// An acknowledged send that a reconnect's replay records leaves with the
+/// replay's rows, like any other.
+@MainActor
+@Test
+func anAcknowledgedSendLeavesWithAReplay() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+    receipts.deliver(a)
+    while model.outgoing.first?.acknowledged != true {
+        await Task.yield()
+    }
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.map(\.id) == [a])
+    model.receive(liveFrame())
+    #expect(model.outgoing.isEmpty)
+    #expect(userRows(model) == [a])
+}
+
+/// The log starts over, shorter, without a send the last replay had
+/// recorded: that send must not leave with no row to take its place.
+@MainActor
+@Test
+func aResetForgetsWhatTheLastReplayRecorded() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+
+    model.receive(.disconnected)
+    try model.receive(recordedInput(a, seq: 2))
+    model.receive(.reset)
+    model.receive(liveFrame())
+    #expect(model.outgoing.map(\.id) == [a])
+    #expect(userRows(model).isEmpty)
+}
