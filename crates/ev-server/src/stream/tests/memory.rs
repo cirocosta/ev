@@ -245,6 +245,19 @@ async fn memory_watch_replays_from_its_cursor_then_ready_then_live() {
     }
 }
 
+#[tokio::test]
+async fn a_failed_memory_replay_ends_without_ready() {
+    let root = tempfile::tempdir().unwrap();
+    journal(root.path(), &versions(1, 1, "fixture"));
+    let app = test_app(&root);
+    let path = root.path().join("state/memory/machine.jsonl");
+    std::fs::write(path, b"!\n").unwrap();
+    let (_, body) = watch(&app, 0, false).await;
+    let (lines, ended) = Reader::new(body, false).until(1).await;
+    assert!(ended);
+    assert_eq!(lines, [] as [Value; 0]);
+}
+
 #[test]
 fn closing_a_memory_watch_unregisters_before_its_queued_page_runs() {
     let runtime = tokio::runtime::Builder::new_current_thread()

@@ -16,6 +16,54 @@ fn draft(level: &str, text: &str) -> Draft {
         ..Draft::default()
     }
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_opens_at_the_journal_file_size_limit() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    const FIXTURE: &str = "EV_MEMORY_REPLAY_FILE_LIMIT_FIXTURE";
+    if let Some(path) = std::env::var_os(FIXTURE) {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let path = std::path::PathBuf::from(path);
+        let length = std::fs::metadata(path.join("machine.jsonl")).unwrap().len();
+        setrlimit(
+            Resource::Fsize,
+            Rlimit {
+                current: Some(length),
+                maximum: Some(length),
+            },
+        )
+        .unwrap();
+        let store = Store::open(&path, "test").unwrap();
+        let mut watch = store.watch(0).unwrap();
+        assert_eq!(watch.next_replay_page().unwrap()[0].seq, 1);
+        return;
+    }
+    let dir = private_temp().unwrap();
+    let mut journal = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.path().join("machine.jsonl"))
+        .unwrap();
+    writeln!(
+        journal,
+        r#"{{"id":"m0000000001","level":"machine","text":"fixture"}}"#
+    )
+    .unwrap();
+    let status = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; exec \"$@\"", "replay-file-limit"])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "memory_opens_at_the_journal_file_size_limit",
+            "--nocapture",
+        ])
+        .env(FIXTURE, dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn fact_length_error_counts_normalized_unicode_characters() {
     assert_eq!(memory::check_text("  a  \n b  ").unwrap(), "a b");

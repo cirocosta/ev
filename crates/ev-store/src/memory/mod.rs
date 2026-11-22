@@ -3,6 +3,9 @@ use flume::{Receiver, Sender as SyncSender, TrySendError};
 mod consolidate;
 mod proposals;
 mod recall;
+mod replay;
+pub use replay::Replay;
+use replay::{Journal, Locator};
 mod text;
 pub use ev_protocol::{Fact, FactSource, Recall, Time, Version};
 pub use proposals::Proposal;
@@ -17,7 +20,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, Weak,
@@ -28,8 +30,6 @@ use std::{
 pub const MAX_FACTS: usize = 200;
 pub const MAX_SESSION: usize = 100;
 const MAX_LINE: usize = 64 << 10;
-const REPLAY_PAGE_RECORDS: usize = 128;
-const REPLAY_PAGE_BYTES: usize = 128 << 10;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,60 +180,13 @@ impl Drop for Store {
     }
 }
 
-// the journal remains authoritative. this anonymous file holds normalized
-// replay frames in sequence order and is rebuilt each time the store opens.
-struct ReplayLog {
-    file: Arc<File>,
-    starts: Vec<u64>,
-    end: u64,
-}
-
-impl ReplayLog {
-    fn open(directory: &Path) -> Result<Self> {
-        Ok(Self {
-            file: Arc::new(tempfile::tempfile_in(directory)?),
-            starts: Vec::new(),
-            end: 0,
-        })
-    }
-
-    // stage before the durable append. only indexed versions can be watched;
-    // a stage error leaves the old cursor intact for the next attempt.
-    fn stage<'a>(&mut self, versions: impl IntoIterator<Item = &'a Version>) -> Result<()> {
-        let count = self.starts.len();
-        let mut end = self.end;
-        let result = (|| {
-            let mut frame = Vec::new();
-            for version in versions {
-                frame.clear();
-                frame.resize(8, 0);
-                serde_json::to_writer(&mut frame, version)?;
-                let len = u32::try_from(frame.len() - 8)
-                    .map_err(|_| invalid("replay record too large"))?;
-                let size = u32::try_from(replay_record_bytes(version))
-                    .map_err(|_| invalid("replay record too large"))?;
-                frame[..4].copy_from_slice(&len.to_le_bytes());
-                frame[4..8].copy_from_slice(&size.to_le_bytes());
-                self.file.write_all_at(&frame, end)?;
-                self.starts.push(end);
-                end += 8 + u64::from(len);
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            self.starts.truncate(count);
-        } else {
-            self.end = end;
-        }
-        result
-    }
-}
-
 type LiveWatchers = Mutex<HashMap<u64, SyncSender<Version>>>;
 
+#[derive(Default)]
 struct Inner {
     versions: Vec<Version>,
-    replay: ReplayLog,
+    replay: im::Vector<Locator>,
+    replay_journals: HashSet<Arc<Journal>>,
     latest: HashMap<String, usize>,
     known: HashSet<String>,
     clock: Option<Time>,
@@ -273,83 +226,6 @@ impl Watcher {
         }
         Ok(page)
     }
-}
-
-/// An independent cursor over the committed prefix of a private replay file.
-pub struct Replay {
-    file: Arc<File>,
-    offset: u64,
-    end: u64,
-    next: usize,
-    cutoff: usize,
-}
-
-impl Replay {
-    pub fn has_more(&self) -> bool {
-        self.next < self.cutoff
-    }
-
-    /// Read one typed page, allowing one oversized record to make progress.
-    pub fn next_page(&mut self) -> Result<Vec<Version>> {
-        let mut page = Vec::new();
-        let mut bytes = Vec::new();
-        let mut budget = REPLAY_PAGE_BYTES;
-        let (mut offset, mut next) = (self.offset, self.next);
-        while next < self.cutoff && page.len() < REPLAY_PAGE_RECORDS {
-            let mut header = [0; 8];
-            self.file.read_exact_at(&mut header, offset)?;
-            let len = u32::from_le_bytes(header[..4].try_into().unwrap());
-            let size = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
-            let next_offset = offset + 8 + u64::from(len);
-            if next_offset > self.end {
-                return Err(invalid("replay record exceeds the committed prefix"));
-            }
-            if size > budget && !page.is_empty() {
-                break;
-            }
-            bytes.resize(len as usize, 0);
-            self.file.read_exact_at(&mut bytes, offset + 8)?;
-            let mut version: Version = serde_json::from_slice(&bytes)?;
-            version.seq = next as u64 + 1;
-            page.push(version);
-            offset = next_offset;
-            next += 1;
-            budget = budget.saturating_sub(size);
-            if budget == 0 {
-                break;
-            }
-        }
-        // do not retain spare capacity for typed records outside the budget.
-        page.shrink_to_fit();
-        (self.offset, self.next) = (offset, next);
-        Ok(page)
-    }
-}
-
-fn replay_record_bytes(version: &Version) -> usize {
-    fn source_bytes(source: &FactSource) -> usize {
-        source.session.len()
-            + source.turn.len()
-            + source.call.len()
-            + source.client.len()
-            + source.routine.len()
-            + source.machine.len()
-    }
-    let fact = &version.fact;
-    size_of::<Version>()
-        + fact.id.len()
-        + fact.level.len()
-        + fact.scope.len()
-        + fact.text.len()
-        + fact
-            .tags
-            .iter()
-            .map(|tag| size_of::<String>() + tag.len())
-            .sum::<usize>()
-        + source_bytes(&fact.source)
-        + version.change.len()
-        + source_bytes(&version.by)
-        + version.reason.len()
 }
 
 impl Drop for Watcher {
@@ -398,7 +274,7 @@ impl Store {
             directory: directory.as_ref().to_path_buf(),
             machine: machine.into(),
             epoch: random_id(12)?,
-            inner: Arc::new(Mutex::new(Inner::new(ReplayLog::open(directory.as_ref())?))),
+            inner: Arc::new(Mutex::new(Inner::default())),
             session_writes: AtomicU64::new(0),
             writer,
         };
@@ -414,21 +290,31 @@ impl Store {
         {
             let mut inner = store.lock()?;
             for path in paths {
-                for line in read_lines(&path, consolidate::MAX_BATCH_LINE)? {
+                let Some(file) = open_journal(&path)? else {
+                    continue;
+                };
+                let journal = Arc::new(Journal::new(path.clone(), &file.metadata()?));
+                for (offset, line) in read_lines(file, consolidate::MAX_BATCH_LINE)? {
                     let versions = store.replay_consolidation(&path, &line);
-                    for mut version in versions {
+                    for (member, mut version) in versions.into_iter().enumerate() {
                         version.seq = 0;
                         if valid_id(&version.fact.id)
                             && !version.fact.level.is_empty()
                             && !inner.known.contains(&version_key(&version))
                         {
-                            inner.replay.stage([&version])?;
-                            inner.index(version);
+                            let location =
+                                Locator::new(&journal, offset, line.len(), member, &version);
+                            inner.index(version, location);
                         }
                     }
                 }
             }
-            for line in read_lines(&store.directory.join("proposals.jsonl"), MAX_LINE)? {
+            let proposals = open_journal(&store.directory.join("proposals.jsonl"))?;
+            for (_, line) in proposals
+                .map(|file| read_lines(file, MAX_LINE))
+                .transpose()?
+                .unwrap_or_default()
+            {
                 if let Ok(proposal) = serde_json::from_slice::<Proposal>(&line)
                     && valid_id(&proposal.id)
                 {
@@ -480,18 +366,7 @@ impl Store {
         let (sender, receiver) = flume::bounded(256);
         let cutoff = inner.versions().len();
         let next = usize::try_from(after).unwrap_or(usize::MAX).min(cutoff);
-        let replay = (next < cutoff).then(|| Replay {
-            file: Arc::clone(&inner.replay.file),
-            offset: inner.replay.starts[next],
-            end: inner
-                .replay
-                .starts
-                .get(cutoff)
-                .copied()
-                .unwrap_or(inner.replay.end),
-            next,
-            cutoff,
-        });
+        let replay = (next < cutoff).then(|| Replay::new(&inner.replay, next));
         inner.next_watcher = inner
             .next_watcher
             .checked_add(1)
@@ -651,12 +526,15 @@ impl Store {
             return Err(invalid("memory version exceeds 64 KiB"));
         }
         let path = self.path(&version.fact)?;
-        inner.replay.stage([&version])?;
-        if let Err(error) = fs::append(&path, &bytes) {
-            inner.failed = true;
-            return Err(error);
-        }
-        Ok(inner.index(version))
+        let (journal, offset, len) = match replay::append(&path, &bytes) {
+            Ok(location) => location,
+            Err(error) => {
+                inner.failed = true;
+                return Err(error);
+            }
+        };
+        let location = Locator::new(&journal, offset, len, 0, &version);
+        Ok(inner.index(version, location))
     }
     pub fn project_versions(&self, key: &str) -> Result<Vec<Version>> {
         Ok(self
@@ -795,22 +673,6 @@ impl Store {
 }
 
 impl Inner {
-    fn new(replay: ReplayLog) -> Self {
-        Self {
-            versions: Vec::new(),
-            replay,
-            latest: HashMap::new(),
-            known: HashSet::new(),
-            clock: None,
-            watchers: Arc::default(),
-            next_watcher: 0,
-            proposals: Vec::new(),
-            proposed: 0,
-            digests: (0, BTreeMap::new()),
-            failed: false,
-        }
-    }
-
     fn versions(&self) -> &[Version] {
         &self.versions
     }
@@ -821,7 +683,7 @@ impl Inner {
         self.clock = Some(time);
         time
     }
-    fn index(&mut self, mut version: Version) -> Version {
+    fn index(&mut self, mut version: Version, mut location: Locator) -> Version {
         version.seq = self.versions.len() as u64 + 1;
         self.proposed += 1;
         self.known.insert(version_key(&version));
@@ -837,6 +699,12 @@ impl Inner {
             self.clock = version.fact.updated;
         }
         self.versions.push(version.clone());
+        if let Some(journal) = self.replay_journals.get(&location.journal) {
+            location.journal = Arc::clone(journal);
+        } else {
+            self.replay_journals.insert(Arc::clone(&location.journal));
+        }
+        self.replay.push_back(location);
         self.watchers
             .lock()
             .expect("live watcher registry")
@@ -913,14 +781,15 @@ fn reject_similar(facts: &[Fact], text: &str, skip: &str) -> Result<()> {
     }
     Ok(())
 }
-fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
-    let mut file = match fs::open_file(path, fs::OpenMode::ReadWriteExisting) {
-        Ok(file) => file,
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(error),
-    };
+fn open_journal(path: &Path) -> Result<Option<File>> {
+    match fs::open_file(path, fs::OpenMode::ReadWriteExisting) {
+        Ok(file) => Ok(Some(file)),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_lines(mut file: File, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut lines = Vec::new();
     let mut buffer = [0; 8192];
     let mut pending = Vec::new();
@@ -935,10 +804,10 @@ fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
         for byte in &buffer[..count] {
             offset += 1;
             if *byte == b'\n' {
-                boundary = offset;
                 if !oversized {
-                    lines.push(std::mem::take(&mut pending));
+                    lines.push((boundary, std::mem::take(&mut pending)));
                 }
+                boundary = offset;
                 pending.clear();
                 oversized = false;
             } else if !oversized {
@@ -962,9 +831,19 @@ fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
 mod watcher_tests {
     use super::*;
 
-    fn seed(inner: &mut Inner, version: Version) -> Version {
-        inner.replay.stage([&version]).unwrap();
-        inner.index(version)
+    use super::replay::{
+        PAGE_BYTES as REPLAY_PAGE_BYTES, PAGE_RECORDS as REPLAY_PAGE_RECORDS,
+        record_bytes as replay_record_bytes,
+    };
+    use std::os::unix::fs::FileExt as _;
+
+    fn seed(store: &Store, inner: &mut Inner, version: Version) -> Version {
+        let mut bytes = serde_json::to_vec(&version).unwrap();
+        bytes.push(b'\n');
+        let (journal, offset, len) =
+            replay::append(&store.directory.join("machine.jsonl"), &bytes).unwrap();
+        let location = Locator::new(&journal, offset, len, 0, &version);
+        inner.index(version, location)
     }
     #[test]
     fn replay_pages_bound_count_and_bytes_and_stop_at_the_cutoff() {
@@ -973,7 +852,7 @@ mod watcher_tests {
         {
             let mut inner = store.lock().unwrap();
             for _ in 0..REPLAY_PAGE_RECORDS {
-                seed(&mut inner, Version::default());
+                seed(&store, &mut inner, Version::default());
             }
             // each of these fits alone, but not together. the last one
             // exceeds the budget and must still advance the cursor.
@@ -983,6 +862,7 @@ mod watcher_tests {
                 REPLAY_PAGE_BYTES,
             ] {
                 seed(
+                    &store,
                     &mut inner,
                     Version {
                         reason: "x".repeat(size),
@@ -997,7 +877,7 @@ mod watcher_tests {
         assert_eq!(first.last().unwrap().seq, REPLAY_PAGE_RECORDS as u64);
         assert!(first.iter().map(replay_record_bytes).sum::<usize>() <= REPLAY_PAGE_BYTES);
 
-        let live = seed(&mut store.lock().unwrap(), Version::default());
+        let live = seed(&store, &mut store.lock().unwrap(), Version::default());
         for offset in 1..=3 {
             let page = watcher.next_replay_page().unwrap();
             assert_eq!(page.len(), 1);
@@ -1013,7 +893,7 @@ mod watcher_tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().join("memory"), "test").unwrap();
         for _ in 0..=REPLAY_PAGE_RECORDS {
-            seed(&mut store.lock().unwrap(), Version::default());
+            seed(&store, &mut store.lock().unwrap(), Version::default());
         }
         let mut watcher = store.watch(0).unwrap();
         assert_eq!(
@@ -1062,12 +942,15 @@ mod watcher_tests {
     fn a_failed_replay_page_does_not_advance_the_cursor() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().join("memory"), "test").unwrap();
-        let (file, offset) = {
+        let path = store.directory.join("machine.jsonl");
+        let offset = {
             let mut inner = store.lock().unwrap();
-            seed(&mut inner, Version::default());
-            seed(&mut inner, Version::default());
-            (Arc::clone(&inner.replay.file), inner.replay.starts[1] + 8)
+            seed(&store, &mut inner, Version::default());
+            let offset = std::fs::metadata(&path).unwrap().len();
+            seed(&store, &mut inner, Version::default());
+            offset
         };
+        let file = fs::open_file(&path, fs::OpenMode::ReadWriteExisting).unwrap();
         let mut watcher = store.watch(0).unwrap();
         let mut original = [0];
         file.read_exact_at(&mut original, offset).unwrap();
