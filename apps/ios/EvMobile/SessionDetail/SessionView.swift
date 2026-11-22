@@ -166,6 +166,7 @@ struct SessionView: View {
                 }
                 LiveTail(model: model)
             }
+            .modifier(DrawAside())
             .coordinateSpace(.named(AnchorMark.space))
             .frame(minHeight: floor, alignment: .top)
             .padding(.horizontal, 16)
