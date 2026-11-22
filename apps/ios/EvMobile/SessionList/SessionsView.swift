@@ -112,6 +112,9 @@ struct SessionsView: View {
                             showsMachine: !isMachineScope && model.machines.count > 1,
                             prominent: prominent
                         )
+                        // titles change as the server relabels a session;
+                        // a test finds its row by what does not.
+                        .accessibilityIdentifier("session-\(s.id)")
                     }
                     .listRowBackground(Theme.raised)
                     .contextMenu {

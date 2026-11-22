@@ -13,6 +13,12 @@ final class SessionModel {
     @ObservationIgnored private(set) var transcript = Transcript()
     /// The feed's rows, rebuilt only when a durable record changes them.
     private(set) var blocks: [FeedBlock] = []
+    /// The feed's rows, one element for each: made here once for each
+    /// change of the history, not by the view each time it is drawn.
+    private(set) var lines: [FeedLine] = []
+    /// Where the end of the feed starts: lines from here on are laid out
+    /// for real, the ones before lazily.
+    private(set) var tailStart = 0
     /// The text the current model call streamed so far.
     private(set) var streamedText = ""
     /// Bumps with each change to `streamedText`, a cheap scroll trigger.
@@ -215,6 +221,8 @@ final class SessionModel {
         if rows {
             FrameMeter.note("rows")
             blocks = transcript.blocks
+            lines = FeedLine.lines(of: blocks)
+            tailStart = FeedLine.tailStart(after: tailStart, count: lines.count)
         }
         let text = transcript.streamed.text
         if text != streamedText {

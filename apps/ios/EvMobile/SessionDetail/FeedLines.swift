@@ -21,6 +21,21 @@ enum FeedLine: Identifiable {
         }
     }
 
+    /// How many lines the end of the feed holds at least and at most.
+    static let tail = 40 ... 160
+
+    /// Where the end of the feed starts among `count` lines, given where
+    /// it started. It stays put while lines are added, so a row keeps its
+    /// place in the view tree and its state; once the end has grown long
+    /// it moves up in one step, back to its least length.
+    static func tailStart(after previous: Int, count: Int) -> Int {
+        let length = count - previous
+        if previous <= count, length <= tail.upperBound, length >= min(count, tail.lowerBound) {
+            return previous
+        }
+        return max(0, count - tail.lowerBound)
+    }
+
     /// The rows of `blocks`, in order. The parse of an answer is cached,
     /// so this costs a lookup per answer once each was parsed.
     static func lines(of blocks: [FeedBlock]) -> [FeedLine] {
