@@ -32,8 +32,12 @@ public extension EvClient {
     /// Creates a session from a repository (`POST /v1/volume-sessions`),
     /// reporting each slow step, such as copying the checkout from another
     /// machine. A failure after the stream opened arrives as its last frame.
+    ///
+    /// The caller owns `id`: a stream that ends without its last frame
+    /// leaves the outcome unknown, and the same request sent again with the
+    /// same id resumes that session instead of creating another.
     func createSession(
-        id: String = EvID.make(),
+        id: String,
         from repository: Repository,
         project: String? = nil,
         permissions: String? = nil,
@@ -70,7 +74,7 @@ public extension EvClient {
                     }
                     var created = false
                     for try await line in bytes.lines {
-                        if let step = try Self.preparation(line) {
+                        if let step = try Self.preparation(line, id: id) {
                             if case .created = step {
                                 created = true
                             }
@@ -91,7 +95,10 @@ public extension EvClient {
     }
 
     /// One frame of a preparation stream; nil for pings and unknown frames.
-    internal static func preparation(_ line: String) throws -> Preparation? {
+    /// The last frame must be the session that was asked for, in a filled
+    /// volume: the caller opens it and sends its first message there, so
+    /// any other session is refused, as the Rust client refuses it.
+    static func preparation(_ line: String, id: String) throws -> Preparation? {
         struct Frame: Decodable {
             var type: String
             var message: String?
@@ -102,7 +109,14 @@ public extension EvClient {
         guard let frame = try? JSONDecoder().decode(Frame.self, from: Data(line.utf8)) else { return nil }
         switch frame.type {
         case "progress": return frame.message.map(Preparation.progress)
-        case "result": return frame.result.map(Preparation.created)
+        case "result":
+            guard let session = frame.result, session.id == id, session.hasVolume, session.isProvisioned else {
+                throw EvError(
+                    status: 502, code: "invalid_result",
+                    message: "The server answered with a session that is not the one asked for, or not ready"
+                )
+            }
+            return .created(session)
         case "error":
             throw EvError(status: frame.status ?? 500, code: frame.code ?? "", message: frame.message ?? "")
         default: return nil

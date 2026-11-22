@@ -28,6 +28,12 @@ struct NewSessionView: View {
     @State private var error: String?
     /// What the server does while it prepares a session from a repository.
     @State private var progress: String?
+    /// A start from a repository whose outcome is not known yet: the next
+    /// try of the same request resumes it, on its machine, under its id.
+    @State private var attempt: Attempt?
+    /// A session that finished starting after this page left the screen.
+    @State private var waiting: Started?
+    @State private var visible = false
     @State private var addingRepository = false
     /// Repositories started from before, one `url#branch` a line.
     @AppStorage("repositories") private var savedRepositories = ""
@@ -51,6 +57,17 @@ struct NewSessionView: View {
                     .contentTransition(.opacity)
                     .transition(.opacity)
                     .accessibilityIdentifier("progress")
+            }
+            if let waiting {
+                // it finished while this page was not in view: opening it
+                // then would have covered whatever was on screen.
+                Button("Open the session that started") {
+                    self.waiting = nil
+                    text = ""
+                    open(waiting)
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.top, 4)
             }
             Spacer()
             if let error {
@@ -80,6 +97,8 @@ struct NewSessionView: View {
             }
         }
         .animation(.smooth, value: progress)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         // the model is the session's main setting, so it is the title, as
         // chat apps put it; effort and permissions live in the title's menu.
         // the system draws the chevron, scales the text, and speaks it.
@@ -320,13 +339,20 @@ struct NewSessionView: View {
         }
         do {
             let projectID = project.flatMap { name in model.projects(on: target.id).first { $0.name == name }?.id }
-            let session = try await create(on: target, project: projectID)
+            let (session, machine) = try await create(on: target, project: projectID)
             // the session sends its first message itself, shown at once and
             // retried under one id like any other. the list catches up
             // when it is next in view: a refresh now would redraw it
             // beneath the transition.
-            started += 1
-            open(Started(ref: SessionRef(server: target.id, id: session.id), message: message))
+            let started = Started(ref: SessionRef(server: machine, id: session.id), message: message)
+            guard visible else {
+                // this page no longer owns the screen; it offers the
+                // session when it is next in view.
+                waiting = started
+                return
+            }
+            self.started += 1
+            open(started)
             text = ""
         } catch {
             self.error = error.localizedDescription
@@ -335,28 +361,73 @@ struct NewSessionView: View {
 }
 
 private extension NewSessionView {
-    func create(on target: Machine, project: String?) async throws -> SessionInfo {
+    /// Creates the session and says which machine it is on.
+    func create(on target: Machine, project: String?) async throws -> (SessionInfo, URL) {
         let place: EvClient.Place
         switch self.place {
         case .ownFolder: place = .ownFolder
         case let .directory(path): place = .directory(path)
         case let .repository(repository):
-            // the server tells each slow step; the last frame is the session.
-            let steps = target.client.createSession(
-                from: repository, project: project, permissions: permissions, model: modelName, effort: effort
-            )
-            for try await step in steps {
-                switch step {
-                case let .progress(message): progress = message
-                case let .created(session): return session
-                }
-            }
-            // the stream throws when it ends without a session.
-            throw URLError(.badServerResponse)
+            return try await create(from: repository, on: target, project: project)
         }
-        return try await target.client.createSession(
+        let session = try await target.client.createSession(
             place: place, project: project, permissions: permissions, model: modelName, effort: effort
         )
+        return (session, target.id)
+    }
+
+    /// Starts from a repository. A stream that ends without its last frame
+    /// leaves the outcome unknown: the server may hold the session already.
+    /// So a try of the same request goes to the same machine under the same
+    /// id, which the server resumes, even if another machine is now the
+    /// least busy; only a different request starts another session.
+    func create(
+        from repository: EvClient.Repository, on target: Machine, project: String?
+    ) async throws -> (SessionInfo, URL) {
+        let attempt = Attempt.next(
+            after: attempt, repository: repository, project: project, chosen: machine, target: target.id
+        )
+        guard let client = model.client(for: attempt.machine) else {
+            throw URLError(.cannotFindHost)
+        }
+        self.attempt = attempt
+        // the server tells each slow step; the last frame is the session.
+        let steps = client.createSession(
+            id: attempt.id, from: repository, project: project,
+            permissions: permissions, model: modelName, effort: effort
+        )
+        for try await step in steps {
+            switch step {
+            case let .progress(message): progress = message
+            case let .created(session):
+                self.attempt = nil
+                return (session, attempt.machine)
+            }
+        }
+        // the stream throws when it ends without a session.
+        throw URLError(.badServerResponse)
+    }
+}
+
+/// A start from a repository that may or may not have reached the server.
+struct Attempt: Equatable {
+    var machine: URL
+    var id: String
+    var repository: EvClient.Repository
+    var project: String?
+
+    /// The attempt a start makes: the last one again when it asks for the
+    /// same thing, so a session the server already made is resumed and not
+    /// made twice. `chosen` is the machine the person picked, nil for any;
+    /// `target` is the machine a new attempt would go to, which for "any
+    /// machine" changes as machines get busy.
+    static func next(
+        after last: Attempt?, repository: EvClient.Repository, project: String?, chosen: URL?, target: URL
+    ) -> Attempt {
+        if let last, last.repository == repository, last.project == project, chosen == nil || chosen == last.machine {
+            return last
+        }
+        return Attempt(machine: target, id: EvID.make(), repository: repository, project: project)
     }
 }
 

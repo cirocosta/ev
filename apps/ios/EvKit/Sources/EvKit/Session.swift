@@ -31,6 +31,11 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// The inputs of a session that works in a volume of its own, by the
     /// directory each has there; empty for a session in a plain directory.
     public var inputs: [String]
+    /// The session works in a volume of its own.
+    public var hasVolume: Bool
+    /// The volume is filled and the session can run; false while the
+    /// server still prepares it.
+    public var isProvisioned: Bool
     public var projectID: String
     /// A chat in a server-allocated directory rather than a checkout.
     public var general: Bool
@@ -115,13 +120,17 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
             struct Input: Decodable { var name: String }
             var inputs: [Input]
         }
-        inputs = c.lenient(.volume, Volume?.none)?.inputs.map(\.name) ?? []
+        let volume = c.lenient(.volume, Volume?.none)
+        inputs = volume?.inputs.map(\.name) ?? []
+        hasVolume = volume != nil
+        struct Provisioning: Decodable { var ready: Bool }
+        isProvisioned = c.lenient(.provisioning, Provisioning?.none)?.ready ?? false
     }
 
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
-        case general, volume
+        case general, volume, provisioning
         case lastSeq = "last_seq"
         case projectID = "project_id"
     }
