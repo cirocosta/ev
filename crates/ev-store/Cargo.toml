@@ -21,13 +21,11 @@ tokio = { version = "1", features = ["process", "io-util", "time", "rt", "macros
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 tar = { version = "0.4", default-features = false }
+tempfile = "3"
 
 [features]
 # filesystem publication barriers for downstream tests
 test-support = []
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true

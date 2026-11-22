@@ -56,41 +56,49 @@ pub(crate) async fn events(app: App, id: String, after: u64) -> Result<Response,
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
     let store = app.memory.clone();
     let watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
-    Ok(values(app, Source::Memory(watcher)))
+    Ok(values(&app, Source::Memory(watcher)))
 }
 
 /// Stream the initial replay or snapshot, then live frames and heartbeats.
-pub(crate) fn values(app: App, source: Source) -> Response {
+pub(crate) fn values(app: &App, source: Source) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
+    let mut shutdown = app.shutdown.subscribe();
     tokio::spawn(async move {
-        let mut shutdown = app.shutdown.subscribe();
         let mut buffer = Vec::with_capacity(64 << 10);
         let mut source = match source {
             Source::Memory(mut watcher) => {
-                while watcher.has_replay() {
-                    if sender.is_closed() {
-                        return;
-                    }
-                    // store writes can block on disk; neither encoding nor
-                    // waiting on a slow body should hold the store lock.
-                    let Ok((next, Ok(page))) = tokio::task::spawn_blocking(move || {
-                        let page = watcher.next_replay_page();
-                        (watcher, page)
-                    })
-                    .await
-                    else {
-                        return;
-                    };
-                    watcher = next;
-                    for event in page {
-                        if serde_json::to_writer(&mut buffer, &event).is_err() {
+                if let Some(mut replay) = watcher.take_replay() {
+                    while replay.has_more() {
+                        if sender.is_closed() {
                             return;
                         }
-                        buffer.push(b'\n');
-                        if buffer.len() >= 64 << 10
-                            && !send(&sender, std::mem::take(&mut buffer)).await
-                        {
+                        // only the disk cursor belongs to the blocking job.
+                        let mut job = tokio::task::spawn_blocking(move || {
+                            let page = replay.next_page();
+                            (replay, page)
+                        });
+                        let result = tokio::select! {
+                            biased;
+                            () = sender.closed() => {
+                                job.abort();
+                                return;
+                            }
+                            result = &mut job => result,
+                        };
+                        let Ok((next, Ok(page))) = result else {
                             return;
+                        };
+                        replay = next;
+                        for event in page {
+                            if serde_json::to_writer(&mut buffer, &event).is_err() {
+                                return;
+                            }
+                            buffer.push(b'\n');
+                            if buffer.len() >= 64 << 10
+                                && !send(&sender, std::mem::take(&mut buffer)).await
+                            {
+                                return;
+                            }
                         }
                     }
                 }

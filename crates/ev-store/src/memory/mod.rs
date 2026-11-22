@@ -17,9 +17,10 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, Weak,
+        Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -179,17 +180,64 @@ impl Drop for Store {
     }
 }
 
-type History = RwLock<Vec<Version>>;
+// the journal remains authoritative. this anonymous file holds normalized
+// replay frames in sequence order and is rebuilt each time the store opens.
+struct ReplayLog {
+    file: Arc<File>,
+    starts: Vec<u64>,
+    end: u64,
+}
 
-#[derive(Default)]
+impl ReplayLog {
+    fn open(directory: &Path) -> Result<Self> {
+        Ok(Self {
+            file: Arc::new(tempfile::tempfile_in(directory)?),
+            starts: Vec::new(),
+            end: 0,
+        })
+    }
+
+    // stage before the durable append. only indexed versions can be watched;
+    // a stage error leaves the old cursor intact for the next attempt.
+    fn stage<'a>(&mut self, versions: impl IntoIterator<Item = &'a Version>) -> Result<()> {
+        let count = self.starts.len();
+        let mut end = self.end;
+        let result = (|| {
+            let mut frame = Vec::new();
+            for version in versions {
+                frame.clear();
+                frame.resize(8, 0);
+                serde_json::to_writer(&mut frame, version)?;
+                let len = u32::try_from(frame.len() - 8)
+                    .map_err(|_| invalid("replay record too large"))?;
+                let size = u32::try_from(replay_record_bytes(version))
+                    .map_err(|_| invalid("replay record too large"))?;
+                frame[..4].copy_from_slice(&len.to_le_bytes());
+                frame[4..8].copy_from_slice(&size.to_le_bytes());
+                self.file.write_all_at(&frame, end)?;
+                self.starts.push(end);
+                end += 8 + u64::from(len);
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.starts.truncate(count);
+        } else {
+            self.end = end;
+        }
+        result
+    }
+}
+
+type LiveWatchers = Mutex<HashMap<u64, SyncSender<Version>>>;
+
 struct Inner {
-    // already registered watchers read committed history without the writer
-    // mutex. other accesses take the writer mutex before the history lock.
-    history: Arc<History>,
+    versions: Vec<Version>,
+    replay: ReplayLog,
     latest: HashMap<String, usize>,
     known: HashSet<String>,
     clock: Option<Time>,
-    watchers: HashMap<u64, SyncSender<Version>>,
+    watchers: Arc<LiveWatchers>,
     next_watcher: u64,
     proposals: Vec<Proposal>,
     /// Bumped when a proposal is added or decided, and when a fact is
@@ -202,52 +250,78 @@ struct Inner {
 }
 pub struct Watcher {
     pub receiver: Receiver<Version>,
-    next: usize,
-    cutoff: usize,
-    history: Option<Arc<History>>,
+    replay: Option<Replay>,
     id: u64,
-    owner: Weak<Mutex<Inner>>,
+    owner: Weak<LiveWatchers>,
 }
 impl Watcher {
     pub fn has_replay(&self) -> bool {
-        self.history.is_some()
+        self.replay.is_some()
     }
 
-    /// Copy one page from the append-only prefix captured at registration.
-    /// The byte budget estimates the cloned typed records, not their JSON.
-    /// A single oversized record gets its own page so the cursor advances.
+    pub fn take_replay(&mut self) -> Option<Replay> {
+        self.replay.take()
+    }
+
     pub fn next_replay_page(&mut self) -> Result<Vec<Version>> {
-        let Some(history) = &self.history else {
+        let Some(replay) = &mut self.replay else {
             return Ok(Vec::new());
         };
-        let versions = history
-            .read()
-            .map_err(|_| invalid("memory history failed; reopen the store"))?;
-        let mut end = self.next;
-        let mut bytes = 0;
-        for version in versions[self.next..self.cutoff]
-            .iter()
-            .take(REPLAY_PAGE_RECORDS)
-        {
-            let size = replay_record_bytes(version);
-            if size > REPLAY_PAGE_BYTES - bytes {
-                if end == self.next {
-                    end += 1;
-                }
+        let page = replay.next_page()?;
+        if !replay.has_more() {
+            self.replay = None;
+        }
+        Ok(page)
+    }
+}
+
+/// An independent cursor over the committed prefix of a private replay file.
+pub struct Replay {
+    file: Arc<File>,
+    offset: u64,
+    end: u64,
+    next: usize,
+    cutoff: usize,
+}
+
+impl Replay {
+    pub fn has_more(&self) -> bool {
+        self.next < self.cutoff
+    }
+
+    /// Read one typed page, allowing one oversized record to make progress.
+    pub fn next_page(&mut self) -> Result<Vec<Version>> {
+        let mut page = Vec::new();
+        let mut bytes = Vec::new();
+        let mut budget = REPLAY_PAGE_BYTES;
+        let (mut offset, mut next) = (self.offset, self.next);
+        while next < self.cutoff && page.len() < REPLAY_PAGE_RECORDS {
+            let mut header = [0; 8];
+            self.file.read_exact_at(&mut header, offset)?;
+            let len = u32::from_le_bytes(header[..4].try_into().unwrap());
+            let size = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+            let next_offset = offset + 8 + u64::from(len);
+            if next_offset > self.end {
+                return Err(invalid("replay record exceeds the committed prefix"));
+            }
+            if size > budget && !page.is_empty() {
                 break;
             }
-            end += 1;
-            bytes += size;
-            if bytes >= REPLAY_PAGE_BYTES {
+            bytes.resize(len as usize, 0);
+            self.file.read_exact_at(&mut bytes, offset + 8)?;
+            let mut version: Version = serde_json::from_slice(&bytes)?;
+            version.seq = next as u64 + 1;
+            page.push(version);
+            offset = next_offset;
+            next += 1;
+            budget = budget.saturating_sub(size);
+            if budget == 0 {
                 break;
             }
         }
-        let page = versions[self.next..end].to_vec();
-        drop(versions);
-        self.next = end;
-        if self.next == self.cutoff {
-            self.history = None;
-        }
+        // do not retain spare capacity for typed records outside the budget.
+        page.shrink_to_fit();
+        (self.offset, self.next) = (offset, next);
         Ok(page)
     }
 }
@@ -283,7 +357,7 @@ impl Drop for Watcher {
         if let Some(owner) = self.owner.upgrade()
             && let Ok(mut owner) = owner.lock()
         {
-            owner.watchers.remove(&self.id);
+            owner.remove(&self.id);
         }
     }
 }
@@ -324,7 +398,7 @@ impl Store {
             directory: directory.as_ref().to_path_buf(),
             machine: machine.into(),
             epoch: random_id(12)?,
-            inner: Arc::new(Mutex::new(Inner::default())),
+            inner: Arc::new(Mutex::new(Inner::new(ReplayLog::open(directory.as_ref())?))),
             session_writes: AtomicU64::new(0),
             writer,
         };
@@ -348,6 +422,7 @@ impl Store {
                             && !version.fact.level.is_empty()
                             && !inner.known.contains(&version_key(&version))
                         {
+                            inner.replay.stage([&version])?;
                             inner.index(version);
                         }
                     }
@@ -405,19 +480,33 @@ impl Store {
         let (sender, receiver) = flume::bounded(256);
         let cutoff = inner.versions().len();
         let next = usize::try_from(after).unwrap_or(usize::MAX).min(cutoff);
+        let replay = (next < cutoff).then(|| Replay {
+            file: Arc::clone(&inner.replay.file),
+            offset: inner.replay.starts[next],
+            end: inner
+                .replay
+                .starts
+                .get(cutoff)
+                .copied()
+                .unwrap_or(inner.replay.end),
+            next,
+            cutoff,
+        });
         inner.next_watcher = inner
             .next_watcher
             .checked_add(1)
             .ok_or_else(|| invalid("memory watcher identities exhausted"))?;
         let id = inner.next_watcher;
-        inner.watchers.insert(id, sender);
+        inner
+            .watchers
+            .lock()
+            .expect("live watcher registry")
+            .insert(id, sender);
         Ok(Watcher {
             receiver,
-            next,
-            cutoff,
-            history: (next < cutoff).then(|| Arc::clone(&inner.history)),
+            replay,
             id,
-            owner: Arc::downgrade(&self.inner),
+            owner: Arc::downgrade(&inner.watchers),
         })
     }
     pub fn add(&self, mut draft: Draft, mut by: FactSource, force: bool) -> Result<Version> {
@@ -561,7 +650,9 @@ impl Store {
         if bytes.len() > MAX_LINE {
             return Err(invalid("memory version exceeds 64 KiB"));
         }
-        if let Err(error) = fs::append(&self.path(&version.fact)?, &bytes) {
+        let path = self.path(&version.fact)?;
+        inner.replay.stage([&version])?;
+        if let Err(error) = fs::append(&path, &bytes) {
             inner.failed = true;
             return Err(error);
         }
@@ -605,13 +696,10 @@ impl Store {
     pub fn digests(&self) -> Result<BTreeMap<String, Digest>> {
         let mut inner = self.lock()?;
         let Inner {
-            history,
+            versions,
             digests: (summed, digests),
             ..
         } = &mut *inner;
-        let versions = history
-            .read()
-            .expect("history writer holds the store mutex");
         for version in &versions[*summed..] {
             if version.fact.level == "project" {
                 // look up first so a cold read allocates once per project.
@@ -707,11 +795,24 @@ impl Store {
 }
 
 impl Inner {
-    fn versions(&self) -> RwLockReadGuard<'_, Vec<Version>> {
-        // a panic while publishing also poisons the outer store mutex.
-        self.history
-            .read()
-            .expect("history writer holds the store mutex")
+    fn new(replay: ReplayLog) -> Self {
+        Self {
+            versions: Vec::new(),
+            replay,
+            latest: HashMap::new(),
+            known: HashSet::new(),
+            clock: None,
+            watchers: Arc::default(),
+            next_watcher: 0,
+            proposals: Vec::new(),
+            proposed: 0,
+            digests: (0, BTreeMap::new()),
+            failed: false,
+        }
+    }
+
+    fn versions(&self) -> &[Version] {
+        &self.versions
     }
 
     fn tick(&mut self) -> Time {
@@ -721,26 +822,24 @@ impl Inner {
         time
     }
     fn index(&mut self, mut version: Version) -> Version {
-        let mut versions = self
-            .history
-            .write()
-            .expect("history writer holds the store mutex");
-        version.seq = versions.len() as u64 + 1;
+        version.seq = self.versions.len() as u64 + 1;
         self.proposed += 1;
         self.known.insert(version_key(&version));
         if self
             .latest
             .get(&version.fact.id)
-            .is_none_or(|index| newer(&version, &versions[*index]))
+            .is_none_or(|index| newer(&version, &self.versions[*index]))
         {
-            self.latest.insert(version.fact.id.clone(), versions.len());
+            self.latest
+                .insert(version.fact.id.clone(), self.versions.len());
         }
         if version.fact.updated > self.clock {
             self.clock = version.fact.updated;
         }
-        versions.push(version.clone());
-        drop(versions);
+        self.versions.push(version.clone());
         self.watchers
+            .lock()
+            .expect("live watcher registry")
             .retain(|_, sender| match sender.try_send(version.clone()) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
@@ -862,6 +961,11 @@ fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
 #[cfg(test)]
 mod watcher_tests {
     use super::*;
+
+    fn seed(inner: &mut Inner, version: Version) -> Version {
+        inner.replay.stage([&version]).unwrap();
+        inner.index(version)
+    }
     #[test]
     fn replay_pages_bound_count_and_bytes_and_stop_at_the_cutoff() {
         let directory = tempfile::tempdir().unwrap();
@@ -869,7 +973,7 @@ mod watcher_tests {
         {
             let mut inner = store.lock().unwrap();
             for _ in 0..REPLAY_PAGE_RECORDS {
-                inner.index(Version::default());
+                seed(&mut inner, Version::default());
             }
             // each of these fits alone, but not together. the last one
             // exceeds the budget and must still advance the cursor.
@@ -878,10 +982,13 @@ mod watcher_tests {
                 REPLAY_PAGE_BYTES / 2,
                 REPLAY_PAGE_BYTES,
             ] {
-                inner.index(Version {
-                    reason: "x".repeat(size),
-                    ..Version::default()
-                });
+                seed(
+                    &mut inner,
+                    Version {
+                        reason: "x".repeat(size),
+                        ..Version::default()
+                    },
+                );
             }
         }
         let mut watcher = store.watch(0).unwrap();
@@ -890,7 +997,7 @@ mod watcher_tests {
         assert_eq!(first.last().unwrap().seq, REPLAY_PAGE_RECORDS as u64);
         assert!(first.iter().map(replay_record_bytes).sum::<usize>() <= REPLAY_PAGE_BYTES);
 
-        let live = store.lock().unwrap().index(Version::default());
+        let live = seed(&mut store.lock().unwrap(), Version::default());
         for offset in 1..=3 {
             let page = watcher.next_replay_page().unwrap();
             assert_eq!(page.len(), 1);
@@ -906,7 +1013,7 @@ mod watcher_tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().join("memory"), "test").unwrap();
         for _ in 0..=REPLAY_PAGE_RECORDS {
-            store.lock().unwrap().index(Version::default());
+            seed(&mut store.lock().unwrap(), Version::default());
         }
         let mut watcher = store.watch(0).unwrap();
         assert_eq!(
@@ -935,11 +1042,45 @@ mod watcher_tests {
         let store = Store::open(directory.path().join("memory"), "test").unwrap();
         for _ in 0..512 {
             let watcher = store.watch(0).unwrap();
-            assert_eq!(store.lock().unwrap().watchers.len(), 1);
-            drop(watcher);
-            assert_eq!(store.lock().unwrap().watchers.len(), 0);
+            // unregister even while the writer holds its transaction lock.
+            std::thread::scope(|scope| {
+                let writer = store.lock().unwrap();
+                assert_eq!(writer.watchers.lock().unwrap().len(), 1);
+                let (done, dropped) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    drop(watcher);
+                    done.send(()).unwrap();
+                });
+                let result = dropped.recv_timeout(std::time::Duration::from_secs(1));
+                drop(writer);
+                result.expect("unregister must not wait for the writer");
+            });
+            assert_eq!(store.lock().unwrap().watchers.lock().unwrap().len(), 0);
         }
     }
+    #[test]
+    fn a_failed_replay_page_does_not_advance_the_cursor() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("memory"), "test").unwrap();
+        let (file, offset) = {
+            let mut inner = store.lock().unwrap();
+            seed(&mut inner, Version::default());
+            seed(&mut inner, Version::default());
+            (Arc::clone(&inner.replay.file), inner.replay.starts[1] + 8)
+        };
+        let mut watcher = store.watch(0).unwrap();
+        let mut original = [0];
+        file.read_exact_at(&mut original, offset).unwrap();
+        file.write_all_at(b"!", offset).unwrap();
+        assert!(watcher.next_replay_page().is_err());
+        file.write_all_at(&original, offset).unwrap();
+        let page = watcher.next_replay_page().unwrap();
+        assert_eq!(
+            page.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            [1, 2]
+        );
+    }
+
     #[test]
     fn watcher_does_not_keep_store_writer_alive() {
         let directory = tempfile::tempdir().unwrap();

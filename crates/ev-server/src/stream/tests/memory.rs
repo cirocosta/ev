@@ -245,6 +245,43 @@ async fn memory_watch_replays_from_its_cursor_then_ready_then_live() {
     }
 }
 
+#[test]
+fn closing_a_memory_watch_unregisters_before_its_queued_page_runs() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        journal(root.path(), &versions(1, 1, "fixture"));
+        let app = test_app(&root);
+        let watcher = app.memory.watch(0).unwrap();
+        let live = watcher.receiver.clone();
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = held.blocking_recv();
+        });
+        waiting.await.unwrap();
+        let body = super::super::values(&app, super::super::Source::Memory(watcher)).into_body();
+        // the producer queues its first page behind the blocked worker.
+        tokio::task::yield_now().await;
+        assert!(!live.is_disconnected());
+        drop(body);
+        let disconnected = tokio::time::timeout(Duration::from_secs(1), async {
+            while !live.is_disconnected() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        disconnected.expect("the queued replay must not own the live registration");
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_memory_watch_held_unread_delivers_its_queue_then_ends() {
     let text = "a synthetic fact whose words fill most of the text allowed. ".repeat(4);
