@@ -19,9 +19,21 @@ func aForwardedAnswerCarriesTheNoteFirst() {
 final class Mailbox {
     private(set) var posted: [Command] = []
     var answers: [Result<Void, Error>] = []
+    /// Holds the next answer until the test releases it.
+    var holds = false
+    private var held: CheckedContinuation<Void, Never>?
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
 
     func submit(_: SessionRef, _ command: Command) async throws {
         posted.append(command)
+        if holds {
+            holds = false
+            await withCheckedContinuation { held = $0 }
+        }
         if !answers.isEmpty {
             try answers.removeFirst().get()
         }
@@ -59,7 +71,36 @@ func anUnconfirmedForwardIsOnlySentAgainAsItself() async {
     #expect(mailbox.submissions.count == 2)
     #expect(Set(mailbox.submissions).count == 1, "the same id and the same words")
     #expect(forwards.attempts.isEmpty)
-    #expect(forwards.delivered == 1)
+    #expect(forwards.outcomes == ["t1": .delivered])
+}
+
+/// One answer's delivery ends while another answer's sheet is open: the
+/// outcome is the first answer's alone, and the second has none.
+@MainActor
+@Test
+func anOutcomeBelongsToItsAnswer() async {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.holds = true
+    let first = forwards.send("answer a", turn: "a", to: there, place: "there")
+    while mailbox.posted.isEmpty {
+        await Task.yield()
+    }
+    // the sheet of b is open, with a note being typed: nothing of a's.
+    #expect(forwards.attempt(forTurn: "b") == nil)
+    mailbox.release()
+    await first?.value
+    #expect(forwards.outcomes["a"] == .delivered)
+    #expect(forwards.outcomes["b"] == nil)
+
+    // a refusal is its answer's too.
+    mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
+    await forwards.send("answer c", turn: "c", to: there, place: "there")?.value
+    #expect(forwards.outcomes["c"] == .refused("Not sent to there: too long"))
+    #expect(forwards.outcomes["b"] == nil)
+    // shown once: the sheet says it has seen it.
+    forwards.seen(turn: "a")
+    #expect(forwards.outcomes["a"] == nil)
 }
 
 /// Another client controls the session: nothing is claimed and nothing is
@@ -82,7 +123,7 @@ func aForwardNeverTakesControlByItself() async {
         Issue.record("control was not claimed before the second submit")
     }
     #expect(Set(mailbox.submissions).count == 1)
-    #expect(forwards.delivered == 1)
+    #expect(forwards.outcomes == ["t1": .delivered])
 }
 
 /// The server's own refusal recorded nothing: the attempt is gone and the
@@ -95,7 +136,7 @@ func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
     await forwards.send("answer", turn: "t1", to: there, place: "there")?.value
     #expect(forwards.attempts.isEmpty)
-    #expect(forwards.refusal == "Not sent to there: too long")
+    #expect(forwards.outcomes["t1"] == .refused("Not sent to there: too long"))
 
     mailbox.answers = [
         .failure(EvError(status: 504, code: "", message: "Gateway Timeout")),
