@@ -17,6 +17,7 @@ ev-mcp = { path = "../ev-mcp" }
 ev-voice = { path = "../ev-voice" }
 ev-client.workspace = true
 fs2 = "0.4"
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 flate2 = { version = "1", features = ["zlib-rs"] }
 crc32fast = "1"
 http-body = "1"
@@ -28,7 +29,7 @@ nix = { version = "0.31", default-features = false, features = ["user", "term", 
 fux-vt = "=0.16.0"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.28"
-rustix = { version = "1", features = ["fs", "param", "process"] }
+rustix = { version = "1", features = ["fs", "param", "process", "system"] }
 serde.workspace = true
 serde_json.workspace = true
 subtle = "2"

@@ -15,6 +15,7 @@ mod machine;
 #[cfg(test)]
 mod machine_tests;
 mod mcp;
+mod mdns;
 mod notifications;
 mod peers;
 mod procs;
@@ -54,6 +55,7 @@ pub struct Config {
     pub listen: Option<SocketAddr>,
     pub token: Option<String>,
     pub tailscale: Option<bool>,
+    pub mdns: Option<bool>,
     pub build: String,
 }
 
@@ -66,6 +68,7 @@ impl Config {
             listen: None,
             token: None,
             tailscale: None,
+            mdns: None,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -216,7 +219,9 @@ where
         ));
     }
     let (shutdown, _) = watch::channel(false);
-    let tailnet_enabled = tailscale_enabled(&config)?;
+    let tailnet_enabled = network_setting(&config, "tailscale", config.tailscale)?;
+    let mdns_enabled =
+        mdns::eligible(config.listen) && network_setting(&config, "mdns", config.mdns)?;
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
     let notices = notifications::start(app.clone());
@@ -224,7 +229,14 @@ where
     let unix_router = router(app.clone());
     let unix_stop = shutdown.subscribe();
     listeners.spawn(async move { transport::serve(unix, unix_router, unix_stop, |_| None).await });
+    let mut advertisement = None;
     if let Some(listener) = tcp {
+        if mdns_enabled {
+            match mdns::Advertisement::start(&listener) {
+                Ok(service) => advertisement = Some(service),
+                Err(error) => eprintln!("ev: LAN discovery unavailable: {error}"),
+            }
+        }
         let mut remote_app = app.clone();
         remote_app.trusted = false;
         let remote_stop = shutdown.subscribe();
@@ -265,6 +277,9 @@ where
     };
     shutdown.send_replace(true);
     app.notice_queue.wake();
+    if let Some(advertisement) = advertisement {
+        advertisement.stop().await;
+    }
     let terminals = app.terminals.clone();
     // kept like every step below: a failure here must not skip the rest
     // of the teardown, which closes the sessions and their journals.
@@ -504,8 +519,8 @@ fn make_app(
     })
 }
 
-fn tailscale_enabled(config: &Config) -> Result<bool, ServerError> {
-    if let Some(value) = config.tailscale {
+fn network_setting(config: &Config, key: &str, flag: Option<bool>) -> Result<bool, ServerError> {
+    if let Some(value) = flag {
         return Ok(value);
     }
     match std::fs::read(config.config_dir.join("settings.json")) {
@@ -515,10 +530,7 @@ fn tailscale_enabled(config: &Config) -> Result<bool, ServerError> {
             }
             let settings: Value = serde_json::from_slice(&bytes)
                 .map_err(|_| ServerError::invalid("invalid settings JSON"))?;
-            Ok(settings
-                .get("tailscale")
-                .and_then(Value::as_bool)
-                .unwrap_or(true))
+            Ok(settings.get(key).and_then(Value::as_bool).unwrap_or(true))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e.into()),
@@ -695,6 +707,23 @@ static ALLOCATOR: ev_session::perf::alloc::Counting<mimalloc::MiMalloc> =
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn mdns_defaults_on_and_flag_overrides_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::new(
+            root.path().join("state"),
+            root.path().into(),
+            root.path().into(),
+        );
+        assert!(network_setting(&config, "mdns", None).unwrap());
+        let settings = root.path().join("settings.json");
+        std::fs::write(&settings, r#"{"mdns":false}"#).unwrap();
+        assert!(!network_setting(&config, "mdns", None).unwrap());
+        assert!(network_setting(&config, "mdns", Some(true)).unwrap());
+        std::fs::write(&settings, r#"{"mdns":true}"#).unwrap();
+        assert!(!network_setting(&config, "mdns", Some(false)).unwrap());
+    }
 
     #[tokio::test]
     async fn network_session_shell_command_is_typed_and_idempotent() {

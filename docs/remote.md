@@ -142,6 +142,21 @@ local state directory, with mode `0600`.
 A name that matches nothing fails with `no machine "NAME"; ev machines
 lists them`.
 
+## Find a server on your LAN
+
+By default, an ev server started with `--listen` on a non-loopback address
+advertises `_ev._tcp` using mDNS/DNS-SD. The iOS app can discover the server
+on the same local network without an address. Discovery advertises the
+bound port, API version, and first label of the machine's hostname. It
+indicates that a token is required, but never publishes the token. Use a
+pairing code to transfer it privately.
+
+To turn off discovery, pass `ev serve --mdns=false` or set `"mdns": false`
+in `~/.ev/settings.json` (or `$EV_HOME/settings.json`). The flag overrides
+the setting. This leaves the TCP listener and its authentication unchanged.
+Unix sockets, loopback-only listeners, and the separate Tailscale listener
+are not advertised.
+
 ## Machines on your tailnet
 
 [Tailscale](https://tailscale.com) is a private network (a tailnet)
