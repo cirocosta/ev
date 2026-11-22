@@ -406,7 +406,7 @@ changes, with a `ping` every 15 seconds, its first drawn as above:
 | Route | First frames | Cursor |
 | --- | --- | --- |
 | `GET /v1/notifications/events` | One `snapshot` with `version` and `notifications` | None |
-| `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}` | `after` |
+| `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}`. On replay failure, the JSON string `"memory_replay_failed"` follows any successfully replayed versions and ends the stream without `ready`. Older clients see the stream end as a disconnect. | `after` |
 | `GET /v1/voice/events` | One `state` with `state` | None |
 
 After its snapshot, the notification stream sends `upsert` and `remove`
