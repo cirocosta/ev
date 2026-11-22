@@ -139,9 +139,11 @@ struct SessionView: View {
                 // never waits on a round trip to appear. its journal record
                 // takes its place in the same update.
                 ForEach(model.outgoing.filter { $0.failure == nil }) { item in
-                    // where its row in the journal will sit.
+                    // where its row in the journal will sit: a passage
+                    // under what is there, nothing above the very first.
+                    let first = model.lines.isEmpty && item.id == model.outgoing.first { $0.failure == nil }?.id
                     PendingBubble(text: item.text)
-                        .padding(.top, Space.passage)
+                        .padding(.top, first ? 0 : Space.passage)
                         .modifier(mark(item.id == pending))
                 }
                 LiveTail(model: model)
@@ -397,7 +399,8 @@ struct LiveTail: View {
         let t = model.state
         // spaced as the row that takes its place will be, so nothing moves
         // when a streamed answer becomes its rows.
-        let before = model.lines.last.map(Space.kind(of:))
+        // a message on its way is what the tail follows, when there is one.
+        let before = model.outgoing.contains { $0.failure == nil } ? .message : model.lines.last.map(Space.kind(of:))
         if !model.streamedText.isEmpty {
             MarkdownText(source: model.streamedText, streaming: true)
                 .padding(.top, Space.between(before, .prose))
@@ -406,22 +409,20 @@ struct LiveTail: View {
             // command and bringing it back moved the whole feed down and up.
         } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil {
             let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.close) {
                 // the dot a running session has in the list, so "at work"
                 // looks the same in both places.
                 StatusGlyph(status: "running")
-                // the shimmer dims and lifts full-strength text, so it
-                // starts from primary and rests near secondary.
-                Text(activity)
-                    .foregroundStyle(.primary)
-                    .shimmering()
-                if let started = t.startedAt {
-                    // only the time redraws each second, and it stays
-                    // still: quieter than what the session does.
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(TurnEndRow.duration(context.date.timeIntervalSince(started)))
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
+                // on one line where both fit; at large text sizes the time
+                // goes under the activity instead of squeezing it.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+                        activityText(activity)
+                        elapsed(since: t.startedAt)
+                    }
+                    VStack(alignment: .leading, spacing: Space.hair) {
+                        activityText(activity)
+                        elapsed(since: t.startedAt)
                     }
                 }
             }
@@ -432,6 +433,30 @@ struct LiveTail: View {
             .padding(.top, Space.between(before, .aside))
             .padding(.bottom, Space.passage)
             .transition(.opacity)
+        }
+    }
+}
+
+private extension LiveTail {
+    /// What the session does, in shimmering text. The shimmer dims and
+    /// lifts full-strength text, so it starts from primary and rests near
+    /// secondary.
+    func activityText(_ activity: String) -> some View {
+        Text(activity)
+            .foregroundStyle(.primary)
+            .shimmering()
+    }
+
+    /// How long the turn has run. Only this redraws each second, and it
+    /// stays still: quieter than what the session does.
+    @ViewBuilder
+    func elapsed(since started: Date?) -> some View {
+        if let started {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(TurnEndRow.duration(context.date.timeIntervalSince(started)))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+            }
         }
     }
 }
