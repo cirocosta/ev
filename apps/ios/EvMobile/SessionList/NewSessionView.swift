@@ -9,7 +9,9 @@ struct NewSessionView: View {
     /// Where the page was opened from: its machine or project become the
     /// defaults.
     let scope: Scope
-    let open: (SessionRef) -> Void
+    /// The session that starts here grows out of the composer.
+    let hero: Namespace.ID
+    let open: (Started) -> Void
     let showSessions: () -> Void
 
     @State private var text = ""
@@ -24,6 +26,8 @@ struct NewSessionView: View {
     @State private var catalog: Catalog?
     @State private var starting = false
     @State private var error: String?
+    @State private var started = 0
+    static let composerID = "composer"
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -48,9 +52,12 @@ struct NewSessionView: View {
             VStack(spacing: 10) {
                 chips
                 composer
+                    .matchedTransitionSource(id: Self.composerID, in: hero)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        // one soft tap as the idea leaves the composer.
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
         .toolbar {
             // the model is the session's main setting, so it sits where a
             // title would, as chat apps put it; effort and permissions live
@@ -263,12 +270,13 @@ struct NewSessionView: View {
             let session = try await target.client.createSession(
                 place: place, project: projectID, permissions: permissions, model: modelName, effort: effort
             )
-            // the session exists; its first message rides the same retry
-            // identity as any other once the session view sends it.
-            try await target.client.commandClaiming(session.id, .submit(id: EvID.make(), text: message, mode: .queue))
+            // the session sends its first message itself, shown at once and
+            // retried under one id like any other; the list catches up
+            // behind the transition.
+            started += 1
+            open(Started(ref: SessionRef(server: target.id, id: session.id), message: message))
             text = ""
-            await model.refresh()
-            open(SessionRef(server: target.id, id: session.id))
+            Task { await model.refresh() }
         } catch {
             self.error = error.localizedDescription
         }

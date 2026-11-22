@@ -10,15 +10,15 @@ struct SessionView: View {
     @State private var atBottom = true
     @State private var position = ScrollPosition(edge: .bottom)
 
-    init(client: EvClient, id: String, initial: SessionInfo?) {
-        _model = State(initialValue: SessionModel(client: client, id: id, info: initial))
+    init(client: EvClient, id: String, initial: SessionInfo?, first: String? = nil) {
+        _model = State(initialValue: SessionModel(client: client, id: id, info: initial, first: first))
     }
 
     var body: some View {
         // the feed appears once the replay is in, so its scroll view starts
         // at the end of the whole history instead of chasing a growing one.
         Group {
-            if model.replayed {
+            if model.replayed || model.isNew {
                 feed
             } else {
                 ProgressView()
@@ -105,6 +105,12 @@ struct SessionView: View {
                         ToolGroupRow(tools: tools)
                     }
                 }
+                // sent, not yet in the journal: shown as said, so a message
+                // never waits on a round trip to appear. its journal record
+                // takes its place in the same update.
+                ForEach(model.outgoing.filter { $0.failure == nil }) { item in
+                    PendingBubble(text: item.text)
+                }
                 LiveTail(model: model)
             }
             .padding(.horizontal, 16)
@@ -150,6 +156,21 @@ struct SessionView: View {
 }
 
 extension Question: @retroactive Identifiable {}
+
+/// A message on its way, drawn as the bubble it is about to become.
+struct PendingBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 48)
+            Text(text)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Theme.fillStrong, in: .rect(cornerRadius: 20))
+        }
+    }
+}
 
 /// What the turn is doing now: the text streaming in, or the activity.
 struct LiveTail: View {
