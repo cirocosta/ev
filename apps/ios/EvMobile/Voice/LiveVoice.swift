@@ -82,6 +82,12 @@ final class LiveVoice {
 
     func end() {
         guard phase != .off else { return }
+        // words said and not yet sent stay with the person, as text; the
+        // capture's own late ending is retired below and cannot keep them
+        // twice.
+        if phase == .listening {
+            keep(heard)
+        }
         epoch += 1
         phase = .off
         sent = nil
@@ -153,14 +159,15 @@ final class LiveVoice {
             // a silence, not a message: keep listening.
             listen()
         case let .failed(partial, reason):
-            // not a whole utterance: kept to edit, never sent.
-            keep(partial)
+            // not a whole utterance: kept to edit, never sent. ending the
+            // room is what keeps it, once.
+            heard = partial
             if !reason.isEmpty {
                 session.report("Live Voice stopped: \(reason)")
             }
             end()
         case let .canceled(partial):
-            keep(partial)
+            heard = partial
             end()
         }
     }
