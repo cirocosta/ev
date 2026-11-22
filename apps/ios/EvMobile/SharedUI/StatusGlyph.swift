@@ -19,6 +19,10 @@ struct StatusGlyph: View {
                 Image(systemName: "hand.raised.fill").foregroundStyle(Theme.waiting)
             case "question":
                 Image(systemName: "questionmark.circle.fill").foregroundStyle(Theme.waiting)
+            case "failed":
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.failed)
+            case "blocked":
+                Image(systemName: "pause.circle.fill").foregroundStyle(Theme.waiting)
             default:
                 Color.clear.frame(height: 1)
             }
@@ -33,6 +37,8 @@ struct StatusGlyph: View {
         case "running", "provisioning": "Running"
         case "approval": "Waiting for approval"
         case "question": "Has a question"
+        case "failed": "Last turn failed"
+        case "blocked": "Blocked"
         default: ""
         }
     }

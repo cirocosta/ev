@@ -26,6 +26,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var queued: Int
     public var meta: Meta?
     public var label: Label?
+    public var ended: Ended?
     public var parent: Parent?
     public var archived: Bool
     public var approval: Approval?
@@ -71,14 +72,38 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey { case title, description }
     }
 
+    /// What the server's observer says of the session, in words.
     public struct Label: Decodable, Hashable, Sendable {
         public var title: String
+        /// `working`, `waiting`, `done`, or `blocked`.
+        public var state: String
+        /// Where the session stands, in a sentence or two.
+        public var briefing: String
+        /// What it needs next, when it needs something.
+        public var next: String
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             title = c.lenient(.title, "")
+            state = c.lenient(.state, "")
+            briefing = c.lenient(.briefing, "")
+            next = c.lenient(.next, "")
         }
 
-        enum CodingKeys: String, CodingKey { case title }
+        enum CodingKeys: String, CodingKey { case title, state, briefing, next }
+    }
+
+    /// How the last finished turn ended.
+    public struct Ended: Decodable, Hashable, Sendable {
+        /// `done`, `error`, or `interrupted`.
+        public var status: String
+        public var error: String
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            status = c.lenient(.status, "")
+            error = c.lenient(.error, "")
+        }
+
+        enum CodingKeys: String, CodingKey { case status, error }
     }
 
     public struct Parent: Decodable, Hashable, Sendable {
@@ -113,6 +138,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         queued = c.lenient(.queued, 0)
         meta = c.lenient(.meta, nil)
         label = c.lenient(.label, nil)
+        ended = c.lenient(.ended, nil)
         parent = c.lenient(.parent, nil)
         archived = (try? c.decodeNil(forKey: .archive)) == false
         approval = c.lenient(.approval, nil)
@@ -133,7 +159,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
-        case general, volume, provisioning
+        case general, volume, provisioning, ended
         case lastSeq = "last_seq"
         case projectID = "project_id"
     }
@@ -167,6 +193,27 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
 
     public var needsAttention: Bool {
         status == "approval" || status == "question"
+    }
+
+    /// Why a session at rest did not finish its work, in words for a row:
+    /// its last turn failed, or it says it cannot go on. Nil for a session
+    /// at work, one that waits on an answer, and one that is done.
+    public var setback: Setback? {
+        guard status == "idle" else { return nil }
+        if let ended, ended.status == "error" {
+            // the first line: a provider's error can run to a paragraph.
+            let line = ended.error.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            return .failed(line)
+        }
+        if let label, label.state == "blocked" {
+            return .blocked(label.next.isEmpty ? label.briefing : label.next)
+        }
+        return nil
+    }
+
+    public enum Setback: Equatable, Sendable {
+        case failed(String)
+        case blocked(String)
     }
 }
 
