@@ -25,7 +25,13 @@ struct SessionsView: View {
             // live sessions get the weight Mail gives unread mail, without a dot.
             section("Needs you", filtered(model.attention), prominent: true)
             section("Running", filtered(model.running), prominent: true)
-            section("Recent", filtered(model.rest))
+            // by day, as Mail and Messages date what is behind you.
+            let rest = filtered(model.rest)
+            let day = { (s: SessionInfo) in s.updatedDate.map(Calendar.current.startOfDay) ?? .distantPast }
+            let today = Calendar.current.startOfDay(for: .now)
+            section("Today", rest.filter { day($0) == today })
+            section("Yesterday", rest.filter { Calendar.current.isDateInYesterday(day($0)) })
+            section("Earlier", rest.filter { day($0) < today && !Calendar.current.isDateInYesterday(day($0)) })
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -227,50 +233,53 @@ struct SessionRow: View {
         let line = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        // a fixed status column beside both lines, so text stays aligned
-        // as states change; idle leaves it empty.
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusGlyph(status: session.glyph)
-            VStack(alignment: .leading, spacing: 3) {
+        // as a message in Mail: who, when, and a line or two of what was
+        // said; under them, quieter, where it runs. the mark of a session
+        // at work or waiting stands before its title, and a session at
+        // rest has none and no gap for one.
+        HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+            if session.glyph != "idle", session.glyph != "closed" {
+                StatusGlyph(status: session.glyph)
+            }
+            VStack(alignment: .leading, spacing: Space.tight) {
                 line {
                     Text(session.displayTitle)
-                        .font(prominent ? .headline : .body)
+                        .font(prominent ? .headline : .body.weight(.medium))
                         .lineLimit(2)
                     if !stacked {
-                        Spacer(minLength: 8)
+                        Spacer(minLength: Space.close)
                     }
                     if let date = session.updatedDate {
                         Text(Self.when(date))
                             .font(.footnote)
-                            .foregroundStyle(Theme.inkDim)
+                            .foregroundStyle(Theme.faint)
                             .monospacedDigit()
                     }
                 }
-                // where it runs, on a line of its own, and under it what
-                // it does or needs. what a session at work does changes
-                // every few seconds: as part of one wrapping line it made
-                // the row a line taller and shorter by turns, and every
-                // row below moved with it. now it is always one line.
-                Text(place)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.inkDim)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                // what a session at work does changes every few seconds:
+                // it has one line and changes in place, so the row keeps
+                // its height and the rows under it their places.
                 if isAtWork {
                     Text(detail ?? "Working")
                         .font(.subheadline)
                         .foregroundStyle(Theme.inkDim)
                         .lineLimit(1)
                         .contentTransition(.opacity)
-                } else if let detail {
-                    Text(detail)
+                } else if let preview = detail ?? session.said.map({ String(inlineMarkdown($0).characters) }) {
+                    // what it needs, why it stopped, or what it did.
+                    Text(preview)
                         .font(.subheadline)
-                        .foregroundStyle(Theme.inkDim)
+                        .foregroundStyle(session.setback == nil ? Theme.inkDim : Theme.failed)
                         .lineLimit(2)
                 }
+                Text(place)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
-        .padding(.vertical, Space.hair)
+        .padding(.vertical, Space.tight)
     }
 
     private var isAtWork: Bool {
