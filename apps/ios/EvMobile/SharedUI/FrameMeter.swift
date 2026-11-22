@@ -18,7 +18,11 @@ final class FrameMeter: NSObject {
     static let enabled = ProcessInfo.processInfo.environment["EV_FRAMES"] != nil
     /// In a measurement run the feed scrolls itself: a test that drags it
     /// probes the app between drags, and those probes show up as hitches.
-    static let scrollsItself = ProcessInfo.processInfo.environment["EV_FRAMES"] == "scroll"
+    static let scrollsItself = ["scroll", "control"].contains(ProcessInfo.processInfo.environment["EV_FRAMES"])
+    /// The control for a scroll measurement: the same scroll over rows of
+    /// plain text. What it loses is the floor of the machine and of the
+    /// frameworks, not of this app's rows.
+    static let control = ProcessInfo.processInfo.environment["EV_FRAMES"] == "control"
     /// Or it measures itself while an answer streams in.
     static let watchesStream = ProcessInfo.processInfo.environment["EV_FRAMES"]?.hasPrefix("stream") == true
     /// Skips the first answer of the run, which pays what the app pays
