@@ -21,7 +21,7 @@ struct FeedRow: View {
         case let .turnEnd(summary):
             TurnEndRow(summary: summary, session: SessionRef(server: model.client.endpoint.baseURL, id: model.id))
         case let .notice(text):
-            Text(text).font(.caption).foregroundStyle(.secondary)
+            Text(text).font(.aside).foregroundStyle(.secondary)
         }
     }
 }
@@ -153,17 +153,21 @@ struct MessageBubble: View {
 struct ToolGroupRow: View {
     let tools: [ToolItem]
     @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let running = tools.last { $0.isRunning && !$0.isBackground }
         let failed = tools.count { $0.failed || $0.interrupted }
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.item) {
             Button {
-                withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
+                withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.item) {
+                    // one line; at large text sizes it may wrap rather
+                    // than be cut after two words.
                     Text(ToolSummary.describe(tools))
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     if failed > 0 {
                         Text("\(failed) failed").foregroundStyle(Theme.failed)
                     }
@@ -171,11 +175,8 @@ struct ToolGroupRow: View {
                         .font(.caption2.weight(.semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     Spacer(minLength: 0)
-                    if running != nil {
-                        ProgressView().controlSize(.mini)
-                    }
                 }
-                .font(.footnote)
+                .font(.aside)
                 .foregroundStyle(.secondary)
                 .contentShape(.rect)
                 .hitTarget()
@@ -199,12 +200,15 @@ struct ToolGroupRow: View {
             } else if let running {
                 // what runs now, so a glance shows progress without detail.
                 let p = ToolPresentation(running)
+                // shimmering, as everything at work does: no spinner of
+                // its own at the far edge.
                 Text("\(p.verb) \(p.subject)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.primary)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.middle)
                     .contentTransition(.opacity)
+                    .shimmering()
             }
         }
     }
@@ -214,12 +218,13 @@ struct ToolGroupRow: View {
 struct ToolLine: View {
     let tool: ToolItem
     @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let p = ToolPresentation(tool)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.item) {
             Button {
-                withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
+                withAnimation(Motion.toggle(reduceMotion)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: p.symbol)

@@ -163,37 +163,52 @@ private struct OptionLabel: View {
 }
 
 /// A question in the feed: what was asked, and what was answered.
+/// A question in the feed. While it waits it is a card on the wash that
+/// means "this waits for you". Once answered it is part of the record: a
+/// quiet line with the question and, under it, what was said.
 struct QuestionRow: View {
     let item: QuestionItem
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Question", systemImage: "questionmark.bubble")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.waiting)
+        if item.answer == nil {
+            content
+                .padding(Space.block)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.waitingWash, in: .rect(cornerRadius: Radius.card))
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
+        let waits = item.answer == nil
+        return VStack(alignment: .leading, spacing: Space.close) {
+            if waits {
+                Label("Question", systemImage: "questionmark.bubble")
+                    .font(.eyebrow)
+                    .foregroundStyle(Theme.waiting)
+            }
             ForEach(Array(item.question.questions.enumerated()), id: \.offset) { i, q in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(inlineMarkdown(q.question)).font(.subheadline.weight(.medium))
+                VStack(alignment: .leading, spacing: Space.hair) {
+                    Text(inlineMarkdown(q.question))
+                        .font(waits ? .subheadline.weight(.medium) : .aside)
+                        .foregroundStyle(waits ? .primary : .secondary)
                     if let answer = item.answer, i < answer.answers.count {
                         Text(describe(q, answer.answers[i]))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .font(.aside)
                     }
                 }
             }
             if let answer = item.answer, answer.answers.isEmpty {
                 Text(answer.reason.isEmpty ? "Withdrawn" : "Withdrawn: \(answer.reason)")
-                    .font(.caption)
+                    .font(.aside)
                     .foregroundStyle(.secondary)
-            } else if item.answer == nil {
+            } else if waits {
                 Text("Waiting for your answer")
-                    .font(.caption)
+                    .font(.meta)
                     .foregroundStyle(Theme.waiting)
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.waitingWash, in: .rect(cornerRadius: Radius.card))
     }
 
     private func describe(_ q: Query, _ r: Reply) -> String {

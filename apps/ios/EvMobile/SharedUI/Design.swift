@@ -64,3 +64,57 @@ enum Motion {
         reduced ? nil : .snappy(duration: 0.25)
     }
 }
+
+extension View {
+    /// Grows what a tap reaches to 44 points without growing the layout:
+    /// the feed keeps its tight rhythm and small controls stay reachable.
+    /// It goes on a button's label, which is what the button hit-tests.
+    func hitTarget(_ alignment: Alignment = .center) -> some View {
+        background(alignment: alignment) {
+            Color.clear
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+    }
+}
+
+/// A small icon button that sits under or beside what it acts on, quiet
+/// until looked for: copy, hand on. The glyph follows the text size.
+struct GhostButton: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.footnote.weight(.medium))
+                .hitTarget()
+        }
+        .buttonStyle(.borderless)
+        .tint(.secondary)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Copies text and says so for a moment: the glyph turns to a check mark
+/// and back, with a tap of haptics, so a second copy reads as one too.
+struct CopyButton: View {
+    /// What it copies, in words: "Copy answer".
+    let title: String
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        GhostButton(title: copied ? "Copied" : title, symbol: copied ? "checkmark" : "doc.on.doc") {
+            UIPasteboard.general.string = text
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(1.6))
+                copied = false
+            }
+        }
+        .contentTransition(.symbolEffect(.replace))
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
+    }
+}
