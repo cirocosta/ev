@@ -313,7 +313,7 @@ private actor Scripted: PhraseEngine {
 }
 
 private func run(_ name: String) -> ToolDigest {
-    ToolDigest(key: name, lines: ["Read \(name).swift"])
+    ToolDigest(key: name, lines: ["Read first.swift", "Read last.swift", "Read files.swift"])
 }
 
 /// Runs are put into words one at a time, the last asked first; a phrase
