@@ -114,20 +114,23 @@ struct Composer: View {
         // the dark mode amber does not.
         let label = Image(systemName: "arrow.up")
             .font(.body.weight(.bold))
-            .foregroundStyle(Theme.onAccent)
             .frame(width: 44, height: 44)
         if running {
-            Button { submit(mode) } label: { label }
+            Button { submit(mode) } label: { label.foregroundStyle(Theme.onAccent) }
                 .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
                 // images still uploading would miss this message.
                 .disabled(uploading)
                 .accessibilityLabel("Send")
         } else {
             let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
-            Button { submit(.queue) } label: { label }
-                .glassEffect(.regular.tint(empty ? .gray.opacity(0.5) : .accentColor).interactive(), in: .circle)
-                .disabled(empty || uploading)
-                .accessibilityLabel("Send")
+            // with nothing to send it is plain glass with a faint arrow, as
+            // the home page's start is: the accent appears with the message.
+            Button { submit(.queue) } label: {
+                label.foregroundStyle(empty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.onAccent))
+            }
+            .glassEffect(empty ? .regular : .regular.tint(.accentColor).interactive(), in: .circle)
+            .disabled(empty || uploading)
+            .accessibilityLabel("Send")
         }
     }
 
