@@ -13,6 +13,8 @@ struct RevealText: View {
 
     @State private var arrivals = Arrivals()
     @State private var live = false
+    /// Bumps each time a draw finds glyphs it has not seen.
+    @State private var fresh = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -22,7 +24,15 @@ struct RevealText: View {
             TimelineView(.animation(paused: !live)) { context in
                 text.textRenderer(Reveal(now: context.date.timeIntervalSinceReferenceDate, arrivals: arrivals))
             }
-            .task(id: key) {
+            // the frames run from the draw that first sees new glyphs, not
+            // from the change of the text: a row off screen is drawn later,
+            // and glyphs stamped on a clock that already ran out would
+            // have no frame left to appear in.
+            .onAppear {
+                arrivals.wake = { fresh += 1 }
+            }
+            .task(id: fresh) {
+                guard fresh > 0 else { return }
                 live = true
                 try? await Task.sleep(for: .seconds(Reveal.duration + Reveal.spread + 0.1))
                 if !Task.isCancelled {
@@ -33,24 +43,78 @@ struct RevealText: View {
     }
 }
 
-/// When each glyph of a growing text first appeared, by its order in the
-/// text: stable across line wraps, which move glyphs but never reorder them.
+/// When the glyphs of a growing text first appeared, by their order in
+/// the text: stable across line wraps, which move glyphs but never reorder
+/// them. Kept as a few ranges, since glyphs arrive in chunks, and read
+/// once per draw.
 final class Arrivals: @unchecked Sendable {
-    private let times = OSAllocatedUnfairLock(initialState: [Double]())
+    /// Glyphs that arrived together, staggered in reading order so a chunk
+    /// sweeps in rather than blurring as a block.
+    struct Chunk {
+        var start: Int
+        var count: Int
+        var time: Double
+        var step: Double
 
-    /// The arrival of glyph `index` in a layout of `total` glyphs. Glyphs
-    /// that arrive together, as a chunk of tokens does, are staggered in
-    /// reading order, so a chunk sweeps in rather than blurring as a block.
-    func time(of index: Int, total: Int) -> Double {
-        times.withLock { times in
-            if total > times.count {
-                let now = Date.timeIntervalSinceReferenceDate
-                let fresh = total - times.count
-                let step = min(0.006, Reveal.spread / Double(fresh))
-                times.append(contentsOf: (0 ..< fresh).map { now + Double($0) * step })
-            }
-            return index < times.count ? times[index] : 0
+        var settles: Double {
+            time + Double(count - 1) * step + Reveal.duration
         }
+    }
+
+    /// What one draw needs: the glyphs that are done, and those arriving.
+    struct Snapshot {
+        var settled: Int
+        var chunks: [Chunk]
+
+        /// How far glyph `index` is into its fade, 0 to 1.
+        func progress(of index: Int, at now: Double) -> Double {
+            guard index >= settled else { return 1 }
+            for chunk in chunks where index < chunk.start + chunk.count {
+                let arrived = chunk.time + Double(index - chunk.start) * chunk.step
+                return min(1, max(0, (now - arrived) / Reveal.duration))
+            }
+            return 1
+        }
+    }
+
+    private struct State {
+        var settled = 0
+        var total = 0
+        var chunks: [Chunk] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    /// Called on the main actor when a draw finds new glyphs. Set once,
+    /// before any draw.
+    var wake: (@MainActor () -> Void)?
+
+    /// Notes any glyphs beyond those seen, forgets chunks that are done,
+    /// and returns what is left: one lock for a whole draw.
+    func snapshot(total: Int, at now: Double) -> Snapshot {
+        let (snapshot, grew) = state.withLock { state -> (Snapshot, Bool) in
+            var grew = false
+            if total > state.total {
+                let count = total - state.total
+                state.chunks.append(Chunk(
+                    start: state.total, count: count,
+                    // the wall clock, not the frame's: a paused timeline
+                    // hands out the time of its last frame.
+                    time: Date.timeIntervalSinceReferenceDate,
+                    step: min(0.006, Reveal.spread / Double(count))
+                ))
+                state.total = total
+                grew = true
+            }
+            while let first = state.chunks.first, first.settles <= now {
+                state.settled = first.start + first.count
+                state.chunks.removeFirst()
+            }
+            return (Snapshot(settled: state.settled, chunks: state.chunks), grew)
+        }
+        if grew, let wake {
+            Task { @MainActor in wake() }
+        }
+        return snapshot
     }
 }
 
@@ -69,18 +133,19 @@ struct Reveal: TextRenderer {
 
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
         let total = layout.reduce(0) { $0 + $1.reduce(0) { $0 + $1.count } }
+        let arrived = arrivals.snapshot(total: total, at: now)
         var index = 0
         for line in layout {
             let count = line.reduce(0) { $0 + $1.count }
             // settled lines, nearly all of them, draw whole.
-            if progress(of: index + count - 1, total: total) >= 1 {
+            if index + count <= arrived.settled {
                 ctx.draw(line)
                 index += count
                 continue
             }
             for run in line {
                 for slice in run {
-                    let p = progress(of: index, total: total)
+                    let p = arrived.progress(of: index, at: now)
                     index += 1
                     if p >= 1 {
                         ctx.draw(slice)
@@ -97,11 +162,6 @@ struct Reveal: TextRenderer {
                 }
             }
         }
-    }
-
-    private func progress(of index: Int, total: Int) -> Double {
-        guard index >= 0 else { return 1 }
-        return min(1, max(0, (now - arrivals.time(of: index, total: total)) / Self.duration))
     }
 }
 
