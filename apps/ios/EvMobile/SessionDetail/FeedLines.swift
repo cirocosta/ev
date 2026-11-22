@@ -8,19 +8,18 @@ import SwiftUI
 /// no row is that tall. An answer is a row for each of its blocks, a long
 /// list is several rows, and what cannot be split, a long message or a
 /// long block of code, starts folded where it is drawn.
-enum FeedLine: Identifiable {
-    case item(FeedItem)
-    /// One block of an answer, or a part of one; `gap` is the space to
-    /// keep above it, nil for the first of an answer.
-    case prose(id: String, MarkdownBlock, gap: CGFloat?)
-    case tools(id: String, [ToolItem])
-
-    var id: String {
-        switch self {
-        case let .item(item): item.id
-        case let .prose(id, _, _), let .tools(id, _): id
-        }
+struct FeedLine: Identifiable {
+    enum Content {
+        case item(FeedItem)
+        /// One block of an answer, or a part of one.
+        case prose(MarkdownBlock)
+        case tools([ToolItem])
     }
+
+    let id: String
+    /// The space above it, set by what it is and what it follows.
+    let gap: CGFloat
+    let content: Content
 
     /// The items of a list in one row at most.
     static let listItems = 8
@@ -60,40 +59,105 @@ enum FeedLine: Identifiable {
     static func lines(of blocks: [FeedBlock]) -> [FeedLine] {
         var out: [FeedLine] = []
         out.reserveCapacity(blocks.count)
+        var before: Space.Kind?
+        // adds a line under what came before it.
+        func add(_ id: String, _ content: Content, _ kind: Space.Kind, gap: CGFloat? = nil) {
+            out.append(FeedLine(id: id, gap: gap ?? Space.between(before, kind), content: content))
+            before = kind
+        }
         for block in blocks {
             switch block {
             case let .tools(id, tools):
-                out.append(.tools(id: id, tools))
+                add(id, .tools(tools), .aside)
             case let .item(item):
                 guard case let .assistant(text) = item.kind else {
-                    out.append(.item(item))
+                    add(item.id, .item(item), Space.kind(of: item))
                     continue
                 }
                 for (i, part) in MarkdownBlock.cached(text).enumerated() {
-                    // blocks of an answer sit ten points apart.
-                    let gap: CGFloat? = i == 0 ? nil : 10
                     if case let .paragraph(whole) = part, whole.count > paragraph {
                         // a paragraph of a page or more, in parts that
                         // follow each other like lines of one.
                         for (j, some) in parts(ofParagraph: whole).enumerated() {
-                            out.append(.prose(id: "\(item.id)-\(i)-\(j)", .paragraph(some), gap: j == 0 ? gap : 0))
+                            add("\(item.id)-\(i)-\(j)", .prose(.paragraph(some)), .prose, gap: j == 0 ? nil : 0)
                         }
                         continue
                     }
                     guard case let .list(items) = part, items.count > listItems else {
-                        out.append(.prose(id: "\(item.id)-\(i)", part, gap: gap))
+                        add("\(item.id)-\(i)", .prose(part), .prose)
                         continue
                     }
                     // a long list in parts, each as far from the last as
                     // one item of a list is from the next.
                     for start in stride(from: 0, to: items.count, by: listItems) {
                         let some = Array(items[start ..< min(start + listItems, items.count)])
-                        out.append(.prose(id: "\(item.id)-\(i)-\(start)", .list(some), gap: start == 0 ? gap : 6))
+                        add("\(item.id)-\(i)-\(start)", .prose(.list(some)), .prose, gap: start == 0 ? nil : Space.item)
                     }
                 }
             }
         }
         return out
+    }
+}
+
+/// The feed's vertical rhythm, in one place. Every row is a kind, and the
+/// space between two rows is the larger of what each kind asks around
+/// itself: text of one answer sits close, an aside about tools a little
+/// apart, and a message or the end of a turn opens a new passage.
+enum Space {
+    enum Kind {
+        /// A block of an answer.
+        case prose
+        /// A quiet line about tool calls.
+        case aside
+        /// A card that asks for something: a question, a call to decide.
+        case card
+        /// The line that ends a turn.
+        case turnEnd
+        /// A message from a person.
+        case message
+    }
+
+    /// Between the items of a list.
+    static let item: CGFloat = 6
+    /// Between the blocks of an answer, and between an answer and an aside.
+    static let block: CGFloat = 12
+    static let card: CGFloat = 16
+    /// Around the end of a turn and around a message.
+    static let passage: CGFloat = 24
+
+    /// What a kind asks above and below itself.
+    static func around(_ kind: Kind) -> CGFloat {
+        switch kind {
+        case .prose, .aside: block
+        case .card: card
+        case .turnEnd, .message: passage
+        }
+    }
+
+    /// The space between a row and the one after it; none above the first.
+    static func between(_ before: Kind?, _ after: Kind) -> CGFloat {
+        guard let before else { return 0 }
+        return max(around(before), around(after))
+    }
+
+    static func kind(of item: FeedItem) -> Kind {
+        switch item.kind {
+        case .user: .message
+        case .assistant: .prose
+        case .tool, .question: .card
+        case .turnEnd: .turnEnd
+        case .notice: .aside
+        }
+    }
+
+    /// The kind of a line, to space what follows the feed's last line.
+    static func kind(of line: FeedLine) -> Kind {
+        switch line.content {
+        case let .item(item): kind(of: item)
+        case .prose: .prose
+        case .tools: .aside
+        }
     }
 }
 
@@ -103,17 +167,18 @@ struct FeedLineRow: View {
     let model: SessionModel
 
     var body: some View {
-        switch line {
-        case let .item(item):
-            FeedRow(item: item, model: model)
-        case let .prose(_, block, gap):
-            MarkdownText.row(block)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // the stack spaces rows wider than blocks sit in an answer.
-                .padding(.top, gap.map { $0 - FeedRow.spacing } ?? 0)
-                .textSelection(.enabled)
-        case let .tools(_, tools):
-            ToolGroupRow(tools: tools)
+        Group {
+            switch line.content {
+            case let .item(item):
+                FeedRow(item: item, model: model)
+            case let .prose(block):
+                MarkdownText.row(block)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            case let .tools(tools):
+                ToolGroupRow(tools: tools)
+            }
         }
+        .padding(.top, line.gap)
     }
 }

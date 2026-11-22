@@ -69,9 +69,16 @@ struct SessionView: View {
         .onDisappear { live.end() }
     }
 
+    /// How the feed moves when something arrives at its end.
+    private var arrival: Animation? {
+        model.caughtUp && !reduceMotion ? .smooth(duration: 0.22) : nil
+    }
+
     private var feed: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: FeedRow.spacing) {
+            // no spacing of the stack's own: each line carries the space
+            // above it (see `Space`).
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if FrameMeter.control {
                     // a measurement's control: plain rows, the same scroll.
                     ForEach(0 ..< 400, id: \.self) { n in
@@ -90,6 +97,8 @@ struct SessionView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+            // a new row fades in where it lands.
+            .animation(arrival, value: model.lines.count)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
@@ -250,7 +259,9 @@ private struct PendingBubbles: View {
 
     var body: some View {
         ForEach(model.outgoing.filter { $0.failure == nil }) { item in
+            // where its row in the journal will sit.
             PendingBubble(text: item.text)
+                .padding(.top, Space.passage)
         }
     }
 }
@@ -315,8 +326,12 @@ struct LiveTail: View {
 
     var body: some View {
         let t = model.state
+        // spaced as the row that takes its place will be, so nothing moves
+        // when a streamed answer becomes its rows.
+        let before = model.lines.last.map(Space.kind(of:))
         if !model.streamedText.isEmpty {
             MarkdownText(source: model.streamedText, streaming: true)
+                .padding(.top, Space.between(before, .prose))
                 .transition(.opacity)
         } else if t.isRunning, t.pendingApproval == nil, t.pendingQuestion == nil, !t.toolRuns {
             let activity = t.activity.isEmpty ? "Working" : t.activity.sentenceCased
@@ -343,8 +358,8 @@ struct LiveTail: View {
             .accessibilityElement(children: .combine)
             // room of its own: pressed against the composer it read as a
             // caption of the field, not as what the session is doing.
-            .padding(.top, 6)
-            .padding(.bottom, 20)
+            .padding(.top, Space.between(before, .aside))
+            .padding(.bottom, Space.passage)
             .transition(.opacity)
         }
     }

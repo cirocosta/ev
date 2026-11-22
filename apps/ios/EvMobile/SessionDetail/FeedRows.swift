@@ -2,9 +2,6 @@ import EvKit
 import SwiftUI
 
 struct FeedRow: View {
-    /// The space between rows of the feed.
-    static let spacing: CGFloat = 14
-
     let item: FeedItem
     let model: SessionModel
 

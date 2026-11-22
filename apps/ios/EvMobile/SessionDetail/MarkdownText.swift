@@ -21,7 +21,7 @@ struct MarkdownText: View {
         // cached like a finished message's, and only the rest is restyled.
         let (blocks, settled) = streaming
             ? growing.parser.blocks(of: source) : (MarkdownBlock.cached(source), Int.max)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Space.block) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
                 view(block, settled: i < settled)
             }
@@ -48,7 +48,7 @@ struct MarkdownText: View {
         case let .paragraph(text):
             prose(text, settled: settled)
         case let .list(items):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Space.item) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.marker)
