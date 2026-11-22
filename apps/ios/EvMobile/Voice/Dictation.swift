@@ -384,6 +384,8 @@ extension DictationButton {
 /// done. It is dimmed while something else in the app holds the microphone.
 struct DictationButton: View {
     @Binding var text: String
+    /// Starts a capture when set, as a tap would, and is cleared.
+    var begin: Binding<Bool> = .constant(false)
     /// Says why dictation failed, in the composer's own error line.
     let report: (String) -> Void
 
@@ -420,6 +422,14 @@ struct DictationButton: View {
         .disabled(dictation.owner != nil && !listening)
         .sensoryFeedback(.selection, trigger: listening)
         .accessibilityLabel(listening ? "Stop dictation" : "Dictate")
+        // asked for from outside, as by the widget's microphone.
+        .onChange(of: begin.wrappedValue, initial: true) { _, wanted in
+            guard wanted else { return }
+            begin.wrappedValue = false
+            if dictation.owner == nil {
+                capture()
+            }
+        }
         // typing, sending or clearing takes the field from the capture at
         // once, so a later word cannot undo it.
         .onChange(of: text) {

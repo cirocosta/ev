@@ -5,6 +5,8 @@ import SwiftUI
 /// on what model, and with what permissions are quiet menus with good
 /// defaults; nothing is created until Start.
 struct NewSessionView: View {
+    /// Set by a link that asked to dictate: the page listens at once.
+    @Binding var speak: Bool
     let model: SessionsModel
     /// Where the page was opened from: its machine or project become the
     /// defaults.
@@ -370,7 +372,7 @@ private extension NewSessionView {
         ) {
             EmptyView()
         } speaking: {
-            DictationButton(text: $text) { error = $0 }
+            DictationButton(text: $text, begin: $speak) { error = $0 }
         } action: {
             // with nothing to start it is plainly not ready; the accent
             // arrives with the text.

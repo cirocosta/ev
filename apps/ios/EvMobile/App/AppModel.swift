@@ -8,6 +8,8 @@ import Security
 @MainActor @Observable
 final class AppModel {
     private(set) var clients: [EvClient] = []
+    /// Where a link into the app leads, until the pages have gone there.
+    var launch: Launch?
     /// A machine offered by a pairing link or code, until the connect
     /// page has taken it. Nothing is added without the person's tap.
     var pairing: Pairing?

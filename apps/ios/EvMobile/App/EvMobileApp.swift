@@ -38,6 +38,9 @@ struct RootView: View {
             if let pairing = Pairing(link: link) {
                 model.pairing = pairing
                 offered = !model.clients.isEmpty
+            } else if let launch = Launch(link: link) {
+                // from the widget: the pages go there once they are up.
+                model.launch = launch
             }
         }
         // with machines already there, the offer opens the sheet that

@@ -281,3 +281,17 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(Announcement.offer(line: Data("hello".utf8), from: "100.64.0.7") == nil)
     #expect(Announcement.offer(line: Data(repeating: 0x20, count: 2000), from: "100.64.0.7") == nil)
 }
+
+/// The widget's links, and what is no such link.
+@Test func aLinkIntoTheAppSaysWhere() throws {
+    func launch(_ s: String) throws -> Launch? {
+        try Launch(link: #require(URL(string: s)))
+    }
+    #expect(try launch("ev://new") == .new(speaking: false))
+    #expect(try launch("ev://new?speak=1") == .new(speaking: true))
+    #expect(try launch("ev://new?speak=0") == .new(speaking: false))
+    #expect(try launch("ev://sessions") == .sessions)
+    #expect(try launch("ev://connect?url=http://a:1") == nil)
+    #expect(try launch("https://new") == nil)
+    #expect(try launch("ev://elsewhere") == nil)
+}

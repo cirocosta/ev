@@ -29,6 +29,9 @@ struct Started: Hashable {
 struct Board: View {
     @State private var model: SessionsModel
     @State private var path = NavigationPath()
+    @Environment(AppModel.self) private var app
+    /// The new session page was asked for by voice: it starts listening.
+    @State private var speak = false
     /// Ties a started session to the composer it grew out of.
     @Namespace private var hero
 
@@ -49,6 +52,7 @@ struct Board: View {
                         )
                     case let .new(scope):
                         NewSessionView(
+                            speak: $speak,
                             model: model, scope: scope, hero: hero,
                             // the page stays beneath, so back returns the
                             // session into the composer it came from.
@@ -81,6 +85,18 @@ struct Board: View {
         // and can open another over itself, as its own fork.
         .environment(\.openSession) { path.append($0) }
         .task { await model.poll() }
+        .onChange(of: app.launch, initial: true) { _, launch in
+            guard let launch else { return }
+            // whatever is open gives way: the widget was a fresh start.
+            var next = NavigationPath()
+            next.append(Route.sessions(.all))
+            if case let .new(speaking) = launch {
+                next.append(Route.new(.all))
+                speak = speaking
+            }
+            path = next
+            app.launch = nil
+        }
         .onAppear {
             guard path.isEmpty else { return }
             path.append(Route.sessions(.all))
