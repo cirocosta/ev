@@ -1,5 +1,7 @@
 //! Phone pairing links and their QR modules, shared by desktop and CLI.
 
+use std::net::IpAddr;
+
 use qrcodegen::{QrCode, QrCodeEcc};
 use url::Url;
 
@@ -17,6 +19,26 @@ pub fn link(address: &str, token: &str) -> String {
 /// Encodes the pairing link. Renderers must add a four-module quiet zone.
 pub fn matrix(address: &str, token: &str) -> Result<QrCode, qrcodegen::DataTooLong> {
     QrCode::encode_text(&link(address, token), QrCodeEcc::Medium)
+}
+
+/// Why an address cannot be used as a phone destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressError {
+    Invalid,
+    Loopback,
+    Wildcard,
+}
+
+/// Classifies a bound IP without DNS, including IPv4-mapped IPv6 addresses.
+pub fn unusable_ip(ip: IpAddr) -> Option<AddressError> {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() {
+        Some(AddressError::Loopback)
+    } else if ip.is_unspecified() {
+        Some(AddressError::Wildcard)
+    } else {
+        None
+    }
 }
 
 /// The network address and optional bearer token used by the phone.
@@ -44,14 +66,26 @@ impl Target {
         }
     }
 
-    /// Parses the phone address without resolving DNS or connecting.
-    pub fn url(&self) -> Option<Url> {
-        let url = Url::parse(&self.address).ok()?;
-        (matches!(url.scheme(), "http" | "https")
-            && url.host().is_some()
-            && url.username().is_empty()
-            && url.password().is_none())
-        .then_some(url)
+    /// Validates the phone address without resolving DNS or connecting.
+    pub fn url(&self) -> Result<Url, AddressError> {
+        let url = Url::parse(&self.address).map_err(|_| AddressError::Invalid)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(AddressError::Invalid);
+        }
+        let refusal = match url.host().ok_or(AddressError::Invalid)? {
+            url::Host::Ipv4(ip) => unusable_ip(ip.into()),
+            url::Host::Ipv6(ip) => unusable_ip(ip.into()),
+            url::Host::Domain(name)
+                if name.trim_end_matches('.').eq_ignore_ascii_case("localhost") =>
+            {
+                Some(AddressError::Loopback)
+            }
+            url::Host::Domain(_) => None,
+        };
+        refusal.map_or(Ok(url), Err)
     }
 }
 
@@ -77,6 +111,22 @@ mod tests {
             ]
         );
         assert!(matrix(address, token).is_ok());
+    }
+
+    #[tokio::test]
+    async fn local_pairing_refuses_non_socket_endpoints() {
+        for client in [
+            crate::Client::from_url("http://127.0.0.1:1", "test").unwrap(),
+            crate::Client::remote("https://example.invalid", "test-token", "test").unwrap(),
+        ] {
+            let refusal = |result: Result<Option<Target>, crate::Error>| {
+                assert!(
+                    matches!(result, Err(crate::Error::Invalid(message)) if message == "phone pairing requires the local socket")
+                );
+            };
+            refusal(client.local_pairing());
+            refusal(client.local_pairing_async().await);
+        }
     }
 
     #[test]

@@ -1,14 +1,13 @@
 //! Phone pairing, shown only while requested on the machine page.
 
-use std::net::IpAddr;
-
-use ev_client::pairing::{self, Target};
+use ev_client::pairing::{self, AddressError, Target};
 use ev_draw::color::Rgba;
 use ev_draw::frame::Slot;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_ui::{Edges, Id, PaintCx, Sizing, Style, Ui};
 
+use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::page_shell;
 use crate::theme::{Styles, Type, bleed, role, space};
 
@@ -19,6 +18,8 @@ pub(crate) struct Lookup {
     pub slot: ev_live::Slot<Panel>,
     pub shown: std::sync::Arc<Panel>,
     pub generation: u64,
+    pub visible: bool,
+    pub reveal_until: Option<ev_host::Time>,
     pub _cancel: tokio_util::sync::DropGuard,
 }
 
@@ -36,6 +37,7 @@ pub(crate) enum Panel {
 
 pub(crate) struct Code {
     address: String,
+    sensitive: bool,
     note: &'static str,
     size: f32,
     // horizontal runs rather than one draw instance per dark module
@@ -43,35 +45,38 @@ pub(crate) struct Code {
 }
 
 impl Panel {
+    pub(crate) fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
     pub(crate) fn for_target(target: Target) -> Self {
-        let Some(url) = target.url() else {
-            return Self::Unavailable("This machine has no valid HTTP address for a phone.");
+        let url = match target.url() {
+            Ok(url) => url,
+            Err(AddressError::Invalid) => {
+                return Self::Unavailable("This machine has no valid HTTP address for a phone.");
+            }
+            Err(AddressError::Loopback) => {
+                return Self::Unavailable(
+                    "This address listens on loopback only. A phone cannot reach it.",
+                );
+            }
+            Err(AddressError::Wildcard) => {
+                return Self::Unavailable(
+                    "The server listens on all interfaces. Bind a specific reachable address or use a tailnet to pair.",
+                );
+            }
         };
-        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-        let ip = host.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
-        if host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
-            || ip.is_some_and(|ip| ip.is_loopback())
-        {
-            return Self::Unavailable(
-                "This address listens on loopback only. A phone cannot reach it.",
-            );
-        }
-        if ip.is_some_and(|ip| ip.is_unspecified()) {
-            return Self::Unavailable(
-                "The server listens on all interfaces. Bind a specific reachable address or use a tailnet to pair.",
-            );
-        }
         let Ok(qr) = pairing::matrix(&target.address, &target.token) else {
             return Self::Unavailable("The address and token are too long for a QR code.");
         };
         let note = match (target.token.is_empty(), url.scheme()) {
             (false, "http") => {
-                "The code carries the token. Off a tailnet, the connection uses plain HTTP."
+                "Anyone who sees the code gets the token. Off a tailnet, the connection uses plain HTTP."
             }
             (true, "http") => {
                 "No token is included. Off a tailnet, the connection uses plain HTTP."
             }
-            (false, _) => "The code carries the token. The connection uses HTTPS.",
+            (false, _) => "Anyone who sees the code gets the token. The connection uses HTTPS.",
             (true, _) => "No token is included. The connection uses HTTPS.",
         };
         let mut runs = Vec::new();
@@ -92,14 +97,21 @@ impl Panel {
         }
         Self::Code(Code {
             address: target.address,
+            sensitive: !target.token.is_empty(),
             note,
             size: (qr.size() + 2 * QUIET) as f32,
             runs,
         })
     }
 
-    pub(super) fn declare(&self, ui: &mut Ui, styles: &Styles) -> Option<Id> {
+    pub(super) fn declare(
+        &self,
+        ui: &mut Ui,
+        styles: &Styles,
+        revealed: bool,
+    ) -> (Option<Id>, bool) {
         let mut node = None;
+        let mut show = false;
         let panel = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S8)
@@ -110,15 +122,26 @@ impl Panel {
             Self::Loading => ui.label(Id::new("status"), "Finding phone address…", &caption, true),
             Self::Unavailable(reason) => ui.label(Id::new("status"), reason, &caption, true),
             Self::Code(code) => {
-                let id = Id::new("qr");
-                node = Some(ui.scoped(id));
-                let size = Style::row().size(Sizing::Fixed(QR_SIZE), Sizing::Fixed(QR_SIZE));
-                ui.container(id, &size, |_| {});
+                if !code.sensitive || revealed {
+                    let id = Id::new("qr");
+                    node = Some(ui.scoped(id));
+                    let size = Style::row().size(Sizing::Fixed(QR_SIZE), Sizing::Fixed(QR_SIZE));
+                    ui.container(id, &size, |_| {});
+                }
                 ui.label(Id::new("address"), &code.address, &caption, true);
                 ui.label(Id::new("note"), code.note, &caption, true);
+                if code.sensitive && !revealed {
+                    show = button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("show"),
+                        Button::new(Kind::Ghost, "Show code"),
+                    );
+                }
             }
         });
-        node
+        (node, show)
     }
 
     pub(crate) fn paint(&self, cx: &mut PaintCx, rect: Rect, clip: Rect) {

@@ -459,9 +459,19 @@ async fn pairing_prefers_the_active_tailnet_and_keeps_the_tcp_token_local() {
     let no_listener = request(app.clone(), "GET", "/v1/pairing", "").await;
     assert_eq!(value(no_listener).await, Value::Null);
 
-    let shared = app.shared_mut();
-    let config = std::sync::Arc::make_mut(&mut shared.config);
-    config.listen = Some("192.0.2.1:7449".parse().unwrap());
+    for bind in [
+        "127.0.0.1:7449",
+        "0.0.0.0:7449",
+        "[::1]:7449",
+        "[::ffff:127.0.0.1]:7449",
+        "[::ffff:0.0.0.0]:7449",
+    ] {
+        std::sync::Arc::make_mut(&mut app.shared_mut().config).listen = Some(bind.parse().unwrap());
+        let answer = request(app.clone(), "GET", "/v1/pairing", "").await;
+        assert_eq!(value(answer).await["token"], "", "{bind}");
+    }
+    std::sync::Arc::make_mut(&mut app.shared_mut().config).listen =
+        Some("192.0.2.1:7449".parse().unwrap());
     let tcp = request(app.clone(), "GET", "/v1/pairing", "").await;
     assert_eq!(tcp.status(), StatusCode::OK);
     assert_eq!(tcp.headers()["cache-control"], "no-store");
