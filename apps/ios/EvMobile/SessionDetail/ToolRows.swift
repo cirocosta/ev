@@ -87,23 +87,19 @@ struct ToolGroupRow: View {
     /// what the work was made of, at a glance, and that there is more.
     private var peek: some View {
         VStack(alignment: .leading, spacing: Space.hair) {
-            ForEach(tools.prefix(2), id: \.call.id) { tool in
-                Text(ToolPresentation.headline(tool)).lineLimit(1)
+            ForEach(Array(tools.prefix(2).enumerated()), id: \.element.call.id) { i, tool in
+                // the fade is the text's own paint, not a mask over the
+                // row: no offscreen pass in a row that scrolls.
+                Text(ToolPresentation.headline(tool))
+                    .lineLimit(1)
+                    .foregroundStyle(LinearGradient(
+                        colors: [Theme.inkDim.opacity(i == 0 ? 0.8 : 0.55), Theme.inkDim.opacity(i == 0 ? 0.6 : 0)],
+                        startPoint: .top, endPoint: .bottom
+                    ))
             }
         }
         .font(.meta)
-        .foregroundStyle(Theme.inkDim)
         .padding(.leading, Space.block)
-        .mask {
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.8), location: 0),
-                    .init(color: .black.opacity(0.6), location: 0.45),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: .top, endPoint: .bottom
-            )
-        }
         .transition(.opacity)
     }
 
@@ -113,6 +109,9 @@ struct ToolGroupRow: View {
         forming = false
         leaving = false
         guard let key, ToolSummaries.shared.mayAsk(key) else { return }
+        // a row passed in a scroll does not ask: only one that stays.
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
         // reading the calls' results is not work for the main actor.
         let tools = tools
         guard let digest = await Task.detached(operation: { ToolDigest(tools) }).value else { return }
