@@ -24,6 +24,11 @@ final class Receipts {
         waiting.removeValue(forKey: id)?.resume(throwing: URLError(.networkConnectionLost))
     }
 
+    /// The server answers and refuses: nothing was recorded.
+    func reject(_ id: String) {
+        waiting.removeValue(forKey: id)?.resume(throwing: EvError(status: 400, code: "invalid", message: "refused"))
+    }
+
     /// Lets the model's send tasks run until `count` submissions arrived.
     func settle(posts count: Int) async {
         while posted.count < count {
@@ -110,8 +115,9 @@ func retrySendsTheChosenMessage() async {
         await receipts.settle(posts: n)
     }
     let (a, b, c) = (receipts.posted[0], receipts.posted[1], receipts.posted[2])
+    // refused by the server, so they may be taken back and edited.
     for id in [a, b, c] {
-        receipts.lose(id)
+        receipts.reject(id)
     }
     while model.outgoing.contains(where: { $0.failure == nil }) {
         await Task.yield()
@@ -244,4 +250,55 @@ func aResetForgetsWhatTheLastReplayRecorded() async throws {
     model.receive(liveFrame())
     #expect(model.outgoing.map(\.id) == [a])
     #expect(userRows(model).isEmpty)
+}
+
+/// A refused message goes back to the draft whole: an image-only message
+/// is not an empty one, and its images return with its words.
+@MainActor
+@Test
+func aRefusedMessageIsTakenBackWithItsImages() async {
+    let receipts = Receipts()
+    let model = session(receipts)
+    let photo = Attachment(ref: "blob-a", name: "a.jpg", mime: "image/jpeg")
+    model.send("", mode: .queue, attachments: [photo])
+    await receipts.settle(posts: 1)
+    receipts.reject(receipts.posted[0])
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(model.outgoing.first?.rejected == true)
+    let taken = model.takeBack(model.outgoing[0])
+    #expect(taken?.attachments == [photo])
+    #expect(model.outgoing.isEmpty)
+}
+
+/// A send whose receipt was lost may have arrived. It is not "not sent":
+/// it cannot be taken back to become a second message under a new id, only
+/// retried as itself, and the session's record settles it.
+@MainActor
+@Test
+func anUnconfirmedSendIsRetriedAsItselfOrSettledByTheRecord() async throws {
+    let receipts = Receipts()
+    let model = session(receipts)
+    model.send("same text", mode: .queue)
+    await receipts.settle(posts: 1)
+    let a = receipts.posted[0]
+    receipts.lose(a)
+    while model.outgoing.first?.failure == nil {
+        await Task.yield()
+    }
+    #expect(model.outgoing.first?.rejected == false)
+    #expect(model.takeBack(model.outgoing[0]) == nil)
+    #expect(model.outgoing.map(\.id) == [a])
+
+    // a retry sends the same id, not a new one.
+    model.retry(model.outgoing[0])
+    await receipts.settle(posts: 2)
+    #expect(receipts.posted == [a, a])
+
+    // the record of the first try arrives: one input, nothing left over.
+    try model.receive(recordedInput(a, seq: 2))
+    #expect(model.outgoing.isEmpty)
+    #expect(userRows(model) == [a])
+    receipts.deliver(a)
 }
