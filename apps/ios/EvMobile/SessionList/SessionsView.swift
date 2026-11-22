@@ -8,6 +8,8 @@ struct SessionsView: View {
     let open: (SessionRef) -> Void
     let new: () -> Void
     @State private var search = ""
+    /// Whether the list rests; the order is released a moment after.
+    @State private var settled = true
 
     var body: some View {
         List {
@@ -30,13 +32,20 @@ struct SessionsView: View {
         .onScrollPhaseChange { _, phase in
             if phase != .idle {
                 model.holdingOrder = true
-            } else {
-                // a moment after the list settles, let it reorder.
-                Task {
-                    try? await Task.sleep(for: .seconds(1.5))
-                    model.holdingOrder = false
-                }
             }
+            settled = phase == .idle
+        }
+        // a moment after the list settles, let it reorder. the wait belongs
+        // to the phase: a second flick cancels it, so rows never re-sort
+        // under a moving finger.
+        .task(id: settled) {
+            guard settled, await (try? Task.sleep(for: .seconds(1.5))) != nil else { return }
+            model.holdingOrder = false
+        }
+        // leaving cancels the wait too; a list off screen holds nothing.
+        .onDisappear {
+            settled = true
+            model.holdingOrder = false
         }
         .sensoryFeedback(.warning, trigger: model.attention.count) { old, new in new > old }
         .overlay { emptyState }
