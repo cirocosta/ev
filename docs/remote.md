@@ -177,6 +177,21 @@ the machine's DNS name. A machine with an empty address column runs no
 reachable ev server of the same API version: check that Tailscale and ev
 run there, under the same Tailscale user.
 
+The iOS app cannot list tailnet devices. While its connect page is open,
+it listens on TCP port 7447 so ev servers can find it instead. By default,
+a server with a Tailscale listener attempts one short TCP connection per
+online iOS or Android device of the same Tailscale user every 5 seconds,
+with a 300 ms connect timeout. It refreshes the device list at most once a
+minute and uses that snapshot to decide which devices to contact. If a
+device accepts the connection, the server sends one line of JSON with
+its name, tailnet URL, and API version, then closes. No token or other
+secret is sent. The server skips devices that the snapshot lists under
+other users, and does not fall back to a non-tailnet interface.
+
+To keep the Tailscale listener but stop announcements, use
+`ev serve --tailscale-announce=false` or set `"tailscale_announce": false`
+in `~/.ev/settings.json` and restart the server.
+
 ### SSH workers
 
 A machine that you can reach only over SSH can also appear in

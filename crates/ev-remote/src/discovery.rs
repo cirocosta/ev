@@ -249,13 +249,14 @@ pub struct Listener {
     pub listener: TcpListener,
     pub name: String,
     pub admission: Admission,
+    pub online_phones: Vec<IpAddr>,
 }
 
 impl Listener {
     pub fn bind(daemon: Arc<Daemon>) -> Result<Self, Error> {
-        let machine = daemon
-            .machines()?
-            .into_iter()
+        let machines = daemon.machines()?;
+        let machine = machines
+            .iter()
             .find(|machine| machine.self_)
             .ok_or_else(|| Error("tailscale reported no self machine".into()))?;
         let ip = machine
@@ -268,7 +269,8 @@ impl Listener {
                 Ok(listener) => {
                     return Ok(Self {
                         listener,
-                        name: machine.name,
+                        name: machine.name.clone(),
+                        online_phones: online_phones(&machines, machine.user),
                         admission: Admission {
                             daemon,
                             owner: machine.user,
@@ -293,6 +295,20 @@ pub struct Admission {
 }
 
 impl Admission {
+    /// Online phones under the bound listener's owner, from a fresh status.
+    pub fn online_phones(&self, local: IpAddr) -> Result<Vec<IpAddr>, Error> {
+        let machines = self.daemon.machines()?;
+        if !machines.iter().any(|machine| {
+            machine.self_
+                && self.owner != 0
+                && machine.user == self.owner
+                && machine.addrs.contains(&local)
+        }) {
+            return Ok(Vec::new());
+        }
+        Ok(online_phones(&machines, self.owner))
+    }
+
     /// Whether `remote` was admitted within the last minute: answered
     /// from memory, without asking the daemon.
     pub fn admitted(&self, remote: SocketAddr) -> bool {
@@ -320,6 +336,23 @@ impl Admission {
         seen.insert(remote.ip(), Instant::now());
         Ok(())
     }
+}
+
+fn online_phones(machines: &[Machine], owner: i64) -> Vec<IpAddr> {
+    let mut phones: Vec<_> = machines
+        .iter()
+        .filter(|machine| {
+            !machine.self_
+                && machine.user == owner
+                && machine.online
+                && (machine.os.eq_ignore_ascii_case("ios")
+                    || machine.os.eq_ignore_ascii_case("android"))
+        })
+        .filter_map(Machine::addr)
+        .collect();
+    phones.sort_unstable();
+    phones.dedup();
+    phones
 }
 
 #[cfg(test)]
@@ -367,6 +400,42 @@ mod tests {
             }
         });
         (temporary, Arc::new(Daemon::at_socket(path)), server)
+    }
+
+    #[test]
+    fn announcements_select_only_online_same_owner_phones() {
+        let status = serde_json::json!({
+            "Self": {"DNSName":"studio.example.","TailscaleIPs":["127.0.0.1"],"UserID":42},
+            "Peer": {
+                "iphone": {"OS":"iOS","Online":true,"UserID":42,"TailscaleIPs":["100.1.2.3"]},
+                "android": {"OS":"android","Online":true,"UserID":42,"TailscaleIPs":["fd7a::2"]},
+                "other": {"OS":"iOS","Online":true,"UserID":43,"TailscaleIPs":["100.1.2.4"]},
+                "offline": {"OS":"android","Online":false,"UserID":42,"TailscaleIPs":["100.1.2.5"]},
+                "desktop": {"OS":"macOS","Online":true,"UserID":42,"TailscaleIPs":["100.1.2.6"]},
+                "unknown": {"OS":"iOS","UserID":42,"TailscaleIPs":["100.1.2.7"]},
+                "unowned": {"OS":"iOS","Online":true,"TailscaleIPs":["100.1.2.8"]}
+            }
+        });
+        let mut changed = status.clone();
+        changed["Self"]["UserID"] = 43.into();
+        let (_temporary, daemon, server) = fixture(vec![(200, status), (200, changed)]);
+        let listener = Listener::bind(daemon).unwrap();
+        assert_eq!(listener.name, "studio");
+        assert_eq!(
+            listener.online_phones,
+            [
+                "100.1.2.3".parse::<IpAddr>().unwrap(),
+                "fd7a::2".parse().unwrap()
+            ]
+        );
+        assert_eq!(
+            listener
+                .admission
+                .online_phones(listener.listener.local_addr().unwrap().ip())
+                .unwrap(),
+            Vec::<IpAddr>::new(),
+        );
+        server.join().unwrap();
     }
 
     /// A loopback ev peer that answers each info request once `hold` returns.

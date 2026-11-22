@@ -1,6 +1,7 @@
 //! The HTTP boundary and daemon lifecycle. Session work belongs to ev-session.
 
 mod activity;
+mod announce;
 mod api;
 mod auth;
 mod error;
@@ -54,6 +55,7 @@ pub struct Config {
     pub listen: Option<SocketAddr>,
     pub token: Option<String>,
     pub tailscale: Option<bool>,
+    pub tailscale_announce: Option<bool>,
     pub build: String,
 }
 
@@ -66,6 +68,7 @@ impl Config {
             listen: None,
             token: None,
             tailscale: None,
+            tailscale_announce: None,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -216,7 +219,7 @@ where
         ));
     }
     let (shutdown, _) = watch::channel(false);
-    let tailnet_enabled = tailscale_enabled(&config)?;
+    let (tailnet_enabled, announce_enabled) = tailnet_settings(&config)?;
     let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
     let notices = notifications::start(app.clone());
@@ -251,10 +254,23 @@ where
             }
             listener.listener.set_nonblocking(true)?;
             let socket = tokio::net::TcpListener::from_std(listener.listener)?;
-            let _ = remote_app.tailnet_address.set(socket.local_addr()?);
-            let _ = remote_app.name.set(listener.name);
-            remote_app.admission = Some(Arc::new(listener.admission));
-            transport::serve(socket, network_router(remote_app), remote_stop, Some).await
+            let local = socket.local_addr()?;
+            let _ = remote_app.tailnet_address.set(local);
+            let _ = remote_app.name.set(listener.name.clone());
+            let admission = Arc::new(listener.admission);
+            remote_app.admission = Some(admission.clone());
+            let announce_stop = announce_enabled.then(|| remote_stop.clone());
+            let serve = transport::serve(socket, network_router(remote_app), remote_stop, Some);
+            announce::while_serving(
+                serve,
+                announce_stop,
+                admission,
+                &listener.name,
+                local,
+                announce::PORT,
+                listener.online_phones,
+            )
+            .await
         });
     }
     let mut stop_rx = shutdown.subscribe();
@@ -504,23 +520,41 @@ fn make_app(
     })
 }
 
-fn tailscale_enabled(config: &Config) -> Result<bool, ServerError> {
-    if let Some(value) = config.tailscale {
-        return Ok(value);
+fn tailnet_settings(config: &Config) -> Result<(bool, bool), ServerError> {
+    if config.tailscale == Some(false) {
+        return Ok((false, false));
     }
+    if let (Some(true), Some(announce)) = (config.tailscale, config.tailscale_announce) {
+        return Ok((true, announce));
+    }
+    let settings = match read_tailnet_settings(config) {
+        Ok(settings) => settings,
+        // keep an explicit listener override working, but don't announce when
+        // we couldn't read the owner's announcement preference.
+        Err(_) if config.tailscale == Some(true) => return Ok((true, false)),
+        Err(error) => return Err(error),
+    };
+    let enabled = |flag: Option<bool>, key: &str| {
+        flag.or_else(|| settings.get(key).and_then(Value::as_bool))
+            .unwrap_or(true)
+    };
+    let tailnet = enabled(config.tailscale, "tailscale");
+    Ok((
+        tailnet,
+        tailnet && enabled(config.tailscale_announce, "tailscale_announce"),
+    ))
+}
+
+fn read_tailnet_settings(config: &Config) -> Result<Value, ServerError> {
     match std::fs::read(config.config_dir.join("settings.json")) {
         Ok(bytes) => {
             if bytes.len() > 4 << 20 {
                 return Err(ServerError::invalid("settings exceed 4 MiB"));
             }
-            let settings: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| ServerError::invalid("invalid settings JSON"))?;
-            Ok(settings
-                .get("tailscale")
-                .and_then(Value::as_bool)
-                .unwrap_or(true))
+            serde_json::from_slice(&bytes)
+                .map_err(|_| ServerError::invalid("invalid settings JSON"))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
         Err(e) => Err(e.into()),
     }
 }
