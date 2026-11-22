@@ -218,12 +218,18 @@ impl Client {
 
     /// Asks the connected server's trusted Unix socket for its phone address.
     pub fn local_pairing(&self) -> Result<Option<pairing::Target>, Error> {
-        if !matches!(self.endpoint, Endpoint::Socket(_)) {
-            return Err(Error::Invalid(
-                "phone pairing requires the local socket".into(),
-            ));
-        }
+        self.require_pairing_socket()?;
         self.get_json("/v1/pairing")
+    }
+
+    fn require_pairing_socket(&self) -> Result<(), Error> {
+        if matches!(self.endpoint, Endpoint::Socket(_)) {
+            Ok(())
+        } else {
+            Err(Error::Invalid(
+                "phone pairing requires the local socket".into(),
+            ))
+        }
     }
 
     pub fn endpoint(&self) -> &Endpoint {

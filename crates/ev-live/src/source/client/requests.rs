@@ -260,9 +260,9 @@ pub(super) async fn phone_pairing(
     if matches!(client.endpoint(), ev_client::Endpoint::Socket(_))
         && client.endpoint() == inner.local.endpoint()
     {
-        return tokio::task::spawn_blocking(move || client.local_pairing())
+        return client
+            .local_pairing_async()
             .await
-            .map_err(|_| RequestError::new("Pairing lookup was cancelled."))?
             .map_err(|_| RequestError::new("Could not get a phone address from this server."));
     }
     Ok(ev_client::pairing::Target::from_endpoint(client.endpoint()))

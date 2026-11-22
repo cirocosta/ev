@@ -223,6 +223,17 @@ impl Desk {
         {
             (lookup.shown, lookup.generation) = lookup.slot.load_with_generation();
         }
+        if let Some(lookup) = &mut page.pairing {
+            if !lookup.visible && !lookup.shown.is_loading() {
+                page.pairing = None;
+            } else if let Some(until) = lookup.reveal_until {
+                if ui.now() >= until {
+                    lookup.reveal_until = None;
+                } else {
+                    ui.request_frame_at(until);
+                }
+            }
+        }
         let mut out = machine::declare(ui, &self.styles, &mut self.marks, page, width);
         // the strip was declared with the last frame's answer
         if out.scrolled != page.scrolled {
@@ -239,8 +250,21 @@ impl Desk {
             }
             self.again = true;
         }
+        if out.reveal_pairing
+            && let Some(lookup) = &mut page.pairing
+        {
+            lookup.reveal_until = Some(ui.now() + std::time::Duration::from_secs(30));
+            self.again = true;
+        }
         if out.toggle_pairing {
-            if page.pairing.take().is_none() {
+            if let Some(lookup) = &mut page.pairing {
+                lookup.visible = !lookup.visible;
+                lookup.reveal_until = None;
+                page.pairing_node = None;
+                if !lookup.visible && !lookup.shown.is_loading() {
+                    page.pairing = None;
+                }
+            } else {
                 let slot = self.wiring.slot(Panel::Loading);
                 slot.watch(true);
                 let cancel = tokio_util::sync::CancellationToken::new();
@@ -249,6 +273,8 @@ impl Desk {
                     slot: slot.clone(),
                     shown,
                     generation,
+                    visible: true,
+                    reveal_until: None,
                     _cancel: cancel.clone().drop_guard(),
                 });
                 let hub = self.wiring.hub();

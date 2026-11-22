@@ -17,9 +17,10 @@ limits of each screen.
 ## Machine page, connecting, projects
 
 Open **Machine page** from the sidebar's machine menu, then select **Pair
-Phone** to show a QR code and the selected server's address. Scan it from
-the phone's camera or the ev iOS app. A token-bearing code grants the same
-access as the token; keep it private. Direct HTTP is unencrypted outside a
+Phone** to see the selected server's address. If the code carries a token,
+read the warning and select **Show code** to reveal it for 30 seconds. Scan
+it from the phone's camera or the ev iOS app. A token-bearing code grants
+the same access as the token; keep it private. Direct HTTP is unencrypted outside a
 tailnet. For a tokenless tailnet address, the phone must be on the tailnet
 and admitted as an owner device. The panel shows a message instead of a
 code for a loopback-only or wildcard bind, or an SSH worker with no HTTP

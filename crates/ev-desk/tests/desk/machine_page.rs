@@ -5,6 +5,7 @@
 use crate::common;
 use crate::memory_rig::{self, HINT, Store, fact};
 
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use common::Rig;
@@ -40,6 +41,120 @@ fn until(rig: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
         assert!(started.elapsed() < Duration::from_secs(20), "never: {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+const PAIR_ADDRESS: &str = "http://192.0.2.1:7000";
+
+type PairResult = Result<Option<ev_client::pairing::Target>, ev_live::RequestError>;
+struct PairSource(mpsc::Sender<tokio::sync::oneshot::Sender<PairResult>>);
+
+impl ev_live::Source for PairSource {
+    fn follow(
+        &self,
+        _: ev_live::SessionKey,
+        _: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn phone_pairing(&self, machine: Arc<str>) -> ev_live::BoxFuture<'static, PairResult> {
+        assert_eq!(&*machine, "alpha");
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        self.0.send(answer).unwrap();
+        Box::pin(async move { wait.await.unwrap() })
+    }
+}
+
+#[test]
+fn pairing_reuses_a_pending_lookup_and_only_shows_a_confirmed_code() {
+    use ev_live::firehose::{Firehose, Params};
+    let (send, calls) = mpsc::channel();
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..common::calm()
+    }));
+    let mut setup = ev_desk::app::Setup::new(Arc::new(PairSource(send)));
+    setup.open = vec![ev_live::SessionKey::new("alpha", "fixture")];
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.desk().open_machine_page("alpha");
+    rig.nudge();
+    let answer = |sender: tokio::sync::oneshot::Sender<PairResult>| {
+        assert!(
+            sender
+                .send(Ok(Some(ev_client::pairing::Target {
+                    address: PAIR_ADDRESS.into(),
+                    token: "synthetic-token".into(),
+                })))
+                .is_ok()
+        );
+    };
+    click(&mut rig, "Pair Phone");
+    let held = calls.try_recv().unwrap();
+    for _ in 0..3 {
+        click(&mut rig, "Hide code");
+        assert!(!labelled(&rig, "Finding phone address…"));
+        click(&mut rig, "Pair Phone");
+        assert!(calls.try_recv().is_err());
+    }
+    click(&mut rig, "Hide code");
+    answer(held);
+    // allow the hidden result to be consumed without appearing
+    rig.pump();
+    assert!(!labelled(&rig, PAIR_ADDRESS));
+    click(&mut rig, "Pair Phone");
+    if let Ok(next) = calls.try_recv() {
+        answer(next);
+    }
+    until(&mut rig, "the warning is visible", |rig| {
+        labelled(rig, "Show code")
+    });
+    let qr = {
+        let geometry = rig.script.handler().geometry();
+        let address = geometry
+            .iter()
+            .find(|node| node.label() == PAIR_ADDRESS)
+            .unwrap();
+        let panel = geometry.node(address.parent().unwrap()).unwrap();
+        ev_ui::Id::within(panel.id(), ev_ui::Id::new("qr"))
+    };
+    let has_qr = |rig: &Rig| rig.script.handler().geometry().get(qr).is_some();
+    assert!(!has_qr(&rig));
+    assert!(labelled(
+        &rig,
+        "Anyone who sees the code gets the token. Off a tailnet, the connection uses plain HTTP."
+    ));
+    click(&mut rig, "Show code");
+    assert!(has_qr(&rig));
+    rig.script.advance(Duration::from_secs(31));
+    rig.pump();
+    assert!(!has_qr(&rig));
+    click(&mut rig, "Show code");
+    assert!(has_qr(&rig));
+    click(&mut rig, "Hide code");
+    assert!(!has_qr(&rig));
+    assert_eq!(rig.desk().machine_page(), Some("alpha"));
+
+    click(&mut rig, "Pair Phone");
+    answer(calls.try_recv().unwrap());
+    until(&mut rig, "a new confirmation", |rig| {
+        labelled(rig, "Show code")
+    });
+    click(&mut rig, "Show code");
+    assert!(has_qr(&rig));
+    rig.desk().close_machine_page();
+    rig.nudge();
+    assert!(rig.desk().machine_page().is_none());
+    assert!(!has_qr(&rig));
 }
 
 const MACHINE_FACT: &str = "The deploy host is reached over the VPN.";

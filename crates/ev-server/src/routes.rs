@@ -217,7 +217,7 @@ fn table() -> Vec<Route> {
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
-        route(M::GET, "/v1/pairing", LOCAL, Empty, Blocking(api::pairing)),
+        route(M::GET, "/v1/pairing", LOCAL, Empty, Async(api::pairing)),
         route(M::POST, "/v1/shutdown", OPEN_LOCAL, JSON, Async(api::shutdown)),
         route(M::GET, "/v1/models", CLIENT, Empty, Blocking(providers::models)),
         route(M::GET, "/v1/providers/metrics", CLIENT, Empty, Blocking(providers::provider_metrics)),

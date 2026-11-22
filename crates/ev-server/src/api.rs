@@ -186,27 +186,28 @@ pub(crate) fn info(call: &Call) -> Reply {
     }))
 }
 /// The phone's route, available only over the trusted Unix socket.
-#[allow(clippy::unnecessary_wraps)] // route handlers share this signature
-pub(crate) fn pairing(call: &Call) -> Reply {
-    let app = &call.app;
-    let target = if let Some(address) = app.tailnet_address.get() {
-        json!({"address": format!("http://{address}")})
-    } else if let Some(address) = app.config.listen {
-        let token = if address.ip().is_loopback() || address.ip().is_unspecified() {
-            ""
+pub(crate) fn pairing(call: Call) -> Pending {
+    Box::pin(async move {
+        let app = &call.app;
+        let target = if let Some(address) = app.tailnet_address.get() {
+            json!({"address": format!("http://{address}")})
+        } else if let Some(address) = app.config.listen {
+            let token = if ev_client::pairing::unusable_ip(address.ip()).is_some() {
+                ""
+            } else {
+                app.bearer.strip_prefix("Bearer ").unwrap_or_default()
+            };
+            json!({"address": format!("http://{address}"), "token": token})
         } else {
-            app.bearer.strip_prefix("Bearer ").unwrap_or_default()
+            serde_json::Value::Null
         };
-        json!({"address": format!("http://{address}"), "token": token})
-    } else {
-        serde_json::Value::Null
-    };
-    let mut response = json_response(target);
-    response.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    Ok(response)
+        let mut response = json_response(target);
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        Ok(response)
+    })
 }
 
 /// Stops the server. It runs on the runtime, so a server whose blocking

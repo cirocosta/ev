@@ -116,6 +116,7 @@ pub struct Out {
     /// "Refresh".
     pub refresh: bool,
     pub(crate) toggle_pairing: bool,
+    pub(crate) reveal_pairing: bool,
     /// A change of the machine's memory to send.
     pub memory: Option<Send>,
     /// The first palette mark the page declared and the node that clips
@@ -158,11 +159,13 @@ pub fn declare(
         } else {
             (REFRESH, true)
         }),
-        secondary_action: Some(if page.pairing.is_some() {
-            "Hide code"
-        } else {
-            "Pair Phone"
-        }),
+        secondary_action: Some(
+            if page.pairing.as_ref().is_some_and(|lookup| lookup.visible) {
+                "Hide code"
+            } else {
+                "Pair Phone"
+            },
+        ),
         // the last report stays under it
         notice: health.error.as_deref(),
     };
@@ -174,10 +177,14 @@ pub fn declare(
         (
             |_: &mut Ui, _: &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {},
             |ui: &mut Ui, (marks, page, out): &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {
-                page.pairing_node = page
-                    .pairing
-                    .as_ref()
-                    .and_then(|lookup| lookup.shown.declare(ui, styles));
+                if let Some(lookup) = page.pairing.as_ref().filter(|lookup| lookup.visible) {
+                    (page.pairing_node, out.reveal_pairing) =
+                        lookup
+                            .shown
+                            .declare(ui, styles, lookup.reveal_until.is_some());
+                } else {
+                    page.pairing_node = None;
+                }
                 host(ui, styles, page);
                 memory(ui, styles, marks, page, out);
             },
