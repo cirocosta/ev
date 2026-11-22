@@ -73,8 +73,10 @@ struct Composer: View {
             } speaking: {
                 DictationButton(text: $draft) { model.error = $0 }
                 // not beside a microphone that is listening: one way to
-                // speak at a time.
-                if let startLive, Dictation.shared.owner == nil {
+                // speak at a time. and not beside a draft: a conversation
+                // by voice starts from an empty field, so it steps aside
+                // for the words being written.
+                if let startLive, Dictation.shared.owner == nil, draft.isEmpty {
                     Button(action: startLive) {
                         Image(systemName: "waveform")
                             .font(.system(size: 17, weight: .medium))
@@ -84,6 +86,7 @@ struct Composer: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Live Voice")
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
             } action: {
                 if running, draft.isEmpty, attachments.isEmpty {
