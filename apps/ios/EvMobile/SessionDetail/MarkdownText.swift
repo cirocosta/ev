@@ -67,6 +67,32 @@ struct MarkdownText: View {
     }
 }
 
+extension MarkdownText {
+    /// Parses and styles messages ahead of their rows, off the main actor:
+    /// newest first, as a person scrolls back from the end. A row that is
+    /// built later finds its text ready, so scrolling parses nothing.
+    nonisolated static func prepare(_ sources: [String]) async {
+        for source in sources {
+            if Task.isCancelled {
+                return
+            }
+            for block in MarkdownBlock.cached(source) {
+                switch block {
+                case let .heading(_, text), let .paragraph(text), let .quote(text):
+                    _ = Inline.styled(text, cache: true)
+                case let .list(items):
+                    for item in items {
+                        _ = Inline.styled(item.text, cache: true)
+                    }
+                case .code, .rule:
+                    break
+                }
+            }
+            await Task.yield()
+        }
+    }
+}
+
 /// Inline Markdown, styled once per text: parsing it is slow, and lazy
 /// rows parse again each time they scroll back into view.
 private enum Inline {
@@ -148,9 +174,31 @@ struct CodeBlock: View {
 
 /// Inline Markdown such as `code` and *emphasis*, as models write in
 /// short text like questions; the text as written when it does not parse.
+/// Parsed once per text: question cards are rebuilt as they scroll.
 func inlineMarkdown(_ text: String) -> AttributedString {
+    if let hit = PlainInline.cache.object(forKey: text as NSString) {
+        return hit.value
+    }
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    PlainInline.cache.setObject(PlainInline.Box(parsed), forKey: text as NSString, cost: text.utf8.count)
+    return parsed
+}
+
+private enum PlainInline {
+    final class Box {
+        let value: AttributedString
+        init(_ value: AttributedString) {
+            self.value = value
+        }
+    }
+
+    /// NSCache is thread-safe and evicts under memory pressure.
+    nonisolated(unsafe) static let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.totalCostLimit = 1 << 20
+        return cache
+    }()
 }
 
 extension View {

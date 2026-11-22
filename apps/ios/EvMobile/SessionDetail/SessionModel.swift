@@ -58,6 +58,7 @@ final class SessionModel {
     }
 
     private var infoRefresh: Task<Void, Never>?
+    @ObservationIgnored private var preparation: Task<Void, Never>?
     private var infoDirty = false
     var error: String?
 
@@ -150,6 +151,9 @@ final class SessionModel {
         }
         switch e.payload {
         case .live:
+            if !replayed {
+                prepareMessages()
+            }
             replayed = true
             caughtUp = true
             connection = .live
@@ -165,6 +169,22 @@ final class SessionModel {
         let now = transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id
         if caughtUp, let now, now != waiting {
             attentionTick += 1
+        }
+    }
+
+    /// Styles the replayed messages before their rows exist, in the
+    /// background, so the first scroll back through history builds rows
+    /// without parsing Markdown on the main actor.
+    private func prepareMessages() {
+        let sources: [String] = transcript.items.reversed().compactMap {
+            if case let .assistant(text) = $0.kind {
+                text
+            } else {
+                nil
+            }
+        }
+        preparation = Task.detached(priority: .utility) {
+            await MarkdownText.prepare(Array(sources.prefix(500)))
         }
     }
 
