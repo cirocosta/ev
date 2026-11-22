@@ -371,3 +371,19 @@ private func ends(_ turn: String, _ status: String = "done") -> String {
     #expect(try folded(before + [says("half an ans"), ends("2", "error")]).reply(toInput: "b") == InputReply.none)
     #expect(try folded(before + [ends("2")]).reply(toInput: "b") == InputReply.none)
 }
+
+@Test func aTurnsAnswerIsItsLastProse() throws {
+    let lines = [
+        input("a"), starts("1"), taken("a"), says("thinking aloud"), says("first answer"), ends("1"),
+        input("b"), starts("2"), taken("b"), ends("2"),
+    ]
+    let answers = try folded(lines).items.compactMap { item -> String?? in
+        if case let .turnEnd(summary) = item.kind {
+            summary.answer
+        } else {
+            nil
+        }
+    }
+    // a turn that wrote nothing has no answer, least of all an earlier one.
+    #expect(answers == ["first answer", nil])
+}
