@@ -91,6 +91,10 @@ final class FeedTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 60), "the session did not open")
 
+        // the turns that had ended before this message.
+        let was = (app.descendants(matching: .any)["session-state"].firstMatch.value as? String ?? "")
+        let turnsBefore = was.split(separator: " ").last.flatMap { Int($0) } ?? 0
+
         // unique, so the bubble is found by its words.
         let message = "Say three short sentences about ledgers, no tools. Mark \(Int(Date().timeIntervalSince1970))."
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
@@ -115,17 +119,22 @@ final class FeedTests: XCTestCase {
         // through the whole turn, steps and answer, it does not move.
         let state = app.descendants(matching: .any)["session-state"].firstMatch
         var samples = 0
+        var finished = false
         let deadline = Date().addingTimeInterval(120)
         while Date() < deadline {
             XCTAssertEqual(bubble.frame.minY, top, accuracy: 1, "the message moved while the reply was written")
             samples += 1
-            if samples > 6, (state.value as? String ?? "").hasPrefix("idle") {
+            // "idle 3": at rest, with one more turn ended than before.
+            let now = (state.value as? String ?? "").split(separator: " ")
+            if samples > 6, now.first == "idle", let turns = now.last.flatMap({ Int($0) }), turns > turnsBefore {
+                finished = true
                 break
             }
             usleep(400_000)
         }
-        XCTAssertGreaterThan(samples, 6)
-        // and the reply did arrive under it.
+        // a turn that stalled, or a page that was idle all along, proves
+        // nothing about a reply arriving under the message.
+        XCTAssertTrue(finished, "no turn finished after the message was sent")
         XCTAssertEqual(bubble.frame.minY, top, accuracy: 1)
     }
 
