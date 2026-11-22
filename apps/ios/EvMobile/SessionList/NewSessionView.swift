@@ -110,6 +110,14 @@ struct NewSessionView: View {
         // the system draws the chevron, scales the text, and speaks it.
         .navigationTitle(modelName.isEmpty ? "New Session" : modelName)
         .navigationSubtitle(subtitle)
+        // for the audit's own test only: a control that is plainly wrong,
+        // which the audit has to report.
+        .overlay(alignment: .top) {
+            if ProcessInfo.processInfo.environment["EV_AUDIT_BROKEN"] != nil {
+                Button {} label: { Image(systemName: "circle").frame(width: 12, height: 12) }
+                    .padding(.top, 120)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarTitleMenu { settings }
         // one soft tap as the idea leaves the composer.

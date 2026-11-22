@@ -127,8 +127,10 @@ struct SessionView: View {
     private var floor: CGFloat {
         // not for a send that failed: its bubble left the feed, and room
         // kept for it would be a screen of nothing.
-        guard let target, !model.failed(target), let anchorAt, anchorAt.id == target, visible > 0 else { return 0 }
-        return anchorAt.y + visible - Self.peek
+        HeldPlace.floor(
+            target: target.flatMap { model.failed($0) ? nil : $0 },
+            measured: anchorAt, visible: visible, peek: Self.peek
+        )
     }
 
     /// The held message as it is known now: a steer whose turn ended is
