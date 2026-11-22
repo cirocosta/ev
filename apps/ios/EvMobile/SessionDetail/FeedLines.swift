@@ -498,7 +498,10 @@ struct FeedProjection {
             lines = []
             bounds = []
         }
-        var afterOutput = lines.last.map { !$0.isMessage } ?? true
+        // the remake starts at the feed's start or at a boundary, which is
+        // by its name a message after output: the last kept line may be
+        // another message, when a turn's end between them left no line.
+        var afterOutput = true
         var found: [Bound] = []
         FeedLine.append(blocks, from: start, to: &lines) { n, made in
             var count = 1
