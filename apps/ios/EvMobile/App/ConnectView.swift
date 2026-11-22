@@ -59,7 +59,7 @@ struct ConnectView: View {
                     Text(paired
                         ? "Filled in from a pairing code. Connect to add this machine."
                         : "On your tailnet, the machine's name is all it takes. "
-                        + "Elsewhere, type its address, or run `ev pair` there and scan the code.")
+                        + "Elsewhere, type its address, or run ev pair there and scan the code.")
                 }
                 .listRowBackground(Theme.raised)
                 Section {

@@ -60,32 +60,46 @@ final class AppModel {
             _ = try await add(url: first, token: token)
             return first
         }
-        let found = await withTaskGroup(of: URL?.self) { group -> URL? in
+        // a port answers as ev, asks for a token, or says nothing.
+        enum Answer { case ev, wantsToken, none }
+        let found = await withTaskGroup(of: (URL?, Answer).self) { group -> URL? in
             for url in candidates {
                 group.addTask {
-                    let client = EvClient(endpoint: Endpoint(baseURL: url, token: token))
-                    return await (try? client.info()) == nil ? nil : url
+                    do {
+                        _ = try await EvClient(endpoint: Endpoint(baseURL: url, token: token)).info()
+                        return (url, .ev)
+                    } catch let e as EvError where e.status == 401 {
+                        return (url, .wantsToken)
+                    } catch {
+                        return (url, .none)
+                    }
                 }
             }
             // a port nothing listens on may never answer: not waited for.
             group.addTask {
                 try? await Task.sleep(for: limit)
-                return nil
+                return (nil, .none)
             }
+            // a server that wants a token is the machine too: adding it
+            // says so, where the first port would say nothing is there.
+            var locked: URL?
             var answers = 0
-            for await url in group {
+            for await (url, answer) in group {
                 answers += 1
-                if let url {
+                if answer == .ev {
                     group.cancelAll()
                     return url
                 }
-                // the timer, or every port, said no.
-                if answers > candidates.count {
+                if answer == .wantsToken, locked == nil {
+                    locked = url
+                }
+                // the timer, or every port, has answered.
+                if url == nil || answers == candidates.count {
                     break
                 }
             }
             group.cancelAll()
-            return nil
+            return locked
         }
         _ = try await add(url: found ?? first, token: token)
         return found ?? first
