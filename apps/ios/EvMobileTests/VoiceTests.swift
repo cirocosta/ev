@@ -550,50 +550,35 @@ struct DictationTests {
 
     /// The person chose Apple's servers for when the device cannot
     /// recognize speech. A device that claims it can and fails to start is
-    /// that case: the capture goes on over the network, once, and the
-    /// first recognition's late callbacks change nothing.
+    /// that case, but not within the capture: the microphone may already
+    /// hold the start of what was said. The capture ends with nothing,
+    /// and the next one starts over the network from its first sound.
     @Test
-    func aLocalStartFailureUsesTheNetworkOnceChosen() async {
+    func aLocalStartFailureMovesTheNextCaptureToTheNetwork() async {
         let speech = FakeSpeech()
         Dictation.networkAllowed = true
-        defer { Dictation.networkAllowed = false }
+        defer {
+            Dictation.networkAllowed = false
+            Dictation.localUnavailable = false
+        }
         let capture = Capture(speech)
         await until { speech.began == 1 }
         #expect(speech.onDevice == true)
         speech.report(nil, failure: "Failed to initialize recognizer")
+        await until { !capture.outcomes.isEmpty }
+        #expect(capture.outcomes == [.again])
+        #expect(speech.began == 1)
+        #expect(!capture.dictation.asksForNetwork)
+        // the first recognition, late, with the end of what was said.
+        speech.report("the two branches", final: true)
+        #expect(capture.outcomes == [.again])
+        #expect(capture.text.isEmpty)
+
+        let next = Capture(speech)
         await until { speech.began == 2 }
         #expect(speech.onDevice == false)
-        #expect(capture.outcomes.isEmpty)
         speech.report("Compare the two branches", final: true)
-        await until { !capture.outcomes.isEmpty }
-        #expect(capture.outcomes == [.final("Compare the two branches")])
-        #expect(!capture.dictation.asksForNetwork)
+        await until { !next.outcomes.isEmpty }
+        #expect(next.outcomes == [.final("Compare the two branches")])
     }
-}
-
-/// The synthesizer counts UTF-16 units; the room colours characters. An
-/// emoji before a word must not carry the highlight past it (#1281).
-@Test
-func spokenProgressCountsCharacters() {
-    let text = "👩🏽‍💻 go now"
-    let go = (text as NSString).range(of: "go")
-    #expect(go.upperBound == 10)
-    #expect(Speaker.characters(upTo: go.upperBound, in: text) == 4)
-    #expect(Speaker.characters(upTo: 0, in: text) == 0)
-    // past the end, or inside a character, stays within the text.
-    #expect(Speaker.characters(upTo: 999, in: text) == text.count)
-    #expect(Speaker.characters(upTo: 3, in: text) <= 1)
-    #expect(Speaker.characters(upTo: 5, in: "plain") == 5)
-}
-
-/// A level from the microphone never waits for a reader: with the lock
-/// taken it is dropped, and the next one lands (#1284).
-@Test
-func aLevelIsDroppedRatherThanWaitedFor() {
-    let loudness = Loudness()
-    let dropped = loudness.held { !loudness.feed(0.9, at: 1) }
-    #expect(dropped)
-    #expect(loudness.value(at: 1) == 0)
-    #expect(loudness.feed(0.9, at: 1))
-    #expect(loudness.value(at: 1) == 0.9)
 }

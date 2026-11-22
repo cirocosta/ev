@@ -111,7 +111,11 @@ struct VoiceRoom: View {
         }
         switch live.phase {
         case .off: return ""
-        case .listening: return live.exchange.isEmpty && live.heard.isEmpty ? "Say something" : "Listening"
+        case .listening:
+            if live.repeats, live.heard.isEmpty {
+                return "Say that again"
+            }
+            return live.exchange.isEmpty && live.heard.isEmpty ? "Say something" : "Listening"
         case .working: return "Working"
         case .speaking: return "Speaking"
         }

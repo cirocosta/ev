@@ -64,6 +64,9 @@ final class LiveVoice {
     private(set) var startedAt: Date?
     /// The microphone is held shut: the room neither hears nor sends.
     private(set) var muted = false
+    /// The last capture was lost to a recognizer that could not start:
+    /// the person is asked to say it again.
+    private(set) var repeats = false
 
     struct Line: Identifiable, Equatable {
         let id: Int
@@ -172,6 +175,7 @@ final class LiveVoice {
 
     private func listen() {
         heard = ""
+        repeats = false
         phase = .listening
         // shut: the room waits, and opens its ear when unmuted.
         guard !muted else { return }
@@ -192,6 +196,7 @@ final class LiveVoice {
     private func stoppedListening(_ outcome: Heard, _ mine: Int) {
         // a capture of an earlier stretch, or one ended with the room.
         guard mine == epoch, phase == .listening, let session else { return }
+        repeats = false
         switch outcome {
         case let .final(said):
             let said = said.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -205,6 +210,12 @@ final class LiveVoice {
         case .empty:
             // a silence, not a message: keep listening.
             listen()
+        case .again:
+            // the recognizer is starting another way and kept nothing of
+            // this capture: the room says so and listens for the whole
+            // of it, said again. nothing is sent.
+            listen()
+            repeats = true
         case let .failed(partial, reason):
             // not a whole utterance: kept to edit, never sent. ending the
             // room is what keeps it, once.
