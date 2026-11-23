@@ -52,39 +52,6 @@ final class SessionModel {
         return lastRead.text
     }
 
-    /// What the session is doing now, published only when it changes.
-    struct State: Equatable {
-        var runningTurn: String?
-        var startedAt: Date?
-        var pendingApproval: Approval?
-        var pendingQuestion: Question?
-        var activity = ""
-        /// The call that runs now, in words: "Running gh pr view 1268".
-        /// The status line says this in place of a general "Working".
-        var runningTool: String?
-        var endedTurns = 0
-        /// Inputs withdrawn before a turn took them.
-        var discards = 0
-        var itemCount = 0
-        /// The goal the session works toward, when it has one.
-        var goal: Goal?
-        /// Plan mode is on.
-        var planning = false
-        /// The revision of the plan presented for review, while it stands.
-        var proposal: String?
-        /// The turn that failed, when the session stopped at it: nothing
-        /// came after, and nothing runs. It can be tried again.
-        var failedLast: String?
-        /// The steps the session keeps of its work: a goal's milestones.
-        var checklist: Checklist?
-        /// What the goal has achieved so far.
-        var milestones: [Milestone] = []
-
-        var isRunning: Bool {
-            runningTurn != nil
-        }
-    }
-
     private(set) var connection: Connection = .connecting
     /// Bumps when an approval or question starts waiting, for haptics.
     private(set) var attentionTick = 0
