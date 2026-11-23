@@ -72,6 +72,11 @@ impl Pool {
         })
     }
 
+    /// Hold one session adapter's ownership of this ledger across reconciliation.
+    pub fn claim_recovery(&self) -> Result<File> {
+        claim_recovery(&self.root)
+    }
+
     pub fn generations(&self) -> Result<Vec<Generation>> {
         let _lock = lock(&self.root)?;
         generations(&self.root)
@@ -105,6 +110,24 @@ pub struct Launch {
 trait Supervisor {
     fn start(&self, generation: &Generation, permit: &Path, launch: Launch) -> Result<()>;
     fn stop_and_confirm_empty(&self, generation: &Generation) -> Result<()>;
+}
+
+fn claim_recovery(root: &Path) -> Result<File> {
+    let path = root.join("session-owner");
+    let file = private_file(&path, true)?;
+    check_private(&path, false)?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    Ok(file)
+}
+
+#[test]
+fn recovery_owner_is_exclusive_until_released() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = open_ledger(&parent.path().join("ledger")).unwrap();
+    let first = claim_recovery(&root).unwrap();
+    assert!(claim_recovery(&root).is_err());
+    drop(first);
+    assert!(claim_recovery(&root).is_ok());
 }
 
 fn open_ledger(root: &Path) -> Result<PathBuf> {
