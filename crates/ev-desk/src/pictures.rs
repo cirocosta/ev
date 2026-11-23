@@ -65,15 +65,6 @@ pub fn thumb_size(width: u32, height: u32) -> (f32, f32) {
     (w, h)
 }
 
-/// The variants of an image's key.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Variant {
-    /// The thumbnail of a message, cropped to its box.
-    Thumb,
-    /// The whole picture, as large as the preview shows it.
-    Full,
-}
-
 #[cfg(feature = "probe")]
 thread_local! {
     static LAYOUT_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -184,35 +175,26 @@ impl Pictures {
         self.dark.swap(dark, Ordering::Relaxed) != dark
     }
 
-    /// The key of the image of blob `reference` in `variant`.
-    pub fn key(reference: &str, variant: Variant) -> ImageKey {
-        ImageKey::of(reference.as_bytes()).derive(&[match variant {
-            Variant::Thumb => 1,
-            Variant::Full => 2,
-        }])
+    /// The thumbnail key for blob `reference`.
+    pub fn thumbnail_key(reference: &str) -> ImageKey {
+        ImageKey::of(reference.as_bytes()).derive(&[1])
     }
 
-    /// Declares the image of blob `reference` of `session` in `variant`,
+    /// Declares the thumbnail of blob `reference` of `session`,
     /// and starts loading it, unless the store knows it already. `size` is
     /// the size the image will have, when the attachment says it.
     pub fn request(
         &self,
         session: &SessionKey,
         reference: &str,
-        variant: Variant,
         pixels: Option<(u32, u32)>,
     ) -> ImageKey {
-        let key = Self::key(reference, variant);
-        let target = match (variant, pixels) {
-            (Variant::Thumb, size) => {
-                let (w, h) = size.map_or((THUMB_HEIGHT, THUMB_HEIGHT), |(w, h)| thumb_size(w, h));
-                // at twice the pixels of the points it shows at
-                decode::Target::Cover {
-                    width: double(w),
-                    height: double(h),
-                }
-            }
-            (Variant::Full, _) => decode::Target::default(),
+        let key = Self::thumbnail_key(reference);
+        let (w, h) = pixels.map_or((THUMB_HEIGHT, THUMB_HEIGHT), |(w, h)| thumb_size(w, h));
+        // at twice the pixels of the points it shows at
+        let target = decode::Target::Cover {
+            width: double(w),
+            height: double(h),
         };
         let (fetch, session, reference) = (
             Arc::clone(&self.fetch.lock()),
@@ -225,11 +207,7 @@ impl Pictures {
                 &bytes,
                 &decode::Limits::default(),
                 target,
-                |source, size| {
-                    let bounds =
-                        (variant == Variant::Full).then_some((source.width, source.height));
-                    ctx.set_bounds(size, bounds);
-                },
+                |_, size| ctx.set_bounds(size, None),
             )?;
             pixels_of(raster)
         });
@@ -242,7 +220,7 @@ impl Pictures {
     pub(crate) fn open_attachment(&self, session: &SessionKey, reference: &str) -> PreviewRaster {
         let fetch = Arc::clone(&self.fetch.lock());
         let session = session.clone();
-        let fallback = Self::key(reference, Variant::Thumb);
+        let fallback = Self::thumbnail_key(reference);
         PreviewRaster::open_attachment(&self.store, fallback, fetch, session, reference.to_owned())
     }
 
@@ -703,11 +681,10 @@ mod tests {
     }
 
     #[test]
-    fn the_two_variants_of_a_blob_have_two_keys_and_one_blob_one_key() {
-        let a = Pictures::key("abc", Variant::Thumb);
-        assert_eq!(a, Pictures::key("abc", Variant::Thumb));
-        assert_ne!(a, Pictures::key("abc", Variant::Full));
-        assert_ne!(a, Pictures::key("abd", Variant::Thumb));
+    fn thumbnail_keys_are_stable_and_distinct_by_blob() {
+        let a = Pictures::thumbnail_key("abc");
+        assert_eq!(a, Pictures::thumbnail_key("abc"));
+        assert_ne!(a, Pictures::thumbnail_key("abd"));
     }
 }
 

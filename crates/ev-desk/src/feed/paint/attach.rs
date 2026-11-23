@@ -21,7 +21,7 @@ use ev_ui::slot;
 
 use super::{Canvas, fmt, tint};
 use crate::feed::hit::Hit;
-use crate::pictures::{Variant, thumb_size};
+use crate::pictures::thumb_size;
 use crate::theme::slots;
 
 /// The gap between items, and between lines of them.
@@ -133,7 +133,7 @@ pub fn attachments(c: &mut Canvas, row: &AttachmentsRow) -> f32 {
 fn thumbnail(c: &mut Canvas, source: &SessionKey, item: &AttachmentRef, rect: Rect, index: usize) {
     let st = c.st;
     let size = (item.width > 0 && item.height > 0).then_some((item.width, item.height));
-    let key = c.pictures.request(source, &item.blob, Variant::Thumb, size);
+    let key = c.pictures.request(source, &item.blob, size);
     let style = ImageStyle {
         radius: 8.0,
         placeholder: Paint::indexed(slots::CODE_BG),

@@ -7,7 +7,13 @@ use crate::common;
 
 use common::{Rig, png};
 use ev_desk::feed::hit::Hit;
-use ev_desk::pictures::{Pictures, Variant};
+use ev_desk::pictures::Pictures;
+
+#[derive(Clone, Copy)]
+enum Variant {
+    Thumb,
+    Overview,
+}
 use ev_draw::geom::Rect;
 use ev_draw::image::ImageState;
 use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
@@ -86,8 +92,8 @@ fn click_hit(rig: &mut Rig, index: usize, hit: Hit) {
 
 fn ready(rig: &Rig, reference: &str, variant: Variant) -> bool {
     let key = match variant {
-        Variant::Thumb => Some(Pictures::key(reference, variant)),
-        Variant::Full => rig.script.handler().app().preview_overview_key(),
+        Variant::Thumb => Some(Pictures::thumbnail_key(reference)),
+        Variant::Overview => rig.script.handler().app().preview_overview_key(),
     };
     key.is_some_and(|key| matches!(rig.images.peek(key), ImageState::Ready(_)))
 }
@@ -121,12 +127,12 @@ fn images_load_through_the_blob_loader_into_the_shared_store_keyed_by_their_blob
     }
     // the thumbnail is cropped to its box at twice the pixels: 80 points
     // tall and the width of the picture's shape
-    let ImageState::Ready(thumb) = rig.images.peek(Pictures::key(SHOT1, Variant::Thumb)) else {
+    let ImageState::Ready(thumb) = rig.images.peek(Pictures::thumbnail_key(SHOT1)) else {
         unreachable!()
     };
     assert_eq!(thumb.size(), (213, 160));
     // the picture with no size in its metadata is a square thumbnail
-    let ImageState::Ready(square) = rig.images.peek(Pictures::key(SHOT3, Variant::Thumb)) else {
+    let ImageState::Ready(square) = rig.images.peek(Pictures::thumbnail_key(SHOT3)) else {
         unreachable!()
     };
     assert_eq!(square.size(), (160, 160));
@@ -201,7 +207,7 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
     }
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     rig.pump();
     let (panel, fit) = rig.desk().preview_drawn().expect("fit picture");
     let at = (fit.x + fit.w / 4.0, fit.y + fit.h / 3.0);
@@ -256,7 +262,7 @@ fn pinch_preview() -> (Rig, Rect, Rect) {
     }
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     let (panel, fit) = rig.desk().preview_drawn().unwrap();
     (rig, panel, fit)
 }
@@ -324,7 +330,7 @@ fn preview_ignores_feed_momentum_and_keeps_its_own_pan_across_the_edge() {
     };
     scroll(&mut rig, Phase::Began, (400.0, 300.0), 0.0);
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     let (panel, fit) = rig.desk().preview_drawn().unwrap();
     let inside = (fit.x + fit.w / 2.0, fit.y + fit.h / 2.0);
     let caption = (inside.0, f32::midpoint(panel.y, fit.y));
@@ -384,7 +390,7 @@ fn preview_controls_use_source_pixels_and_live_backing_scale() {
     }
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     let key = rig.desk().preview_overview_key().unwrap();
     assert_eq!(rig.images.size(key), Some((2048, 683)));
     assert_eq!(rig.images.source_size(key), Some((3000, 1000)));
@@ -435,7 +441,7 @@ fn preview_hides_actual_size_without_source_pixels() {
     bus.set_blob(SHOT1, png(4097, 16));
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     let key = rig.desk().preview_overview_key().unwrap();
     assert_eq!(rig.images.source_size(key), Some((4097, 16)));
     assert!(rig.rect_of("1:1").is_none());
@@ -549,7 +555,7 @@ fn dismissed_remote_fetch_does_not_hold_the_next_preview() {
     let fresh = rig.desk().preview_overview_key().unwrap();
     assert_ne!(fresh, old);
     let start = Instant::now();
-    while !ready(&rig, SHOT2, Variant::Full) {
+    while !ready(&rig, SHOT2, Variant::Overview) {
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "B's overview must be ready before A's response is released"
@@ -603,7 +609,8 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     rig.images
         .attach_textures(Arc::new(HoldDetail(started, Mutex::new(held))));
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
+    rig.nudge();
     let old = rig.desk().preview_overview_key().unwrap();
     rig.click_label("1:1");
     entered
@@ -619,7 +626,7 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     assert!(!rig.images.contains(old));
     click_hit(&mut rig, first, Hit::Preview(1));
     release.send(()).unwrap();
-    settle_ready(&mut rig, SHOT2, Variant::Full);
+    settle_ready(&mut rig, SHOT2, Variant::Overview);
     rig.pump();
     let oversize = rig.desk().preview_overview_key().unwrap();
     assert_ne!(oversize, old);
@@ -628,17 +635,13 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
         6,
         "only thumbnails, the new overview and its idle detail registration"
     );
-    rig.click_label("1:1");
-    assert_eq!(
-        shown_picture_key(&rig),
-        oversize,
-        "oversize uses the overview at 1:1"
-    );
+    assert!(rig.rect_of("1:1").is_none());
+    assert_eq!(shown_picture_key(&rig), oversize, "oversize uses the overview");
     assert_eq!(rig.images.stats().entries, 6);
 
     rig.click_label("Close");
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     rig.pump();
     let overview = rig.desk().preview_overview_key().unwrap();
     assert_ne!(overview, old);
@@ -834,7 +837,7 @@ fn annotate_hands_off_to_the_photo_canvas() {
     }
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     rig.click_label("Annotate");
     assert!(rig.desk().preview().is_none());
     assert!(rig.rect_of("Drawing surface").is_some());
@@ -849,7 +852,7 @@ fn preview_surfaces_absorb_clicks_without_hover_or_press_overlays() {
     settle_ready(&mut rig, SHOT1, Variant::Thumb);
     let first = attachment_rows(&mut rig)[0];
     click_hit(&mut rig, first, Hit::Preview(0));
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     rig.pump();
     let (panel, picture) = rig.desk().preview_drawn().expect("preview");
     assert!(panel.w > 0.0 && picture.w > 0.0 && picture.h > 0.0);
@@ -888,7 +891,7 @@ fn clicking_a_thumbnail_opens_the_preview_and_escape_a_click_outside_or_close_di
     assert_eq!(&*preview.name, "Screenshot 1");
     assert_eq!(&*preview.blob, SHOT1);
     // the full picture loads on the store, and the caption names it
-    settle_ready(&mut rig, SHOT1, Variant::Full);
+    settle_ready(&mut rig, SHOT1, Variant::Overview);
     assert!(
         rig.center_of("Close").is_some(),
         "the preview shows its Close button"
