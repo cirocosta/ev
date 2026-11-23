@@ -38,7 +38,9 @@ impl Shared {
         if let Some(reason) = reason {
             entry.kind = Kind::Failed;
             entry.failed = Some(reason.into());
-            entry.loader = None;
+            if reason != BUSY {
+                entry.loader = None;
+            }
             return Err(reason);
         }
         queue.isolated_started = true;
@@ -89,6 +91,40 @@ impl ImageStore {
         loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
     ) -> Result<(), &'static str> {
         self.begin(key, None, Arc::new(loader), true, Class::Isolated)
+    }
+
+    /// Whether queue admission refused this isolated loader before it ran.
+    pub fn isolated_can_retry(&self, key: ImageKey) -> bool {
+        self.shared()
+            .table
+            .read()
+            .map
+            .get(&key)
+            .is_some_and(|entry| {
+                entry.class == Class::Isolated
+                    && entry.kind == Kind::Failed
+                    && entry.loader.is_some()
+            })
+    }
+
+    /// Explicitly retries an isolated loader refused before it ran.
+    pub fn retry_isolated(&self, key: ImageKey) -> bool {
+        let shared = self.shared();
+        let mut table = shared.table.write();
+        let Some(entry) = table.map.get_mut(&key) else {
+            return false;
+        };
+        if entry.class != Class::Isolated || entry.kind != Kind::Failed || entry.loader.is_none() {
+            return false;
+        }
+        if shared.start_isolated(entry, key).is_err() {
+            return false;
+        }
+        entry.failed = None;
+        table.changed_watched(key);
+        drop(table);
+        shared.notify();
+        true
     }
 
     /// Installs a reusable isolated loader without starting it. The owner

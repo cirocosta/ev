@@ -139,6 +139,7 @@ pub(crate) struct Placed {
     pub nodes: Option<(Id, Id)>,
     dismiss: [Option<Id>; 2],
     annotate: Option<Id>,
+    retry: Option<Id>,
     controls: [Option<Id>; 4],
     picture: Option<Rect>,
     clip: Option<Rect>,
@@ -156,7 +157,7 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
-    pub(crate) fn press_controls(&self) -> [Option<Id>; 8] {
+    pub(crate) fn press_controls(&self) -> [Option<Id>; 9] {
         [
             self.dismiss[0],
             self.dismiss[1],
@@ -165,6 +166,7 @@ impl Placed {
             self.controls[2],
             self.controls[3],
             self.annotate,
+            self.retry,
             self.nodes.map(|(panel, _)| panel),
         ]
     }
@@ -565,6 +567,10 @@ impl Desk {
             return;
         };
         let store = self.pictures.store();
+        if self.preview_frame.retry.is_some_and(clicked) {
+            store.retry_isolated(key);
+        }
+        let can_retry = store.isolated_can_retry(key);
         self.preview_frame.image_generation = store.generation();
         let source = store.source_size(key);
         let dimensions = source
@@ -642,6 +648,8 @@ impl Desk {
                                     Sizing::Fixed(w),
                                     Sizing::Fixed(h),
                                 );
+                                placed.retry =
+                                    can_retry.then(|| ui.button(Id::new("retry"), "Retry").id());
                                 if let Some(reason) = &failed {
                                     let error = ev_draw::text::TextStyle {
                                         paint: Paint::indexed(slots::FAILED),
