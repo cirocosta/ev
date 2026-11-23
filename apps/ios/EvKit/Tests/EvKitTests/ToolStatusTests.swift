@@ -196,3 +196,37 @@ private let large = String(repeating: #"line \"quoted\" \\ with {json: [true]}\n
     #expect(ToolOutcome.plainOutput("plain") == "plain")
     #expect(ToolOutcome(journal).output?.utf8.count == 1700 * 36)
 }
+
+/// A call's line names the first line of what it acted on, and reads no
+/// further: a shell command can be a script of 35 KiB, and a run that
+/// opens makes a line for each of its calls.
+@Test func aHeadlineReadsOnlyItsFirstLine() throws {
+    let script = "echo hello\n" + String(repeating: "printf '%s\\n' \"a line of the script\"\n", count: 900)
+    let (line, examined) = ToolPresentation.firstLine(of: script)
+    #expect(line == "echo hello")
+    #expect(examined <= "echo hello\n".count, "\(examined) of \(script.count)")
+    // leading line ends are skipped, and counted.
+    let late = ToolPresentation.firstLine(of: "\n\n\nls -la\n" + script)
+    #expect(late.line == "ls -la")
+    #expect(late.examined <= 3 + "ls -la\n".count)
+    // nothing but line ends, or nothing: no subject.
+    for empty in ["", "\n", "\n\n\n"] {
+        #expect(ToolPresentation.firstLine(of: empty).line.isEmpty)
+    }
+    // a line end of Windows is one character and not "\n", as `split` had it.
+    #expect(ToolPresentation.firstLine(of: "a\r\nb\nc").line == "a\r\nb")
+
+    let shell = { (command: String) throws -> ToolItem in
+        let arguments = try #require(String(bytes: JSONEncoder().encode(["command": command]), encoding: .utf8))
+        let json = #"{"id":"c1","name":"shell","arguments":"# + arguments + "}"
+        return try ToolItem(call: JSONDecoder().decode(ToolCall.self, from: Data(json.utf8)))
+    }
+    var tool = try shell(script)
+    tool.result = "ok"
+    #expect(ToolPresentation.headline(tool) == "Ran echo hello")
+    #expect(ToolPresentation(tool).subject == "echo hello")
+    // all line ends: the verb alone.
+    tool = try shell("\n\n")
+    #expect(ToolPresentation.headline(tool) == "Running")
+    #expect(ToolPresentation(tool).subject.isEmpty)
+}

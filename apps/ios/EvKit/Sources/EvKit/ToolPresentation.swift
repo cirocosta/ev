@@ -13,7 +13,7 @@ public struct ToolPresentation: Sendable, Equatable {
     public init(_ tool: ToolItem) {
         let kind = Kind(tool.call)
         symbol = kind.symbol
-        subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        subject = String(Self.firstLine(of: kind.subject).line)
         status = tool.status
         verb = Self.verb(tool, kind.words, status)
     }
@@ -23,8 +23,27 @@ public struct ToolPresentation: Sendable, Equatable {
     public static func headline(_ tool: ToolItem) -> String {
         let kind = Kind(tool.call)
         let verb = tool.isRunning ? kind.words.active : kind.words.done
-        let subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first ?? ""
+        let subject = firstLine(of: kind.subject).line
         return subject.isEmpty ? verb : "\(verb) \(subject)"
+    }
+
+    /// The first line of `text` that is not empty, and how many of its
+    /// characters were looked at: no more than that line's. A shell
+    /// command can be a script of many KiB, and a run that opens makes a
+    /// line for each of its calls; splitting it made every line of it.
+    static func firstLine(of text: String) -> (line: Substring, examined: Int) {
+        var examined = 0
+        var start = text.startIndex
+        while start < text.endIndex, text[start] == "\n" {
+            start = text.index(after: start)
+            examined += 1
+        }
+        var end = start
+        while end < text.endIndex, text[end] != "\n" {
+            end = text.index(after: end)
+            examined += 1
+        }
+        return (text[start ..< end], examined)
     }
 
     /// The infinitive, active, and completed wording of a call.
