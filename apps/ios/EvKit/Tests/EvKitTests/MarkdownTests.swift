@@ -106,7 +106,7 @@ import Testing
     """
     let blocks = MarkdownBlock.parse(source)
     #expect(blocks.count == 3)
-    guard case let .table(header, rows, first) = blocks[1] else {
+    guard case let .table(header, rows, first, widths) = blocks[1] else {
         Issue.record("no table: \(blocks)")
         return
     }
@@ -117,13 +117,45 @@ import Testing
         ["2", "short", ""],
         ["3", "too", "many"],
     ])
+    #expect(widths == [1, 22, 13])
     #expect(blocks[2] == .paragraph("After."))
 
     // no rule under the first line: not a table.
     #expect(MarkdownBlock.parse("| a | b |\n| c | d |") == [.paragraph("| a | b |\n| c | d |")])
     // a table still being written is text until its rule arrives.
     #expect(MarkdownBlock.parse("| a | b |") == [.paragraph("| a | b |")])
-    #expect(MarkdownBlock.parse("| a | b |\n|---|---|") == [.table(header: ["a", "b"], rows: [], first: true)])
+    #expect(MarkdownBlock.parse("| a | b |\n|---|---|") == [
+        .table(header: ["a", "b"], rows: [], first: true, widths: [1, 1]),
+    ])
+}
+
+/// One long cell anywhere makes the whole table records, and a grid's
+/// columns are shared out by the whole table's cells: no part of a long
+/// table decides for itself.
+@Test func aTableIsPlannedWhole() {
+    let long = String(repeating: "x", count: TablePlan.gridCell + 1)
+    let plan = { (rows: [String]) -> TablePlan? in
+        let source = (["| Name | Port |", "| --- | --- |"] + rows).joined(separator: "\n")
+        guard case let .table(_, _, _, widths) = MarkdownBlock.parse(source).first else { return nil }
+        return TablePlan(widths: widths)
+    }
+    let short = ["| xps | 7448 |", "| studio | 7449 |", "| mini | 7450 |"]
+    #expect(plan(short) == TablePlan(widths: [6, 4]))
+    #expect(plan(short)?.isGrid == true)
+    #expect(plan(short)?.weights == [8, 6])
+    // the long cell in the fourth row, a later part's, as in the third.
+    #expect(plan(short + ["| air | \(long) |"])?.isGrid == false)
+    #expect(plan(Array(short.prefix(2)) + ["| air | \(long) |"])?.isGrid == false)
+    // the widest cell of a later part widens the column of the first.
+    #expect(plan(short + ["| a much longer name | 1 |"])?.weights == [20, 6])
+    // a header counts, and so does the number of columns.
+    #expect(!TablePlan(widths: [1, long.count]).isGrid)
+    #expect(!TablePlan(widths: [1, 1, 1, 1]).isGrid)
+    // a short column keeps room for its widest letters.
+    #expect(TablePlan(widths: [1, 0, 24]).weights == [4, 4, 26])
+    // columns fill the width between their spacing, by weight.
+    #expect(TablePlan(widths: [6, 4]).columns(in: 156, spacing: 16) == [80, 60])
+    #expect(TablePlan(widths: []).columns(in: 156, spacing: 16).isEmpty)
 }
 
 /// A table takes the escape of a pipe and no other: a backslash of a path,
@@ -172,7 +204,7 @@ import Testing
         [#"`\d+\.\d+`"#, "Regex"],
         [#"\*literal\*"#, "Plain asterisks"],
         ["`x|y`", "Escaped table pipe"],
-    ], first: true)
+    ], first: true, widths: [11, 18])
     #expect(MarkdownBlock.parse(source) == [table])
     var stream = GrowingMarkdown()
     #expect(stream.blocks(of: source).blocks == [table])

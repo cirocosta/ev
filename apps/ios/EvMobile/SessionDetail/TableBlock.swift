@@ -1,6 +1,33 @@
 import EvKit
 import SwiftUI
 
+/// One row of a grid: each cell as wide as the table's plan makes its
+/// column, long words wrapping inside it. The widths come from the plan
+/// and the row's width, never from the cells, so nothing is measured to
+/// place a column and every row of every part places it alike.
+private struct TableColumns: Layout {
+    let plan: TablePlan
+    let spacing = Double(Space.card)
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        // asked for its own width, it has none: a phone's, to say something.
+        let asked = proposal.width ?? 320
+        let width = asked.isFinite ? asked : 320
+        let heights = zip(subviews, plan.columns(in: width, spacing: spacing)).map { cell, column in
+            cell.sizeThatFits(ProposedViewSize(width: column, height: nil)).height
+        }
+        return CGSize(width: width, height: heights.max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var x = bounds.minX
+        for (cell, column) in zip(subviews, plan.columns(in: bounds.width, spacing: spacing)) {
+            cell.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: column, height: nil))
+            x += column + spacing
+        }
+    }
+}
+
 /// A table of an answer, on a screen the width of a hand.
 ///
 /// A table of a few short cells is a grid, as written. Most tables an
@@ -14,15 +41,10 @@ struct TableBlock: View {
     /// False for a later part of a long table: the grid's header is shown
     /// with the first part only.
     var first = true
-
-    /// The cells that still make a grid, and the characters of each.
-    nonisolated static let gridColumns = 3
-    nonisolated static let gridCell = 24
-
-    /// Whether the table reads as a grid on a phone.
-    nonisolated static func isGrid(header: [String], rows: [[String]]) -> Bool {
-        header.count <= gridColumns && (rows + [header]).allSatisfy { $0.allSatisfy { $0.count <= gridCell } }
-    }
+    /// How the whole table is laid out, of which this may be a part:
+    /// decided where the table was parsed, not here from the rows at hand.
+    let plan: TablePlan
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Whether a first cell is a row's number or mark, under a header
     /// such as "#": short, and said by its place.
@@ -31,17 +53,22 @@ struct TableBlock: View {
     }
 
     var body: some View {
-        if Self.isGrid(header: header, rows: rows) {
+        // at the largest sizes of type a column of a grid is a word wide:
+        // every part of every table is records then.
+        if plan.isGrid, !typeSize.isAccessibilitySize {
             grid
         } else {
             records
         }
     }
 
+    /// Rows of columns as wide in every part of the table as its plan has
+    /// them. A grid sized by the cells it holds would place the columns of
+    /// each part by that part's cells, under a header only the first shows.
     private var grid: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.card, verticalSpacing: Space.close) {
+        VStack(alignment: .leading, spacing: Space.close) {
             if first {
-                GridRow {
+                TableColumns(plan: plan) {
                     ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
                         Text(inlineMarkdown(cell)).font(.eyebrow).foregroundStyle(Theme.inkDim)
                     }
@@ -49,7 +76,7 @@ struct TableBlock: View {
                 Divider()
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                GridRow {
+                TableColumns(plan: plan) {
                     ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                         Text(inlineMarkdown(cell))
                     }

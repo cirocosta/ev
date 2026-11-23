@@ -15,7 +15,10 @@ public enum MarkdownBlock: Equatable, Sendable {
     /// A table: the cells of its header and of each row, as inline text.
     /// `first` is false for a later part of a table shown in parts, which
     /// has the header to name its cells by and does not show it again.
-    case table(header: [String], rows: [[String]], first: Bool)
+    /// `widths` is the characters of each column's longest cell, the
+    /// header's among them, over the whole table: a part keeps the whole's,
+    /// so that every part is laid out as one table (see `TablePlan`).
+    case table(header: [String], rows: [[String]], first: Bool, widths: [Int])
 
     public struct ListItem: Equatable, Sendable {
         public var marker: String
@@ -107,6 +110,39 @@ public struct GrowingMarkdown: Sendable {
             return (settled + tail[rest.blocks...], settled.count)
         }
         return (settled + tail, settled.count)
+    }
+}
+
+/// How a table is laid out on a screen the width of a hand, decided once
+/// for the whole table from its columns' longest cells. A long table is
+/// shown in parts, and each part deciding for itself made one table
+/// change its form, and its columns their places, from part to part.
+public struct TablePlan: Equatable, Sendable {
+    /// The columns that still make a grid, and the characters of a cell.
+    public static let gridColumns = 3
+    public static let gridCell = 24
+
+    /// Whether the table reads as a grid: a few columns of short cells.
+    /// Any other is shown row by row, each row a record.
+    public let isGrid: Bool
+    /// The share of a grid's width each column takes, the same in every
+    /// part: by its longest cell, with room for a short one's widest
+    /// letters.
+    public let weights: [Int]
+
+    public init(widths: [Int]) {
+        isGrid = widths.count <= Self.gridColumns && widths.allSatisfy { $0 <= Self.gridCell }
+        weights = widths.map { max(4, min($0, Self.gridCell) + 2) }
+    }
+
+    /// The width of each column of a grid `width` wide, `spacing` between
+    /// two columns: a matter of the plan and the width alone, so that two
+    /// parts of a table as wide as each other agree on it.
+    public func columns(in width: Double, spacing: Double) -> [Double] {
+        let total = weights.reduce(0, +)
+        guard total > 0 else { return [] }
+        let room = max(0, width - spacing * Double(weights.count - 1))
+        return weights.map { room * Double($0) / Double(total) }
     }
 }
 
@@ -271,7 +307,15 @@ struct MarkdownParser {
         let body = rows.dropFirst(2).map { row in
             Array((row + Array(repeating: "", count: max(0, header.count - row.count))).prefix(header.count))
         }
-        return .table(header: header, rows: body, first: true)
+        // counted here, once for a text: the feed's rows are made again
+        // far more often than a table changes.
+        var widths = header.map(\.count)
+        for row in body {
+            for (i, cell) in row.enumerated() {
+                widths[i] = max(widths[i], cell.count)
+            }
+        }
+        return .table(header: header, rows: body, first: true, widths: widths)
     }
 
     /// The cells of one line of a table: between its pipes, a pipe that
