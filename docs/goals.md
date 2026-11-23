@@ -39,9 +39,11 @@ alternatives, or `paused` at the user's explicit request.
 
 A goal can be open-ended: "triage issues until none is left" has no end
 the model can plan toward while issues keep arriving. For such work the
-model records a milestone when a self-contained part is finished and
-verified, by calling `update_goal` with `milestone` and one sentence on
-what was achieved. The goal stays `working`. The journal keeps each
+model records a milestone when a broad part of the objective is finished
+and verified, by calling `update_goal` with `milestone` and one sentence
+on the outcome. Milestones are rare: a step, a batch of a few items or a
+finished turn is not one, and most goals reach none before they are
+complete. The goal stays `working`. The journal keeps each
 milestone as a `goal` record with action `milestone`, and the goal carries
 their count (`milestones`) and the latest one's words (`milestone`).
 
