@@ -135,7 +135,8 @@ struct ToolGroupRow: View {
         let tools = tools
         let (after, record) = (after, record)
         let reading = Task.detached { ToolDigest(tools, after: after, record: record) }
-        guard let digest = await reading.value else { return }
+        // a row that left while its calls were read does not ask.
+        guard let digest = await reading.value, !Task.isCancelled else { return }
         let text = await ToolSummaries.shared.phrase(for: digest) {
             withAnimation(Motion.toggle(reduceMotion)) { forming = true }
         }
