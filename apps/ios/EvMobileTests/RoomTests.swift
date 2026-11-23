@@ -57,12 +57,12 @@ private func thread(_ voices: [String]) throws -> Transcript {
     let asked = #""action":"utterance","role":"user","text":"status?","utterance_id":"t1""#
     let said = try LiveVoice.turn(window(["t1 user final:status?", "t2 assistant:All gre"]))
     // as it is said, the feed shows it: the thread has only the question.
-    #expect(try LiveVoice.arriving(said, in: thread([start, asked])) == "All gre")
+    #expect(try LiveVoice.arriving(said, in: thread([start, asked]).recorded) == "All gre")
     // recorded, the row is the line: it is not shown twice.
     let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
-    #expect(try LiveVoice.arriving(said, in: thread([start, asked, answered])) == nil)
+    #expect(try LiveVoice.arriving(said, in: thread([start, asked, answered]).recorded) == nil)
     // the person alone has spoken: nothing of the voice's to show.
-    #expect(try LiveVoice.arriving(LiveVoice.turn(window(["t1 user:sta"])), in: thread([start])) == nil)
+    #expect(try LiveVoice.arriving(LiveVoice.turn(window(["t1 user:sta"])), in: thread([start]).recorded) == nil)
 }
 
 /// The journal is held back across the end of one room and the start of
@@ -83,17 +83,17 @@ private func thread(_ voices: [String]) throws -> Transcript {
     var said = try LiveVoice.turn(window(["t1 user final:second?", "t2 assistant:Second ans"]))
     said.room = 2
     for held in 2 ... 6 {
-        let shown = try LiveVoice.arriving(said, in: thread(Array(journal[..<held])))
+        let shown = try LiveVoice.arriving(said, in: thread(Array(journal[..<held])).recorded)
         #expect(shown == "Second ans", "\(held) records")
     }
-    #expect(try LiveVoice.arriving(said, in: thread(journal)) == nil)
+    #expect(try LiveVoice.arriving(said, in: thread(journal).recorded) == nil)
     // a poll of the room that comes late, with the line whole.
     var late = try LiveVoice.turn(window(["t1 user final:second?", "t2 assistant final:Second answer."]))
     late.room = 2
-    #expect(try LiveVoice.arriving(late, in: thread(journal)) == nil)
+    #expect(try LiveVoice.arriving(late, in: thread(journal).recorded) == nil)
     // without the room, the first room's `t2` is taken for this line.
     said.room = 0
-    #expect(try LiveVoice.arriving(said, in: thread(Array(journal[..<3]))) == nil)
+    #expect(try LiveVoice.arriving(said, in: thread(Array(journal[..<3])).recorded) == nil)
 }
 
 /// The voice finishes `t2`, its record is held, and the person starts
@@ -104,29 +104,66 @@ private func thread(_ voices: [String]) throws -> Transcript {
     let asked = #""action":"utterance","role":"user","text":"status?","utterance_id":"t1""#
     let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
     var finals = LiveRoom.Finals()
+    var tail = LiveRoom.Tail()
     let polls = try [
         window(["t1 user final:status?", "t2 assistant:All gre"]),
         window(["t1 user final:status?", "t2 assistant final:All green."]),
         window(["t1 user final:status?", "t2 assistant final:All green.", "t3 user:and the"]),
     ]
-    let held = try thread([start, asked])
+    try tail.show(thread([start, asked]).recorded)
     for (i, poll) in polls.enumerated() {
-        finals.note(poll, room: 1)
-        finals.retire(in: held)
+        tail.hold(finals.note(poll, room: 1))
         var said = LiveVoice.turn(poll)
         said.room = 1
-        let shown = LiveVoice.arriving(said, held: finals.pending, in: held).map(\.text)
+        let shown = LiveVoice.arriving(said, tail: tail).map(\.text)
         #expect(shown == [i == 0 ? "All gre" : "All green."], "poll \(i + 1)")
     }
     // the turn alone had let it go as soon as the person spoke again.
     #expect(LiveVoice.turn(polls[2]).voice.isEmpty)
-    // its record arrives: the row is the line, and nothing else shows.
-    let recorded = try thread([start, asked, answered])
+    // rows with its record show: the row is the line, and nothing else.
+    try tail.show(thread([start, asked, answered]).recorded)
     var said = LiveVoice.turn(polls[2])
     said.room = 1
-    #expect(LiveVoice.arriving(said, held: finals.pending, in: recorded).isEmpty)
-    finals.retire(in: recorded)
-    #expect(finals.pending.isEmpty)
+    #expect(LiveVoice.arriving(said, tail: tail).isEmpty)
+}
+
+/// A reconnect folds `t2`'s record before `live` publishes its row; the
+/// room ends in that gap. The session holds the line throughout, and it
+/// leaves in the publication that installs its row: one copy at every
+/// step, the tail's or the row's (#1422).
+@MainActor
+@Test func aSpokenFinalStaysUntilItsRowIsPublished() throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil)
+    func voice(_ seq: Int, _ body: String) throws -> EvClient.StreamElement {
+        let json = #"{"seq":\#(seq),"time":"2026-11-22T10:00:00Z","type":"voice","voice":{\#(body)}}"#
+        return try .event(JSONDecoder().decode(Event.self, from: Data(json.utf8)))
+    }
+    let answered = #""action":"utterance","role":"assistant","text":"All green.","utterance_id":"t2""#
+    model.receive(.connected)
+    try model.receive(voice(1, #""action":"start""#))
+    model.receive(liveFrame())
+    func rows() -> Int {
+        model.lines.count { $0.id == "voice-2" }
+    }
+    var said = try LiveVoice.turn(window(["t2 assistant final:All green."]))
+    said.room = 1
+    let copies = { rows() + LiveVoice.arriving(said, tail: model.spoken).count }
+    var finals = LiveRoom.Finals()
+    try model.hold(finals.note(window(["t2 assistant final:All green."]), room: 1))
+    #expect(copies() == 1)
+
+    // a reconnect replays the record: folded, not yet published.
+    model.receive(.disconnected)
+    model.receive(.connected)
+    try model.receive(voice(2, answered))
+    #expect(model.transcript.records(utterance: "t2", order: 1, room: 1))
+    #expect(copies() == 1 && rows() == 0)
+    // the room ends: what it said is the session's, and stays.
+    said = LiveVoice.Turn()
+    #expect(copies() == 1)
+    model.receive(liveFrame())
+    #expect(rows() == 1 && model.spoken.held.isEmpty && copies() == 1)
 }
 
 @Test func whereTheComposerWasOnlyThePersonsWordsShow() {

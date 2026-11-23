@@ -231,8 +231,9 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
 }
 
 /// The voice finishes `t2` and the person starts `t3` while `t2`'s record
-/// is held: the line stays held until its record arrives, then goes.
-@Test func aFinishedLineIsHeldUntilItsRecord() throws {
+/// is held: the line stays held until rows with its record show, then
+/// goes, and the same line seen again is not held again.
+@Test func aFinishedLineIsHeldUntilItsRowShows() throws {
     func named(_ lines: [String]) throws -> [LiveRoom.Line] {
         try window(lines).enumerated().map { i, line in
             var line = line
@@ -242,22 +243,47 @@ private func window(_ lines: [String]) throws -> [LiveRoom.Line] {
     }
     let journal = [voice("start"), line("t1", "user", "first?"), line("t2", "assistant", "Okay.")]
     var finals = LiveRoom.Finals()
-    var changed = try finals.note(named(["t1 user final", "t2 assistant"]), room: 1)
-    #expect(!changed && finals.pending.isEmpty, "still being said")
-    changed = try finals.note(named(["t1 user final", "t2 assistant final"]), room: 1)
-    #expect(changed)
+    var tail = LiveRoom.Tail()
+    try #expect(finals.note(named(["t1 user final", "t2 assistant"]), room: 1).isEmpty, "still being said")
+    try tail.hold(finals.note(named(["t1 user final", "t2 assistant final"]), room: 1))
     // the person speaks again: the room's turn moves on, the line stays.
-    changed = try finals.note(named(["t1 user final", "t2 assistant final", "t3 user"]), room: 1)
-    #expect(!changed)
-    changed = try finals.retire(in: folded(Array(journal[..<2])))
-    #expect(!changed)
-    #expect(finals.pending == [LiveRoom.Finals.Said(id: "t2", text: "Okay.", order: 1, room: 1)])
-    // its record arrives: the row is the line, and nothing is held.
-    changed = try finals.retire(in: folded(journal))
-    #expect(changed && finals.pending.isEmpty)
-    // the same line seen again later is not held again.
-    changed = try finals.note(named(["t1 user final", "t2 assistant final", "t3 user final"]), room: 1)
-    #expect(!changed && finals.pending.isEmpty)
+    try #expect(finals.note(named(["t1 user final", "t2 assistant final", "t3 user"]), room: 1).isEmpty)
+    try tail.show(folded(Array(journal[..<2])).recorded)
+    #expect(tail.held == [LiveRoom.Finals.Said(id: "t2", text: "Okay.", order: 1, room: 1)])
+    // rows with its record show: the row is the line, and nothing is held.
+    try tail.show(folded(journal).recorded)
+    #expect(tail.held.isEmpty)
+    try #expect(finals.note(named(["t1 user final", "t2 assistant final", "t3 user final"]), room: 1).isEmpty)
+    // a line the rows on screen already have is not held at all.
+    tail.hold([LiveRoom.Finals.Said(id: "t2", text: "Okay.", order: 1, room: 1)])
+    #expect(tail.held.isEmpty)
+}
+
+/// A reconnect folds `t2`'s record into the thread before its rows are
+/// published at `live`; a status poll and the room's end come in that
+/// gap. The line is held throughout, and leaves only in the publication
+/// that shows its row: one copy on screen at every step (#1422).
+@Test func aFinalStaysUntilItsRowIsPublished() throws {
+    let journal = [voice("start"), line("t1", "user", "first?"), line("t2", "assistant", "Okay.")]
+    var tail = LiveRoom.Tail()
+    let published = try folded(Array(journal[..<2]))
+    tail.show(published.recorded)
+    var finals = LiveRoom.Finals()
+    try tail.hold(finals.note(window(["t1 user final", "t2 assistant final"]), room: 1))
+    func copies(_ rows: Transcript) -> Int {
+        tail.held.count + (rows.records(utterance: "t2", order: 1, room: 1) ? 1 : 0)
+    }
+    #expect(copies(published) == 1)
+    // folded, not published: the thread has it, the rows do not.
+    let folded = try folded(journal)
+    #expect(folded.records(utterance: "t2", order: 1, room: 1))
+    // a status poll that lists the line again, and the room's end, hold
+    // nothing new and let nothing go.
+    try tail.hold(finals.note(window(["t1 user final", "t2 assistant final"]), room: 1))
+    #expect(copies(published) == 1)
+    // `live`: the rows and the tail change together.
+    tail.show(folded.recorded)
+    #expect(copies(folded) == 1 && tail.held.isEmpty)
 }
 
 @Test func aServerThatNamesNoLinesIsMatchedByOrder() throws {
