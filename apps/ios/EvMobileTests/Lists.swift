@@ -9,14 +9,17 @@ final class Lists {
     private(set) var requests: [URL] = []
     /// The tag each request was asked with.
     private(set) var tags: [String?] = []
+    /// Whether each request asked for the server's projects too.
+    private(set) var askedProjects: [Bool] = []
     private var waiting: [Int: CheckedContinuation<SessionsModel.Fetched, Error>] = [:]
 
     func fetch(
-        _ client: EvClient, info _: Bool, known _: [String: String]?, tag: String?
+        _ client: EvClient, info _: Bool, projects: Bool, tag: String?
     ) async throws -> SessionsModel.Fetched {
         let n = requests.count
         requests.append(client.endpoint.baseURL)
         tags.append(tag)
+        askedProjects.append(projects)
         return try await withCheckedThrowingContinuation { waiting[n] = $0 }
     }
 

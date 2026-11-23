@@ -103,10 +103,11 @@ final class SessionsModel {
     /// How many rows were labelled so far, for tests.
     @ObservationIgnored private(set) var decorated = 0
 
-    /// Fetches one server's list, unless it is as it was at `tag`;
+    /// Fetches one server's list, unless it is as it was at `tag`, and
+    /// with `info` and `projects` who it is and what its projects are;
     /// production asks the server, tests hold responses or fail them.
     typealias Fetch = @MainActor @Sendable (
-        EvClient, _ info: Bool, _ known: [String: String]?, _ tag: String?
+        EvClient, _ info: Bool, _ projects: Bool, _ tag: String?
     ) async throws -> Fetched
     private let fetch: Fetch
 
@@ -150,13 +151,14 @@ final class SessionsModel {
         let jobs = machines.map { machine in
             let generation = started[machine.id, default: 0] + 1
             started[machine.id] = generation
-            return (machine.id, generation, machine.client, projectNames[machine.id], tags[machine.id])
+            let projects = info || projectNames[machine.id] == nil
+            return (machine.id, generation, machine.client, projects, tags[machine.id])
         }
         let fetch = fetch
         let epoch = epoch
         await withTaskGroup(of: (URL, Int, Result<Fetched, Error>).self) { group in
-            for (id, generation, client, known, tag) in jobs {
-                group.addTask { await (id, generation, Result { try await fetch(client, info, known, tag) }) }
+            for (id, generation, client, projects, tag) in jobs {
+                group.addTask { await (id, generation, Result { try await fetch(client, info, projects, tag) }) }
             }
             for await (id, generation, result) in group {
                 // a session opened while this was in flight: resting the
@@ -485,17 +487,17 @@ extension SessionsModel {
     fileprivate nonisolated static func fetch(
         _ client: EvClient,
         info: Bool,
-        projects known: [String: String]?,
+        projects: Bool,
         tag: String?
     ) async throws -> Fetched {
         async let list = client.sessions(unless: tag)
         let info = info ? try? await client.info() : nil
-        var projects: [String: String]?
-        if known == nil, let list = try? await client.projects() {
-            projects = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        var names: [String: String]?
+        if projects, let list = try? await client.projects() {
+            names = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         }
         let listed = try await list
-        return Fetched(sessions: listed.sessions, info: info, projects: projects, tag: listed.tag)
+        return Fetched(sessions: listed.sessions, info: info, projects: names, tag: listed.tag)
     }
 }
 
@@ -508,7 +510,7 @@ extension SessionsModel {
         var generation: Int
         var client: EvClient
         var info: Bool
-        var known: [String: String]?
+        var projects: Bool
         var tag: String?
         var epoch: Int
     }
@@ -546,17 +548,19 @@ extension SessionsModel {
             polling.insert(machine.id)
             let generation = started[machine.id, default: 0] + 1
             started[machine.id] = generation
+            // a machine that was busy on the rounds that ask who it is.
+            let info = info || machine.info == nil
             return Poll(
-                id: machine.id, generation: generation, client: machine.client,
-                // a machine that was busy on the rounds that ask who it is.
-                info: info || machine.info == nil,
-                known: projectNames[machine.id], tag: tags[machine.id], epoch: epoch
+                id: machine.id, generation: generation, client: machine.client, info: info,
+                // the projects are asked with who it is: a project renamed
+                // or made there is learned while its list stays the same.
+                projects: info || projectNames[machine.id] == nil, tag: tags[machine.id], epoch: epoch
             )
         }
     }
 
     private func answer(_ poll: Poll) async {
-        let result = await Result { try await fetch(poll.client, poll.info, poll.known, poll.tag) }
+        let result = await Result { try await fetch(poll.client, poll.info, poll.projects, poll.tag) }
         polling.remove(poll.id)
         // the lists left the screen and the request was cancelled, which
         // says nothing of the machine. or a session opened while this was
