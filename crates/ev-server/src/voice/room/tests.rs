@@ -670,6 +670,83 @@ async fn sustained_capture_overflow_sends_a_close_reason() {
     provider.close().await;
 }
 
+fn lease(endpoint: &Endpoint) -> Arc<Room> {
+    super::super::service(&endpoint.app)
+        .rooms
+        .admissions
+        .lock()
+        .unwrap()
+        .front()
+        .unwrap()
+        .clone()
+}
+
+async fn hold_playback(room: &Room, port: &RemotePort, epoch: u64) {
+    let held = Arc::new(tokio::sync::Notify::new());
+    *room.media.stalled_writer.lock().unwrap() = Some(held.clone());
+    port.play(vec![0; 960], epoch).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), held.notified())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cold_playback_burst_evicts_old_frames_and_interrupt_frees_slots() {
+    let provider = Transport::start().await;
+    let (endpoint, room, _, mut socket) = joined(&provider).await;
+    let lease = lease(&endpoint);
+    let port = RemotePort(lease.media.clone());
+    hold_playback(&lease, &port, 0).await;
+    for _ in 0..50 {
+        port.play(vec![0; 960], 0).unwrap();
+    }
+    lease.media.release_writer.notify_one();
+    for sequence in [1, 48, 49, 50, 51] {
+        assert_eq!(
+            Packet::decode(&receive(&mut socket).await)
+                .unwrap()
+                .sequence,
+            sequence
+        );
+    }
+    hold_playback(&lease, &port, 0).await;
+    for _ in 0..PLAYBACK_FRAMES {
+        port.play(vec![0; 960], 0).unwrap();
+    }
+    port.interrupt(1);
+    port.play(vec![0; 960], 1).unwrap();
+    lease.media.release_writer.notify_one();
+    // A write already in flight cannot be recalled; only new queued audio follows.
+    assert_eq!(
+        Packet::decode(&receive(&mut socket).await)
+            .unwrap()
+            .sequence,
+        52
+    );
+    let frame = receive(&mut socket).await;
+    let packet = Packet::decode(&frame).unwrap();
+    assert_eq!((packet.sequence, packet.epoch), (57, 2));
+    assert_eq!(
+        call(&endpoint.app, "GET", &room, Value::Null).await.1["state"],
+        "ready"
+    );
+    hold_playback(&lease, &port, 1).await;
+    let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Message::Close(Some(close)) = frame else {
+        panic!("expected close, got {frame:?}")
+    };
+    assert_eq!(
+        (close.code, close.reason.as_str()),
+        (CloseCode::Error, "voice media writer stalled")
+    );
+    endpoint.close().await;
+    provider.close().await;
+}
+
 #[tokio::test]
 async fn unconfigured_realtime_is_a_room_error() {
     let endpoint = Endpoint::new().await;

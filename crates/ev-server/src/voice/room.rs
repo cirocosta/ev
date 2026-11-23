@@ -233,7 +233,7 @@ impl Room {
             let error = error.to_string();
             let reason = match error.as_str() {
                 "realtime capture stalled" => "realtime capture stalled",
-                "voice playback backed up" => "voice playback backed up",
+                "voice playback detached" => "voice playback detached",
                 "voice media attachment timed out" => "voice media attachment timed out",
                 "voice room startup timed out" => "voice room startup timed out",
                 _ => "voice room worker failed",
@@ -319,13 +319,14 @@ fn recent(time: Option<Instant>) -> bool {
 
 struct Media {
     capture_ready: tokio::sync::Notify,
-    playback: mpsc::Sender<Playback>,
-    playback_rx: Mutex<Option<mpsc::Receiver<Playback>>>,
+    playback_ready: tokio::sync::Notify,
     state: Mutex<MediaState>,
     #[cfg(test)]
     hold_capture: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     stalled_writer: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    #[cfg(test)]
+    release_writer: tokio::sync::Notify,
 }
 struct MediaState {
     generation: u64,
@@ -336,6 +337,11 @@ struct MediaState {
     played: Option<Instant>,
     captured: Option<Instant>,
     capture_queue: CaptureQueue,
+    playback: VecDeque<Playback>,
+    playback_detached: bool,
+    playback_peak: usize,
+    playback_age: Duration,
+    playback_dropped: u64,
 }
 #[derive(Default)]
 struct CaptureQueue {
@@ -381,11 +387,11 @@ struct Playback {
 }
 impl Media {
     fn new() -> Self {
-        let (playback, playback_rx) = mpsc::channel(PLAYBACK_FRAMES);
         Self {
             capture_ready: tokio::sync::Notify::new(),
-            playback,
-            playback_rx: Mutex::new(Some(playback_rx)),
+            playback_ready: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            release_writer: tokio::sync::Notify::new(),
             #[cfg(test)]
             hold_capture: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -399,7 +405,25 @@ impl Media {
                 played: None,
                 captured: None,
                 capture_queue: CaptureQueue::default(),
+                playback: VecDeque::new(),
+                playback_detached: false,
+                playback_peak: 0,
+                playback_age: Duration::ZERO,
+                playback_dropped: 0,
             }),
+        }
+    }
+    async fn next_playback(&self) -> Playback {
+        loop {
+            {
+                let mut state = self.state.lock().unwrap();
+                state.prune_playback();
+                if let Some(frame) = state.playback.pop_front() {
+                    state.playback_age = state.playback_age.max(frame.queued.elapsed());
+                    return frame;
+                }
+            }
+            self.playback_ready.notified().await;
         }
     }
     fn capture(&self, packet: &Packet<'_>) -> Result<(), &'static str> {
@@ -442,6 +466,23 @@ impl Media {
         }
     }
 }
+impl MediaState {
+    fn drop_playback(&mut self) {
+        if let Some(frame) = self.playback.pop_front() {
+            self.playback_age = self.playback_age.max(frame.queued.elapsed());
+            self.playback_dropped += 1;
+        }
+    }
+    fn prune_playback(&mut self) {
+        while self
+            .playback
+            .front()
+            .is_some_and(|frame| frame.epoch < self.epoch || frame.queued.elapsed() >= MAX_AGE)
+        {
+            self.drop_playback();
+        }
+    }
+}
 struct RemotePort(Arc<Media>);
 impl Port for RemotePort {
     fn generation(&self) -> u64 {
@@ -453,7 +494,14 @@ impl Port for RemotePort {
         if state.closed || epoch < state.epoch {
             return Ok(());
         }
+        if state.playback_detached {
+            return Err("voice playback detached".into());
+        }
         state.epoch = epoch;
+        state.prune_playback();
+        if state.playback.len() == PLAYBACK_FRAMES {
+            state.drop_playback();
+        }
         state.sequence += 1;
         let bytes = Packet {
             sequence: state.sequence,
@@ -462,15 +510,13 @@ impl Port for RemotePort {
         }
         .encode();
         let queued = Instant::now();
-        // an overloaded consumer must not prevent processing sideband or control.
-        self.0
-            .playback
-            .try_send(Playback {
-                queued,
-                epoch,
-                bytes,
-            })
-            .map_err(|_| "voice playback backed up")?;
+        state.playback.push_back(Playback {
+            queued,
+            epoch,
+            bytes,
+        });
+        state.playback_peak = state.playback_peak.max(state.playback.len());
+        self.0.playback_ready.notify_one();
         if ev_voice::audio::level(&pcm) >= ACTIVE_LEVEL {
             state.played = Some(queued);
         }
@@ -480,6 +526,7 @@ impl Port for RemotePort {
         let mut state = self.0.state.lock().unwrap();
         if epoch + 1 >= state.epoch {
             state.epoch = epoch + 1;
+            state.prune_playback();
             state.played = None;
         }
     }
@@ -700,8 +747,17 @@ async fn attached(room: Arc<Room>, upgrade: hyper::upgrade::OnUpgrade) {
         None => false,
     };
     let (reason, _) = room.close_details();
+    let mut media = room.media.state.lock().unwrap();
+    media.playback_detached = true;
+    let (depth, age, drops) = (
+        media.playback_peak,
+        media.playback_age.as_millis(),
+        media.playback_dropped,
+    );
+    media.playback.clear();
+    drop(media);
     eprintln!(
-        "ev: voice media dropped: session={} room={} generation={} reason={reason} close_frame_sent={sent}",
+        "ev: voice media dropped: session={} room={} generation={} reason={reason} close_frame_sent={sent} playback_peak_frames={depth} playback_max_age_ms={age} playback_dropped={drops}",
         room.session, room.id, room.generation
     );
 }
@@ -716,12 +772,6 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
     let (mut writer, mut reader) = WebSocketStream::from_raw_socket(io, Role::Server, Some(config))
         .await
         .split();
-    let playback = room.media.playback_rx.lock().unwrap().take();
-    let Some(mut playback) = playback else {
-        let reason = "voice playback receiver missing";
-        room.request_stop(reason, Some(reason.into()));
-        return false;
-    };
     room.state.lock().unwrap().online = true;
     room.attached.notify_one();
     let (pulse, mut pongs) = tokio::sync::watch::channel(Instant::now());
@@ -768,20 +818,15 @@ async fn exchange(room: &Room, upgraded: hyper::upgrade::Upgraded) -> bool {
                     tokio::time::timeout(WRITE, writer.flush()).await.map_err(|_| "voice media writer stalled")?.map_err(|_| "voice media write failed")?;
                     continue;
                 }
-                frame = playback.recv() => {
-                    let frame = frame.ok_or("voice playback closed")?;
-                    if frame.epoch != room.media.state.lock().unwrap().epoch { continue; }
-                    if frame.queued.elapsed() > MAX_AGE { return Err("voice playback backlogged"); }
-                    Message::Binary(frame.bytes.into())
-                }
+                frame = room.media.next_playback() => Message::Binary(frame.bytes.into()),
             };
             let send = async {
                 #[cfg(test)]
                 if matches!(message, Message::Binary(_)) {
-                    let stalled = room.media.stalled_writer.lock().unwrap().clone();
+                    let stalled = room.media.stalled_writer.lock().unwrap().take();
                     if let Some(stalled) = stalled {
                         stalled.notify_one();
-                        std::future::pending::<()>().await;
+                        room.media.release_writer.notified().await;
                     }
                 }
                 writer.send(message).await
