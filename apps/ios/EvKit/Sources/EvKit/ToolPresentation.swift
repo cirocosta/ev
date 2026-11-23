@@ -6,15 +6,15 @@ public struct ToolPresentation: Sendable, Equatable {
     public var verb: String
     public var subject: String
     public var symbol: String
-    /// How the call went, read from its result without decoding it: a
-    /// line is made for every call of a run that opens.
+    /// How the call went, without decoding its result: a line is made
+    /// for every call of a run that opens.
     public var status: ToolStatus
 
     public init(_ tool: ToolItem) {
         let kind = Kind(tool.call)
         symbol = kind.symbol
         subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-        status = ToolStatus(tool.result)
+        status = tool.status
         verb = Self.verb(tool, kind.words, status)
     }
 
@@ -203,12 +203,19 @@ public extension ToolItem {
         outcome.output
     }
 
+    /// How the call went, for its line: what the server recorded of it,
+    /// which reads nothing of the result; from a server that records
+    /// none, a bounded part of the result.
+    var status: ToolStatus {
+        recorded ?? ToolStatus(result)
+    }
+
     var exitCode: Int? {
-        ToolStatus(result).exitCode
+        status.exitCode
     }
 
     var isBackground: Bool {
-        ToolStatus(result).isBackground
+        status.isBackground
     }
 
     /// Waits for a person's decision.

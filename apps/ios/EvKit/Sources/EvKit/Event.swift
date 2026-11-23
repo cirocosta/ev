@@ -281,6 +281,9 @@ public struct Message: Decodable, Sendable {
     /// The saved revision of the plan a `present_plan` result presented
     /// for review; empty on any other message.
     public var proposal: String
+    /// How a shell call went, as the server recorded it with the result;
+    /// nil on any other message, and from a server that records none.
+    public var shell: ToolStatus?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -298,20 +301,7 @@ public struct Message: Decodable, Sendable {
         let facts = c.lenient(.facts, Facts())
         editedPath = facts.edit?.path ?? ""
         proposal = facts.proposal?.version ?? ""
-    }
-
-    /// The part of a tool result's facts the app reads.
-    struct Facts: Decodable {
-        struct Edit: Decodable {
-            var path: String?
-        }
-
-        struct Proposal: Decodable {
-            var version: String?
-        }
-
-        var edit: Edit?
-        var proposal: Proposal?
+        shell = facts.shell
     }
 
     enum CodingKeys: String, CodingKey {
