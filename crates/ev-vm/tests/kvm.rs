@@ -36,14 +36,13 @@ fn firecracker_boots_and_exits_a_supplied_guest() {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[test]
-#[ignore = "requires systemd, bubblewrap, KVM and an offline image serving vsock port 8000"]
-fn pool_launches_a_sandboxed_firecracker_guest() {
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires systemd, bubblewrap, KVM and the offline guest server image"]
+async fn pool_launches_a_sandboxed_firecracker_guest() {
     use ev_vm::pool::Pool;
-    use std::io::{Read as _, Write as _};
     use std::num::NonZeroUsize;
-    use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let config_path =
         PathBuf::from(std::env::var_os("EV_VM_SMOKE_CONFIG").expect("set EV_VM_SMOKE_CONFIG"));
@@ -58,34 +57,41 @@ fn pool_launches_a_sandboxed_firecracker_guest() {
     let deadline = start + Duration::from_secs(90);
     let launch = pool.launch_vm(&config, 2 << 30, &|| Instant::now() >= deadline);
     let owned = pool.generations().unwrap();
-    let result = launch.and_then(|generation| {
+    let result = async {
+        let generation = launch?;
         println!("launch submitted in {:?}", start.elapsed());
         let socket = pool.vsock_path(&generation);
-        loop {
-            let attempt = (|| -> ev_vm::Result<()> {
-                let mut stream = UnixStream::connect(&socket)?;
-                stream.set_read_timeout(Some(Duration::from_millis(300)))?;
-                stream.set_write_timeout(Some(Duration::from_millis(300)))?;
-                stream.write_all(b"CONNECT 8000\n")?;
-                let mut reply = [0; 3];
-                stream.read_exact(&mut reply)?;
-                if &reply != b"OK " {
-                    return Err("unexpected Firecracker vsock reply".into());
-                }
-                Ok(())
-            })();
-            match attempt {
-                Ok(()) => break Ok(()),
-                Err(error) if Instant::now() >= deadline => break Err(error),
-                Err(_) => std::thread::sleep(Duration::from_millis(30)),
+        let mut stream = loop {
+            match ev_vm::proxy::connect(&socket, 8000).await {
+                Ok(stream) => break stream,
+                Err(error) if Instant::now() >= deadline => return Err(error.into()),
+                Err(_) => tokio::time::sleep(Duration::from_millis(30)).await,
             }
-        }
-    });
+        };
+        println!("guest vsock ready in {:?}", start.elapsed());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            stream
+                .write_all(b"GET /v1/info HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await?;
+            let mut status = [0; 12];
+            stream.read_exact(&mut status).await?;
+            if &status != b"HTTP/1.1 200" {
+                return Err(std::io::Error::other(format!(
+                    "unexpected guest HTTP status: {:?}",
+                    String::from_utf8_lossy(&status)
+                )));
+            }
+            Ok(())
+        })
+        .await??;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    }
+    .await;
     let ready = start.elapsed();
     for generation in owned {
         pool.reap(&generation).unwrap();
     }
     result.unwrap();
-    println!("guest vsock ready in {ready:?}");
+    println!("guest /v1/info answered in {ready:?}");
     assert_eq!(pool.generations().unwrap(), []);
 }

@@ -13,9 +13,21 @@ const PORT: u32 = 8000;
 const CONNECTIONS: usize = 32;
 const SETUP: Duration = Duration::from_secs(3);
 
-async fn handshake(stream: &mut UnixStream) -> io::Result<()> {
+/// Connect to a guest service through Firecracker's host-side Unix socket.
+/// This handshake only opens a byte stream; it does not establish application readiness.
+pub async fn connect(vsock: &Path, port: u32) -> io::Result<UnixStream> {
+    tokio::time::timeout(SETUP, async {
+        let mut stream = UnixStream::connect(vsock).await?;
+        handshake(&mut stream, port).await?;
+        Ok(stream)
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Firecracker vsock setup timed out"))?
+}
+
+async fn handshake(stream: &mut UnixStream, port: u32) -> io::Result<()> {
     stream
-        .write_all(format!("CONNECT {PORT}\n").as_bytes())
+        .write_all(format!("CONNECT {port}\n").as_bytes())
         .await?;
     let mut line = Vec::new();
     // Read only through newline: HTTP bytes may already follow in the same packet.
@@ -56,18 +68,13 @@ pub async fn host(listener: UnixListener, vsock: &Path, stop: CancellationToken)
             accepted = listener.accept() => {
                 let (incoming, _) = match accepted { Ok(pair) => pair, Err(error) => break Err(error.into()) };
                 if tasks.len() >= CONNECTIONS { continue; }
-                let path = vsock.to_owned();
+                let vsock = vsock.to_owned();
                 let stopped = stop.clone();
                 tasks.spawn(async move {
-                    let setup = async {
-                        let mut outgoing = UnixStream::connect(path).await?;
-                        handshake(&mut outgoing).await?;
-                        Ok::<_, io::Error>(outgoing)
-                    };
                     tokio::select! {
                         () = stopped.cancelled() => {},
-                        result = tokio::time::timeout(SETUP, setup) => {
-                            if let Ok(Ok(outgoing)) = result { relay(incoming, outgoing, stopped).await; }
+                        result = connect(&vsock, PORT) => {
+                            if let Ok(outgoing) = result { relay(incoming, outgoing, stopped).await; }
                         }
                     }
                 });
@@ -135,7 +142,7 @@ mod tests {
             server.write_all(b"O").await.unwrap();
             server.write_all(b"K 1234\nHTTP/1.1").await.unwrap();
         });
-        handshake(&mut client).await.unwrap();
+        handshake(&mut client, PORT).await.unwrap();
         let mut http = [0; 8];
         client.read_exact(&mut http).await.unwrap();
         assert_eq!(&http, b"HTTP/1.1");
@@ -151,7 +158,7 @@ mod tests {
                 server.read_exact(&mut request).await.unwrap();
                 server.write_all(&reply).await.unwrap();
             });
-            assert!(handshake(&mut client).await.is_err());
+            assert!(handshake(&mut client, PORT).await.is_err());
             peer.await.unwrap();
         }
     }
