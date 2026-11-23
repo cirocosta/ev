@@ -442,6 +442,8 @@ extension SessionModel {
             publish(rows: true)
         case let .event(e):
             apply(e)
+        case let .events(kept):
+            kept.forEach(apply)
         case let .failed(e):
             // nothing follows the session any more.
             connection = .failed(e.localizedDescription)

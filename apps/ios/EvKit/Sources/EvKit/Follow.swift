@@ -19,8 +19,9 @@ public extension EvClient {
                     // the records between come again and are passed over
                     // by whoever holds them.
                     let kept = log.kept(key, after: after)
-                    for event in kept.events {
-                        continuation.yield(.event(event))
+                    for start in stride(from: 0, to: kept.events.count, by: Self.batch) {
+                        let end = min(start + Self.batch, kept.events.count)
+                        continuation.yield(.events(Array(kept.events[start ..< end])))
                     }
                     position.cursor = kept.cursor
                     position.held = max(after, kept.cursor)
@@ -69,6 +70,12 @@ public extension EvClient {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    /// How many kept records go to the follower's reader in one element.
+    /// Each element is a suspension of the reader, a view's main actor,
+    /// and a long session keeps thousands of records; a batch is small
+    /// enough that the main actor is free again soon.
+    internal static let batch = 128
 
     /// Where a follower stands: the last record it asks the server after,
     /// the last one whoever follows already holds, how many times in a
@@ -158,6 +165,8 @@ public extension EvClient {
         /// replay starts from the first record.
         case reset
         case event(Event)
+        /// Records of the kept log, in order, before the stream connects.
+        case events([Event])
         /// A failure that a reconnect cannot fix, such as a bad token.
         case failed(EvError)
     }
