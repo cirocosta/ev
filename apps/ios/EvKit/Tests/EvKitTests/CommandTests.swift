@@ -312,8 +312,10 @@ private func session(_ fields: String) throws -> SessionInfo {
 /// A launch that waits for setup keeps where it leads and drops the
 /// request to listen.
 @Test func aLaunchHeldForSetupDoesNotListen() {
-    #expect(Launch.new(speaking: true).withoutCapture == .new(speaking: false))
-    #expect(Launch.new(speaking: false).withoutCapture == .new(speaking: false))
+    #expect(Launch.new(.dictation).withoutCapture == .new(.typing))
+    // a live room opens a microphone too: it waits for its own tap.
+    #expect(Launch.new(.live).withoutCapture == .new(.typing))
+    #expect(Launch.new(.typing).withoutCapture == .new(.typing))
     #expect(Launch.sessions.withoutCapture == .sessions)
 }
 
@@ -322,9 +324,14 @@ private func session(_ fields: String) throws -> SessionInfo {
     func launch(_ s: String) throws -> Launch? {
         try Launch(link: #require(URL(string: s)))
     }
-    #expect(try launch("ev://new") == .new(speaking: false))
-    #expect(try launch("ev://new?speak=1") == .new(speaking: true))
-    #expect(try launch("ev://new?speak=0") == .new(speaking: false))
+    #expect(try launch("ev://new") == .new(.typing))
+    #expect(try launch("ev://new?speak=1") == .new(.dictation))
+    #expect(try launch("ev://new?speak=0") == .new(.typing))
+    #expect(try launch("ev://new?live=1") == .new(.live))
+    #expect(try launch("ev://new?live=0") == .new(.typing))
+    #expect(try launch("ev://new?live") == .new(.typing))
+    // both asked for: the conversation, not a field to fill.
+    #expect(try launch("ev://new?speak=1&live=1") == .new(.live))
     #expect(try launch("ev://sessions") == .sessions)
     #expect(try launch("ev://connect?url=http://a:1") == nil)
     #expect(try launch("https://new") == nil)

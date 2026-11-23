@@ -91,8 +91,8 @@ struct Board: View {
         .task { await model.poll() }
         .onChange(of: app.launch, initial: true) {
             guard let launch = app.takeLaunch() else { return }
-            if case let .new(speaking) = launch {
-                speak = speaking
+            if case let .new(opening) = launch {
+                speak = opening == .dictation
                 // already there, perhaps with a draft: it stays as it is.
                 if composing {
                     return

@@ -128,17 +128,35 @@ func addingAMachineLeavesTheOthersCredentialsAlone() async throws {
 func aDictationTapBeforeSetupOpensTheComposerSilent() async throws {
     let defaults = try #require(UserDefaults(suiteName: "launch-\(UUID())"))
     let model = AppModel(store: Credentials(), defaults: defaults, environment: [:])
-    model.arrive(.new(speaking: true))
-    #expect(model.launch == .new(speaking: false))
+    model.arrive(.new(.dictation))
+    #expect(model.launch == .new(.typing))
 
     // the first machine is added; the board comes up and takes the launch.
     try await model.keep(Endpoint(baseURL: #require(URL(string: "http://a.test:7448")), token: ""))
-    #expect(model.takeLaunch() == .new(speaking: false))
+    #expect(model.takeLaunch() == .new(.typing))
     #expect(model.takeLaunch() == nil)
 
     // with a machine there, a fresh tap asks to listen, once.
-    model.arrive(.new(speaking: true))
-    #expect(model.takeLaunch() == .new(speaking: true))
+    model.arrive(.new(.dictation))
+    #expect(model.takeLaunch() == .new(.dictation))
+    #expect(model.takeLaunch() == nil)
+}
+
+/// The widget's "Live Voice" follows the same rule: before a machine is
+/// paired it leads to the page and starts no room; after, it asks once.
+@MainActor
+@Test
+func aLiveVoiceTapBeforeSetupOpensTheComposerSilent() async throws {
+    let defaults = try #require(UserDefaults(suiteName: "launch-\(UUID())"))
+    let model = AppModel(store: Credentials(), defaults: defaults, environment: [:])
+    model.arrive(.new(.live))
+    #expect(model.launch == .new(.typing))
+
+    try await model.keep(Endpoint(baseURL: #require(URL(string: "http://a.test:7448")), token: ""))
+    #expect(model.takeLaunch() == .new(.typing))
+
+    model.arrive(.new(.live))
+    #expect(model.takeLaunch() == .new(.live))
     #expect(model.takeLaunch() == nil)
 }
 
