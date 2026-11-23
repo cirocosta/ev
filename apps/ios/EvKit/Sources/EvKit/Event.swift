@@ -31,6 +31,7 @@ public struct Event: Decodable, Sendable {
         case answer(Answer)
         case turnEnd(TurnEnd)
         case settings(SettingsChange)
+        case goal(GoalChange)
         case text(TextDelta)
         case live(Live)
         case status(Status)
@@ -80,6 +81,7 @@ public struct Event: Decodable, Sendable {
         case "answer": p(Answer.self).map(Payload.answer)
         case "turn.end": p(TurnEnd.self).map(Payload.turnEnd)
         case "settings": p(SettingsChange.self).map(Payload.settings)
+        case "goal": p(GoalChange.self).map(Payload.goal)
         case "text": p(TextDelta.self).map(Payload.text)
         case "live": p(Live.self).map(Payload.live)
         case "status": p(Status.self).map(Payload.status)
@@ -94,6 +96,29 @@ public struct Event: Decodable, Sendable {
     public var date: Date? {
         EvTime.parse(time)
     }
+}
+
+public struct GoalChange: Decodable, Sendable {
+    public var id: String
+    public var action: String
+    public var objective: String?
+    public var budget: UInt32?
+    public var tokenBudget: UInt64?
+    public var origin: String?
+    public var reason: String?
+    public var verdict: GoalVerdict?
+
+    enum CodingKeys: String, CodingKey {
+        case id, action, objective, budget, origin, reason, verdict
+        case tokenBudget = "token_budget"
+    }
+}
+
+/// The part of a legacy audit the client can display.
+public struct GoalVerdict: Decodable, Hashable, Sendable {
+    public var turn: String?
+    public var verdict: String?
+    public var reason: String?
 }
 
 public struct SessionStart: Decodable, Sendable {

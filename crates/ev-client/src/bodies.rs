@@ -248,7 +248,7 @@ pub struct SessionInfo {
     /// Jev's verdict on the last turn, or `checking` while one is due.
     #[serde(default)]
     pub jev: Option<Verdict>,
-    /// The session's goal, `auditing` while Jev judges its last turn.
+    /// The session's last recorded goal state, if any.
     #[serde(default)]
     pub goal: Option<ev_protocol::Goal>,
 }

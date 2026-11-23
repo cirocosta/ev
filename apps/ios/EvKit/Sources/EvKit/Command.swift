@@ -14,6 +14,11 @@ public enum Command: Encodable, Sendable {
     case answer(question: String, answers: [Reply], reason: String? = nil)
     case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
     case setPlanning(Bool)
+    case setGoal(id: String, objective: String, budget: UInt32? = nil, tokenBudget: UInt64? = nil)
+    case editGoal(objective: String? = nil, budget: UInt32? = nil, tokenBudget: UInt64? = nil)
+    case pauseGoal
+    case resumeGoal
+    case clearGoal
 
     public enum InputMode: String, Encodable, Sendable {
         /// Reaches the model at its next step during a running turn.
@@ -25,7 +30,8 @@ public enum Command: Encodable, Sendable {
     private enum Keys: String, CodingKey {
         case type, id, text, mode, attachments, input, expect, turn
         case approval, approved, reason, question, answers
-        case provider, model, effort, enabled
+        case provider, model, effort, enabled, objective, budget
+        case tokenBudget = "token_budget"
     }
 
     private struct SentAttachment: Encodable {
@@ -75,6 +81,23 @@ public enum Command: Encodable, Sendable {
         case let .setPlanning(enabled):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
+        case let .setGoal(id, objective, budget, tokenBudget):
+            try c.encode("goal.set", forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(objective, forKey: .objective)
+            try c.encodeIfPresent(budget, forKey: .budget)
+            try c.encodeIfPresent(tokenBudget, forKey: .tokenBudget)
+        case let .editGoal(objective, budget, tokenBudget):
+            try c.encode("goal.edit", forKey: .type)
+            try c.encodeIfPresent(objective, forKey: .objective)
+            try c.encodeIfPresent(budget, forKey: .budget)
+            try c.encodeIfPresent(tokenBudget, forKey: .tokenBudget)
+        case .pauseGoal:
+            try c.encode("goal.pause", forKey: .type)
+        case .resumeGoal:
+            try c.encode("goal.resume", forKey: .type)
+        case .clearGoal:
+            try c.encode("goal.clear", forKey: .type)
         }
     }
 }

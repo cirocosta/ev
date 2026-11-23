@@ -22,8 +22,7 @@ pub const GOAL_COMPLETE: &str = "complete";
 pub const GOAL_BLOCK: &str = "block";
 pub const GOAL_LIMIT: &str = "limit";
 
-// goal statuses; a listing shows a working goal whose session runs no
-// turn as auditing.
+// `auditing` was a listing-only status on older servers.
 pub const GOAL_WORKING: &str = "working";
 pub const GOAL_VERIFIED: &str = "verified";
 pub const GOAL_COMPLETED: &str = "complete";
@@ -116,8 +115,8 @@ pub struct GoalChange {
 pub struct Goal {
     pub id: String,
     pub objective: String,
-    /// `working`, `verified`, `paused`, or `cleared`; in a listing also
-    /// `auditing` while Jev judges the last turn.
+    /// `working`, `complete`, `blocked`, `paused`, `budget_limited`, or
+    /// `cleared`. Historical audit records can still produce `verified`.
     pub status: String,
     pub used: u32,
     pub budget: u32,
@@ -209,6 +208,7 @@ impl Goal {
     }
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes the field by reference.
 fn is_zero_tokens(n: &u64) -> bool {
     *n == 0
 }

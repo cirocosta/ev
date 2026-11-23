@@ -378,7 +378,7 @@ impl Mode {
     pub fn of(planning: bool, goal: Option<Stand>) -> Self {
         match goal {
             _ if planning => Self::Plan,
-            Some(Stand::Working | Stand::Auditing) => Self::Goal,
+            Some(Stand::Working) => Self::Goal,
             Some(Stand::Paused) => Self::GoalPaused,
             _ => Self::Compose,
         }

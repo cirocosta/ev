@@ -496,7 +496,7 @@ fn plan_line(version: &str) -> Rig {
             .is_some_and(|f| f.snapshot().facts.planning_busy.is_none())
     });
     let label = if version == "v1" {
-        "Implement until verified"
+        "Implement until complete"
     } else {
         "Plan changed; review and present it again"
     };

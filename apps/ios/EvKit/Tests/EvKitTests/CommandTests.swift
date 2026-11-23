@@ -295,3 +295,33 @@ private func session(_ fields: String) throws -> SessionInfo {
     #expect(try launch("https://new") == nil)
     #expect(try launch("ev://elsewhere") == nil)
 }
+
+@Test func goalCommandsMatchTheWire() throws {
+    #expect(try json(.setGoal(id: "g", objective: "Run tests")) == [
+        "type": .string("goal.set"), "id": .string("g"), "objective": .string("Run tests"),
+    ])
+    #expect(try json(.editGoal(tokenBudget: 0)) == ["type": .string("goal.edit"), "token_budget": .number(0)])
+    #expect(try json(.pauseGoal) == ["type": .string("goal.pause")])
+    #expect(try json(.resumeGoal) == ["type": .string("goal.resume")])
+    #expect(try json(.clearGoal) == ["type": .string("goal.clear")])
+}
+
+@Test(arguments: [("complete", "complete", "model"), ("block", "blocked", "model"), ("limit", "budget_limited", "server")])
+func goalRecordsAndListingDecode(action: String, status: String, origin: String) throws {
+    let record = """
+    {"type":"goal","seq":2,"goal":{"id":"g","action":"\(action)","origin":"\(origin)","reason":"Evidence"}}
+    """
+    let event = try JSONDecoder().decode(Event.self, from: Data(record.utf8))
+    guard case let .goal(change) = event.payload else {
+        Issue.record("expected a typed goal record")
+        return
+    }
+    #expect(change.action == action)
+    #expect(change.origin == origin)
+    let listing = """
+    {"id":"s","goal":{"id":"g","objective":"Run tests","status":"\(status)","used":1,"budget":8,"reason":"Evidence","since":2,"audits":[],"tokens_used":10}}
+    """
+    let session = try JSONDecoder().decode(SessionInfo.self, from: Data(listing.utf8))
+    #expect(session.goal?.status == status)
+    #expect(session.goal?.tokensUsed == 10)
+}

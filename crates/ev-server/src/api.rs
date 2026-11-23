@@ -173,7 +173,11 @@ pub(crate) fn info(call: &Call) -> Reply {
         defaults: providers.defaults,
         // every server serves every route; only goals depend on a
         // configured decisions provider.
-        capabilities: if providers.goals { &["goals"] } else { &[] },
+        capabilities: if providers.goals {
+            &["goals", "goals-v2"]
+        } else {
+            &[]
+        },
         sessions_directory: app.config.state_dir.join("sessions"),
         owner_domain: &app.owner_domain,
         service_providers: providers.providers,
