@@ -162,7 +162,7 @@ public struct ToolDigest: Sendable, Equatable {
         }
         if tool.failed || tool.interrupted {
             line += " (failed)"
-        } else if let code = shown.outcome.exitCode, code != 0 {
+        } else if let code = shown.status.exitCode, code != 0 {
             line += " (exit \(code))"
         }
         return line

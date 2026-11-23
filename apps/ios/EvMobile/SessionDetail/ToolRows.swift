@@ -182,7 +182,7 @@ struct ToolLine: View {
                             .truncationMode(.middle)
                     }
                     Spacer(minLength: 4)
-                    ToolState(tool: tool, outcome: p.outcome)
+                    ToolState(tool: tool, outcome: p.status)
                 }
                 .padding(.vertical, 5)
                 .contentShape(.rect)
@@ -194,7 +194,7 @@ struct ToolLine: View {
             .accessibilityValue(tool.failed || tool.interrupted ? "Failed" : tool.isRunning ? "Running" : "")
             .accessibilityHint(expanded ? "Hides the input and output" : "Shows the input and output")
             if expanded {
-                ToolDetails(tool: tool, output: p.outcome.output)
+                ToolDetails(tool: tool)
                     .transition(.opacity)
             }
         }

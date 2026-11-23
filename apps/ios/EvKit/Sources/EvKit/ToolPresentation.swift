@@ -6,15 +6,16 @@ public struct ToolPresentation: Sendable, Equatable {
     public var verb: String
     public var subject: String
     public var symbol: String
-    /// The result, decoded once for the row that shows it.
-    public var outcome: ToolOutcome
+    /// How the call went, read from its result without decoding it: a
+    /// line is made for every call of a run that opens.
+    public var status: ToolStatus
 
     public init(_ tool: ToolItem) {
         let kind = Kind(tool.call)
         symbol = kind.symbol
         subject = kind.subject.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-        outcome = ToolOutcome(tool.result)
-        verb = Self.verb(tool, kind.words, outcome)
+        status = ToolStatus(tool.result)
+        verb = Self.verb(tool, kind.words, status)
     }
 
     /// A call in a few words, without reading its result: for a glance,
@@ -126,7 +127,7 @@ public struct ToolPresentation: Sendable, Equatable {
     }
 
     /// The verb for the call's state, claiming no more than it shows.
-    private static func verb(_ tool: ToolItem, _ words: Words, _ outcome: ToolOutcome) -> String {
+    private static func verb(_ tool: ToolItem, _ words: Words, _ outcome: ToolStatus) -> String {
         if tool.awaitsDecision {
             return "Wants to \(words.attempt)"
         }
@@ -156,8 +157,9 @@ public struct ToolPresentation: Sendable, Equatable {
 }
 
 /// What a tool's result says, from one decode: a shell result is a JSON
-/// observation that can run to hundreds of kilobytes, and a row asks it
-/// several questions per body.
+/// observation that can run to hundreds of kilobytes. For the row that
+/// shows the output; a line that only says how the call went reads a
+/// `ToolStatus`, which decodes nothing.
 public struct ToolOutcome: Sendable, Equatable {
     /// The output a person reads: a shell result's `output` when the
     /// result is the shell tool's JSON observation, else the text.
@@ -181,6 +183,14 @@ public struct ToolOutcome: Sendable, Equatable {
         }
         isBackground = value["running"] == .bool(true)
     }
+
+    /// The output of a result that is its own output, with nothing to
+    /// decode: any that is not a JSON object. Nil for one that is, and
+    /// for no result.
+    public static func plainOutput(_ result: String?) -> String? {
+        guard let result, !result.hasPrefix("{") else { return nil }
+        return result
+    }
 }
 
 public extension ToolItem {
@@ -194,11 +204,11 @@ public extension ToolItem {
     }
 
     var exitCode: Int? {
-        outcome.exitCode
+        ToolStatus(result).exitCode
     }
 
     var isBackground: Bool {
-        outcome.isBackground
+        ToolStatus(result).isBackground
     }
 
     /// Waits for a person's decision.
