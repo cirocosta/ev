@@ -122,8 +122,7 @@ impl Drop for DetachedGl {
     }
 }
 
-/// System shapes supported by SDL2. Discriminants index the fixed cache,
-/// not the platform ABI (see `SYSTEM_CURSORS`).
+/// System shapes supported by SDL2, plus a hidden cursor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SdlCursor {
     #[default]
@@ -136,14 +135,21 @@ pub enum SdlCursor {
     Hidden,
 }
 
-// SDL_SystemCursor IDs in the order of SdlCursor, excluding Hidden.
-const SYSTEM_CURSORS: [i32; 6] = [0, 1, 3, 11, 7, 8];
+// Pair each visible shape with its SDL_SystemCursor ID.
+const SYSTEM_CURSORS: [(SdlCursor, i32); 6] = [
+    (SdlCursor::Arrow, 0),
+    (SdlCursor::IBeam, 1),
+    (SdlCursor::Crosshair, 3),
+    (SdlCursor::Hand, 11),
+    (SdlCursor::ResizeHorizontal, 7),
+    (SdlCursor::ResizeVertical, 8),
+];
 
 pub(super) struct Sdl {
     window: Handle,
     context: Handle,
     initialized: bool,
-    cursors: [Handle; SYSTEM_CURSORS.len()],
+    cursors: [(SdlCursor, Handle); SYSTEM_CURSORS.len()],
     cursor: Cell<Option<SdlCursor>>,
     detached: bool,
     wheel: WheelFields,
@@ -170,7 +176,7 @@ impl Sdl {
             window: null_mut(),
             context: null_mut(),
             initialized: false,
-            cursors: [null_mut(); SYSTEM_CURSORS.len()],
+            cursors: SYSTEM_CURSORS.map(|(shape, _)| (shape, null_mut())),
             cursor: Cell::default(),
             detached: false,
             wheel: WheelFields::from_version(linked_version()),
@@ -307,7 +313,7 @@ impl Sdl {
             SDL_StartTextInput();
             // Loading a theme cursor may talk to the window server. Do it
             // once before input; a missing shape falls back to the arrow.
-            self.cursors = SYSTEM_CURSORS.map(|id| SDL_CreateSystemCursor(id));
+            self.cursors = SYSTEM_CURSORS.map(|(shape, id)| (shape, SDL_CreateSystemCursor(id)));
         }
         self.wake = Some(wake.clone());
         Ok(wake)
@@ -475,7 +481,11 @@ impl Sdl {
             if cursor == SdlCursor::Hidden {
                 SDL_ShowCursor(0);
             } else {
-                let owned = self.cursors[cursor as usize];
+                let owned = self
+                    .cursors
+                    .iter()
+                    .find_map(|&(shape, handle)| (shape == cursor).then_some(handle))
+                    .unwrap_or(null_mut());
                 let handle = if owned.is_null() {
                     SDL_GetDefaultCursor()
                 } else {
@@ -555,7 +565,7 @@ impl Drop for Sdl {
                 if self.cursor.get() == Some(SdlCursor::Hidden) {
                     SDL_ShowCursor(1);
                 }
-                for handle in self.cursors {
+                for (_, handle) in self.cursors {
                     if !handle.is_null() {
                         SDL_FreeCursor(handle);
                     }

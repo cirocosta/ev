@@ -503,8 +503,8 @@ pub fn run(
         } else {
             false
         };
-        // Hover and cursor changes can be delivered by input or by the
-        // next layout. Neither needs a swap or an available frame slot.
+        // Sync even when no frame slot is available, and pick up any
+        // changes from layout after a frame callback returns.
         if let Some(w) = script.window(window) {
             script.handler().presenter().set_cursor(w.cursor());
         }
