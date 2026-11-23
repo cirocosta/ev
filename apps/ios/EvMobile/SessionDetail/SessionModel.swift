@@ -28,11 +28,26 @@ final class SessionModel {
         var revision = 0
     }
 
-    /// The text the current model call streamed so far.
-    private(set) var streamedText = ""
-    /// Bumps with each change to `streamedText`, a cheap scroll trigger.
+    /// Bumps with each change of the streamed text: what a view observes.
     private(set) var streamRevision = 0
+    /// The streamed text as it was last read, and the revision it is of.
+    @ObservationIgnored private var lastRead = (revision: 0, text: "")
+    /// The bytes decoded to read the streamed text, for a test to count.
+    @ObservationIgnored private(set) var decodedBytes = 0
     private(set) var state = State()
+
+    /// The text the current model call streamed so far, decoded when it
+    /// is read, once for each change. Deltas come in bursts between two
+    /// frames: decoded as each came, the whole text so far was decoded
+    /// for each one, on the main actor, and drawn once.
+    var streamedText: String {
+        if lastRead.revision != streamRevision {
+            let text = transcript.streamed.text
+            decodedBytes += text.utf8.count
+            lastRead = (streamRevision, text)
+        }
+        return lastRead.text
+    }
 
     /// What the session is doing now, published only when it changes.
     struct State: Equatable {
@@ -252,12 +267,8 @@ final class SessionModel {
             HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
         }
         if text {
-            // decoded once, and only when the fold said it changed.
-            let now = transcript.streamed.text
-            if now != streamedText {
-                streamedText = now
-                streamRevision += 1
-            }
+            // only said: the text is decoded when a view reads it.
+            streamRevision += 1
         }
         var next = State(
             runningTurn: transcript.runningTurn,
