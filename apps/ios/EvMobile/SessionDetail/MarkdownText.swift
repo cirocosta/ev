@@ -70,8 +70,8 @@ struct MarkdownText: View {
             CodeBlock(language: language, code: code)
         case .rule:
             Divider()
-        case let .table(header, rows, first):
-            TableBlock(header: header, rows: rows, first: first)
+        case let .table(header, rows, first, widths):
+            TableBlock(header: header, rows: rows, first: first, plan: TablePlan(widths: widths))
         }
     }
 
@@ -108,7 +108,7 @@ extension MarkdownText {
                     for item in items {
                         _ = Inline.styled(item.text, cache: true)
                     }
-                case let .table(header, rows, _):
+                case let .table(header, rows, _, _):
                     for cell in header + rows.flatMap(\.self) {
                         _ = inlineMarkdown(cell)
                     }

@@ -427,7 +427,7 @@ final class LiveVoice {
             case .visual: parts.append("There is a diagram on screen.")
             case .rule: break
             // a table read aloud is its rows, each cell after its column.
-            case let .table(header, rows, _):
+            case let .table(header, rows, _, _):
                 for row in rows {
                     parts.append(zip(header, row).filter { !$0.1.isEmpty }.map { "\(plain($0.0)): \(plain($0.1))" }
                         .joined(separator: ". "))
