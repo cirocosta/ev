@@ -17,6 +17,9 @@ final class SessionModel {
     /// change of the history, not by the view each time it is drawn.
     private(set) var lines: [FeedLine] = []
     @ObservationIgnored private var projection = FeedProjection()
+    /// A room's finished lines, shown at the feed's end until `lines` has
+    /// their rows: they leave in the update that installs those.
+    private(set) var spoken = LiveRoom.Tail()
     /// What the session's server can run it on, once asked for.
     private(set) var catalog: Catalog?
     /// The message this page last sent, and a count that goes up with each
@@ -264,6 +267,9 @@ final class SessionModel {
             // the lines before the turn that changed are kept.
             projection.update(blocks, touched: touched)
             lines = projection.lines
+            if transcript.recorded != spoken.shown {
+                spoken.show(transcript.recorded)
+            }
             HangWatch.note("rows from=\(touched.map(String.init) ?? "all") lines=\(lines.count)")
         }
         if text {
@@ -523,6 +529,11 @@ extension SessionModel {
             self.error = "Could not fork: \(error.localizedDescription)"
             return nil
         }
+    }
+
+    /// A room's voice finished `lines`: see `spoken`.
+    func hold(_ lines: [LiveRoom.Finals.Said]) {
+        spoken.hold(lines)
     }
 
     /// What the session answered to the input `id`, or to the input that

@@ -52,28 +52,26 @@ extension LiveVoice {
         )
     }
 
-    /// What the voice of a room is saying that the thread does not have
-    /// yet: the feed shows it at its end, as it is said, until the line's
-    /// record takes its place. The record of the room that said it: the
-    /// thread may still stand in the room before, whose line of the same
-    /// name is not this one.
-    nonisolated static func arriving(_ said: Turn, in thread: Transcript) -> String? {
+    /// What the voice of a room is saying that the rows on screen do not
+    /// have yet: the feed shows it at its end, as it is said, until the
+    /// line's row takes its place. The record of the room that said it:
+    /// the thread may still stand in the room before, whose line of the
+    /// same name is not this one.
+    nonisolated static func arriving(_ said: Turn, in shown: LiveRoom.Recorded) -> String? {
         guard !said.voice.isEmpty,
-              !thread.records(utterance: said.line, order: said.order, room: said.room)
+              !shown.records(utterance: said.line, order: said.order, room: said.room)
         else { return nil }
         return said.voice
     }
 
-    /// Everything of the room's voice the feed shows at its end, oldest
-    /// first, by line: each finished line held for its record, then the
-    /// line being said, once. A line the thread has is its own row.
-    nonisolated static func arriving(
-        _ said: Turn, held: [LiveRoom.Finals.Said], in thread: Transcript
-    ) -> [(id: String, text: String)] {
-        var lines = held.filter { !thread.records(utterance: $0.id, order: $0.order, room: $0.room) }
-            .map { (id: $0.id, text: $0.text) }
-        if !held.contains(where: { $0.id == said.line }), let now = arriving(said, in: thread) {
-            lines.append((id: said.line, text: now))
+    /// Everything of the voice the feed shows at its end, oldest first,
+    /// by room and line: each finished line the session holds until its
+    /// row shows, then the line being said, once.
+    nonisolated static func arriving(_ said: Turn, tail: LiveRoom.Tail) -> [(id: String, text: String)] {
+        var lines = tail.held.map { (id: "\($0.room):\($0.id)", text: $0.text) }
+        let held = tail.held.contains { $0.id == said.line && $0.room == said.room }
+        if !held, let now = arriving(said, in: tail.shown) {
+            lines.append((id: "\(said.room):\(said.line)", text: now))
         }
         return lines
     }
@@ -86,24 +84,21 @@ extension LiveVoice {
     }
 }
 
-/// What the voice of a room says that the thread does not have yet, at
-/// the end of the feed: spoken lines like those the thread records, the
-/// last growing as it is said.
+/// What the voice of a room says that the rows do not have yet, at the
+/// end of the feed: spoken lines like those the thread records, the last
+/// growing as it is said. A finished line stays after its room ends,
+/// until its row shows.
 struct VoiceTail: View {
     let model: SessionModel
     let live: LiveVoice
 
     var body: some View {
-        // read with the feed's lines: a line's record changes them, and
-        // the thread itself is not observed.
         let before = model.lines.last.map(Space.kind(of:))
-        if live.isRoom {
-            let lines = LiveVoice.arriving(live.said, held: live.held, in: model.transcript)
-            ForEach(lines, id: \.id) { line in
-                SpokenRow(line: SpokenItem(mine: false, text: line.text))
-                    .padding(.top, Space.between(line.id == lines.first?.id ? before : .prose, .prose))
-                    .transition(.opacity)
-            }
+        let lines = LiveVoice.arriving(live.said, tail: model.spoken)
+        ForEach(lines, id: \.id) { line in
+            SpokenRow(line: SpokenItem(mine: false, text: line.text))
+                .padding(.top, Space.between(line.id == lines.first?.id ? before : .prose, .prose))
+                .transition(.opacity)
         }
     }
 }

@@ -69,10 +69,6 @@ final class LiveVoice {
     private(set) var repeats = false
     /// In a room held with codex: the exchange under way, as it is said.
     private(set) var said = Turn()
-    /// In a room: the voice's finished lines the thread has no record of
-    /// yet, oldest first. The feed shows them until their records arrive,
-    /// whatever the room says next and however long the journal takes.
-    private(set) var held: [LiveRoom.Finals.Said] = []
     /// The room is held with codex on the session's server, not on the phone.
     private(set) var isRoom = false
 
@@ -97,11 +93,11 @@ final class LiveVoice {
     @ObservationIgnored private var room: CodexRoom?
     /// Which room of the session's journal that room is.
     @ObservationIgnored private var opening = LiveRoom.Opening()
-    /// Where the room's voice lines stand among its finished ones, and
-    /// which of those are held.
+    /// Where the room's voice lines stand among its finished ones.
     @ObservationIgnored private var finals = LiveRoom.Finals()
-    /// The session's thread as it stands, for the room's held lines.
-    @ObservationIgnored private var thread: () -> Transcript = { Transcript() }
+    /// Hands the voice's finished lines to the session, which shows them
+    /// until their rows do, after this room has ended if need be.
+    @ObservationIgnored private var hold: ([LiveRoom.Finals.Said]) -> Void = { _ in }
     @ObservationIgnored private var saidAt = Date.now
 
     init(listener: Listening = Dictation.shared, speaker: Speaking = Speaker()) {
@@ -124,19 +120,18 @@ final class LiveVoice {
 
     /// Starts a room with Codex on the session's own server. The phone
     /// gives its microphone and speaker; what is said is recognized and
-    /// answered there, and the session's feed records it. `thread` is
-    /// that feed's thread as it stands: this room comes after the rooms
-    /// it shows the start of, and the voice's lines stay at the feed's end
-    /// until it has their records.
+    /// answered there, and the session's feed records it. This room comes
+    /// after the `rooms` the feed's thread shows the start of; `hold`
+    /// takes the voice's finished lines, which stay at the feed's end
+    /// until rows with their records show.
     func start(
-        room client: EvClient, session id: String, thread: @escaping () -> Transcript,
-        report: @escaping (String) -> Void
+        room client: EvClient, session id: String, after rooms: Int,
+        hold: @escaping ([LiveRoom.Finals.Said]) -> Void, report: @escaping (String) -> Void
     ) {
         guard phase == .off else { return }
-        opening.begin(after: thread().rooms)
-        self.thread = thread
+        opening.begin(after: rooms)
+        self.hold = hold
         finals = LiveRoom.Finals()
-        held = []
         // one owner of the microphone: a dictation under way gives way.
         if let other = Dictation.shared.owner {
             Dictation.shared.cancel(owner: other)
@@ -165,8 +160,8 @@ final class LiveVoice {
             isRoom = false
             phase = .off
             said = Turn()
-            held = []
-            self.thread = { Transcript() }
+            // the lines it finished are the session's now, not the room's.
+            self.hold = { _ in }
             if let reason {
                 report(reason)
             }
@@ -211,13 +206,11 @@ final class LiveVoice {
         if snapshot.state.isJoined {
             opening.join()
         }
-        // only a line that finished or was recorded changes what is held.
-        var holding = finals.note(snapshot.transcripts, room: opening.ordinal)
-        if !finals.pending.isEmpty, finals.retire(in: thread()) {
-            holding = true
-        }
-        if holding {
-            held = finals.pending
+        // a line that finished is held by the session before the turn
+        // that shows it moves on: one update.
+        let finished = finals.note(snapshot.transcripts, room: opening.ordinal)
+        if !finished.isEmpty {
+            hold(finished)
         }
         var turn = Self.turn(snapshot.transcripts)
         if !turn.line.isEmpty {
