@@ -61,7 +61,7 @@ struct SessionView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Theme.background)
+        .background { Theme.background.ignoresSafeArea() }
         // what changes often lives in children, which observe it alone; a
         // streamed token or a status frame never re-runs this body.
         .safeAreaBar(edge: .bottom, spacing: 0) {

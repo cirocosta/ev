@@ -99,7 +99,7 @@ struct NewSessionView: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .background(Theme.background)
+        .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
             RepositorySheet { repository in
                 remember(repository)
