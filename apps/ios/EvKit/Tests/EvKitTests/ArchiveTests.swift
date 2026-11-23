@@ -85,6 +85,18 @@ private let archive = "PUT /v1/sessions/s1/archive"
     #expect(ArchiveStub.requests(running) == [read, archive])
 }
 
+/// A turn that waits on a person is a turn: the server reports `approval`
+/// and `question` before `running`, and an archive stops that turn too.
+/// For each, only the read is sent until the person agrees.
+@Test(arguments: ["running", "approval", "question"])
+func anArchiveDoesNotStopAnActiveTurnUnasked(status: String) async throws {
+    let active = ArchiveStub.client(.init(statuses: [status]))
+    #expect(try await active.archive("s1", stoppingTurn: false) == .wouldStopTurn)
+    #expect(ArchiveStub.requests(active) == [read])
+    #expect(try await active.archive("s1", stoppingTurn: true) == .done)
+    #expect(ArchiveStub.requests(active) == [read, archive])
+}
+
 /// A refusal leaves the session open and is the error; a failure after
 /// the session closed is an archive with a problem, not one to retry.
 @Test func aFailedArchiveSaysWhetherTheSessionClosed() async throws {
