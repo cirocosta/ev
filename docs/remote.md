@@ -457,9 +457,22 @@ client and an ordinary authenticated remote connection to the Linux server.
 and bubblewrap. If KVM access is denied, correct the service account's KVM
 group membership and restart that account's EV server; EV does not edit
 permissions. Use separately prepared, trusted offline pinned assets. The
-ext4 image's init must mount `/proc` and start
-`ev worker microvm-supervisor` from the matching build. An `ev vm up` image
-starts a guest server instead and is incompatible as-is.
+ext4 image must boot the matching Linux `ev` binary as a root supervisor,
+not a guest API server. Before executing `ev worker microvm-supervisor`:
+
+- Mount procfs at `/proc` so the worker can read the Firecracker-injected
+  generation from `/proc/cmdline`. Do not supply a generation in boot arguments.
+- Create or mount a writable `/data`. The base image must not already contain
+  `/data/ev-microvm`: the supervisor creates its own workspace and tool socket.
+- Mount writable unified cgroup v2 at `/sys/fs/cgroup`. A newly created child
+  cgroup there must expose a writable `cgroup.kill`; the supervisor requires
+  it to fence the worker before final export.
+- Use a guest kernel with working virtio-vsock support. Verify the supervisor
+  can bind its vsock listener and complete the host readiness handshake; no
+  guest TCP listener or network is required.
+
+An `ev vm up` image starts a guest server instead and is incompatible
+as-is.
 
 On the Linux host, build the same pilot commit as the Mac client with
 `cargo build --locked --release -p ev-cli`. Use a dedicated short
@@ -504,9 +517,12 @@ From a small scratch checkout that includes a devcontainer image hint:
 1. `ev --remote NAME --pod pilot` (or `--on pilot`) creates the session.
    Through the synthetic provider, approve a tool that writes
    `pilot-proof.txt` in the guest workspace and returns its contents.
-2. Keep the first session active long enough to try a second session with
-   the same one-slot pool. It must report capacity without a host fallback.
-   Separately, explicit `--image not-supported` must be rejected; the
+2. Positively confirm the first guest owns the only slot and is not idle:
+   hold a fixture-controlled approved tool call open in that generation,
+   and wait for the fixture to signal it has started. While it is still
+   held, attempt a second session with a different ID. It must refuse with
+   the capacity error and run no tool on either guest or host. Release the
+   first tool only after the capacity result. Separately, explicit `--image not-supported` must be rejected; the
    checkout's devcontainer hint does not replace the administrator's image.
 3. Leave the first session idle beyond its configured timeout, confirm EV
    reaped that generation, then `ev resume ID --remote NAME`. A second
@@ -514,6 +530,17 @@ From a small scratch checkout that includes a devcontainer image hint:
 4. `ev close ID --remote NAME`. On the Linux server inspect the session's
    committed volume and verify the bytes in `pilot-proof.txt`. Record
    boot-to-ready, import, first successful tool, and export separately.
+
+**Separate restart control.** After the successful remote journey, start a
+fresh session on the isolated pilot daemon and write a second sentinel. Hold
+its admitted generation so it cannot idle away. Stop the EV daemon (not its
+systemd user manager), remove the pool entry or change its pins, and restart
+EV with the same state, account, and user manager. Confirm that a fresh
+request cannot start a replacement using the removed or changed definition.
+Close the original session and verify its second sentinel in the committed
+server volume and that cleanup releases the original generation's slot.
+A successful restart control does not replace the authenticated remote smoke
+above.
 
 A pool cannot be selected by labels or used as a default. No arbitrary OCI
 images, guest network, or direct `ev pod ID` login. Do not delete or rename
