@@ -195,11 +195,10 @@ from the `session` field or from standard error.
 
 Jev calls draw on the hourly budget of the Decisions role, 20 by
 default. The server counts every `decide`, `verify_claim`, and
-`rank_evidence` call and every goal audit, from all sessions, against
+`rank_evidence` call, from all sessions, against
 the same budget over the last 60 minutes. While the role is enabled, the
-server also sends the last finished turn of each idle top-level session
-to Jev for an audit, in the background, against that budget; see
-[Goals](goals.md). The count is kept in memory
+server may also send ordinary finished turns of idle top-level sessions
+to Jev in the background, against that budget. The count is kept in memory
 and starts again when the server restarts. When the budget is used up,
 the tool fails with `the hourly Decisions budget is exhausted` and the
 command exits 3.
@@ -209,7 +208,7 @@ command exits 3.
 The Decisions role (`decisions` in the settings file) needs two things:
 the role enabled, and an API key saved for its connection, `typesafe`.
 While either is missing, sessions are not offered the `decide`,
-`verify_claim`, and `rank_evidence` tools, and goals cannot start.
+`verify_claim`, and `rank_evidence` tools.
 
 In the viewer, open **Settings > Defaults**, enable **Decisions**, and
 save an API key for the Typesafe provider.
@@ -243,8 +242,7 @@ write, the server refuses the stale `revision`; read again and retry.
 To check the result, read `GET /v1/providers/settings` again:
 `effective.decisions.enabled` is `true`, and the `typesafe` entry under
 `providers` has
-`auth_configured` set to `true`. `GET /v1/info` then lists `goals` under
-`capabilities`.
+`auth_configured` set to `true`.
 
 The role accepts only the model `jev-1.14.0` and requires a positive
 `budget` while enabled. Setting `EV_ROUTINES=off` in the server's
@@ -252,40 +250,11 @@ environment disables it regardless of the saved settings.
 [Model providers and settings](providers.md) describes the settings file
 and the routes.
 
-## Goals use the same judge
+## Goals are separate
 
-[Goals](goals.md) is the full guide. This section says what goals share
-with `ev decide`.
-
-A goal is an objective that a session keeps working toward across turns.
-In an interactive terminal session, `/goal OBJECTIVE` sets one, and
-`/goal pause`, `/goal resume`, and `/goal clear` control it. Setting or
-resuming a goal while the Decisions role is unavailable fails with:
-
-```text
-goals need a completion auditor; enable the Decisions role in Settings > Defaults or over the HTTP API; see docs/decide.md
-```
-
-After each turn that ends with the goal still active, nothing queued,
-and no delegated work pending, the server sends Jev the objective, your later messages, and a bounded
-selection of recent assistant messages and tool results. Jev answers
-whether the work should finish, continue, wait for you, or is blocked.
-The server maps that to a verdict:
-
-| Verdict | When | Effect on the goal |
-| --- | --- | --- |
-| `verified` | Jev chose finish with confidence of at least 0.8 | The goal becomes `verified` and the session stops |
-| `not_done` | Jev chose continue with confidence of at least 0.8 | The server queues a new turn with the auditor's reason, until the goal has used its turn budget (default 8, at most 100); then the goal pauses |
-| `uncertain` | Anything else, including low confidence | The goal pauses with the reason |
-
-The goal also pauses when a turn is interrupted or fails, when the
-server restarts, when Jev cannot be reached, and when the role is
-disabled or its hourly budget is exhausted. Plan implementation that
-runs as a goal has the same requirement.
-
-`ev decide` and goals share the Jev service, the Decisions role, and the
-hourly budget. They ask different questions: `ev decide` asks yours, and
-the goal auditor asks a fixed completion question.
+[Goals](goals.md) use the working model, not Jev. They do not require the
+Decisions role, send completion requests, or spend its budget. This does
+not change the `ev decide` command or its exit statuses.
 
 ## Related
 

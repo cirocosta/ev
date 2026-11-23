@@ -4,8 +4,8 @@ Plan mode is a setting on a session, one unit of agent work that the ev
 server owns. While it is on, the model researches and writes a plan in a
 Markdown file instead of changing code. You review and edit that file,
 and when you accept it the session implements it as a goal: an objective
-the model keeps working toward, turn after turn, until an independent
-judge verifies that it is done.
+the model keeps working toward, turn after turn, until it verifies the
+plan is complete or continuation stops.
 
 Use Plan mode when you want to agree on scope, design, and checks before
 any code changes. The smallest example, typed in the viewer's
@@ -17,7 +17,7 @@ Add a --dry-run flag to the export command.
 ```
 
 The model drafts the plan and presents it. When the line above the
-message field reads **Plan ready**, click **Implement until verified**.
+message field reads **Plan ready**, click **Implement until complete**.
 
 **Plan mode is guidance for the model. It is not a sandbox and grants no
 permissions: the session's permission mode and approvals apply as
@@ -32,9 +32,11 @@ stateDiagram-v2
     Off --> Drafting: /plan on
     Drafting --> Presented: model calls present_plan
     Presented --> Drafting: new message or draft save
-    Presented --> Implementing: Implement until verified
-    Implementing --> Verified: judge verifies
-    Implementing --> Paused: stopped, failed, uncertain, or out of turns
+    Presented --> Implementing: Implement until complete
+    Implementing --> Complete: model verifies and calls update_goal
+    Implementing --> Paused: stopped, failed, or restarted
+    Implementing --> Blocked: repeated stalls
+    Implementing --> BudgetLimited: limit reached
     Paused --> Implementing: Resume
     Drafting --> Off: /plan off
     Presented --> Off: /plan off
@@ -67,18 +69,15 @@ material risks or assumptions.
   that is unfinished or whose result is undelivered. Otherwise the
   request is refused with `Plan mode requires an idle, open session;
   stop or finish pending work first`.
-- You cannot change Plan mode while a goal is working or being checked:
+- You cannot change Plan mode while a goal is working:
   `Pause or clear the goal before changing Plan mode`. You cannot start
   or resume a goal while Plan mode is on.
 - `present_plan` is not available in a pod session (a session whose tools
   run in a container or Kubernetes pod; see [Remote work](../remote.md)) or
   with a provider that uses the `claude` adapter. Without it a plan
   cannot become ready, so it cannot be implemented from Plan mode.
-- Implementing needs the judge. It is on when the Decisions role is
-  configured; see [ev decide](../decide.md). Without it the server
-  answers `plan implementation needs a completion auditor; enable the
-  Decisions role in Settings > Defaults or over the HTTP API; see
-  docs/decide.md`.
+- Goal-backed implementation needs the ev goal tools, not the Decisions
+  role. The API also accepts an implementation without a goal.
 
 ## Draft and review
 
@@ -119,7 +118,7 @@ To leave without implementing, type `/plan off`. The draft file stays.
 ## Implement the plan
 
 When the Plan line reads **Plan ready**, click **Implement until
-verified**, or type `/plan implement`. First clear your own unsent work:
+complete**, or type `/plan implement`. First clear your own unsent work:
 the viewer refuses while the message field holds text, or while
 attachments, review comments, a fork draft, an unsaved file, or a
 pending send exist.
@@ -135,7 +134,7 @@ review and present it again`.
 | --- | --- |
 | Plan that can be presented | Nonempty UTF-8 text of at most 256 KiB |
 | Plan that can be implemented | At most 16 KiB |
-| Turns before the goal pauses | 8 by default |
+| Default turn budget | 8 by default |
 | Largest turn budget | 100 |
 
 The full text of the accepted plan becomes the goal's objective. Nothing
@@ -156,37 +155,22 @@ retry.
 
 ## While the goal runs
 
-After each finished turn, the judge (named Jev in the viewer) reads the
-session and gives a verdict:
+The working model checks each requirement against the accepted plan and
+calls `update_goal` when it verifies completion. If no update arrives, ev
+continues while the goal is working and its budgets permit it. A stopped
+or failed turn or a restart pauses the goal.
 
-| Verdict | Result |
-| --- | --- |
-| Verified | The goal is **Verified**, and no further turn is queued. |
-| Not done, turns remain | The server queues another turn with the judge's reason. |
-| Not done, no turns remain | The goal pauses with `Used its N turns` and the reason. |
-| Uncertain, or the judge is unavailable | The goal pauses with the reason. |
-
-The goal also pauses when you stop a turn (`The turn was stopped`), when
-a turn fails (`The turn failed: ...`), and when the server restarts (`The
-server restarted; inspect the current state before resuming`). The
-Decisions role has an hourly budget; when it is spent, the goal pauses
-with `The completion auditor is disabled or its hourly budget is
-exhausted`.
-
-The inspector's **Goal** section shows **Working**, **Jev is checking**,
-**Paused**, or **Verified**, followed by **Turn N of M** and the full
-objective as Markdown. Active goals offer **Pause** and **Edit**; paused
-goals offer **Resume** and **Edit**. Resuming does not reset the turns used.
-A verified goal offers **Clear**, which is also available for active and
-paused goals. Editing first puts `/goal edit OBJECTIVE` in an empty
+The inspector's **Goal** section shows **Working**, **Paused**, **Blocked**,
+**Budget reached**, or **Complete**, plus turn usage and the objective.
+Historical goals may show **Verified**. Resuming preserves usage.
+Editing first puts `/goal edit OBJECTIVE` in an empty
 composer; an existing composer draft stays intact.
 
 The **Plan** section opens the available draft file in the editor, even
 after Plan mode ends or when no progress steps have been recorded. The
 section offers **Recheck** when a draft is unavailable, so a paused goal
 can recover from a failed check without sending a message. The
-viewer does not show a separate accepted-plan reader. Verdicts stay below
-the turns they judged in the conversation, and the timeline stays
+viewer does not show a separate accepted-plan reader. The timeline stays
 available. The composer keeps its goal color and indicator when the
 inspector is folded or hidden.
 
@@ -195,22 +179,21 @@ The viewer has no control for the turn budget. To raise it, send a
 [Session commands](../http-api-commands.md).
 
 A goal does not need Plan mode. `/goal <objective>` in the composer
-starts one directly, with the same judge, budget, and Goal section.
-[Goals](../goals.md) covers goals on their own: what the judge sees, the
-turn budget, and every way a goal pauses.
+starts one directly, with the same tools, budget, and Goal section.
+[Goals](../goals.md) covers the model tools, budgets, and stop conditions.
 
 ## Mode changes in the feed
 
 The [feed](feed.md) marks each change of mode with a thin horizontal
 separator: Plan mode turned on or off, a plan accepted for
-implementation, and a goal started, replaced, paused, resumed, verified,
-or cleared.
+implementation, and a goal started, replaced, paused, resumed, completed,
+blocked, budget-limited, or cleared. Legacy verification has its own label.
 
 - A separator comes from a recorded event, so it is still there after a
   reconnect or a replay of the session.
 - Accepting a plan draws one separator, not one for leaving Plan mode
   and another for starting the goal.
-- A goal edit, a state set again to what it already was, and a judge
+- A goal edit, a state set again to what it already was, and a legacy audit
   verdict that queues another turn draw none.
 - A separator is not a button and not a message from the model. It stays
   visible beside folded tool calls and is left out of copied answer text.

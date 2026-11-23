@@ -90,7 +90,7 @@ it. A request whose caller leaves before then is not counted.
 | `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
 | `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write. |
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
-| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run. |
+| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run. |
 | `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
 | `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
 | `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
