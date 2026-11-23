@@ -310,8 +310,8 @@ public final class EvClient: Sendable {
                     // the log stays whole. when that is before `after`,
                     // the records between come again and are passed over
                     // by whoever holds them.
-                    let kept = log.kept(key)
-                    for event in kept.events where event.seq > after {
+                    let kept = log.kept(key, after: after)
+                    for event in kept.events {
                         continuation.yield(.event(event))
                     }
                     position.cursor = kept.cursor
