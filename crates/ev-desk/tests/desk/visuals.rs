@@ -330,7 +330,22 @@ fn svg_crop_keeps_the_overview_during_fit_and_close_reopen() {
     let (release, held) = mpsc::channel();
     *gate.0.lock().unwrap() = Some((entered, held));
     zoom(&mut rig);
-    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    // The settle timer requests a frame; the rig must deliver it before
+    // the worker can receive a crop to upload.
+    let started = std::time::Instant::now();
+    loop {
+        match waiting.try_recv() {
+            Ok(()) => break,
+            Err(mpsc::TryRecvError::Disconnected) => panic!("SVG upload gate disconnected"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no SVG crop upload"
+        );
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(images(&rig).iter().any(|(_, _, key)| *key == old));
     let image = rig.desk().preview_drawn().unwrap().1;
     let center = (image.x + image.w / 2.0, image.y + image.h / 2.0);
