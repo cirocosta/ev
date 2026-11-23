@@ -15,6 +15,9 @@ struct NewSessionView: View {
     let hero: Namespace.ID
     let open: (Started) -> Void
     let showSessions: () -> Void
+    /// An input chosen where the page was opened from, such as a pull
+    /// request's page.
+    var preset: EvClient.Repository?
 
     @State private var text = ""
     /// nil picks the least busy machine when Start is tapped.
@@ -143,6 +146,9 @@ struct NewSessionView: View {
             case let .project(name): project = project ?? name
             case .all: break
             }
+            if let preset, chosen.isEmpty {
+                place = .repositories([preset])
+            }
             focused = true
         }
     }
@@ -234,7 +240,7 @@ struct NewSessionView: View {
             Menu {
                 // several can be chosen: each is a checkout of its own.
                 ForEach(repositories, id: \.self) { r in
-                    Toggle("\(r.name) · \(r.branch)", isOn: picked(r))
+                    Toggle(r.label, isOn: picked(r))
                 }
                 Button("Add Repository…", systemImage: "plus") { addingRepository = true }
             } label: {
@@ -306,6 +312,8 @@ struct NewSessionView: View {
     }
 
     private func remember(_ repository: EvClient.Repository) {
+        // a pull request is one task's input, not a place to come back to.
+        guard repository.pullRequest == nil else { return }
         let others = repositories.filter { $0 != repository }
         savedRepositories = ([repository] + others).prefix(8)
             .map { "\($0.url)#\($0.branch)" }.joined(separator: "\n")
@@ -520,7 +528,7 @@ private extension NewSessionView {
     /// The repository pill's words: what is chosen, or what it is for.
     var repositoryTitle: String {
         guard let first = chosen.first else { return "Repository" }
-        return chosen.count == 1 ? "\(first.name) · \(first.branch)" : "\(first.name) + \(chosen.count - 1)"
+        return chosen.count == 1 ? first.label : "\(first.name) + \(chosen.count - 1)"
     }
 
     /// A folder by its name; with the folder it is in when two share one.

@@ -387,3 +387,16 @@ private extension URLRequest {
         return data
     }
 }
+
+struct PullInputTests {
+    @Test func aPastedAddressSelectsThePullRequest() throws {
+        let pull = try #require(EvClient.Repository.pull("github.com/cirocosta/ev/pull/123/files"))
+        #expect(pull.pullRequest == "https://github.com/cirocosta/ev/pull/123")
+        #expect(pull.label == "cirocosta/ev#123")
+        #expect(pull.input == ["name": "pr-123", "pull_request": "https://github.com/cirocosta/ev/pull/123"])
+        #expect(EvClient.Repository.pull("https://github.com/cirocosta/ev") == nil)
+        // an ordinary repository still sends its branch.
+        let plain = EvClient.Repository(url: "https://github.com/cirocosta/ev", branch: "main")
+        #expect(plain.input == ["name": "ev", "repository": "https://github.com/cirocosta/ev", "branch": "main"])
+    }
+}
