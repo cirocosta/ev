@@ -175,13 +175,13 @@ func aDictationTapWhileTheMachinesAreReadStillListens() async throws {
 
     let model = AppModel(store: store, defaults: defaults, environment: [:])
     #expect(model.restoring && model.clients.isEmpty)
-    model.arrive(.new(speaking: true))
-    #expect(model.launch == .new(speaking: true))
+    model.arrive(.new(.dictation))
+    #expect(model.launch == .new(.dictation))
 
     store.release()
     await restored(model)
     #expect(model.endpoints.map(\.baseURL.absoluteString) == [a])
-    #expect(model.takeLaunch() == .new(speaking: true))
+    #expect(model.takeLaunch() == .new(.dictation))
     #expect(model.takeLaunch() == nil)
 }
 
