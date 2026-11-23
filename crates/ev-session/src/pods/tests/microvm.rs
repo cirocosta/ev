@@ -132,17 +132,7 @@ fn microvm_reopens_an_admitted_guest_and_reaps_it_after_death() {
         let owned = pool.generations().unwrap();
         assert_eq!(owned.len(), 1);
         pool.mark_final_pending(&owned[0]).unwrap();
-        let status = std::process::Command::new("/usr/bin/timeout")
-            .args([
-                "10s",
-                "/usr/bin/systemctl",
-                "--user",
-                "stop",
-                &format!("{}.service", started.uid),
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        stop_guest(&started.uid);
         assert_eq!(pool.generations().unwrap().len(), 1);
         drop(recovered);
         let after_death = open();
@@ -158,6 +148,102 @@ fn microvm_reopens_an_admitted_guest_and_reaps_it_after_death() {
                 .contains("last committed checkpoint is intact"),
             "{loss}"
         );
+    });
+}
+
+fn stop_guest(uid: &str) {
+    let status = std::process::Command::new("/usr/bin/timeout")
+        .args([
+            "10s",
+            "/usr/bin/systemctl",
+            "--user",
+            "stop",
+            &format!("{uid}.service"),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "requires real KVM and EV_MICROVM_WORKER_CONFIG for an offline supervisor image"]
+fn microvm_archive_reports_loss_after_durable_close() {
+    with_pool(NonZeroUsize::MIN, |backend| {
+        let mut fixture = Fixture::new();
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        fixture.manager.shutdown().unwrap();
+        config.pods = backend.clone();
+        fixture.manager = Manager::open(config.clone()).unwrap();
+        fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true}}));
+        let id = new_id();
+        let session = fixture.create(&id, "proof").unwrap();
+        let write = |content| {
+            let result = session.toolset().execute(
+                &call("write_file", json!({"path":"sentinel","content":content})),
+                &AtomicBool::new(false),
+            );
+            assert!(!result.failed, "{}", result.text);
+        };
+        write("A");
+        fixture.manager.checkpoint_pod(&session).unwrap();
+        let sentinel = cwd(&session).join("sentinel");
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "A");
+        write("B");
+        let uid = backend.uid(&Fixture::pod(&session)).unwrap().unwrap();
+        let assert_loss = |result: Result<()>| {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("last committed checkpoint is intact"),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "A");
+        };
+        std::thread::scope(|scope| {
+            let barrier = lock(&session.checkpoint);
+            let archive = scope.spawn(|| fixture.manager.archive(&id, "client", false, false));
+            crate::tests::wait(|| lock(&session.inner).state.closed);
+            stop_guest(&uid);
+            drop(barrier);
+            assert_loss(archive.join().unwrap());
+        });
+        assert_eq!(backend.pool.generations().unwrap(), []);
+        assert!(!lock(&session.inner).state.archive_complete());
+        drop(session);
+
+        let pool = backend.pool.clone();
+        let vm = backend.config.clone();
+        let disk = backend.disk;
+        fixture.manager.shutdown().unwrap();
+        config.pods = fixture.pods.clone();
+        fixture.manager = Manager::open(config.clone()).unwrap();
+        drop(backend);
+        fixture.manager.shutdown().unwrap();
+        config.pods = Arc::new(Microvm::open(pool, vm, disk, "proof".into()).unwrap());
+        fixture.manager = Manager::open(config).unwrap();
+        assert_loss(fixture.manager.archive(&id, "client", false, false));
+        fixture.manager.archive(&id, "client", false, true).unwrap();
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "A");
+
+        fixture.settings(&json!({"proof":{"provider":"microvm","explicit":true,"idle":"1s"}}));
+        let idle_id = new_id();
+        let idle = fixture.create(&idle_id, "proof").unwrap();
+        fixture.manager.hibernate_when_idle(&idle).unwrap();
+        assert_eq!(
+            fixture
+                .manager
+                .config
+                .pods
+                .uid(&Fixture::pod(&idle))
+                .unwrap(),
+            None
+        );
+        fixture
+            .manager
+            .archive(&idle_id, "client", false, false)
+            .unwrap();
     });
 }
 

@@ -88,7 +88,7 @@ impl Microvm {
                 && (pool.populated(&generation).map_err(string)?
                     || pool.final_archive(&generation).map_err(string)?.is_some())
             {
-                let committed = pool.final_committed(&generation).map_err(string)?;
+                let committed = pool.final_committed(generation.name()).map_err(string)?;
                 let live = Live {
                     generation,
                     admission: Some(admission),
@@ -489,7 +489,17 @@ impl Pods for Microvm {
             return Err(lost_final());
         }
         let Some(entry) = self.instance(&pod.name) else {
-            return Ok(());
+            // Absence is not proof of a save: startup or a UID lookup may
+            // have reaped a dead guest before final export even started.
+            return if self
+                .pool
+                .final_committed(uid)
+                .map_err(|e| SessionError::unavailable(string(e)))?
+            {
+                Ok(())
+            } else {
+                Err(lost_final())
+            };
         };
         let mut state = lock(&entry);
         let live = state
@@ -510,11 +520,7 @@ impl Pods for Microvm {
                     reap_lost(&self.pool, &live.generation).map_err(unavailable)?;
                     *state = None;
                     self.forget(&pod.name, &entry);
-                    return if self.pool.lost_final(uid).map_err(unavailable)? {
-                        Err(lost_final())
-                    } else {
-                        Ok(())
-                    };
+                    return Err(lost_final());
                 }
                 self.pool
                     .mark_final_pending(&live.generation)
@@ -563,7 +569,7 @@ impl Pods for Microvm {
 }
 
 fn reap_lost(pool: &VmPool, generation: &Generation) -> ev_vm::Result<()> {
-    if pool.final_pending(generation)? && !pool.final_committed(generation)? {
+    if pool.final_pending(generation)? && !pool.final_committed(generation.name())? {
         pool.record_lost_final(generation)?;
     }
     pool.reap(generation)

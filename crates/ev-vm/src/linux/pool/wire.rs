@@ -252,16 +252,22 @@ impl Pool {
         durable_file(&self.root.join(generation.name()), "final-pending", b"1")
     }
 
-    pub fn final_committed(&self, generation: &Generation) -> super::Result<bool> {
+    pub fn final_committed(&self, uid: &str) -> super::Result<bool> {
+        let generation = Generation::parse(uid)?;
         Ok(optional_file(
-            &self.root.join(generation.name()).join("final-committed"),
+            &self.root.join(format!("saved-final-{}", generation.name())),
             1,
         )?
         .is_some())
     }
 
+    /// Keep the saved outcome after reaping (including idle hibernation).
     pub fn mark_final_committed(&self, generation: &Generation) -> super::Result<()> {
-        durable_file(&self.root.join(generation.name()), "final-committed", b"1")
+        durable_file(
+            &self.root,
+            &format!("saved-final-{}", generation.name()),
+            b"1",
+        )
     }
 
     pub fn final_archive(&self, generation: &Generation) -> super::Result<Option<Vec<u8>>> {
