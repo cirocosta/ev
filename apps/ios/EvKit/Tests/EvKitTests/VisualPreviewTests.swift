@@ -10,6 +10,7 @@ import Testing
     let visuals = blocks.compactMap { block -> String? in
         guard case let .visual(language, text, offset) = block else { return nil }
         let tail = String(decoding: markdown.utf8.dropFirst(offset), as: UTF8.self)
+        #expect(tail.first == "~" || tail.first == "`") // never the indentation
         let marker = tail.prefix(while: { !$0.isNewline })
         let firstLine = text.prefix(while: { !$0.isNewline }).prefix(12)
         return "\(language):\(marker):\(firstLine)"

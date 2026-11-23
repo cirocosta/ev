@@ -293,6 +293,13 @@ async fn visual_preview_addresses_recorded_fences_and_repair_sequences() {
         (format!("seq={seq}&block=4"), StatusCode::NOT_FOUND),
         (format!("seq={seq}&offset=1"), StatusCode::NOT_FOUND),
         (
+            format!(
+                "seq={seq}&offset={}",
+                markdown.find("\t~~~svg").unwrap() + 1
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
             format!("seq={seq}&block=1&size=9000"),
             StatusCode::BAD_REQUEST,
         ),

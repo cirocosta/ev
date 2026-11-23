@@ -127,7 +127,7 @@ struct MarkdownParser {
         let offset: Int
         var lines: [String] = []
 
-        init?(_ line: String, offset: Int) {
+        init?(_ line: Substring, offset: Int) {
             guard let marker = line.first, marker == "`" || marker == "~" else { return nil }
             let width = line.prefix(while: { $0 == marker }).count
             guard width >= 3 else { return nil }
@@ -169,7 +169,7 @@ struct MarkdownParser {
         let indent = raw.utf8.prefix(while: { $0 == 32 }).count
         if fence != nil {
             continueFence(raw, line, indent: indent)
-        } else if indent <= 3, let open = Fence(line, offset: offset + indent) {
+        } else if indent <= 3, let open = Fence(raw.dropFirst(indent), offset: offset + indent) {
             flush()
             fence = open
         } else if line.isEmpty {
