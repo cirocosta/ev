@@ -1668,6 +1668,12 @@ impl Session {
     pub fn cwd(&self) -> String {
         text(&lock(&self.inner).state.session, "cwd").to_owned()
     }
+    /// One durable record, decoded outside the session's lock.
+    pub fn event(&self, seq: u64) -> Option<Value> {
+        let index = usize::try_from(seq.checked_sub(1)?).ok()?;
+        let line = lock(&self.inner).journal.lines().get(index)?.clone();
+        Some(journal::decode(&line))
+    }
     /// The durable records, decoded outside the session's lock.
     pub fn events(&self) -> Vec<Value> {
         let lines = lock(&self.inner).journal.lines().to_vec();

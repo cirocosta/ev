@@ -4,6 +4,7 @@ use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ev_protocol::Settings;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 // An unconfigured provider lets the real runtime journal the user message
@@ -205,6 +206,155 @@ async fn fork_retry_after_source_deletion_still_requires_admission() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(value(response).await["id"], target);
     app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise the whole preview contract at the HTTP boundary"
+)]
+async fn visual_preview_addresses_recorded_fences_and_repair_sequences() {
+    let (root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let markdown = include_str!("../../tests/fixtures/visual-preview.md");
+    let replacement = "```mermaid\nflowchart LR\nFixed --> Now\n```";
+    let seq = 3;
+    let replacement_seq = 5;
+    let mut repair = json!({"turn":"turn","block":3,"message_seq":seq,"language":"mermaid","attempt":1,"status":"requested","source":"pie","target":format!("{:x}", Sha256::digest(markdown))});
+    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let start = json!({"type":"diagram.repair","diagram_repair":repair});
+    repair["status"] = json!("corrected");
+    repair["replacement_seq"] = json!(replacement_seq);
+    let records = [
+        json!({"type":"session","session":{"id":id,"cwd":root.path(),"settings":{}}}),
+        json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+        json!({"type":"message","message":{"role":"assistant","text":markdown}}),
+        start,
+        json!({"type":"message","message":{"role":"assistant","text":replacement}}),
+        json!({"type":"diagram.repair","diagram_repair":repair}),
+        json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+    ];
+    let lines = records
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut event)| {
+            event["seq"] = json!(index + 1);
+            event["time"] = json!("2026-11-01T00:00:00Z");
+            event.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(journal, lines).unwrap();
+    let route = format!("/v1/sessions/{id}/visual-preview");
+    let svg_offset = markdown.find("~~~SVG").unwrap();
+    let mermaid_offset = markdown.find("````mermaid").unwrap();
+    let svg = format!("{route}?seq={seq}&block=1");
+    let by_offset = format!("{route}?seq={seq}&offset={svg_offset}");
+    let (first, repeat) = tokio::join!(
+        request(app.clone(), "GET", &svg, ""),
+        request(app.clone(), "GET", &by_offset, ""),
+    );
+    let first = preview_bytes(first).await;
+    assert_eq!(first, preview_bytes(repeat).await);
+    let (info, pixels) = preview_pixels(&first);
+    assert_eq!((info.width, info.height), (512, 170));
+    assert_eq!(&pixels[..4], &[255, 0, 0, 128]);
+    assert_eq!(&pixels[511 * 4..512 * 4], &[0, 0, 255, 255]);
+
+    let mermaid = format!("{route}?seq={seq}&offset={mermaid_offset}&theme=light");
+    let (info, pixels) =
+        preview_pixels(&preview_bytes(request(app.clone(), "GET", &mermaid, "").await).await);
+    assert_eq!(info.width, 512);
+    assert!(info.height < 120);
+    // Both ends of the wide scene have dark label pixels, not just canvas.
+    let rows = pixels.as_chunks::<{ 512 * 4 }>().0;
+    let ink = |p: &[u8; 4]| p[0] < 85 && p[3] == 255;
+    assert!(
+        rows.iter()
+            .any(|row| row[..100 * 4].as_chunks::<4>().0.iter().any(ink))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row[412 * 4..].as_chunks::<4>().0.iter().any(ink))
+    );
+    let detail = format!("{mermaid}&size=detail");
+    let (info, pixels) =
+        preview_pixels(&preview_bytes(request(app.clone(), "GET", &detail, "").await).await);
+    assert_eq!(info.width, 1024);
+    assert!(
+        pixels
+            .as_chunks::<{ 1024 * 4 }>()
+            .0
+            .iter()
+            .any(|row| row[824 * 4..].as_chunks::<4>().0.iter().any(ink))
+    );
+
+    let repaired = format!("{route}?seq={replacement_seq}&block=1");
+    let repair_offset = format!("{route}?seq={replacement_seq}&offset=0");
+    assert_eq!(
+        preview_bytes(request(app.clone(), "GET", &repaired, "").await).await,
+        preview_bytes(request(app.clone(), "GET", &repair_offset, "").await).await,
+    );
+    for (query, status) in [
+        (
+            format!("seq={seq}&block=3"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (format!("seq={seq}&block=4"), StatusCode::NOT_FOUND),
+        (format!("seq={seq}&offset=1"), StatusCode::NOT_FOUND),
+        (
+            format!("seq={seq}&block=1&size=9000"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("seq={}&block=1", replacement_seq + 1),
+            StatusCode::NOT_FOUND,
+        ),
+        ("seq=1&block=1".into(), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            request(app.clone(), "GET", &format!("{route}?{query}"), "")
+                .await
+                .status(),
+            status,
+            "{query}"
+        );
+    }
+    let mut network = app.clone();
+    network.trusted = false;
+    assert_eq!(
+        first,
+        preview_bytes(remote_request(network.clone(), "GET", &svg).await).await
+    );
+    assert_eq!(
+        request(network, "GET", &svg, "").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+async fn preview_bytes(response: Response) -> axum::body::Bytes {
+    assert!(
+        response.status() == StatusCode::OK,
+        "preview returned {}: {}",
+        response.status(),
+        value(response).await
+    );
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    to_bytes(response.into_body(), 5 << 20).await.unwrap()
+}
+
+fn preview_pixels(bytes: &[u8]) -> (png::OutputInfo, Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    (info, pixels)
 }
 
 #[tokio::test]
