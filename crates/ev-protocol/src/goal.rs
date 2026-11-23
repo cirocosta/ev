@@ -1,6 +1,6 @@
 //! Goals: an objective a session keeps working toward across turns
-//! until Jev verifies it, and Jev's verdicts, which move it on in the
-//! fold as they do on the server.
+//! until the working model completes it or continuation stops.
+//! Historical audit records still fold with their original semantics.
 
 use std::collections::BTreeMap;
 
@@ -18,11 +18,17 @@ pub const GOAL_PAUSE: &str = "pause";
 pub const GOAL_RESUME: &str = "resume";
 pub const GOAL_CLEAR: &str = "clear";
 pub const GOAL_AUDIT: &str = "audit";
+pub const GOAL_COMPLETE: &str = "complete";
+pub const GOAL_BLOCK: &str = "block";
+pub const GOAL_LIMIT: &str = "limit";
 
 // goal statuses; a listing shows a working goal whose session runs no
 // turn as auditing.
 pub const GOAL_WORKING: &str = "working";
 pub const GOAL_VERIFIED: &str = "verified";
+pub const GOAL_COMPLETED: &str = "complete";
+pub const GOAL_BLOCKED: &str = "blocked";
+pub const GOAL_BUDGET_LIMITED: &str = "budget_limited";
 pub const GOAL_PAUSED: &str = "paused";
 pub const GOAL_CLEARED: &str = "cleared";
 pub const GOAL_AUDITING: &str = "auditing";
@@ -86,12 +92,18 @@ pub struct VerdictUsage {
 pub struct GoalChange {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
-    /// `set`, `edit`, `pause`, `resume`, `clear`, or `audit`.
+    /// `set`, `edit`, `pause`, `resume`, `clear`, `complete`, `block`,
+    /// `limit`, or historical `audit`.
     pub action: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub objective: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub budget: u32,
+    /// Zero removes the token limit in an edit; absent leaves it unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub origin: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +124,10 @@ pub struct Goal {
     pub reason: String,
     pub since: u64,
     pub audits: Vec<Verdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    #[serde(skip_serializing_if = "is_zero_tokens")]
+    pub tokens_used: u64,
 }
 
 impl Goal {
@@ -132,6 +148,7 @@ impl Goal {
                 change.budget
             },
             since: seq,
+            token_budget: change.token_budget.filter(|&n| n != 0),
             ..Self::default()
         }
     }
@@ -146,10 +163,16 @@ impl Goal {
                 if change.budget > 0 {
                     self.budget = change.budget;
                 }
+                if let Some(tokens) = change.token_budget {
+                    self.token_budget = Some(tokens).filter(|&n| n != 0);
+                }
             }
             GOAL_PAUSE => self.move_to(GOAL_PAUSED, &change.reason),
             GOAL_RESUME => self.move_to(GOAL_WORKING, ""),
             GOAL_CLEAR => self.move_to(GOAL_CLEARED, ""),
+            GOAL_COMPLETE => self.move_to(GOAL_COMPLETED, &change.reason),
+            GOAL_BLOCK => self.move_to(GOAL_BLOCKED, &change.reason),
+            GOAL_LIMIT => self.move_to(GOAL_BUDGET_LIMITED, &change.reason),
             GOAL_AUDIT => {
                 let v = change
                     .verdict
@@ -184,6 +207,10 @@ impl Goal {
             self.audits.remove(0);
         }
     }
+}
+
+fn is_zero_tokens(n: &u64) -> bool {
+    *n == 0
 }
 
 fn lower(text: &str) -> String {
