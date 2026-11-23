@@ -14,6 +14,18 @@ public enum Excerpt {
     /// when the text is no more than that. A part cut inside a line ends
     /// with an ellipsis.
     public static func head(of text: String, lines: Int, bytes: Int) -> String? {
+        measuredHead(of: text, lines: lines, bytes: bytes).part
+    }
+
+    /// The last `lines` lines of `text`, `bytes` of UTF-8 at most; nil
+    /// when the text is no more than that. A part cut inside a line starts
+    /// with an ellipsis.
+    public static func tail(of text: String, lines: Int, bytes: Int) -> String? {
+        measuredTail(of: text, lines: lines, bytes: bytes).part
+    }
+
+    /// The head, and how many bytes and scalars were looked at for it.
+    static func measuredHead(of text: String, lines: Int, bytes: Int) -> (part: String?, examined: Int) {
         let utf8 = text.utf8
         var i = utf8.startIndex
         var seen = 0
@@ -21,25 +33,29 @@ public enum Excerpt {
         while i < utf8.endIndex {
             let end = lineEnd(at: i, in: utf8)
             if seen + max(end, 1) > bytes {
-                return text[..<floor(i, in: text)] + "…"
+                // back to where a character certainly starts.
+                var cut = scalar(at: i, in: utf8, forward: false)
+                while !startsCharacter(cut, in: text) {
+                    cut = text.unicodeScalars.index(before: cut)
+                    seen += 1
+                }
+                return (text[..<cut] + "…", seen)
             }
             if end > 0 {
                 count += 1
                 if count == lines {
                     // before the line's end, a carriage return with it.
-                    return String(text[..<i])
+                    return (String(text[..<i]), seen)
                 }
             }
             i = utf8.index(i, offsetBy: max(end, 1))
             seen += max(end, 1)
         }
-        return nil
+        return (nil, seen)
     }
 
-    /// The last `lines` lines of `text`, `bytes` of UTF-8 at most; nil
-    /// when the text is no more than that. A part cut inside a line starts
-    /// with an ellipsis.
-    public static func tail(of text: String, lines: Int, bytes: Int) -> String? {
+    /// The tail, and how many bytes and scalars were looked at for it.
+    static func measuredTail(of text: String, lines: Int, bytes: Int) -> (part: String?, examined: Int) {
         let utf8 = text.utf8
         var i = utf8.endIndex
         var seen = 0
@@ -47,19 +63,24 @@ public enum Excerpt {
         while i > utf8.startIndex {
             let end = lineEnd(before: i, in: utf8)
             if seen + max(end, 1) > bytes {
-                let whole = floor(i, in: text)
-                return "…" + text[(whole == i ? i : text.index(after: whole))...]
+                // on to where a character certainly starts, within the part.
+                var cut = scalar(at: i, in: utf8, forward: true)
+                while !startsCharacter(cut, in: text) {
+                    cut = text.unicodeScalars.index(after: cut)
+                    seen += 1
+                }
+                return ("…" + text[cut...], seen)
             }
             if end > 0 {
                 count += 1
                 if count == lines {
-                    return String(text[i...])
+                    return (String(text[i...]), seen)
                 }
             }
             i = utf8.index(i, offsetBy: -max(end, 1))
             seen += max(end, 1)
         }
-        return nil
+        return (nil, seen)
     }
 
     /// The bytes of the line end that starts at `i`: 0 where none does.
@@ -92,11 +113,50 @@ public enum Excerpt {
         }
     }
 
-    /// Where the character that holds byte `i` starts: `i` itself when it
-    /// is between two characters. A cut elsewhere would break a letter
-    /// from its accent, or a line's end in two.
-    private static func floor(_ i: String.Index, in text: String) -> String.Index {
-        // moving by characters rounds a position down to one's start.
-        text.index(before: text.index(after: i))
+    /// The start of the scalar that holds byte `i`, or of the next one.
+    private static func scalar(
+        at i: String.UTF8View.Index, in utf8: String.UTF8View, forward: Bool
+    ) -> String.UTF8View.Index {
+        var i = i
+        while i > utf8.startIndex, i < utf8.endIndex, UTF8.isContinuation(utf8[i]) {
+            i = forward ? utf8.index(after: i) : utf8.index(before: i)
+        }
+        return i
     }
+
+    /// Whether a character certainly starts at scalar `i`, judged by the
+    /// two scalars around it. A cut elsewhere would break a letter from
+    /// its accent, or a line's end in two.
+    ///
+    /// Moving by characters would say exactly, but one character can be
+    /// a letter and a megabyte of combining marks, and walking it to its
+    /// start and its end made a part of a few bytes cost the whole of it.
+    /// Two scalars decide a boundary, except after a joiner (an emoji
+    /// sequence), between two regional indicators (a flag), and before a
+    /// letter of an Indic script after a mark (a conjunct): those depend
+    /// on what comes before, and are not taken as a start. A part then
+    /// leaves out a character it could have shown, never shows half of one.
+    private static func startsCharacter(_ i: String.Index, in text: String) -> Bool {
+        let scalars = text.unicodeScalars
+        guard i > scalars.startIndex, i < scalars.endIndex else { return true }
+        let (a, b) = (scalars[scalars.index(before: i)], scalars[i])
+        if a.isASCII, b.isASCII {
+            return !(a == "\r" && b == "\n")
+        }
+        if a == "\u{200D}" {
+            return false
+        }
+        if b.properties.generalCategory == .otherLetter, marks.contains(a.properties.generalCategory) {
+            return false
+        }
+        var pair = ""
+        pair.unicodeScalars.append(a)
+        pair.unicodeScalars.append(b)
+        return pair.count == 2
+    }
+
+    /// What can stand between the letters of a conjunct, and some more.
+    private static let marks: Set<Unicode.GeneralCategory> = [
+        .nonspacingMark, .spacingMark, .enclosingMark, .format, .modifierLetter, .modifierSymbol,
+    ]
 }
