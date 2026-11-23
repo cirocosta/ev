@@ -18,10 +18,11 @@ public extension EvClient {
                     // the log stays whole. when that is before `after`,
                     // the records between come again and are passed over
                     // by whoever holds them.
+                    // one element, not batches queued for a busy reader:
+                    // the reader folds it in slices, its actor free between.
                     let kept = log.kept(key, after: after)
-                    for start in stride(from: 0, to: kept.events.count, by: Self.batch) {
-                        let end = min(start + Self.batch, kept.events.count)
-                        continuation.yield(.events(Array(kept.events[start ..< end])))
+                    if !kept.events.isEmpty {
+                        continuation.yield(.events(kept.events))
                     }
                     position.cursor = kept.cursor
                     position.held = max(after, kept.cursor)
@@ -72,12 +73,6 @@ public extension EvClient {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
-
-    /// How many kept records go to the follower's reader in one element.
-    /// Each element is a suspension of the reader, a view's main actor,
-    /// and a long session keeps thousands of records; a batch is small
-    /// enough that the main actor is free again soon.
-    internal static let batch = 128
 
     /// Where a follower stands: the last record it asks the server after,
     /// the last one whoever follows already holds, how many times in a
