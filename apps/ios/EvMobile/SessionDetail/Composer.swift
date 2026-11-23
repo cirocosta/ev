@@ -12,6 +12,13 @@ struct Composer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var photos: [PhotosPickerItem] = []
     @State private var picking = false
+    /// What the words being written are for, when not a message.
+    @State private var aim: Aim?
+
+    enum Aim {
+        case goal
+    }
+
     /// The draft's images; the session view owns them, so a refused
     /// message can hand its own back with its text.
     @Binding var attachments: [Attachment]
@@ -58,8 +65,14 @@ struct Composer: View {
                 }
                 .transition(.rise(reduced: reduceMotion))
             }
+            if aim == .goal || model.state.planning {
+                purpose
+                    .transition(.rise(reduced: reduceMotion))
+            }
             card(running: running)
         }
+        .animation(Motion.toggle(reduceMotion), value: aim)
+        .animation(Motion.toggle(reduceMotion), value: model.state.planning)
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         // stopping is consequential, so it feels heavier than sending.
         .sensoryFeedback(.impact(weight: .heavy), trigger: stops)
@@ -72,10 +85,77 @@ struct Composer: View {
         }
     }
 
+    /// The plus: what a message or the page can take.
+    private var adding: some View {
+        // one way in to everything a message or the page can take:
+        // pictures now, a conversation by voice, and what comes later.
+        // the card stays a field and a microphone.
+        Menu {
+            Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
+                .disabled(uploading || attachments.count >= 8)
+            // a conversation by voice starts from an empty field, and
+            // not while the other microphone listens.
+            Button("Live Voice", systemImage: "waveform", action: startLive)
+                .disabled(Dictation.shared.owner != nil || !draft.isEmpty)
+            Divider()
+            // what is written next is not a message but what the
+            // session works toward, turn after turn, until it is done.
+            Button("Goal", systemImage: "flag") {
+                aim = .goal
+                focused = true
+            }
+            .disabled(model.state.goal.map { $0.status != .done } ?? false)
+            // the model drafts a plan and changes nothing until asked.
+            Toggle("Plan Mode", systemImage: "list.bullet.clipboard", isOn: Binding(
+                get: { model.state.planning },
+                set: { on in Task { await model.plan(on) } }
+            ))
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        // the accent is send's; this is neutral.
+        .tint(Theme.inkDim)
+        .accessibilityLabel("Add")
+        .photosPicker(
+            isPresented: $picking, selection: $photos,
+            maxSelectionCount: max(1, 8 - attachments.count), matching: .images
+        )
+    }
+
+    /// What the next words are for, when not an ordinary message: said in a
+    /// line above the field, with the way back.
+    private var purpose: some View {
+        let goal = aim == .goal
+        return HStack(spacing: Space.item) {
+            Image(systemName: goal ? "flag" : "list.bullet.clipboard")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+            Text(goal ? "Goal: it keeps working until this is done" : "Plan mode: it drafts a plan and changes nothing")
+                .font(.meta)
+                .foregroundStyle(Theme.inkDim)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+            Button(goal ? "Cancel" : "Turn Off") {
+                if goal {
+                    aim = nil
+                } else {
+                    Task { await model.plan(false) }
+                }
+            }
+            .font(.meta.weight(.semibold))
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, Space.card)
+    }
+
     /// At rest, one line: nothing typed, nothing attached, and the field
     /// not in use. It opens when it is.
     private var compact: Bool {
-        !focused && draft.isEmpty && attachments.isEmpty && !uploading
+        !focused && draft.isEmpty && attachments.isEmpty && !uploading && aim == nil
     }
 
     private func card(running: Bool) -> some View {
@@ -83,29 +163,7 @@ struct Composer: View {
             placeholder: placeholder(running: running), text: $draft, focused: $focused, lines: 1 ... 6,
             compact: compact
         ) {
-            // one way in to everything a message or the page can take:
-            // pictures now, a conversation by voice, and what comes later.
-            // the card stays a field and a microphone.
-            Menu {
-                Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
-                    .disabled(uploading || attachments.count >= 8)
-                // a conversation by voice starts from an empty field, and
-                // not while the other microphone listens.
-                Button("Live Voice", systemImage: "waveform", action: startLive)
-                    .disabled(Dictation.shared.owner != nil || !draft.isEmpty)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
-            }
-            // the accent is send's; this is neutral.
-            .tint(Theme.inkDim)
-            .accessibilityLabel("Add")
-            .photosPicker(
-                isPresented: $picking, selection: $photos,
-                maxSelectionCount: max(1, 8 - attachments.count), matching: .images
-            )
+            adding
         } speaking: {
             DictationButton(text: $draft) { model.error = $0 }
         } action: {
@@ -118,8 +176,15 @@ struct Composer: View {
                 // at rest there is nothing to send: no button says so.
                 let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
                 // images still uploading would miss this message.
-                ComposerAction(title: "Send", symbol: "arrow.up", look: empty || uploading ? .idle : .ready) {
-                    submit(running ? mode : .queue)
+                ComposerAction(
+                    title: aim == .goal ? "Set Goal" : "Send", symbol: aim == .goal ? "flag.fill" : "arrow.up",
+                    look: empty || uploading ? .idle : .ready
+                ) {
+                    if aim == .goal {
+                        setGoal()
+                    } else {
+                        submit(running ? mode : .queue)
+                    }
                 }
             }
         }
@@ -137,7 +202,30 @@ struct Composer: View {
     }
 
     private func placeholder(running: Bool) -> String {
-        (Dictation.shared.owner != nil) ? "Listening" : running ? "Steer or queue a message" : "Message"
+        if Dictation.shared.owner != nil {
+            return "Listening"
+        }
+        if aim == .goal {
+            return "What should it work toward?"
+        }
+        if model.state.planning {
+            return "What should it plan?"
+        }
+        return running ? "Steer or queue a message" : "Message"
+    }
+
+    /// The words become the session's goal. They stay in the field if the
+    /// server refuses, with its reason shown.
+    private func setGoal() {
+        let objective = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !objective.isEmpty else { return }
+        sent += 1
+        Task {
+            if await model.goal(.setGoal(id: EvID.make(), objective: objective)) {
+                draft = ""
+                aim = nil
+            }
+        }
     }
 
     private func submit(_ mode: Command.InputMode) {
