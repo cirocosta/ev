@@ -97,3 +97,64 @@ func everyLineEndEndsALine(end: String) throws {
     #expect(head.utf8.count <= 4096 + 3)
     #expect(tail.utf8.count <= 2048 + 3)
 }
+
+/// The work is bounded by the size asked for even where the cut falls
+/// inside one character of many scalars, a letter with a run of
+/// combining marks of any length: the part leaves that character out
+/// rather than walk all of it to find where it starts and ends.
+@Test(arguments: [8 << 10, 64 << 10, 256 << 10, 1 << 20])
+func aLongCharacterAtTheCutCostsNoMore(size: Int) {
+    // U+0301, a combining acute accent, is two bytes.
+    let text = "abc e" + String(repeating: "\u{301}", count: size / 2) + " xyz"
+    #expect(text.count == 9)
+    let head = Excerpt.measuredHead(of: text, lines: 30, bytes: 4096)
+    #expect(head.part == "abc …")
+    #expect(head.examined <= 2 * 4096, "\(head.examined) of \(text.utf8.count)")
+    let tail = Excerpt.measuredTail(of: text, lines: 8, bytes: 2048)
+    #expect(tail.part == "… xyz")
+    #expect(tail.examined <= 2 * 2048, "\(tail.examined) of \(text.utf8.count)")
+}
+
+/// Judged by the scalars around it, a cut by size is where moving by
+/// characters puts it, in text of many scripts. Where two scalars cannot
+/// tell, in a run of flags or an Indic conjunct, a part may leave out a
+/// character more, and never shows a part of one.
+@Test func aCutBySizeIsWhereCharactersSayItIs() throws {
+    let exact = [
+        "plain ascii, a log line of a build",
+        "cafe\u{301} and café, naïve résumé",
+        "日本語のテキストと漢字の行",
+        "Привет, мир: строка журнала",
+        "👍🏽 👨‍👩‍👧‍👦👩🏻‍💻 ok 🧑‍🤝‍🧑",
+        "a\r\nb\rc\u{2028}d",
+    ]
+    let sound = ["🇺🇸🇫🇷🇩🇪🇯🇵🇧🇷", "नमस्ते क्षत्रिय स्त्री", "x\u{200D}y 👨\u{200D}"]
+    for (texts, isExact) in [(exact, true), (sound, false)] {
+        for text in texts {
+            let chars = Array(text)
+            for bytes in 1 ..< text.utf8.count {
+                let head = try #require(Excerpt.head(of: text, lines: 8, bytes: bytes)).dropLast()
+                let tail = try #require(Excerpt.tail(of: text, lines: 8, bytes: bytes)).dropFirst()
+                // whole characters of the text, and no more bytes than asked.
+                #expect(Array(chars.prefix(head.count)) == Array(head), "\(text) \(bytes)")
+                #expect(Array(chars.suffix(tail.count)) == Array(tail), "\(text) \(bytes)")
+                #expect(head.utf8.count <= bytes && tail.utf8.count <= bytes)
+                guard isExact else { continue }
+                // and as many of them as fit.
+                let fit = { (part: ArraySlice<Character>) in
+                    part.reduce(0) { $0 + $1.utf8.count } <= bytes
+                }
+                var most = 0
+                while most < chars.count, fit(chars[..<(most + 1)]) {
+                    most += 1
+                }
+                var last = 0
+                while last < chars.count, fit(chars[(chars.count - last - 1)...]) {
+                    last += 1
+                }
+                #expect(head.count == most, "\(text) \(bytes)")
+                #expect(tail.count == last, "\(text) \(bytes)")
+            }
+        }
+    }
+}
