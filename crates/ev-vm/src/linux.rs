@@ -1,5 +1,7 @@
 mod image;
 pub use image::{check_kvm, doctor};
+#[cfg(target_arch = "x86_64")]
+pub mod pool;
 
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use serde::{Deserialize, Serialize};
@@ -342,22 +344,21 @@ impl Manager {
     }
 
     fn prepare_manifest(&self, config: &Config, generation: u64) -> Result<PathBuf> {
-        let manifest = self.root.join("firecracker.json");
-        let mut file = private_file(&manifest, true)?;
-        check_private(&manifest, false)?;
+        let path = self.root.join("firecracker.json");
+        let mut file = private_file(&path, true)?;
+        check_private(&path, false)?;
         file.set_len(0)?;
-        serde_json::to_writer(&mut file, &self.manifest(config, generation))?;
+        serde_json::to_writer(
+            &mut file,
+            &manifest(
+                config,
+                &config.kernel.path,
+                &self.root.join("rootfs.ext4"),
+                &vsock_socket(&self.root, generation),
+            ),
+        )?;
         file.sync_all()?;
-        Ok(manifest)
-    }
-
-    fn manifest(&self, config: &Config, generation: u64) -> serde_json::Value {
-        serde_json::json!({
-            "boot-source": {"kernel_image_path": config.kernel.path, "boot_args": config.boot_args},
-            "drives": [{"drive_id": "root", "path_on_host": self.root.join("rootfs.ext4"), "is_root_device": true, "is_read_only": false}],
-            "machine-config": {"vcpu_count": config.cpus, "mem_size_mib": config.memory_mib},
-            "vsock": {"guest_cid": 3, "uds_path": vsock_socket(&self.root, generation)}
-        })
+        Ok(path)
     }
 
     fn disk(&self, source: &Path, cancelled: &dyn Fn() -> bool, allow_create: bool) -> Result<()> {
@@ -389,6 +390,15 @@ impl Manager {
         File::open(&self.root)?.sync_all()?;
         Ok(())
     }
+}
+
+fn manifest(config: &Config, kernel: &Path, rootfs: &Path, vsock: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "boot-source": {"kernel_image_path": kernel, "boot_args": config.boot_args},
+        "drives": [{"drive_id": "root", "path_on_host": rootfs, "is_root_device": true, "is_read_only": false}],
+        "machine-config": {"vcpu_count": config.cpus, "mem_size_mib": config.memory_mib},
+        "vsock": {"guest_cid": 3, "uds_path": vsock}
+    })
 }
 
 fn wait_child(
@@ -441,11 +451,16 @@ fn copy_chunks(
     }
 }
 
-fn validate(config: &Config, cancelled: &dyn Fn() -> bool, source_required: bool) -> Result<()> {
-    check_cancelled(cancelled)?;
+fn validate_geometry(config: &Config) -> Result<()> {
     if config.cpus == 0 || config.cpus > 32 || !(128..=65_536).contains(&config.memory_mib) {
         return Err("VM limits require 1..32 CPUs and 128..65536 MiB".into());
     }
+    Ok(())
+}
+
+fn validate(config: &Config, cancelled: &dyn Fn() -> bool, source_required: bool) -> Result<()> {
+    check_cancelled(cancelled)?;
+    validate_geometry(config)?;
     for asset in [&config.firecracker, &config.kernel]
         .into_iter()
         .chain(source_required.then_some(&config.rootfs))
