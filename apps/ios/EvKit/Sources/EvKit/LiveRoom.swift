@@ -3,7 +3,7 @@ import Foundation
 /// The live voice room a session's server holds with Codex for a phone:
 /// the phone has the microphone and the speaker, the server has the
 /// provider. See docs/voice-room-protocol.md.
-public enum VoiceRoom {
+public enum LiveRoom {
     /// What `GET /v1/info` lists when the server speaks this protocol.
     public static let capability = "voice-room-v1"
     public static let version = 1
@@ -86,17 +86,17 @@ public enum VoiceRoom {
         }
 
         public init?(_ data: Data) {
-            guard data.count == VoiceRoom.packetBytes else { return nil }
+            guard data.count == LiveRoom.packetBytes else { return nil }
             let bytes = [UInt8](data)
             sequence = Self.number(bytes[0 ..< 8])
             epoch = Self.number(bytes[8 ..< 16])
-            audio = Data(bytes[VoiceRoom.header...])
+            audio = Data(bytes[LiveRoom.header...])
         }
 
         /// Nil when the audio is not exactly one packet's worth.
         public var data: Data? {
-            guard audio.count == VoiceRoom.samples * 2 else { return nil }
-            var out = Data(capacity: VoiceRoom.packetBytes)
+            guard audio.count == LiveRoom.samples * 2 else { return nil }
+            var out = Data(capacity: LiveRoom.packetBytes)
             for value in [sequence, epoch] {
                 for shift in 0 ..< 8 {
                     out.append(UInt8(truncatingIfNeeded: value >> UInt64(shift * 8)))
@@ -176,27 +176,27 @@ public extension EvClient {
 
     /// Asks for a room for `session`. `attempt` is a fresh lowercase UUID
     /// for each time the person starts one.
-    func openRoom(session: String, attempt: String) async throws -> (RoomKey, VoiceRoom.Snapshot) {
+    func openRoom(session: String, attempt: String) async throws -> (RoomKey, LiveRoom.Snapshot) {
         let body = try JSONSerialization.data(withJSONObject: [
-            "attempt": attempt, "version": VoiceRoom.version, "format": VoiceRoom.format,
+            "attempt": attempt, "version": LiveRoom.version, "format": LiveRoom.format,
         ])
         let data = try await roomData(roomRequest(session, "", attempt: attempt, method: "POST", body: body))
-        let snapshot = try JSONDecoder().decode(VoiceRoom.Snapshot.self, from: data)
+        let snapshot = try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
         let key = RoomKey(session: session, room: snapshot.room, generation: snapshot.generation, attempt: attempt)
         return (key, snapshot)
     }
 
-    func room(_ key: RoomKey) async throws -> VoiceRoom.Snapshot {
+    func room(_ key: RoomKey) async throws -> LiveRoom.Snapshot {
         let data = try await roomData(roomRequest(key.session, "/\(key.room)", attempt: key.attempt))
-        return try JSONDecoder().decode(VoiceRoom.Snapshot.self, from: data)
+        return try JSONDecoder().decode(LiveRoom.Snapshot.self, from: data)
     }
 
     /// `mute`, `unmute` or `interrupt`.
     @discardableResult
-    func controlRoom(_ key: RoomKey, _ action: String) async throws -> VoiceRoom.Snapshot {
+    func controlRoom(_ key: RoomKey, _ action: String) async throws -> LiveRoom.Snapshot {
         let body = try JSONSerialization.data(withJSONObject: ["generation": key.generation, "action": action])
         let r = roomRequest(key.session, "/\(key.room)/control", attempt: key.attempt, method: "POST", body: body)
-        return try await JSONDecoder().decode(VoiceRoom.Snapshot.self, from: roomData(r))
+        return try await JSONDecoder().decode(LiveRoom.Snapshot.self, from: roomData(r))
     }
 
     func endRoom(_ key: RoomKey) async throws {

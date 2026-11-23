@@ -115,6 +115,22 @@ struct SessionView: View {
 
     /// Starts a conversation by voice with this session.
     private func startLive() {
+        Task {
+            // a server that holds rooms with codex gives the real thing:
+            // then nothing is recognized or spoken on the phone.
+            let info = try? await model.client.info()
+            HangWatch.note("live voice asked: capabilities=\(info?.capabilities ?? ["?"])")
+            if info?.capabilities.contains(LiveRoom.capability) == true {
+                live.start(room: model.client, session: model.id) { model.error = $0 }
+            } else {
+                startLocalVoice()
+            }
+        }
+    }
+
+    /// The conversation an older server gets: recognized and spoken on
+    /// the phone, turn by turn.
+    private func startLocalVoice() {
         live.start(with: VoiceSession(
             // while a turn runs, what is said steers it.
             send: { model.send($0, mode: model.state.isRunning ? .steer : .queue) },
