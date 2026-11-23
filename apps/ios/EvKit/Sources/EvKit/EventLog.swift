@@ -86,8 +86,10 @@ public final class EventLog: Sendable {
         public var events: [Event]
         public var cursor: UInt64
         public var generation: UInt64
-        /// How many lines were decoded to give this, for tests.
+        /// How many lines were decoded to give this, and how many bytes
+        /// were passed over undecoded, for tests.
         var decoded = 0
+        var passed = 0
     }
 
     /// The kept records of a log after seq `after`, and the last of all
@@ -98,28 +100,34 @@ public final class EventLog: Sendable {
     ///
     /// A view that comes back holds the records through `after` already.
     /// When the file is the one this launch read or wrote, to the byte,
-    /// those lines are passed over undecoded: record n is line n.
+    /// those lines are passed over undecoded: record n is line n. When it
+    /// holds all of them and nothing more, the file is not read at all.
     public func kept(_ key: String, after: UInt64 = 0) -> Kept {
         let url = file(key)
         return entry(key).state.withLock { state in
-            guard let handle = try? FileHandle(forUpdating: url), let identity = Self.identity(handle),
-                  let data = try? Data(contentsOf: url, options: .mappedIfSafe)
-            else {
+            let handle = try? FileHandle(forUpdating: url)
+            defer { try? handle?.close() }
+            let identity = handle.flatMap(Self.identity)
+            if let identity, after > 0, state.held == Held(cursor: after, bytes: identity.bytes, file: identity.file) {
+                // opened now: the last to be deleted for room.
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+                return Kept(events: [], cursor: after, generation: state.generation)
+            }
+            guard let handle, let identity, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                 if state.held?.file != nil || state.held == nil {
                     state.generation += 1
                 }
                 state.held = Held()
                 return Kept(events: [], cursor: 0, generation: state.generation)
             }
-            defer { try? handle.close() }
             let known = Held(cursor: state.held?.cursor ?? 0, bytes: UInt64(data.count), file: identity.file)
             let verified = after > 0 && after <= known.cursor && state.held == known && identity.bytes == known.bytes
             var read = Self.read(data, after: after, verified: verified)
             if verified, read.good != data.count {
                 // anything short of the whole file read well is checked anew.
-                let decoded = read.decoded
+                let (decoded, passed) = (read.decoded, read.passed)
                 read = Self.read(data, after: after, verified: false)
-                read.decoded += decoded
+                (read.decoded, read.passed) = (read.decoded + decoded, passed)
             }
             if read.good < data.count {
                 try? handle.truncate(atOffset: UInt64(read.good))
@@ -131,7 +139,10 @@ public final class EventLog: Sendable {
                 state.generation += 1
             }
             state.held = Held(cursor: read.cursor, bytes: UInt64(read.good), file: identity.file)
-            return Kept(events: read.events, cursor: read.cursor, generation: state.generation, decoded: read.decoded)
+            return Kept(
+                events: read.events, cursor: read.cursor, generation: state.generation,
+                decoded: read.decoded, passed: read.passed
+            )
         }
     }
 
@@ -260,6 +271,7 @@ private extension EventLog {
         var cursor: UInt64 = 0
         var good = 0
         var decoded = 0
+        var passed = 0
     }
 
     /// Reads the records of `data`, giving those after `after`. Each line
@@ -281,7 +293,7 @@ private extension EventLog {
                 return at
             }
             guard let passed else { return read }
-            (read.cursor, read.good, start) = (after, passed, data.startIndex + passed)
+            (read.cursor, read.good, read.passed, start) = (after, passed, passed, data.startIndex + passed)
         }
         let decoder = JSONDecoder()
         while start < data.endIndex, let end = data[start...].firstIndex(of: 0x0A) {
